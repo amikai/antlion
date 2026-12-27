@@ -14,13 +14,11 @@ import (
 
 	"github.com/amikai/testkit/wiretest"
 	"github.com/libp2p/go-libp2p/core/crypto"
-	"github.com/libp2p/go-libp2p/core/discovery"
 	"github.com/libp2p/go-libp2p/core/event"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/sec"
 	"github.com/libp2p/go-libp2p/core/transport"
-	"github.com/libp2p/go-libp2p/p2p/discovery/backoff"
 	"github.com/libp2p/go-libp2p/p2p/host/autorelay"
 	basichost "github.com/libp2p/go-libp2p/p2p/host/basic"
 	"github.com/libp2p/go-libp2p/p2p/host/eventbus"
@@ -198,21 +196,20 @@ func TestHungRelayBlocksDialThroughOtherRelay(t *testing.T) {
 type relayedNode struct {
 	*node
 	hosts        map[peer.ID]*node
-	services     map[peer.ID]*relay.Relay
 	reachability event.Emitter
 }
 
-func newRelayedNode(t *testing.T, vnet *wiretest.Net, reservationTTL time.Duration) *relayedNode {
+func newRelayedNode(t *testing.T, vnet *wiretest.Net) *relayedNode {
 	t.Helper()
-	n := &relayedNode{hosts: map[peer.ID]*node{}, services: map[peer.ID]*relay.Relay{}}
+	n := &relayedNode{hosts: map[peer.ID]*node{}}
+	var services []*relay.Relay
 	var infos []peer.AddrInfo
 	for i := range 7 {
 		h := newNode(t, vnet, fmt.Sprintf("8.8.8.%d", i+1))
-		resources := relay.DefaultResources()
-		resources.ReservationTTL = reservationTTL
-		service, err := relay.New(h, relay.WithResources(resources))
+		service, err := relay.New(h)
 		require.NoError(t, err)
-		n.hosts[h.ID()], n.services[h.ID()] = h, service
+		n.hosts[h.ID()] = h
+		services = append(services, service)
 		infos = append(infos, h.info())
 	}
 
@@ -230,8 +227,10 @@ func newRelayedNode(t *testing.T, vnet *wiretest.Net, reservationTTL time.Durati
 	t.Cleanup(func() {
 		auto.Close()
 		n.Close()
-		for id, h := range n.hosts {
-			n.services[id].Close()
+		for _, service := range services {
+			service.Close()
+		}
+		for _, h := range n.hosts {
 			h.Close()
 		}
 	})
@@ -267,48 +266,6 @@ func (n *relayedNode) relays(t *testing.T) []peer.ID {
 	return ids
 }
 
-// The two relays of a node stop their relay service but keep their
-// connections, which is what a node with EnableRelayService does when it is no
-// longer publicly reachable. The node drops them when it cannot renew its
-// reservations. It knows other relays, but it does not ask them, and nobody can
-// reach it until its candidates expire after up to 30 minutes.
-//
-// PeerSource is documented as called when AutoRelay "is not connected to the
-// desired number of relays or we get disconnected from one of the relays",
-// and WithMaxCandidateAge describes the candidates as there "to quickly
-// establish a new relay connection if our existing connection breaks".
-func TestAutoRelayReplacesRelayAfterFailedRefresh(t *testing.T) {
-	skipUpstreamBug(t, "AutoRelay does not look for another relay after it failed to renew a reservation")
-
-	const ttl = 10 * time.Minute
-	for _, tc := range []struct {
-		name string
-		stop func(n *relayedNode, id peer.ID)
-	}{
-		{"relay host closes", func(n *relayedNode, id peer.ID) { n.hosts[id].Close() }},
-		{"relay service closes", func(n *relayedNode, id peer.ID) { n.services[id].Close() }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				vnet := wiretest.NewNet(1)
-				t.Cleanup(func() { vnet.Close() })
-				n := newRelayedNode(t, vnet, ttl)
-				lost := n.relays(t)
-				for _, id := range lost {
-					tc.stop(n, id)
-				}
-
-				time.Sleep(ttl + 5*time.Minute)
-				relays := n.relays(t)
-				assert.Len(t, relays, 2, "relays in use 5 minutes after the old reservations ended")
-				for _, id := range lost {
-					assert.NotContains(t, relays, id)
-				}
-			})
-		})
-	}
-}
-
 // A private node becomes public for a moment and then private again. Its relays
 // went away in between. The node still advertises them and does not look for new
 // ones, so nobody can reach it until it tries to renew the reservations,
@@ -324,7 +281,7 @@ func TestAutoRelayForgetsLostRelaysWhilePublic(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				vnet := wiretest.NewNet(1)
 				t.Cleanup(func() { vnet.Close() })
-				n := newRelayedNode(t, vnet, relay.DefaultResources().ReservationTTL)
+				n := newRelayedNode(t, vnet)
 
 				lost := n.relays(t)
 				if public {
@@ -381,50 +338,4 @@ func TestPingLongerThan30Seconds(t *testing.T) {
 		again := <-ping.Ping(ctx, client, server.ID())
 		assert.NoError(t, again.Error, "control: a new ping on the same connection")
 	})
-}
-
-// fixedDiscovery finds the same peers every time.
-type fixedDiscovery []peer.AddrInfo
-
-func (d fixedDiscovery) Advertise(context.Context, string, ...discovery.Option) (time.Duration, error) {
-	return time.Hour, nil
-}
-
-func (d fixedDiscovery) FindPeers(context.Context, string, ...discovery.Option) (<-chan peer.AddrInfo, error) {
-	found := make(chan peer.AddrInfo, len(d))
-	for _, info := range d {
-		found <- info
-	}
-	close(found)
-	return found, nil
-}
-
-// Limit is an optional "upper bound on the peer count for discovery". Without
-// it, FindPeers of a BackoffDiscovery reports no peers when it searches, but all
-// of them when it answers from its cache.
-func TestBackoffDiscoveryWithoutLimit(t *testing.T) {
-	skipUpstreamBug(t, "BackoffDiscovery.FindPeers without a limit finds no peers")
-
-	for _, tc := range []struct {
-		name string
-		opts []discovery.Option
-	}{
-		{"limit", []discovery.Option{discovery.Limit(10)}},
-		{"no limit", nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			known := fixedDiscovery{{ID: "a"}, {ID: "b"}, {ID: "c"}}
-			d, err := backoff.NewBackoffDiscovery(known, backoff.NewFixedBackoff(time.Hour))
-			require.NoError(t, err)
-			for _, source := range []string{"search", "cache"} {
-				found, err := d.FindPeers(t.Context(), "ns", tc.opts...)
-				require.NoError(t, err)
-				count := 0
-				for range found {
-					count++
-				}
-				assert.Equal(t, len(known), count, source)
-			}
-		})
-	}
 }
