@@ -113,7 +113,8 @@ func TestPulsarSeekAfterAckCumulative(t *testing.T) {
 // A broker refuses a message with a longer delay than its namespace allows. The
 // client then forgets the producer, but the producer does not notice. It goes
 // on sending, the broker stores the messages, and the client ignores the
-// receipts. Each Send fails with a timeout, until the connection breaks.
+// receipts. Each Send fails with a timeout. A reconnect does not help, because
+// the client no longer tells the producer that the connection closed.
 func TestPulsarProducerUnusableAfterRefusedMessage(t *testing.T) {
 	for name, delay := range map[string]time.Duration{"refused": time.Hour, "control: accepted": time.Second} {
 		t.Run(name, func(t *testing.T) {
