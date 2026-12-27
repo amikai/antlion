@@ -631,9 +631,6 @@ func (m *faultPacketConnMachine) ReadFrom(rt *rapid.T) {
 		return
 	}
 
-	wasPending := m.hasPending
-	droppedInCall := false
-	rawReadLen := 0
 	if !m.hasPending {
 		for len(m.inQueue) > 0 {
 			rawMsg := m.inQueue[0]
@@ -655,14 +652,11 @@ func (m *faultPacketConnMachine) ReadFrom(rt *rapid.T) {
 			}
 			if m.inDropped < m.fault.DropFirst {
 				m.inDropped++
-				droppedInCall = true
 				continue
 			}
 			if m.fault.DropRate >= 1 {
-				droppedInCall = true
 				continue
 			}
-			rawReadLen = rawN
 			wantN := rawN
 			if m.fault.TruncateAt > 0 && wantN > m.fault.TruncateAt {
 				wantN = m.fault.TruncateAt
@@ -679,16 +673,9 @@ func (m *faultPacketConnMachine) ReadFrom(rt *rapid.T) {
 			if !bytes.Equal(buf[:n], rawMsg[:wantN]) {
 				rt.Fatalf("ReadFrom immediate payload mismatch: got %x, want %x", buf[:n], rawMsg[:wantN])
 			}
-			for i := wantN; i < rawN; i++ {
-				if buf[i] != 0 {
-					rt.Fatalf("ReadFrom leaked truncated byte at %d: 0x%02x", i, buf[i])
-				}
-			}
-			if !droppedInCall {
-				for i := rawN; i < len(buf); i++ {
-					if buf[i] != 0xAA {
-						rt.Fatalf("ReadFrom corrupted sentinel at %d: 0x%02x", i, buf[i])
-					}
+			for i := n; i < len(buf); i++ {
+				if buf[i] != 0xAA {
+					rt.Fatalf("ReadFrom immediate corrupted sentinel at %d: 0x%02x", i, buf[i])
 				}
 			}
 			m.modelRecordDelivered(true)
@@ -697,6 +684,11 @@ func (m *faultPacketConnMachine) ReadFrom(rt *rapid.T) {
 		if !m.hasPending {
 			if n != 0 || addr != nil || !errors.Is(err, os.ErrDeadlineExceeded) {
 				rt.Fatalf("ReadFrom empty/dropped timeout: got (%d, %v, %v), want (0, nil, os.ErrDeadlineExceeded)", n, addr, err)
+			}
+			for i, b := range buf {
+				if b != 0xAA {
+					rt.Fatalf("ReadFrom empty/dropped timeout modified sentinel at %d: 0x%02x", i, b)
+				}
 			}
 			if !time.Now().Equal(m.readDeadline) {
 				rt.Fatalf("ReadFrom timeout clock: got %v, want %v", time.Now(), m.readDeadline)
@@ -708,6 +700,11 @@ func (m *faultPacketConnMachine) ReadFrom(rt *rapid.T) {
 	if !m.readDeadline.IsZero() && !m.deliverAt.Before(m.readDeadline) {
 		if n != 0 || addr != nil || !errors.Is(err, os.ErrDeadlineExceeded) {
 			rt.Fatalf("ReadFrom interrupted pending delay: got (%d, %v, %v), want (0, nil, os.ErrDeadlineExceeded)", n, addr, err)
+		}
+		for i, b := range buf {
+			if b != 0xAA {
+				rt.Fatalf("ReadFrom interrupted delay modified sentinel at %d: 0x%02x", i, b)
+			}
 		}
 		if !time.Now().Equal(m.readDeadline) {
 			rt.Fatalf("ReadFrom interrupted delay clock: got %v, want %v", time.Now(), m.readDeadline)
@@ -734,24 +731,9 @@ func (m *faultPacketConnMachine) ReadFrom(rt *rapid.T) {
 	if !bytes.Equal(buf[:n], data[:wantN]) {
 		rt.Fatalf("ReadFrom pending payload mismatch: got %x, want %x", buf[:n], data[:wantN])
 	}
-	if wasPending {
-		for i := n; i < len(buf); i++ {
-			if buf[i] != 0xAA {
-				rt.Fatalf("ReadFrom retained pending corrupted sentinel at %d: 0x%02x", i, buf[i])
-			}
-		}
-	} else {
-		for i := n; i < rawReadLen; i++ {
-			if buf[i] != 0 {
-				rt.Fatalf("ReadFrom delayed truncated byte leaked at %d: 0x%02x", i, buf[i])
-			}
-		}
-		if !droppedInCall {
-			for i := rawReadLen; i < len(buf); i++ {
-				if buf[i] != 0xAA {
-					rt.Fatalf("ReadFrom delayed corrupted sentinel at %d: 0x%02x", i, buf[i])
-				}
-			}
+	for i := n; i < len(buf); i++ {
+		if buf[i] != 0xAA {
+			rt.Fatalf("ReadFrom pending delivery corrupted sentinel at %d: 0x%02x", i, buf[i])
 		}
 	}
 	m.modelRecordDelivered(true)
