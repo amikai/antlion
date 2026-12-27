@@ -188,6 +188,14 @@ func validateDocument(doc []byte) error {
 				}
 			}
 			qname := qualified(t.Name)
+			if strings.IndexByte(t.Name.Local, ':') >= 0 {
+				return fmt.Errorf("invalid QName <%s>", qname)
+			}
+			for _, a := range t.Attr {
+				if err := validateNamespaceAttr(a); err != nil {
+					return fmt.Errorf("on <%s>: %w", qname, err)
+				}
+			}
 			stack = append(stack, qname)
 			scope.push(t)
 			if _, ok := scope.uris[t.Name.Space]; !ok {
@@ -195,6 +203,9 @@ func validateDocument(doc []byte) error {
 			}
 			seen := make(map[xml.Name]bool)
 			for _, a := range t.Attr {
+				if strings.IndexByte(a.Name.Local, ':') >= 0 {
+					return fmt.Errorf("invalid attribute QName %s on <%s>", qualified(a.Name), qname)
+				}
 				key := xml.Name{Local: a.Name.Local}
 				switch {
 				case a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns"):
@@ -234,6 +245,35 @@ func validateDocument(doc []byte) error {
 	}
 	if roots == 0 {
 		return errors.New("no root element")
+	}
+	return nil
+}
+
+func validateNamespaceAttr(a xml.Attr) error {
+	switch {
+	case a.Name.Space == "" && a.Name.Local == "xmlns":
+		switch a.Value {
+		case xmlNS:
+			return fmt.Errorf("namespace %q cannot be declared as the default namespace", xmlNS)
+		case xmlnsNS:
+			return fmt.Errorf("namespace %q cannot be declared as the default namespace", xmlnsNS)
+		}
+	case a.Name.Space == "xmlns":
+		prefix := a.Name.Local
+		switch {
+		case prefix == "" || strings.IndexByte(prefix, ':') >= 0:
+			return fmt.Errorf("invalid namespace prefix %q", prefix)
+		case prefix == "xmlns":
+			return errors.New("prefix \"xmlns\" must not be declared")
+		case a.Value == "":
+			return fmt.Errorf("prefix %q cannot be bound to an empty namespace name in XML 1.0", prefix)
+		case a.Value == xmlnsNS:
+			return fmt.Errorf("namespace %q cannot be bound to prefix %q", xmlnsNS, prefix)
+		case prefix == "xml" && a.Value != xmlNS:
+			return fmt.Errorf("prefix \"xml\" must be bound to %q, got %q", xmlNS, a.Value)
+		case prefix != "xml" && a.Value == xmlNS:
+			return fmt.Errorf("namespace %q cannot be bound to prefix %q", xmlNS, prefix)
+		}
 	}
 	return nil
 }
@@ -311,18 +351,21 @@ type emptyElem struct {
 // Look-alike elements from other namespaces are not decoded here;
 // checkChildrenLocked refuses them.
 type opParams struct {
-	Source         []datastoreRef `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 source"`
-	Target         []datastoreRef `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 target"`
-	SessionID      []string       `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 session-id"`
-	Confirmed      []emptyElem    `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 confirmed"`
-	ConfirmTimeout []string       `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 confirm-timeout"`
-	Persist        []string       `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 persist"`
-	PersistID      []string       `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 persist-id"`
-	Stream         *string        `xml:"urn:ietf:params:xml:ns:netconf:notification:1.0 stream"`
-	StartTime      *string        `xml:"urn:ietf:params:xml:ns:netconf:notification:1.0 startTime"`
-	StopTime       *string        `xml:"urn:ietf:params:xml:ns:netconf:notification:1.0 stopTime"`
-	URL            *string        `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 url"`
-	Config         *struct{}      `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 config"`
+	Source           []datastoreRef `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 source"`
+	Target           []datastoreRef `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 target"`
+	SessionID        []string       `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 session-id"`
+	Confirmed        []emptyElem    `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 confirmed"`
+	ConfirmTimeout   []string       `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 confirm-timeout"`
+	Persist          []string       `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 persist"`
+	PersistID        []string       `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 persist-id"`
+	Stream           *string        `xml:"urn:ietf:params:xml:ns:netconf:notification:1.0 stream"`
+	StartTime        *string        `xml:"urn:ietf:params:xml:ns:netconf:notification:1.0 startTime"`
+	StopTime         *string        `xml:"urn:ietf:params:xml:ns:netconf:notification:1.0 stopTime"`
+	DefaultOperation *string        `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 default-operation"`
+	TestOption       *string        `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 test-option"`
+	ErrorOption      *string        `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 error-option"`
+	URL              *string        `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 url"`
+	Config           *emptyElem     `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 config"`
 }
 
 // datastoreRef is a <source> or <target> holding one datastore name element,

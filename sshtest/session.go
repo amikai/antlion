@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/amikai/testkit/internal/nettest"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -107,8 +108,9 @@ func (se *session) runShell() {
 	se.mode = se.modes.initial
 	se.write(shellText(se.srv.banner) + se.mode.Prompt)
 	r := bufio.NewReader(se.ch)
+	readFailed := false
 	for {
-		if r.Buffered() == 0 {
+		if !readFailed && r.Buffered() == 0 {
 			se.echo("")
 		}
 		b, err := r.ReadByte()
@@ -119,8 +121,15 @@ func (se *session) runShell() {
 		if err != nil {
 			// A failed SSH window update, reported along with data. The channel
 			// may hold more of what the client sent, and ends with io.EOF.
+			// Consecutive failures with nothing buffered mean Read made no
+			// progress and will not recover.
+			if readFailed && r.Buffered() == 0 {
+				return
+			}
+			readFailed = true
 			continue
 		}
+		readFailed = false
 		// afterCR outlives the read, the line, and a password prompt, so the
 		// LF of "enable\r\n" is never taken for an empty password.
 		if se.afterCR && b == '\n' {
@@ -303,14 +312,7 @@ func (se *session) sleep(d time.Duration) bool {
 	if d <= 0 {
 		return true
 	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return true
-	case <-se.ctx.Done():
-		return false
-	}
+	return nettest.SleepContext(se.ctx, d)
 }
 
 // crlf converts "\n" to "\r\n" and keeps an existing "\r\n".

@@ -22,6 +22,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/amikai/testkit/internal/lock"
 	"github.com/amikai/testkit/wiretest"
 )
 
@@ -502,7 +503,7 @@ func openFormalSession(srv *Server, sess *[2]*session, slot int) error {
 		srv: srv, id: id,
 		conn: mc, ch: ch, fr: &framer{w: ch},
 		ctx: ctx, cancel: cancel,
-		wmu:       make(chanMutex, 1),
+		wmu:       lock.NewChanMutex(),
 		notifWake: make(chan struct{}, 1),
 	}
 	mc.se = se
@@ -575,7 +576,7 @@ func hydrateFormalState(caps []string, st netconfModelState) (*Server, [2]*sessi
 			srv: srv, id: id,
 			conn: mc, ch: ch, fr: &framer{w: ch, chunked: chunked},
 			ctx: ctx, cancel: cancel,
-			wmu:        make(chanMutex, 1),
+			wmu:        lock.NewChanMutex(),
 			subscribed: sn.subscribed,
 			notifWake:  make(chan struct{}, 1),
 		}

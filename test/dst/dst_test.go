@@ -1262,23 +1262,38 @@ func runNTPAndSyslogUDPDST(t *testing.T, seed uint64, steps int) ntpSyslogSimRes
 	return res
 }
 
+func checkNTPAndSyslogChaosSeed(t *testing.T, seed uint64, steps int) {
+	t.Helper()
+	r1 := runNTPAndSyslogUDPDST(t, seed, steps)
+	r2 := runNTPAndSyslogUDPDST(t, seed, steps)
+
+	if r1.stats != r2.stats || r1.syslogCount != r2.syslogCount {
+		t.Fatalf("seed %d NTP/Syslog stats diverged:\nrun1=(%d, %+v)\nrun2=(%d, %+v)",
+			seed, r1.syslogCount, r1.stats, r2.syslogCount, r2.stats)
+	}
+	if !slices.Equal(r1.trace, r2.trace) {
+		t.Fatalf("seed %d NTP/Syslog trace diverged", seed)
+	}
+}
+
 func TestDSTNTPAndSyslogUDPChaos(t *testing.T) {
 	silenceStdLog(t)
 
 	rapid.Check(t, func(rt *rapid.T) {
 		seed := rapid.Uint64().Draw(rt, "seed")
 		steps := rapid.IntRange(12, 22).Draw(rt, "steps")
+		checkNTPAndSyslogChaosSeed(t, seed, steps)
+	})
+}
 
-		r1 := runNTPAndSyslogUDPDST(t, seed, steps)
-		r2 := runNTPAndSyslogUDPDST(t, seed, steps)
-
-		if r1.stats != r2.stats || r1.syslogCount != r2.syslogCount {
-			rt.Fatalf("seed %d NTP/Syslog stats diverged:\nrun1=(%d, %+v)\nrun2=(%d, %+v)",
-				seed, r1.syslogCount, r1.stats, r2.syslogCount, r2.stats)
-		}
-		if !slices.Equal(r1.trace, r2.trace) {
-			rt.Fatalf("seed %d NTP/Syslog trace diverged", seed)
-		}
+func FuzzDSTNTPAndSyslogUDPChaos(f *testing.F) {
+	f.Add(uint64(1), uint8(12))
+	f.Add(uint64(20261218), uint8(16))
+	f.Add(uint64(0x123456789abcdef0), uint8(20))
+	f.Fuzz(func(t *testing.T, seed uint64, rawSteps uint8) {
+		silenceStdLog(t)
+		steps := 12 + int(rawSteps%11)
+		checkNTPAndSyslogChaosSeed(t, seed, steps)
 	})
 }
 

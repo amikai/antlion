@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/internal/tlstest"
 )
 
@@ -151,7 +152,7 @@ func (s *Server) Start() {
 	}
 
 	if s.Listener == nil {
-		s.Listener = listenLoopbackTCP()
+		s.Listener = nettest.ListenLoopbackTCP("restconftest")
 	}
 	localAddr := s.Listener.Addr()
 	if localAddr == nil {
@@ -163,7 +164,7 @@ func (s *Server) Start() {
 	if s.TLS != nil {
 		scheme = "https"
 		cfg := s.TLS.Clone()
-		pki, err := tlstest.SetupServer("restconftest", cfg)
+		pki, err := tlstest.SetupServerWithAddrs("restconftest", cfg, s.Listener.Addr())
 		if err != nil {
 			panic(err)
 		}
@@ -171,7 +172,7 @@ func (s *Server) Start() {
 		ln = tls.NewListener(s.Listener, cfg)
 	}
 
-	s.Addr = dialableAddr(localAddr)
+	s.Addr = nettest.DialableAddr(localAddr)
 	s.URL = scheme + "://" + s.Addr
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 
@@ -281,10 +282,6 @@ func (s *Server) IssueClientCert(commonName string) tls.Certificate {
 	return pki.IssueClientCert("restconftest", commonName)
 }
 
-type contextDialer interface {
-	DialContext(ctx context.Context, network, address string) (net.Conn, error)
-}
-
 // Client returns an [*http.Client] configured to trust this server's TLS
 // certificate when TLS is enabled, and to dial through [Server.Listener] when
 // it implements DialContext (such as a [github.com/amikai/testkit/wiretest]
@@ -293,29 +290,10 @@ func (s *Server) Client() *http.Client {
 	tlsCfg := s.ClientTLSConfig()
 	s.mu.Lock()
 	ln := s.Listener
+	hasTLS := s.TLS != nil
 	s.mu.Unlock()
-	dialer, hasDial := ln.(contextDialer)
 
-	var tr *http.Transport
-	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
-		tr = dt.Clone()
-	} else {
-		tr = &http.Transport{}
-	}
-	if tlsCfg != nil {
-		tr.TLSClientConfig = tlsCfg
-	}
-	if hasDial {
-		tr.Proxy = nil
-		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := dialer.DialContext(ctx, network, addr)
-			if errors.Is(err, errors.ErrUnsupported) {
-				var d net.Dialer
-				return d.DialContext(ctx, network, addr)
-			}
-			return conn, err
-		}
-	}
+	tr := nettest.NewHTTPTransport(ln, tlsCfg, hasTLS)
 	s.registerTransport(tr)
 	return &http.Client{Transport: tr}
 }
@@ -375,8 +353,12 @@ func (s *Server) SetHandler(h http.Handler) {
 	s.mu.Unlock()
 }
 
-// SetUser registers or replaces an HTTP Basic authentication user.
+// SetUser registers or replaces an HTTP Basic authentication user. Panics if
+// username is empty.
 func (s *Server) SetUser(username, password string) {
+	if username == "" {
+		panic("restconftest: SetUser username must not be empty")
+	}
 	s.mu.Lock()
 	if s.users == nil {
 		s.users = make(map[string]string)
@@ -394,13 +376,25 @@ func (s *Server) DeleteUser(username string) {
 	s.mu.Unlock()
 }
 
-// SetToken registers a valid HTTP Bearer token.
+// SetToken registers a valid HTTP Bearer token. Panics if token is empty.
 func (s *Server) SetToken(token string) {
+	if token == "" {
+		panic("restconftest: SetToken token must not be empty")
+	}
 	s.mu.Lock()
 	if s.tokens == nil {
 		s.tokens = make(map[string]struct{})
 	}
 	s.tokens[token] = struct{}{}
+	s.mu.Unlock()
+}
+
+// DeleteToken removes token from HTTP Bearer authentication. Once no user,
+// token, or client certificate identity is left, the server stops requiring
+// authentication.
+func (s *Server) DeleteToken(token string) {
+	s.mu.Lock()
+	delete(s.tokens, token)
 	s.mu.Unlock()
 }
 
@@ -625,10 +619,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now()
-	errFmt, ok := negotiateAccept(firstHeader(r.Header, "Accept"))
-	if !ok {
-		errFmt = formatJSON
-	}
+	errFmt := negotiateAccept(joinHeader(r.Header, "Accept"))
 
 	s.mu.Lock()
 	s.seq++
@@ -716,7 +707,7 @@ func (s *Server) finishExchange(w http.ResponseWriter, r *http.Request, now time
 		abortHTTPConn(w)
 		return
 	}
-	if !sleepContext(r.Context(), responseDelay(srvDelay, ex.Delay)) {
+	if !nettest.SleepContext(r.Context(), nettest.ResponseDelay(srvDelay, ex.Delay)) {
 		abortHTTPConn(w)
 		return
 	}
@@ -747,17 +738,9 @@ func (s *Server) recordOversized(r *http.Request) {
 }
 
 func writeTooLarge(w http.ResponseWriter, r *http.Request) {
-	errFmt, ok := negotiateAccept(firstHeader(r.Header, "Accept"))
-	if !ok {
-		errFmt = formatJSON
-	}
-	w.Header().Set("Content-Type", errFmt.mediaType())
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "close")
-	w.WriteHeader(http.StatusRequestEntityTooLarge)
-	if r.Method != http.MethodHead {
-		_, _ = w.Write(marshalErrors(errFmt, protocolError("too-big", "request body too large")))
-	}
+	WriteError(w, r, http.StatusRequestEntityTooLarge, protocolError("too-big", "request body too large"))
 }
 
 func (s *Server) recordExchange(now time.Time, ex *Exchange) {

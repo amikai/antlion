@@ -35,9 +35,9 @@ type coveredFile struct {
 }
 
 var coveredFiles = []coveredFile{
-	{path: "netconftest/server.go", sha256: "9092112db3288f8204706af0db72b9d3f72a3833a1111e8b2ae949ca6b5bde28"},
-	{path: "netconftest/session.go", sha256: "d000beedc88e9f1061186a4e572f5e74b074816901ab6778aaa5b10ecedc9471"},
-	{path: "netconftest/ops.go", sha256: "33b91821857d14453019d1a815b723c0133976063ce5cd289d7dccc646d5e122"},
+	{path: "netconftest/server.go", sha256: "9d376ae5f1154f887130bd79b63436e7af1b7e74eb4ea2183ae8514ba1b42fb6"},
+	{path: "netconftest/session.go", sha256: "e69df866b5bfcfd8869a3be8bdf19db8aa01f15c1f462f612de105ecaf50d97a"},
+	{path: "netconftest/ops.go", sha256: "fd82a40acb23411fdc9669e0277ad107d166ffdb521d0ceb2f4aee7f86ceb990"},
 }
 
 type extractedFacts struct {
@@ -347,26 +347,39 @@ func resolveTLA2Tools() (string, error) {
 		}
 		return env, nil
 	}
-	home, err := os.UserHomeDir()
-	if err == nil {
+
+	var targetJar string
+	if home, err := os.UserHomeDir(); err == nil {
+		dotCacheJar := filepath.Join(home, ".cache", "testkit-tla", "tla2tools-"+tlaVersion+".jar")
+		if ok, _ := verifySHA256(dotCacheJar, tlaSHA256); ok {
+			return dotCacheJar, nil
+		}
+		targetJar = dotCacheJar
+
 		miseJar := filepath.Join(home, ".local", "share", "mise", "installs", "http-tla2tools", tlaVersion, "tla2tools.jar")
 		if ok, _ := verifySHA256(miseJar, tlaSHA256); ok {
 			return miseJar, nil
 		}
 	}
+
 	cacheBase, err := os.UserCacheDir()
 	if err != nil {
 		cacheBase = os.TempDir()
 	}
-	cachedJar := filepath.Join(cacheBase, "testkit-tla", "tla2tools-"+tlaVersion+".jar")
-	if ok, _ := verifySHA256(cachedJar, tlaSHA256); ok {
-		return cachedJar, nil
+	userCacheJar := filepath.Join(cacheBase, "testkit-tla", "tla2tools-"+tlaVersion+".jar")
+	if ok, _ := verifySHA256(userCacheJar, tlaSHA256); ok {
+		return userCacheJar, nil
 	}
+	if targetJar == "" {
+		targetJar = userCacheJar
+	}
+
 	fmt.Printf("Downloading pinned tla2tools.jar v%s...\n", tlaVersion)
-	if err := os.MkdirAll(filepath.Dir(cachedJar), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(targetJar), 0o755); err != nil {
 		return "", err
 	}
-	resp, err := http.Get(tlaURL)
+	client := &http.Client{Timeout: 5 * time.Minute}
+	resp, err := client.Get(tlaURL)
 	if err != nil {
 		return "", err
 	}
@@ -374,18 +387,30 @@ func resolveTLA2Tools() (string, error) {
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("download %s: HTTP %s", tlaURL, resp.Status)
 	}
-	data, err := io.ReadAll(resp.Body)
+	f, err := os.CreateTemp(filepath.Dir(targetJar), ".download-*.tmp")
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(data)
-	if got := hex.EncodeToString(sum[:]); got != tlaSHA256 {
-		return "", fmt.Errorf("tla2tools.jar SHA-256 mismatch: got %s, want %s", got, tlaSHA256)
-	}
-	if err := os.WriteFile(cachedJar, data, 0o644); err != nil {
+	tmpPath := f.Name()
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(f, h), resp.Body); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
 		return "", err
 	}
-	return cachedJar, nil
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != tlaSHA256 {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("tla2tools.jar SHA-256 mismatch: got %s, want %s", got, tlaSHA256)
+	}
+	if err := os.Rename(tmpPath, targetJar); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	return targetJar, nil
 }
 
 func verifySHA256(path, wantHex string) (bool, error) {
@@ -495,11 +520,24 @@ func body(file *ast.File, recv, name string) []ast.Stmt {
 }
 
 func checkWmuChannelMutex(file *ast.File) bool {
-	lock, unlock := body(file, "chanMutex", "Lock"), body(file, "chanMutex", "Unlock")
-	if len(lock) != 1 || syntax(lock[0]) != "m <- struct{}{}" || len(unlock) != 1 || syntax(unlock[0]) != "<-m" {
+	lockAlias := ""
+	for _, imp := range file.Imports {
+		path, err := strconv.Unquote(imp.Path.Value)
+		if err != nil || path != "github.com/amikai/testkit/internal/lock" {
+			continue
+		}
+		if imp.Name == nil {
+			lockAlias = "lock"
+		} else if imp.Name.Name != "_" && imp.Name.Name != "." {
+			lockAlias = imp.Name.Name
+		}
+	}
+	if lockAlias == "" {
 		return false
 	}
-	var channel, field, initialized bool
+	wantType := lockAlias + ".ChanMutex"
+	wantInit := lockAlias + ".NewChanMutex()"
+	var field, initialized bool
 	for _, decl := range file.Decls {
 		d, ok := decl.(*ast.GenDecl)
 		if !ok || d.Tok != token.TYPE {
@@ -507,16 +545,14 @@ func checkWmuChannelMutex(file *ast.File) bool {
 		}
 		for _, spec := range d.Specs {
 			ts := spec.(*ast.TypeSpec)
-			switch ts.Name.Name {
-			case "chanMutex":
-				channel = syntax(ts.Type) == "chan struct{}"
-			case "session":
-				if st, ok := ts.Type.(*ast.StructType); ok {
-					for _, f := range st.Fields.List {
-						for _, name := range f.Names {
-							if name.Name == "wmu" {
-								field = syntax(f.Type) == "chanMutex"
-							}
+			if ts.Name.Name != "session" {
+				continue
+			}
+			if st, ok := ts.Type.(*ast.StructType); ok {
+				for _, f := range st.Fields.List {
+					for _, name := range f.Names {
+						if name.Name == "wmu" {
+							field = syntax(f.Type) == wantType
 						}
 					}
 				}
@@ -529,14 +565,14 @@ func checkWmuChannelMutex(file *ast.File) bool {
 			if ok && syntax(lit.Type) == "session" {
 				for _, elem := range lit.Elts {
 					if kv, ok := elem.(*ast.KeyValueExpr); ok && syntax(kv.Key) == "wmu" {
-						initialized = syntax(kv.Value) == "make(chanMutex, 1)"
+						initialized = syntax(kv.Value) == wantInit
 					}
 				}
 			}
 			return true
 		})
 	}
-	return channel && field && initialized
+	return field && initialized
 }
 
 func checkRespondMethod(file *ast.File) (lockOrder string, checksCtx, records bool) {

@@ -45,9 +45,11 @@
 // owning session ends without a persist token. A rollback restores running and
 // keeps uncommitted candidate edits.
 //
-// The server has no YANG schema. Datastores hold opaque XML, built-in
-// edit-config checks the target and lock without mutating datastore content,
-// and get and get-config ignore filters and return the whole datastore.
+// The server has no YANG schema. Datastores hold opaque XML. Built-in
+// edit-config replaces the target datastore when <default-operation>replace</default-operation>
+// is used with inline <config> (unless <test-option>test-only</test-option> is
+// set), and otherwise checks options, target, and lock without mutating
+// datastore content. get and get-config ignore filters and return the whole datastore.
 // create-subscription also ignores its <filter>, in the notification or the
 // base namespace: it returns <ok/> for any filter, and [Server.Notify] reaches
 // the session whether or not the event matches. Use

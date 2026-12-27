@@ -77,9 +77,9 @@ var netconf = []mutation{
 		{"se.writeLocked(rep.render(p.env))", "se.write(rep.render(p.env))"},
 	}, "RespondLockOrder", "NotificationFramingOrder"},
 	{"sync-mutex", "session.go", []edit{
-		{"\"strings\"", "\"strings\"\n\t\"sync\""},
-		{"wmu chanMutex", "wmu sync.Mutex"},
-		{"wmu:       make(chanMutex, 1),", ""},
+		{"\"github.com/amikai/testkit/internal/lock\"", "\"sync\""},
+		{"wmu lock.ChanMutex", "wmu sync.Mutex"},
+		{"wmu:       lock.NewChanMutex(),", ""},
 	}, "WmuIsChannelMutex", "SynctestWmuDurableBlocking"},
 	{"release-helper", "session.go", []edit{{"if owner == id {", "if owner != id {"}}, "TeardownReleasesLocks", "NoDeadSessionHoldsLock"},
 	{"no-rollback", "session.go", []edit{{"se.srv.rollbackConfirmedLocked()", ""}}, "TeardownRollsBackConfirmed", "ConfirmedCommitSafety"},
