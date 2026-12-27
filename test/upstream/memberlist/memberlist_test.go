@@ -187,7 +187,7 @@ func shutdownAll(members ...*memberlist.Memberlist) {
 // SendReliable takes no context, so the caller cannot end it either.
 func TestMemberlistSendReliableTimeout(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in hashicorp/memberlist v0.7.0, not reported yet: SendReliable ignores TCPTimeout and blocks forever on a peer that stops reading")
+		t.Skip("upstream bug: https://github.com/hashicorp/memberlist/issues/393")
 	}
 	synctest.Test(t, func(t *testing.T) {
 		vnet := wiretest.NewNet(1)
@@ -225,7 +225,7 @@ func TestMemberlistSendReliableTimeout(t *testing.T) {
 // drops a message over 20 MiB, and the sender gets no error.
 func TestMemberlistSendReliableLargeMessage(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in hashicorp/memberlist v0.7.0, not reported yet: SendReliable returns no error for a message over 20 MiB, which the receiver drops")
+		t.Skip("upstream bug: https://github.com/hashicorp/memberlist/issues/394")
 	}
 	const limit = 20 << 20
 	for _, tt := range []struct {

@@ -77,7 +77,7 @@ func TestFranzGoGroupTransactSessionRevoke(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.session && os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-				t.Skip("upstream bug in twmb/franz-go v1.22.5, not reported yet: GroupTransactSession calls OnPartitionsRevoked only once until the next End")
+				t.Skip("upstream bug: https://github.com/twmb/franz-go/issues/1682")
 			}
 			synctest.Test(t, func(t *testing.T) {
 				vnet := wiretest.NewNet(1)
