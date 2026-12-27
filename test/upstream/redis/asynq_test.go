@@ -120,7 +120,7 @@ func TestAsynqEnqueueShortStall(t *testing.T) {
 // task that is in the queue and will run. Here the task ID is a random UUID.
 func TestAsynqEnqueueLongStall(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in hibiken/asynq v0.26.0, not reported yet: Enqueue returns ErrTaskIDConflict or ErrDuplicateTask for a task that it did enqueue, if Redis stalls for longer than the read timeout")
+		t.Skip("upstream bug in hibiken/asynq v0.26.0, https://github.com/hibiken/asynq/issues/1210: Enqueue returns ErrTaskIDConflict or ErrDuplicateTask for a task that it did enqueue, if Redis stalls for longer than the read timeout")
 	}
 	t.Run("random ID", func(t *testing.T) { testAsynqEnqueue(t, 6*time.Second) })
 	t.Run("unique", func(t *testing.T) { testAsynqEnqueue(t, 6*time.Second, asynq.Unique(time.Hour)) })
@@ -173,7 +173,7 @@ func TestAsynqDequeueShortStall(t *testing.T) {
 // retries left it runs later, but has lost one of them.
 func TestAsynqDequeueLongStall(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in hibiken/asynq v0.26.0, not reported yet: a task with MaxRetry(0) is archived without ever running, if Redis stalls for longer than the read timeout while a server takes it")
+		t.Skip("upstream bug in hibiken/asynq v0.26.0, https://github.com/hibiken/asynq/issues/1209: a task with MaxRetry(0) is archived without ever running, if Redis stalls for longer than the read timeout while a server takes it")
 	}
 	// An idle server asks for a task every 0.5 to 1.5 seconds, at random. The
 	// stall outlasts the read timeout of 5 seconds even after the longest pause.
@@ -267,7 +267,7 @@ func TestAsynqSubscribeSilent(t *testing.T) {
 // next Enqueue is refused although there is no other task with that payload.
 func TestAsynqUniqueLockAfterConflict(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in hibiken/asynq v0.26.0, not reported yet: an Enqueue that fails with ErrTaskIDConflict leaves its uniqueness lock, which blocks the task until the TTL is over")
+		t.Skip("upstream bug in hibiken/asynq v0.26.0, https://github.com/hibiken/asynq/issues/1211: an Enqueue that fails with ErrTaskIDConflict leaves its uniqueness lock, which blocks the task until the TTL is over")
 	}
 	testAsynq(t, nil, func(t *testing.T, vnet *wiretest.Net) {
 		client := asynq.NewClientFromRedisClient(asynqRedisClient(t, vnet, asynqClientHost))

@@ -21,10 +21,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func skipUpstreamBug(t *testing.T, symptom string) {
+func skipUpstreamBug(t *testing.T, issue, symptom string) {
 	t.Helper()
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in hashicorp/consul/api v1.35.1, not reported yet: " + symptom)
+		t.Skip("upstream bug in hashicorp/consul/api v1.35.1, " + issue + ": " + symptom)
 	}
 }
 
@@ -65,7 +65,7 @@ func run(t *testing.T, f func(t *testing.T, a *agent, client *api.Client)) {
 // the first round. Nobody is left to destroy the session at Unlock, and since
 // it has no TTL, it stays for good.
 func TestLockSessionWithoutTTL(t *testing.T) {
-	skipUpstreamBug(t, "the session of a lock with SessionOpts but no TTL stays after Unlock")
+	skipUpstreamBug(t, "https://github.com/hashicorp/consul/issues/24296", "the session of a lock with SessionOpts but no TTL stays after Unlock")
 	for _, tt := range []struct {
 		name string
 		opts api.LockOptions
@@ -113,7 +113,7 @@ func TestLockOutageShorterThanTTL(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.bug {
-				skipUpstreamBug(t, "Lock ignores the TTL of SessionOpts and stops renewing the session during a short outage")
+				skipUpstreamBug(t, "https://github.com/hashicorp/consul/issues/24296", "Lock ignores the TTL of SessionOpts and stops renewing the session during a short outage")
 			}
 			run(t, func(t *testing.T, a *agent, client *api.Client) {
 				tt.opts.Key = "key"
@@ -144,7 +144,7 @@ func TestLockOutageShorterThanTTL(t *testing.T) {
 // free, it writes the dead session into the list of holders and returns
 // success. Every other contender ignores that entry and takes the same slot.
 func TestSemaphoreAcquireWithDeadSession(t *testing.T) {
-	skipUpstreamBug(t, "Semaphore.Acquire succeeds with a session that ended while it waited")
+	skipUpstreamBug(t, "https://github.com/hashicorp/consul/issues/24297", "Semaphore.Acquire succeeds with a session that ended while it waited")
 	run(t, func(t *testing.T, a *agent, client *api.Client) {
 		holder, err := client.SemaphorePrefix("sem", 1)
 		require.NoError(t, err)
@@ -220,7 +220,7 @@ func TestSemaphoreBlocksOnOwnSlot(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.bug {
-				skipUpstreamBug(t, "after a network error, a semaphore with the caller's session blocks on its own slot")
+				skipUpstreamBug(t, "not reported yet", "after a network error, a semaphore with the caller's session blocks on its own slot")
 			}
 			run(t, func(t *testing.T, a *agent, client *api.Client) {
 				session, _, err := client.Session().Create(nil, nil)
@@ -261,7 +261,7 @@ func TestLockMonitorRetriesAfterCutReply(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.bug {
-				skipUpstreamBug(t, "MonitorRetries does not cover a reply that is cut in the middle")
+				skipUpstreamBug(t, "not reported yet", "MonitorRetries does not cover a reply that is cut in the middle")
 			}
 			run(t, func(t *testing.T, a *agent, client *api.Client) {
 				lock, err := client.LockOpts(&api.LockOptions{Key: "key", MonitorRetries: 5})
@@ -306,7 +306,7 @@ func TestEventWatchReplaysAfterOutage(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			if outage {
-				skipUpstreamBug(t, "an event watch hands old events to its handler again after an error")
+				skipUpstreamBug(t, "not reported yet", "an event watch hands old events to its handler again after an error")
 			}
 			run(t, func(t *testing.T, a *agent, client *api.Client) {
 				plan, err := watch.Parse(map[string]any{"type": "event", "name": "deploy"})
@@ -350,7 +350,7 @@ func TestEventWatchReplaysAfterOutage(t *testing.T) {
 // the reply to its end, and the reply of a running agent has no end. The
 // connection and a goroutine stay, and the agent goes on sending its log.
 func TestAgentMonitorStop(t *testing.T) {
-	skipUpstreamBug(t, "Agent.Monitor keeps its connection and goroutine after stopCh is closed")
+	skipUpstreamBug(t, "https://github.com/hashicorp/consul/issues/24298", "Agent.Monitor keeps its connection and goroutine after stopCh is closed")
 	run(t, func(t *testing.T, a *agent, client *api.Client) {
 		stop := make(chan struct{})
 		logs, err := client.Agent().Monitor("debug", stop, nil)

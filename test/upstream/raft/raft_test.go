@@ -143,7 +143,7 @@ func TestRaftLeaderSilentDuringSnapshot(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.silentAt < snapshotSize && os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-				t.Skip("upstream bug in hashicorp/raft v1.8.0, not reported yet: a follower that receives a snapshot from a silent leader cannot vote")
+				t.Skip("upstream bug in hashicorp/raft v1.8.0, https://github.com/hashicorp/raft/issues/779: a follower that receives a snapshot from a silent leader cannot vote")
 			}
 			synctest.Test(t, func(t *testing.T) {
 				vnet := wiretest.NewNet(1)

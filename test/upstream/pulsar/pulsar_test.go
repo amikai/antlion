@@ -17,10 +17,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func skipUpstreamBug(t *testing.T, symptom string) {
+func skipUpstreamBug(t *testing.T, issue, symptom string) {
 	t.Helper()
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in apache/pulsar-client-go v0.21.0, not reported yet: " + symptom)
+		t.Skip("upstream bug in apache/pulsar-client-go v0.21.0, " + issue + ": " + symptom)
 	}
 }
 
@@ -85,7 +85,7 @@ func TestPulsarSeekAfterAckCumulative(t *testing.T) {
 	for name, cumulative := range map[string]bool{"AckCumulative": true, "control: Ack": false} {
 		t.Run(name, func(t *testing.T) {
 			if cumulative {
-				skipUpstreamBug(t, "after AckCumulative and Seek back, the consumer drops the messages up to the ack")
+				skipUpstreamBug(t, "https://github.com/apache/pulsar-client-go/issues/1764", "after AckCumulative and Seek back, the consumer drops the messages up to the ack")
 			}
 			client := newClient(t, newServer(t))
 			consumer := subscribe(t, client, pulsar.ConsumerOptions{Type: pulsar.Exclusive})
@@ -119,7 +119,7 @@ func TestPulsarProducerUnusableAfterRefusedMessage(t *testing.T) {
 	for name, delay := range map[string]time.Duration{"refused": time.Hour, "control: accepted": time.Second} {
 		t.Run(name, func(t *testing.T) {
 			if delay > time.Minute {
-				skipUpstreamBug(t, "after one refused message, each Send of the producer times out although the message is stored")
+				skipUpstreamBug(t, "https://github.com/apache/pulsar-client-go/issues/1765", "after one refused message, each Send of the producer times out although the message is stored")
 			}
 			srv := newServer(t)
 			srv.maxDelay = time.Minute
@@ -144,7 +144,7 @@ func TestPulsarReconsumeLaterBlocksConnection(t *testing.T) {
 	for name, withResponse := range map[string]bool{"AckWithResponse": true, "control": false} {
 		t.Run(name, func(t *testing.T) {
 			if withResponse {
-				skipUpstreamBug(t, "with AckWithResponse, each ReconsumeLater blocks the connection until OperationTimeout")
+				skipUpstreamBug(t, "https://github.com/apache/pulsar-client-go/issues/1766", "with AckWithResponse, each ReconsumeLater blocks the connection until OperationTimeout")
 			}
 			srv := newServer(t)
 			client := newClient(t, srv)
@@ -181,7 +181,7 @@ func TestPulsarAckWithResponseOfChunkedMessage(t *testing.T) {
 	for name, size := range map[string]int{"3 chunks": 250, "control: 1 chunk": 50} {
 		t.Run(name, func(t *testing.T) {
 			if size > 100 {
-				skipUpstreamBug(t, "with AckWithResponse, Ack of a chunked message returns nil when the broker refuses the ack")
+				skipUpstreamBug(t, "https://github.com/apache/pulsar-client-go/issues/1768", "with AckWithResponse, Ack of a chunked message returns nil when the broker refuses the ack")
 			}
 			srv := newServer(t)
 			srv.refuseAck = true
@@ -226,7 +226,7 @@ func TestPulsarConsumerStopsAfterDecryptionFailures(t *testing.T) {
 	for name, queueSize := range map[string]int{"small queue": 5, "control: large queue": 1000} {
 		t.Run(name, func(t *testing.T) {
 			if queueSize == 5 {
-				skipUpstreamBug(t, "after ReceiverQueueSize decryption failures the consumer receives nothing more")
+				skipUpstreamBug(t, "https://github.com/apache/pulsar-client-go/issues/1767", "after ReceiverQueueSize decryption failures the consumer receives nothing more")
 			}
 			client := newClient(t, newServer(t))
 			broken := &brokenCrypto{}
