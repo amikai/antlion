@@ -31,13 +31,14 @@ type etcdServer struct {
 	pb.UnimplementedLeaseServer
 	pb.UnimplementedWatchServer
 
-	mu        sync.Mutex
-	rev       int64
-	compacted int64
-	events    []*mvccpb.Event // one per change, in the order of the revisions
-	keys      map[string]*mvccpb.KeyValue
-	leases    map[int64]*serverLease
-	changed   chan struct{} // closed and replaced at every change
+	mu          sync.Mutex
+	rev         int64
+	compacted   int64
+	nextLeaseID int64
+	events      []*mvccpb.Event // one per change, in the order of the revisions
+	keys        map[string]*mvccpb.KeyValue
+	leases      map[int64]*serverLease
+	changed     chan struct{} // closed and replaced at every change
 }
 
 type serverLease struct {
@@ -227,7 +228,8 @@ func (s *etcdServer) Compact(_ context.Context, r *pb.CompactionRequest) (*pb.Co
 func (s *etcdServer) LeaseGrant(_ context.Context, r *pb.LeaseGrantRequest) (*pb.LeaseGrantResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	id := int64(len(s.leases) + 1)
+	s.nextLeaseID++
+	id := s.nextLeaseID
 	ttl := time.Duration(r.TTL) * time.Second
 	s.leases[id] = &serverLease{ttl: r.TTL, expiry: time.AfterFunc(ttl, func() { s.expire(id) })}
 	return &pb.LeaseGrantResponse{Header: s.header(), ID: id, TTL: r.TTL}, nil
@@ -264,6 +266,7 @@ func (s *etcdServer) expire(id int64) {
 	defer s.mu.Unlock()
 	if l := s.leases[id]; l != nil {
 		l.expiry.Stop()
+		delete(s.leases, id)
 	}
 	s.write(func(rev int64) {
 		for _, kv := range s.keys {
@@ -276,7 +279,14 @@ func (s *etcdServer) expire(id int64) {
 
 func (s *etcdServer) Watch(stream pb.Watch_WatchServer) error {
 	var send sync.Mutex // gRPC allows one Send at a time
+	var wg sync.WaitGroup
 	cancels := make(map[int64]context.CancelFunc)
+	defer func() {
+		for _, cancel := range cancels {
+			cancel()
+		}
+		wg.Wait()
+	}()
 	for id := int64(0); ; {
 		r, err := stream.Recv()
 		if err != nil {
@@ -285,6 +295,7 @@ func (s *etcdServer) Watch(stream pb.Watch_WatchServer) error {
 		if c := r.GetCancelRequest(); c != nil {
 			if cancel := cancels[c.WatchId]; cancel != nil {
 				cancel()
+				delete(cancels, c.WatchId)
 			}
 			continue
 		}
@@ -293,7 +304,6 @@ func (s *etcdServer) Watch(stream pb.Watch_WatchServer) error {
 			continue
 		}
 		ctx, cancel := context.WithCancel(stream.Context())
-		defer cancel()
 		cancels[id] = cancel
 
 		s.mu.Lock()
@@ -309,11 +319,15 @@ func (s *etcdServer) Watch(stream pb.Watch_WatchServer) error {
 		if err != nil {
 			return err
 		}
-		go s.serveWatch(ctx, create, id, from, func(resp *pb.WatchResponse) error {
-			send.Lock()
-			defer send.Unlock()
-			return stream.Send(resp)
-		})
+		wg.Add(1)
+		go func(watchID int64) {
+			defer wg.Done()
+			s.serveWatch(ctx, create, watchID, from, func(resp *pb.WatchResponse) error {
+				send.Lock()
+				defer send.Unlock()
+				return stream.Send(resp)
+			})
+		}(id)
 		id++
 	}
 }
@@ -364,15 +378,24 @@ func newHost(t *testing.T, vnet *wiretest.Net, ip string) *host {
 		Logger:    zap.NewNop(),
 		DialOptions: []grpc.DialOption{grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {
 			h.mu.Lock()
-			defer h.mu.Unlock()
-			if h.down {
+			down := h.down
+			h.mu.Unlock()
+			if down {
 				return nil, net.ErrClosed
 			}
 			conn, err := vnet.DialFromContext(ctx, "tcp", ip+":0", addr)
-			if err == nil {
-				h.conns = append(h.conns, conn)
+			if err != nil {
+				return nil, err
 			}
-			return conn, err
+			h.mu.Lock()
+			if h.down {
+				h.mu.Unlock()
+				conn.Close()
+				return nil, net.ErrClosed
+			}
+			h.conns = append(h.conns, conn)
+			h.mu.Unlock()
+			return conn, nil
 		})},
 	})
 	require.NoError(t, err)

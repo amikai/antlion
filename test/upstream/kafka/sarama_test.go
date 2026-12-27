@@ -49,7 +49,9 @@ func newSaramaCluster(t *testing.T) *saramaCluster {
 	}
 	t.Cleanup(func() {
 		for _, b := range c.brokers {
-			b.Close()
+			if b != nil {
+				b.Close()
+			}
 		}
 	})
 	return c
@@ -58,6 +60,13 @@ func newSaramaCluster(t *testing.T) *saramaCluster {
 func (c *saramaCluster) start(id int32) {
 	ln := c.vnet.MustListen("tcp", saramaBrokerIP(id)+":9092")
 	c.brokers[id-1] = sarama.NewMockBrokerListener(c.t, id, ln)
+}
+
+func (c *saramaCluster) stop(id int32) {
+	if b := c.brokers[id-1]; b != nil {
+		c.brokers[id-1] = nil
+		b.Close()
+	}
 }
 
 func (c *saramaCluster) broker(id int32) *sarama.MockBroker { return c.brokers[id-1] }
@@ -142,7 +151,7 @@ func testSaramaSendDuringFetch(t *testing.T, silent bool) {
 		from := &net.TCPAddr{IP: net.ParseIP(saramaBrokerIP(3))}
 		to := &net.TCPAddr{IP: net.ParseIP(saramaClientIP)}
 		c.vnet.Hold(from, to)
-		defer c.vnet.HealAll()
+		defer c.vnet.Release(from, to)
 	}
 	time.Sleep(500 * time.Millisecond) // the consumer now has a fetch in flight
 
@@ -244,7 +253,7 @@ func testSaramaGroupSession(t *testing.T, outage time.Duration) {
 	}
 
 	if outage > 0 {
-		c.broker(2).Close()
+		c.stop(2)
 		time.Sleep(outage)
 		c.start(2)
 		serve(c.broker(2))

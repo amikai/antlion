@@ -89,7 +89,7 @@ func testWatchReconnect(t *testing.T, opts ...clientv3.OpOption) (values []strin
 			for _, ev := range resp.Events {
 				values = append(values, string(ev.Kv.Value))
 			}
-			if values[len(values)-1] == "after the watch" {
+			if len(values) > 0 && values[len(values)-1] == "after the watch" {
 				cancel()
 			}
 		}
@@ -127,7 +127,8 @@ func testLockGivesUp(t *testing.T, held time.Duration) {
 		require.NoError(t, err)
 		defer sb.Close()
 
-		time.AfterFunc(held, holdReplies(vnet, a))
+		timer := time.AfterFunc(held, holdReplies(vnet, a))
+		defer timer.Stop()
 		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 		defer cancel()
 		mutex := concurrency.NewMutex(sa, "lock")

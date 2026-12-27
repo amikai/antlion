@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -124,7 +125,7 @@ func (d *delegate) NotifyMsg(msg []byte) {
 func (d *delegate) messages() [][]byte {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.received
+	return slices.Clone(d.received)
 }
 
 func (d *delegate) GetBroadcasts(overhead, limit int) [][]byte {
@@ -224,9 +225,6 @@ func TestMemberlistSendReliableTimeout(t *testing.T) {
 // returned, and there is no limit on the size of the message." The receiver
 // drops a message over 20 MiB, and the sender gets no error.
 func TestMemberlistSendReliableLargeMessage(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug: https://github.com/hashicorp/memberlist/issues/394")
-	}
 	const limit = 20 << 20
 	for _, tt := range []struct {
 		name string
@@ -236,6 +234,9 @@ func TestMemberlistSendReliableLargeMessage(t *testing.T) {
 		{"one byte over the limit", limit + 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.size > limit && os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+				t.Skip("upstream bug: https://github.com/hashicorp/memberlist/issues/394")
+			}
 			synctest.Test(t, func(t *testing.T) {
 				vnet := wiretest.NewNet(1)
 				defer vnet.Close()
@@ -247,6 +248,9 @@ func TestMemberlistSendReliableLargeMessage(t *testing.T) {
 
 				err := sender.SendReliable(receiver.LocalNode(), make([]byte, tt.size))
 				time.Sleep(time.Minute)
+				if tt.size <= limit {
+					require.NoError(t, err)
+				}
 				if err == nil {
 					assert.Len(t, inbox.messages(), 1, "SendReliable returned no error, so the message must arrive")
 				}
@@ -303,11 +307,11 @@ func (b broadcast) UniqueBroadcast()                      {}
 // allows. The bug is limited to such a setup: with the timer on, the timer sent
 // the same broadcasts and none was lost.
 func TestMemberlistPiggybackManyBroadcasts(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in hashicorp/memberlist v0.7.0, not reported yet: a ping or ack that carries more than 254 broadcasts is corrupt, and all of them are lost")
-	}
 	for _, count := range []int{254, 255} { // the ping or ack itself is one more message
 		t.Run(fmt.Sprintf("%d broadcasts", count), func(t *testing.T) {
+			if count > 254 && os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+				t.Skip("upstream bug in hashicorp/memberlist v0.7.0, not reported yet: a ping or ack that carries more than 254 broadcasts is corrupt, and all of them are lost")
+			}
 			synctest.Test(t, func(t *testing.T) {
 				vnet := wiretest.NewNet(1)
 				defer vnet.Close()
