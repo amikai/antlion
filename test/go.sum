@@ -202,6 +202,10 @@ github.com/hashicorp/memberlist v0.7.0 h1:JfqTDFUIAzDEYKMhSc3Gpwe05zvSU3/cYtiZ3y
 github.com/hashicorp/memberlist v0.7.0/go.mod h1:Qar5D5CgaQAb74gk8Ph/jVcATn4epSDOHOvbSKOLHwg=
 github.com/hashicorp/yamux v0.1.2 h1:XtB8kyFOyHXYVFnwT5C3+Bdo8gArse7j2AQ0DA0Uey8=
 github.com/hashicorp/yamux v0.1.2/go.mod h1:C+zze2n6e/7wshOZep2A70/aQU6QBRWJO/G6FT1wIns=
+github.com/hmdsefi/faultline v0.2.0 h1:F7bbP3KBwVu4iOYBKiWdhGwcZpxDT8+gtryJEEtZ998=
+github.com/hmdsefi/faultline v0.2.0/go.mod h1:RkiSopWq2Z0cv4JMJTn7Zz7eEGT8olh/L+4Ucwi9/Ts=
+github.com/hmdsefi/gograph v0.8.2 h1:bVfkK4GVApb5ZZB/P0y9BjKo8Lt+D/kbJ+uCl4RpshM=
+github.com/hmdsefi/gograph v0.8.2/go.mod h1:ZrmXi8bO0eWG86DQ4F0kinG1+2zSgZVKIbhadwSCEag=
 github.com/itchyny/timefmt-go v0.1.9 h1:J4j1qMqZbg5jycwT6zIKfRgZ9aqqMxqanaI6Rr9Ezs8=
 github.com/itchyny/timefmt-go v0.1.9/go.mod h1:5E46Q+zj7vbTgWY8o5YkMeYb4I6GeWLFnetPy5oBrAI=
 github.com/jcmturner/aescts/v2 v2.0.0 h1:9YKLH6ey7H4eDBXW8khjYslgyqG2xZikXP0EQFKrle8=
