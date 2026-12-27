@@ -102,7 +102,7 @@ func TestSaramaSendWithAnsweringBrokers(t *testing.T) {
 // of that topic answers.
 func TestSaramaSendWithSilentBroker(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in IBM/sarama v1.62.0, not reported yet: one silent broker blocks the metadata refresh, and with it messages for healthy brokers")
+		t.Skip("upstream bug: https://github.com/IBM/sarama/issues/3938")
 	}
 	testSaramaSendDuringFetch(t, true)
 }
