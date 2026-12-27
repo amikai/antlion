@@ -20,10 +20,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func skipUpstreamBug(t *testing.T, symptom string) {
+// notReported stands in for the link of a bug that has no upstream issue yet.
+const notReported = "not reported yet"
+
+// skipUpstreamBug takes the link of the upstream issue, or notReported.
+func skipUpstreamBug(t *testing.T, issue, symptom string) {
 	t.Helper()
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in minio/minio-go v7.4.1, not reported yet: " + symptom)
+		t.Skip("upstream bug in minio/minio-go v7.4.1, " + issue + ": " + symptom)
 	}
 }
 
@@ -78,7 +82,7 @@ func content(n int, salt byte) []byte {
 // executeMethod does not retry a body that it cannot rewind. So one broken
 // connection fails the whole upload. Without TrailingHeaders it is retried.
 func TestMinioPartNotRetriedWithTrailingHeaders(t *testing.T) {
-	skipUpstreamBug(t, "with TrailingHeaders, one broken connection fails a multipart upload without a retry")
+	skipUpstreamBug(t, "https://github.com/minio/minio-go/issues/2411", "with TrailingHeaders, one broken connection fails a multipart upload without a retry")
 	for name, trailing := range map[string]bool{"control": false, "trailing headers": true} {
 		t.Run(name, func(t *testing.T) {
 			run(t, minio.Options{TrailingHeaders: trailing}, func(t *testing.T, srv *server, client *minio.Client) {
@@ -106,7 +110,7 @@ func TestMinioPartNotRetriedWithTrailingHeaders(t *testing.T) {
 // The server has completed the upload and does not know it any more, so
 // PutObject returns NoSuchUpload for an object that it did store.
 func TestMinioCompleteReplyLost(t *testing.T) {
-	skipUpstreamBug(t, "PutObject returns NoSuchUpload for a stored object when the reply to CompleteMultipartUpload is lost")
+	skipUpstreamBug(t, "https://github.com/minio/minio-go/issues/2412", "PutObject returns NoSuchUpload for a stored object when the reply to CompleteMultipartUpload is lost")
 	run(t, minio.Options{}, func(t *testing.T, srv *server, client *minio.Client) {
 		var completes atomic.Int32
 		srv.after = func(r *http.Request) {
@@ -130,7 +134,7 @@ func TestMinioCompleteReplyLost(t *testing.T) {
 // The test uses the real clock, because a goroutine that waits for a mutex
 // stops the virtual one.
 func TestMinioObjectCloseBlocksBehindRead(t *testing.T) {
-	skipUpstreamBug(t, "Object.Close blocks while a Read waits for a silent server")
+	skipUpstreamBug(t, notReported, "Object.Close blocks while a Read waits for a silent server")
 	runRealTime(t, minio.Options{}, func(t *testing.T, srv *server, client *minio.Client) {
 		silent := make(chan struct{})
 		srv.before = func(w http.ResponseWriter, _ *http.Request) {
@@ -172,7 +176,7 @@ func TestMinioObjectCloseBlocksBehindRead(t *testing.T) {
 // Here the second call resumes the file of the first one, renames it and returns
 // nil. The first one goes on writing to the end of the finished file.
 func TestMinioConcurrentFGetObjectCorruptsFile(t *testing.T) {
-	skipUpstreamBug(t, "two FGetObject calls for one file return nil and leave a corrupt file")
+	skipUpstreamBug(t, "https://github.com/minio/minio-go/issues/2413", "two FGetObject calls for one file return nil and leave a corrupt file")
 	run(t, minio.Options{}, func(t *testing.T, srv *server, client *minio.Client) {
 		data := content(1<<20, 0)
 		srv.put("/bucket/o", data)
@@ -212,7 +216,7 @@ func TestMinioConcurrentFGetObjectCorruptsFile(t *testing.T) {
 // ETag. If the object is replaced between the two requests, FGetObject returns
 // nil for a file that starts with the old object and ends with the new one.
 func TestMinioResumedFGetObjectMixesVersions(t *testing.T) {
-	skipUpstreamBug(t, "a resumed FGetObject returns nil for a file made of two versions of the object")
+	skipUpstreamBug(t, notReported, "a resumed FGetObject returns nil for a file made of two versions of the object")
 	for name, replaced := range map[string]bool{"control": false, "replaced": true} {
 		t.Run(name, func(t *testing.T) {
 			run(t, minio.Options{}, func(t *testing.T, srv *server, client *minio.Client) {

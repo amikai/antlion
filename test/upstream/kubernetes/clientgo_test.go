@@ -35,10 +35,14 @@ var (
 	hostB      = &net.IPAddr{IP: net.ParseIP("10.0.0.2")}
 )
 
-func skipUpstreamBug(t *testing.T, symptom string) {
+// notReported stands in for the link of a bug that has no upstream issue yet.
+const notReported = "not reported yet"
+
+// skipUpstreamBug takes the link of the upstream issue, or notReported.
+func skipUpstreamBug(t *testing.T, issue, symptom string) {
 	t.Helper()
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in kubernetes/client-go v0.38.0, not reported yet: " + symptom)
+		t.Skip("upstream bug in kubernetes/client-go v0.38.0, " + issue + ": " + symptom)
 	}
 }
 
@@ -149,7 +153,7 @@ func TestLeaderStopsWhenCutOff(t *testing.T) {
 // Lease has expired and another candidate may lead.
 func TestLeaderStopsWhenCutOffWithReleaseOnCancel(t *testing.T) {
 	t.Parallel()
-	skipUpstreamBug(t, "with ReleaseOnCancel a leader that is cut off is told to stop only after its lease has expired")
+	skipUpstreamBug(t, "https://github.com/kubernetes/kubernetes/issues/145409", "with ReleaseOnCancel a leader that is cut off is told to stop only after its lease has expired")
 	assert.Less(t, testPartition(t, true), leaseDuration)
 }
 
@@ -192,7 +196,7 @@ func TestLeaderStopsAfterFastReply(t *testing.T) {
 // clocks are the same.
 func TestLeaderStopsAfterSlowReply(t *testing.T) {
 	t.Parallel()
-	skipUpstreamBug(t, "a leader counts its lease from the reply and not from the request, so after a slow reply it leads longer than the lease")
+	skipUpstreamBug(t, notReported, "a leader counts its lease from the reply and not from the request, so after a slow reply it leads longer than the lease")
 	assert.LessOrEqual(t, testReply(t, 9*time.Second), leaseDuration)
 }
 
@@ -204,7 +208,7 @@ func TestLeaderStopsAfterSlowReply(t *testing.T) {
 // after another RenewDeadline.
 func TestLeaderStopsWhenLeaseIsTaken(t *testing.T) {
 	t.Parallel()
-	skipUpstreamBug(t, "a leader that sees another holder in the lease goes on for RenewDeadline")
+	skipUpstreamBug(t, notReported, "a leader that sees another holder in the lease goes on for RenewDeadline")
 	run(t, func(t *testing.T, vnet *wiretest.Net, api *apiServer) {
 		a := startElector(t, vnet, false)
 		<-a.started
@@ -241,7 +245,7 @@ func TestReleaseOnCancel(t *testing.T) {
 // candidates have to wait for LeaseDuration.
 func TestReleaseOnCancelWhileAcquiring(t *testing.T) {
 	t.Parallel()
-	skipUpstreamBug(t, "a cancel while the lease is being acquired leaves the lease held, although ReleaseOnCancel is set")
+	skipUpstreamBug(t, notReported, "a cancel while the lease is being acquired leaves the lease held, although ReleaseOnCancel is set")
 	run(t, func(t *testing.T, vnet *wiretest.Net, api *apiServer) {
 		acquired := make(chan struct{})
 		api.onNextWrite(func() {
@@ -265,7 +269,7 @@ func TestReleaseOnCancelWhileAcquiring(t *testing.T) {
 // informer factory waits for it. Most Pods are killed after 30 seconds.
 func TestInformerShutdownWhileServerIsDown(t *testing.T) {
 	t.Parallel()
-	skipUpstreamBug(t, "the shutdown of an informer takes up to a minute while the server refuses connections")
+	skipUpstreamBug(t, notReported, "the shutdown of an informer takes up to a minute while the server refuses connections")
 	synctest.Test(t, func(t *testing.T) {
 		vnet := wiretest.NewNet(1) // nobody listens
 		defer vnet.Close()
