@@ -149,16 +149,19 @@ func TestAuthCRAMMD5(t *testing.T) {
 	w.cmd(b64(" 0123456789abcdef0123456789abcdef"), 535)
 
 	chal := unb64(t, w.cmd("AUTH CRAM-MD5", 334))
-	if !regexp.MustCompile(`^<\d+\.\d+@localhost>$`).MatchString(chal) {
+	if !regexp.MustCompile(`^<[0-9a-f]{16}\.\d+@localhost>$`).MatchString(chal) {
 		t.Fatalf("challenge = %q", chal)
 	}
 	mac := hmac.New(md5.New, []byte("wrong"))
 	mac.Write([]byte(chal))
 	w.cmd(b64("alice "+hex.EncodeToString(mac.Sum(nil))), 535)
 
-	chal = unb64(t, w.cmd("AUTH CRAM-MD5", 334))
+	chal2 := unb64(t, w.cmd("AUTH CRAM-MD5", 334))
+	if chal2 == chal {
+		t.Fatalf("consecutive CRAM-MD5 challenges collided: %q", chal2)
+	}
 	mac = hmac.New(md5.New, []byte("s3cret"))
-	mac.Write([]byte(chal))
+	mac.Write([]byte(chal2))
 	w.cmd(b64("alice "+hex.EncodeToString(mac.Sum(nil))), 235)
 }
 

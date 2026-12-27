@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/internal/tlstest"
 )
 
@@ -225,13 +226,13 @@ func (s *Server) Start() {
 	maxPDU := s.core.effectiveMaxPDU()
 
 	if s.Listener == nil {
-		s.Listener = listenLoopbackTCP()
+		s.Listener = nettest.ListenLoopbackTCP("modbustest")
 	}
 	localAddr := s.Listener.Addr()
 	if localAddr == nil {
 		panic("modbustest: Server.Listener.Addr returned nil")
 	}
-	s.Addr = dialableAddr(localAddr)
+	s.Addr = nettest.DialableAddr(localAddr)
 
 	ln := s.Listener
 	if s.TLS != nil {
@@ -239,7 +240,7 @@ func (s *Server) Start() {
 		if cfg.MinVersion == 0 {
 			cfg.MinVersion = tls.VersionTLS12
 		}
-		pki, err := tlstest.SetupServer("modbustest", cfg)
+		pki, err := tlstest.SetupServerWithAddrs("modbustest", cfg, localAddr)
 		if err != nil {
 			panic(err)
 		}
@@ -291,11 +292,19 @@ func (s *Server) Close() {
 		_ = ln.Close()
 	}
 	for _, c := range activeConns {
-		_ = c.Close()
+		closeRawConn(c)
 	}
 	if wasStarted {
 		s.wg.Wait()
 	}
+}
+
+func closeRawConn(c net.Conn) {
+	if tc, ok := c.(*tls.Conn); ok {
+		_ = tc.NetConn().Close()
+		return
+	}
+	_ = c.Close()
 }
 
 // Certificate returns a fresh copy of the generated self-signed server
@@ -632,7 +641,7 @@ func (s *Server) serve(ctx context.Context, ln net.Listener, maxPDU int) {
 		s.mu.Lock()
 		if s.closed {
 			s.mu.Unlock()
-			_ = conn.Close()
+			closeRawConn(conn)
 			return
 		}
 		s.conns[conn] = struct{}{}
@@ -642,7 +651,7 @@ func (s *Server) serve(ctx context.Context, ln net.Listener, maxPDU int) {
 		go func() {
 			defer s.wg.Done()
 			defer func() {
-				_ = conn.Close()
+				closeRawConn(conn)
 				s.mu.Lock()
 				delete(s.conns, conn)
 				s.mu.Unlock()
@@ -653,7 +662,7 @@ func (s *Server) serve(ctx context.Context, ln net.Listener, maxPDU int) {
 }
 
 func (s *Server) handleConn(ctx context.Context, conn net.Conn, maxPDU int) {
-	remoteAP, _ := addrToAddrPort(conn.RemoteAddr())
+	remoteAP, _ := nettest.AddrToAddrPort(conn.RemoteAddr())
 
 	var tlsState *tls.ConnectionState
 	if tc, ok := conn.(*tls.Conn); ok {
@@ -712,7 +721,7 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn, maxPDU int) {
 		}
 
 		if res.send {
-			if !sleepContext(ctx, res.totalDelay) {
+			if !nettest.SleepContext(ctx, res.totalDelay) {
 				return
 			}
 			if len(res.wire) > 0 {

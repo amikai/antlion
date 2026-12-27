@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/amikai/testkit/internal/nettest"
 )
 
 func TestSansIOCoreHasNoIOOrClockDependencies(t *testing.T) {
@@ -441,15 +443,15 @@ func TestTACACSCoreDefensiveCloneAndBoundaries(t *testing.T) {
 		t.Fatalf("AuthorPassRepl hook precedence/clone failed: %+v", resp)
 	}
 
-	// 3. responseDelay overflow saturation and negative clamping.
-	if got := responseDelay(time.Duration(math.MaxInt64), time.Second); got != time.Duration(math.MaxInt64) {
-		t.Fatalf("responseDelay overflow = %v, want MaxInt64", got)
+	// 3. ResponseDelay overflow saturation and negative clamping.
+	if got := nettest.ResponseDelay(time.Duration(math.MaxInt64), time.Second); got != time.Duration(math.MaxInt64) {
+		t.Fatalf("ResponseDelay overflow = %v, want MaxInt64", got)
 	}
-	if got := responseDelay(-5*time.Second, 10*time.Millisecond); got != 10*time.Millisecond {
-		t.Fatalf("responseDelay negative base = %v, want 10ms", got)
+	if got := nettest.ResponseDelay(-5*time.Second, 10*time.Millisecond); got != 10*time.Millisecond {
+		t.Fatalf("ResponseDelay negative base = %v, want 10ms", got)
 	}
-	if got := responseDelay(10*time.Millisecond, -5*time.Second); got != 10*time.Millisecond {
-		t.Fatalf("responseDelay negative extra = %v, want 10ms", got)
+	if got := nettest.ResponseDelay(10*time.Millisecond, -5*time.Second); got != 10*time.Millisecond {
+		t.Fatalf("ResponseDelay negative extra = %v, want 10ms", got)
 	}
 }
 

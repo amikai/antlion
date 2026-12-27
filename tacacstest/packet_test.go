@@ -397,6 +397,99 @@ func TestReadPacketFrameLimitsAndErrors(t *testing.T) {
 	if _, _, err := ReadPacketFrame(bytes.NewReader(largeWire[:6000]), MaxBodyLength); !errors.Is(err, ErrTruncatedPacket) {
 		t.Fatalf("mid-window truncated ReadPacketFrame err = %v, want ErrTruncatedPacket", err)
 	}
+
+	// Bad major version and bad packet type reject immediately after the 12-byte
+	// header without reading hdr.Length body bytes from the stream.
+	for _, tc := range []struct {
+		name string
+		hdr  []byte
+		want error
+	}{
+		{
+			name: "misdirected_http_bad_major_version",
+			hdr:  []byte("GET / HTTP/1"),
+			want: ErrBadVersion,
+		},
+		{
+			name: "bad_major_version_small_length",
+			hdr: Header{
+				Version:   VersionByte(0x0b, 0),
+				Type:      TypeAuthentication,
+				SeqNo:     1,
+				SessionID: 1,
+				Length:    4096,
+			}.Bytes(),
+			want: ErrBadVersion,
+		},
+		{
+			name: "bad_packet_type_small_length",
+			hdr: Header{
+				Version:   VersionByte(MajorVersion, 0),
+				Type:      PacketType(0x09),
+				SeqNo:     1,
+				SessionID: 1,
+				Length:    4096,
+			}.Bytes(),
+			want: ErrBadPacketType,
+		},
+	} {
+		// blockAfterReader blocks forever if a second Read is attempted after the
+		// initial 12-byte header.
+		r := &headerOnlyReader{hdr: tc.hdr}
+		if _, _, err := ReadPacketFrame(r, MaxBodyLength); !errors.Is(err, tc.want) {
+			t.Fatalf("%s: ReadPacketFrame err = %v, want %v", tc.name, err, tc.want)
+		}
+		if r.bodyReads != 0 {
+			t.Fatalf("%s: ReadPacketFrame attempted %d body reads after invalid header", tc.name, r.bodyReads)
+		}
+	}
+
+	// Non-EOF read errors: returned unwrapped before byte 0, wrapped with
+	// ErrTruncatedPacket after >=1 byte of header or body.
+	errTransport := errors.New("simulated ECONNRESET")
+	if _, _, err := ReadPacketFrame(&failAtReader{err: errTransport}, 64); !errors.Is(err, errTransport) || errors.Is(err, ErrTruncatedPacket) {
+		t.Fatalf("0-byte transport error = %v, want unwrapped %v", err, errTransport)
+	}
+	if _, _, err := ReadPacketFrame(&failAtReader{prefix: hdr.Bytes()[:5], err: errTransport}, 64); !errors.Is(err, ErrTruncatedPacket) || !errors.Is(err, errTransport) {
+		t.Fatalf("mid-header transport error = %v, want ErrTruncatedPacket wrapping %v", err, errTransport)
+	}
+	if _, _, err := ReadPacketFrame(&failAtReader{prefix: append(hdr.Bytes(), 'a', 'b'), err: errTransport}, 128); !errors.Is(err, ErrTruncatedPacket) || !errors.Is(err, errTransport) {
+		t.Fatalf("mid-body transport error = %v, want ErrTruncatedPacket wrapping %v", err, errTransport)
+	}
+	if _, _, err := ReadPacketFrame(&failAtReader{prefix: largeWire[:5000], err: errTransport}, MaxBodyLength); !errors.Is(err, ErrTruncatedPacket) || !errors.Is(err, errTransport) {
+		t.Fatalf("multi-window mid-body transport error = %v, want ErrTruncatedPacket wrapping %v", err, errTransport)
+	}
+}
+
+type headerOnlyReader struct {
+	hdr       []byte
+	off       int
+	bodyReads int
+}
+
+func (r *headerOnlyReader) Read(p []byte) (int, error) {
+	if r.off < len(r.hdr) {
+		n := copy(p, r.hdr[r.off:])
+		r.off += n
+		return n, nil
+	}
+	r.bodyReads++
+	return 0, errors.New("unexpected body read after invalid header")
+}
+
+type failAtReader struct {
+	prefix []byte
+	off    int
+	err    error
+}
+
+func (r *failAtReader) Read(p []byte) (int, error) {
+	if r.off < len(r.prefix) {
+		n := copy(p, r.prefix[r.off:])
+		r.off += n
+		return n, nil
+	}
+	return 0, r.err
 }
 
 func FuzzDecodePacket(f *testing.F) {

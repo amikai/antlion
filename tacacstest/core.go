@@ -792,7 +792,7 @@ func (c *coreConfig) commitPlan(conn *connState, plan packetPlan, defaultClose b
 		rec.Status = uint8(ex.acctResp.Status)
 		body, err = ex.acctResp.MarshalBinary()
 	default:
-		return nil, rec, closeConn, errors.New("tacacstest: no response body configured")
+		return nil, unsent, closeConn, errors.New("tacacstest: no response body configured")
 	}
 	if err != nil {
 		return nil, unsent, closeConn, err

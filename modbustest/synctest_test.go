@@ -402,6 +402,133 @@ func TestSynctestModbusDeterministicNetChaos(t *testing.T) {
 	}
 }
 
+func TestSynctestTLSCloseWithFullOutboundBufferZeroVirtualTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		vnet := wiretest.NewNet(1)
+		defer vnet.Close()
+
+		srv := NewUnstartedServer(t)
+		srv.Listener = vnet.MustListen("tcp", "10.0.0.1:802")
+		srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13}
+		srv.SetHoldingRegisters(0, 0x1234)
+		srv.SetOnRequest(func(ex *Exchange) {
+			if ex.Request.Header.TransactionID == 9999 {
+				ex.Drop()
+				ex.CloseConn = true
+			}
+		})
+		srv.Start()
+
+		if srv.Certificate().VerifyHostname("10.0.0.1") != nil {
+			t.Fatal("generated server certificate missing 10.0.0.1 IP SAN")
+		}
+
+		dialTLS := func() (net.Conn, *tls.Conn) {
+			raw, err := vnet.DialContext(t.Context(), "tcp", srv.Addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc := tls.Client(raw, &tls.Config{
+				RootCAs:    srv.CertPool(),
+				ServerName: "10.0.0.1",
+				MinVersion: tls.VersionTLS13,
+			})
+			if err := tc.HandshakeContext(t.Context()); err != nil {
+				_ = raw.Close()
+				t.Fatalf("TLS handshake against 10.0.0.1 failed: %v", err)
+			}
+			return raw, tc
+		}
+
+		// Connection 1: pipeline enough 125-register reads (~280 encrypted reply
+		// bytes each) without reading so the 64 KiB outbound pipe buffer fills
+		// and the server blocks inside (*tls.Conn).Write.
+		raw1, tc1 := dialTLS()
+		defer raw1.Close()
+		reqWire, err := (Frame{
+			Header:   MBAPHeader{TransactionID: 1, UnitID: 1},
+			Function: FuncReadHoldingRegisters,
+			Data:     u16Pair(0, MaxReadRegisters),
+		}).MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pipelined []byte
+		for range 320 {
+			pipelined = append(pipelined, reqWire...)
+		}
+		if _, err := tc1.Write(pipelined); err != nil {
+			t.Fatal(err)
+		}
+
+		// Connection 2: shrink client read buffer to 0 while server is idle in
+		// ReadFrame so any close_notify write on shutdown would stall 5s.
+		pipeLn := wiretest.NewPipeListener()
+		defer pipeLn.Close()
+		srv2 := NewUnstartedServer(t)
+		srv2.Listener = pipeLn
+		srv2.TLS = &tls.Config{MinVersion: tls.VersionTLS13}
+		srv2.SetOnRequest(func(ex *Exchange) {
+			if ex.Request.Header.TransactionID == 9999 {
+				ex.Drop()
+				ex.CloseConn = true
+			}
+		})
+		srv2.Start()
+
+		raw2, err := pipeLn.DialContext(t.Context(), "tcp", srv2.Addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw2.Close()
+		tc2 := tls.Client(raw2, srv2.ClientTLSConfig())
+		if err := tc2.HandshakeContext(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := raw2.(*wiretest.PipeConn).SetReadBufferSize(0); err != nil {
+			t.Fatal(err)
+		}
+
+		// Connection 3: server-initiated CloseConn teardown when client's
+		// outbound buffer is full (0 free bytes) must also complete in 0 time.
+		raw3, err := pipeLn.DialContext(t.Context(), "tcp", srv2.Addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw3.Close()
+		tc3 := tls.Client(raw3, srv2.ClientTLSConfig())
+		if err := tc3.HandshakeContext(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := raw3.(*wiretest.PipeConn).SetReadBufferSize(0); err != nil {
+			t.Fatal(err)
+		}
+		closeReq, err := (Frame{
+			Header:   MBAPHeader{TransactionID: 9999, UnitID: 1},
+			Function: FuncReadHoldingRegisters,
+			Data:     u16Pair(0, 1),
+		}).MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		startConnClose := time.Now()
+		if _, err := tc3.Write(closeReq); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if d := time.Since(startConnClose); d != 0 {
+			t.Fatalf("per-connection TLS teardown waited %v virtual time, want 0", d)
+		}
+
+		closeStart := time.Now()
+		srv.Close()
+		srv2.Close()
+		if d := time.Since(closeStart); d != 0 {
+			t.Fatalf("Server.Close with full TLS outbound buffer waited %v virtual time, want 0", d)
+		}
+	})
+}
+
 func FuzzSynctestModbusDeterministicNetChaos(f *testing.F) {
 	f.Add(uint64(1), uint8(10))
 	f.Add(uint64(20261223), uint8(14))

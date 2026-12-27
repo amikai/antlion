@@ -25,6 +25,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/internal/tlstest"
 	"github.com/amikai/testkit/wiretest"
 )
@@ -1043,17 +1044,17 @@ func TestServerBoundaryLifecycleTLSAndAddrHelpers(t *testing.T) {
 	<-firstDone
 	<-secondDone
 
-	if got := dialableAddr(&net.UDPAddr{IP: net.IPv4zero, Port: 5140}); got != "127.0.0.1:5140" {
-		t.Fatalf("dialableAddr(0.0.0.0) = %q", got)
+	if got := nettest.DialableAddr(&net.UDPAddr{IP: net.IPv4zero, Port: 5140}); got != "127.0.0.1:5140" {
+		t.Fatalf("DialableAddr(0.0.0.0) = %q", got)
 	}
-	if got := dialableAddr(&net.TCPAddr{IP: net.IPv6unspecified, Port: 5141}); got != "[::1]:5141" {
-		t.Fatalf("dialableAddr(::) = %q", got)
+	if got := nettest.DialableAddr(&net.TCPAddr{IP: net.IPv6unspecified, Port: 5141}); got != "[::1]:5141" {
+		t.Fatalf("DialableAddr(::) = %q", got)
 	}
-	if got := dialableAddr(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 2).To4(), Port: 5142}); got != "127.0.0.2:5142" {
-		t.Fatalf("dialableAddr(127.0.0.2) = %q", got)
+	if got := nettest.DialableAddr(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 2).To4(), Port: 5142}); got != "127.0.0.2:5142" {
+		t.Fatalf("DialableAddr(127.0.0.2) = %q", got)
 	}
-	if got := dialableAddr(customSyslogAddr("/tmp/syslog.sock")); got != "/tmp/syslog.sock" {
-		t.Fatalf("dialableAddr(unix) = %q", got)
+	if got := nettest.DialableAddr(customSyslogAddr("/tmp/syslog.sock")); got != "/tmp/syslog.sock" {
+		t.Fatalf("DialableAddr(unix) = %q", got)
 	}
 	if got := formatRemoteAddr(nil); got != "" {
 		t.Fatalf("formatRemoteAddr(nil) = %q", got)
@@ -1067,8 +1068,8 @@ func TestServerBoundaryLifecycleTLSAndAddrHelpers(t *testing.T) {
 	var nilUDP *net.UDPAddr
 	var nilTCP *net.TCPAddr
 	for _, bad := range []net.Addr{nil, nilUDP, nilTCP, &net.UDPAddr{}, &net.TCPAddr{}, customSyslogAddr("bad")} {
-		if ap, ok := addrToAddrPort(bad); ok || ap.IsValid() {
-			t.Fatalf("addrToAddrPort(%#v) = (%v, %v), want invalid", bad, ap, ok)
+		if ap, ok := nettest.AddrToAddrPort(bad); ok || ap.IsValid() {
+			t.Fatalf("AddrToAddrPort(%#v) = (%v, %v), want invalid", bad, ap, ok)
 		}
 	}
 }

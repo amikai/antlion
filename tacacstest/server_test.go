@@ -1262,3 +1262,135 @@ func TestSynctestCloseDoesNotWaitForIdleTLSPeers(t *testing.T) {
 		}
 	})
 }
+
+func TestOutOfOrderHooksPreserveSeqOrderUTCAndMisdirectedTraffic(t *testing.T) {
+	// Set non-UTC process-local time reference check: ReceivedAt must always be UTC.
+	synctest.Test(t, func(t *testing.T) {
+		vnet := wiretest.NewNet(1)
+		defer vnet.Close()
+
+		srv := tacacstest.NewUnstartedServer(t)
+		srv.Listener = vnet.MustListen("tcp", "10.0.0.1:49")
+		srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13}
+		srv.AllowUnencrypted = true
+		srv.SetUser("alice", "pw", "service=shell")
+
+		seq1Entered := make(chan struct{})
+		releaseSeq1 := make(chan struct{})
+		srv.SetOnRequest(func(ex *tacacstest.Exchange) {
+			if ex.Seq == 1 {
+				close(seq1Entered)
+				<-releaseSeq1
+			}
+		})
+		srv.Start()
+		defer srv.Close()
+
+		if srv.Certificate().VerifyHostname("10.0.0.1") != nil {
+			t.Fatal("generated server certificate missing 10.0.0.1 IP SAN")
+		}
+
+		dialTLS := func() *tls.Conn {
+			raw, err := vnet.DialContext(t.Context(), "tcp", srv.Addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc := tls.Client(raw, &tls.Config{
+				RootCAs:    srv.CertPool(),
+				ServerName: "10.0.0.1",
+				MinVersion: tls.VersionTLS13,
+			})
+			if err := tc.HandshakeContext(t.Context()); err != nil {
+				_ = raw.Close()
+				t.Fatalf("TLS 1.3 handshake against 10.0.0.1 failed: %v", err)
+			}
+			return tc
+		}
+
+		ver := tacacstest.VersionByte(tacacstest.MajorVersion, tacacstest.MinorVersionDefault)
+		flags := tacacstest.FlagUnencrypted | tacacstest.FlagSingleConnect
+
+		// Connection 1 arrives first (Seq=1) and blocks in OnRequest.
+		c1 := dialTLS()
+		defer c1.Close()
+		b1, _ := (tacacstest.AuthorRequest{User: "first-user"}).MarshalBinary()
+		w1, _ := tacacstest.MarshalPacket(tacacstest.Header{
+			Version:   ver,
+			Type:      tacacstest.TypeAuthorization,
+			SeqNo:     1,
+			Flags:     flags,
+			SessionID: 1,
+		}, "", b1)
+		if _, err := c1.Write(w1); err != nil {
+			t.Fatal(err)
+		}
+		<-seq1Entered
+
+		// WaitForRequest parks looking for Seq=1 ("first-user").
+		var waitedRec tacacstest.RecordedRequest
+		var waitedErr error
+		waitDone := make(chan struct{})
+		go func() {
+			defer close(waitDone)
+			waitedRec, waitedErr = srv.WaitForRequest(t.Context(), func(r tacacstest.RecordedRequest) bool {
+				return r.User == "first-user"
+			})
+		}()
+		synctest.Wait()
+
+		// Connection 2 arrives second (Seq=2) and completes while Seq=1 is still in OnRequest.
+		c2 := dialTLS()
+		defer c2.Close()
+		b2, _ := (tacacstest.AuthorRequest{User: "alice"}).MarshalBinary()
+		_, rb2 := exchangeFrame(t, c2, "", tacacstest.Header{
+			Version:   ver,
+			Type:      tacacstest.TypeAuthorization,
+			SeqNo:     1,
+			Flags:     flags,
+			SessionID: 2,
+		}, b2)
+		if resp, err := tacacstest.ParseAuthorResponse(rb2); err != nil || resp.Status != tacacstest.AuthorStatusPassAdd {
+			t.Fatalf("Seq=2 reply = (%+v, %v)", resp, err)
+		}
+		synctest.Wait()
+
+		// Release Seq=1; it must insert before Seq=2 and wake WaitForRequest without being skipped.
+		close(releaseSeq1)
+		if _, _, err := tacacstest.ReadPacketFrame(c1, tacacstest.MaxBodyLength); err != nil {
+			t.Fatalf("Seq=1 ReadPacketFrame: %v", err)
+		}
+		<-waitDone
+		if waitedErr != nil || waitedRec.Seq != 1 || waitedRec.User != "first-user" {
+			t.Fatalf("WaitForRequest for out-of-order Seq=1 = (%+v, %v)", waitedRec, waitedErr)
+		}
+		if waitedRec.ReceivedAt.Location() != time.UTC {
+			t.Fatalf("WaitForRequest ReceivedAt.Location() = %v, want UTC", waitedRec.ReceivedAt.Location())
+		}
+
+		reqs := srv.Requests()
+		if len(reqs) != 2 || reqs[0].Seq != 1 || reqs[0].User != "first-user" || reqs[1].Seq != 2 || reqs[1].User != "alice" {
+			t.Fatalf("Requests() order = %+v, want [Seq=1 first-user, Seq=2 alice]", reqs)
+		}
+		for i, r := range reqs {
+			if r.ReceivedAt.Location() != time.UTC {
+				t.Fatalf("Requests()[%d].ReceivedAt.Location() = %v, want UTC", i, r.ReceivedAt.Location())
+			}
+		}
+
+		// Misdirected HTTP traffic (12-byte header with bad major version and non-zero Length)
+		// disconnects immediately in 0 virtual time without waiting for body bytes.
+		cBad := dialTLS()
+		defer cBad.Close()
+		badStart := time.Now()
+		if _, err := cBad.Write([]byte("GET / HTTP/1.1\r\n")); err != nil {
+			t.Fatal(err)
+		}
+		var one [1]byte
+		if _, err := cBad.Read(one[:]); !errors.Is(err, io.EOF) {
+			t.Fatalf("misdirected HTTP read err = %v, want io.EOF", err)
+		}
+		if d := time.Since(badStart); d != 0 {
+			t.Fatalf("misdirected HTTP rejection took %v, want 0", d)
+		}
+	})
+}
