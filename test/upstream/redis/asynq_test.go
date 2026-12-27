@@ -140,7 +140,10 @@ func testAsynqDequeue(t *testing.T, stall time.Duration) {
 			return nil
 		})))
 		defer server.Shutdown()
-		time.Sleep(10 * time.Second)
+		// The heartbeat and the other loops of the server use Redis every 5 or 8
+		// seconds. The stall starts between them, so that the server asks for the
+		// task on a connection that is open and idle.
+		time.Sleep(11 * time.Second)
 
 		holdReplies(vnet, asynqServerHost, stall)
 		client := asynq.NewClientFromRedisClient(asynqRedisClient(t, vnet, asynqClientHost))
@@ -172,7 +175,9 @@ func TestAsynqDequeueLongStall(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in hibiken/asynq v0.26.0, not reported yet: a task with MaxRetry(0) is archived without ever running, if Redis stalls for longer than the read timeout while a server takes it")
 	}
-	testAsynqDequeue(t, 6*time.Second)
+	// An idle server asks for a task every 0.5 to 1.5 seconds, at random. The
+	// stall outlasts the read timeout of 5 seconds even after the longest pause.
+	testAsynqDequeue(t, 8*time.Second)
 }
 
 // silentSubscription is the Redis side of a connection. The reply to the first
