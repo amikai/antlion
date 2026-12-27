@@ -160,3 +160,5 @@
 2026-12-27  found@f0d9b47                hashicorp/consul              https://github.com/hashicorp/consul/issues/24298         Agent.Monitor keeps its connection and goroutine after stopCh is closed
 2026-12-27  found@f0d9b47                hashicorp/consul              to be reported                                           MonitorRetries does not cover a reply that is cut in the middle, so Lock reports a lock as lost that it still holds
 2026-12-27  found@f0d9b47                hashicorp/consul              to be reported                                           An event watch hands old events to its handler again after an error
+2026-12-27  found@dcc1bc8                connectrpc/connect-go         to be reported                                           Over WebSocket, Send returns nil instead of io.EOF for 5s after the server has ended the RPC, so a refused upload keeps going
+2026-12-27  found@dcc1bc8                connectrpc/connect-go         to be reported                                           GetBody returns the body that the transport is still reading, so a unary call fails when a 307 arrives before the request has been sent
