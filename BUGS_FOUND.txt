@@ -143,3 +143,5 @@
 2026-12-27  found@cfaadaa                ClickHouse/clickhouse-go      to be reported                                           Query, QueryRow, AsyncInsert and Batch.Flush ignore the context deadline while the server does not read
 2026-12-27  found@cfaadaa                ClickHouse/clickhouse-go      to be reported                                           With the setting extremes=1 the native protocol returns the minimum and maximum as two more rows
 2026-12-27  found@cfaadaa                ClickHouse/clickhouse-go      to be reported                                           After Rows.HasData returned false for a failed query, Rows.Err often returns nil
+2026-12-27  found@dd4346d                hashicorp/raft                to be reported                                           A follower that reads a snapshot from a silent leader blocks without a deadline and cannot vote, so three servers do not survive that one failure
+2026-12-27  found@dd4346d                hashicorp/raft                to be reported                                           VerifyLeader blocks forever when the server shuts down, because its request stays in a buffered channel
