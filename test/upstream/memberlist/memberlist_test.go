@@ -300,7 +300,8 @@ func (b broadcast) UniqueBroadcast()                      {}
 // turns that timer off, which GossipInterval documents ("If this is set to zero,
 // non-piggyback gossip is disabled"), so that all broadcasts go out with pings
 // and acks. UDPBufferSize must be raised to fit so many messages, as its comment
-// allows.
+// allows. The bug is limited to such a setup: with the timer on, the timer sent
+// the same broadcasts and none was lost.
 func TestMemberlistPiggybackManyBroadcasts(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in hashicorp/memberlist v0.7.0, not reported yet: a ping or ack that carries more than 254 broadcasts is corrupt, and all of them are lost")
@@ -353,8 +354,8 @@ func TestMemberlistPiggybackManyBroadcasts(t *testing.T) {
 // DefaultWANConfig (3s of 5s). The nacks always come too late.
 //
 // So one dead member makes the healthy ones believe that they are unhealthy
-// themselves, and they slow down their probes of all members, up to four times
-// here.
+// themselves. Until the scores recover, a probe that fails waits longer before it
+// gives up, up to four times here. Probes that succeed are not slower.
 func TestMemberlistNackTooLate(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in hashicorp/memberlist v0.7.0, not reported yet: nacks arrive after the probe has ended, so healthy members lower their own health when another one dies")
