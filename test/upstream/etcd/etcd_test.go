@@ -20,10 +20,13 @@ import (
 	gresolver "google.golang.org/grpc/resolver"
 )
 
-func skipUpstreamBug(t *testing.T, symptom string) {
+const notReported = "not reported yet"
+
+// skipUpstreamBug takes the link of the upstream issue, or notReported.
+func skipUpstreamBug(t *testing.T, issue, symptom string) {
 	t.Helper()
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in etcd-io/etcd client/v3 v3.7.5, not reported yet: " + symptom)
+		t.Skip("upstream bug in etcd-io/etcd client/v3 v3.7.5, " + issue + ": " + symptom)
 	}
 }
 
@@ -110,7 +113,7 @@ func TestWatchReconnectWithRevision(t *testing.T) {
 // when the watch was created, and that revision is included. If it changed a
 // watched key, the watch reports a change from before it began.
 func TestWatchReconnectWithoutRevision(t *testing.T) {
-	skipUpstreamBug(t, "after a reconnect, a watch without a revision reports an event from before the watch")
+	skipUpstreamBug(t, "https://github.com/etcd-io/etcd/issues/23224", "after a reconnect, a watch without a revision reports an event from before the watch")
 	t.Parallel()
 	assert.Equal(t, []string{"after the watch"}, testWatchReconnect(t))
 }
@@ -158,7 +161,7 @@ func TestMutexLockFastReply(t *testing.T) {
 // entry. The entry then belongs to a session that is kept alive, so the lock
 // stays taken although nobody holds it, and Unlock refuses to remove it.
 func TestMutexLockSlowReply(t *testing.T) {
-	skipUpstreamBug(t, "Mutex.Lock that times out leaves the lock taken for as long as the session lives")
+	skipUpstreamBug(t, "https://github.com/etcd-io/etcd/issues/23222", "Mutex.Lock that times out leaves the lock taken for as long as the session lives")
 	t.Parallel()
 	testLockGivesUp(t, time.Second)
 }
@@ -168,7 +171,7 @@ func TestMutexLockSlowReply(t *testing.T) {
 // deletes its entry with the context of the client, which has no deadline. With
 // a server that has gone silent it does not return.
 func TestMutexLockSilentServer(t *testing.T) {
-	skipUpstreamBug(t, "Mutex.Lock does not return when its context ends while the server is silent")
+	skipUpstreamBug(t, notReported, "Mutex.Lock does not return when its context ends while the server is silent")
 	t.Parallel()
 	run(t, func(t *testing.T, vnet *wiretest.Net, a, b *host) {
 		sb, err := concurrency.NewSession(b.Client)
@@ -231,7 +234,7 @@ func TestSTMGetKeysTogether(t *testing.T) {
 // to them goes unnoticed and the transaction commits on old data. Get also
 // returns the value of the key it found instead of that of the first key.
 func TestSTMGetKeysAgain(t *testing.T) {
-	skipUpstreamBug(t, "STM.Get with several keys skips all of them when one was read before, so a conflict is missed")
+	skipUpstreamBug(t, notReported, "STM.Get with several keys skips all of them when one was read before, so a conflict is missed")
 	t.Parallel()
 	assert.Equal(t, 2, testSTMReadSet(t, func(stm concurrency.STM) {
 		stm.Get("b")
@@ -306,7 +309,7 @@ func TestResolverReconnect(t *testing.T) {
 // good without telling gRPC, which keeps the old addresses as long as the
 // connection to the service exists. ResolveNow does nothing.
 func TestResolverReconnectAfterCompaction(t *testing.T) {
-	skipUpstreamBug(t, "the gRPC resolver stops for good when its watch is compacted, and gRPC keeps the old addresses")
+	skipUpstreamBug(t, "https://github.com/etcd-io/etcd/issues/23223", "the gRPC resolver stops for good when its watch is compacted, and gRPC keeps the old addresses")
 	t.Parallel()
 	testResolver(t, true)
 }
@@ -373,7 +376,7 @@ func TestLeasingCompactedWatch(t *testing.T) {
 // an endless loop without a pause, which takes a whole CPU, and never gives up
 // the key. Writers wait until the owner's process ends.
 func TestLeasingCompactedWatchAfterGetContextEnds(t *testing.T) {
-	skipUpstreamBug(t, "leasing spins and blocks other writers when its watch is compacted after the context of Get ended")
+	skipUpstreamBug(t, notReported, "leasing spins and blocks other writers when its watch is compacted after the context of Get ended")
 	t.Parallel()
 	testLeasing(t, true)
 }
