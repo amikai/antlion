@@ -20,10 +20,7 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
-// notReported stands in for the link of a bug that has no upstream issue yet.
-const notReported = "not reported yet"
-
-// skipUpstreamBug takes the link of the upstream issue, or notReported.
+// skipUpstreamBug takes the link of the upstream issue.
 func skipUpstreamBug(t *testing.T, issue, symptom string) {
 	t.Helper()
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
@@ -67,7 +64,7 @@ func newClient(t *testing.T, vnet *wiretest.Net, addr string, opts ...connecthtt
 // refused upload goes on for that long at full speed. Over HTTP/2 the next
 // Send already returns io.EOF.
 func TestWebSocketSendAfterServerEndedRPC(t *testing.T) {
-	skipUpstreamBug(t, notReported, "over WebSocket, Send keeps returning nil for 5s after the server has refused the RPC")
+	skipUpstreamBug(t, "https://github.com/connectrpc/connect-go/issues/1145", "over WebSocket, Send keeps returning nil for 5s after the server has refused the RPC")
 
 	synctest.Test(t, func(t *testing.T) {
 		vnet := wiretest.NewNet(1)
@@ -108,7 +105,7 @@ func TestWebSocketSendAfterServerEndedRPC(t *testing.T) {
 // the first body, so both requests read from the same offset. Each gets only
 // some of the chunks, and the redirected call fails.
 func TestUnaryCallFollowsEarlyRedirect(t *testing.T) {
-	skipUpstreamBug(t, notReported, "a unary call fails when a 307 arrives before its request body has been sent")
+	skipUpstreamBug(t, "https://github.com/connectrpc/connect-go/issues/1146", "a unary call fails when a 307 arrives before its request body has been sent")
 
 	synctest.Test(t, func(t *testing.T) {
 		vnet := wiretest.NewNet(1)
