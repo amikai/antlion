@@ -2704,3 +2704,268 @@ func TestFaultConnStagedInboundDisconnectLimit(t *testing.T) {
 		})
 	})
 }
+
+type onlyPacketConn struct {
+	pc net.PacketConn
+}
+
+func (o onlyPacketConn) ReadFrom(p []byte) (int, net.Addr, error) { return o.pc.ReadFrom(p) }
+func (o onlyPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	return o.pc.WriteTo(p, addr)
+}
+func (o onlyPacketConn) Close() error                       { return o.pc.Close() }
+func (o onlyPacketConn) LocalAddr() net.Addr                { return o.pc.LocalAddr() }
+func (o onlyPacketConn) SetDeadline(t time.Time) error      { return o.pc.SetDeadline(t) }
+func (o onlyPacketConn) SetReadDeadline(t time.Time) error  { return o.pc.SetReadDeadline(t) }
+func (o onlyPacketConn) SetWriteDeadline(t time.Time) error { return o.pc.SetWriteDeadline(t) }
+
+func TestFaultPacketConnNetConnSupport(t *testing.T) {
+	t.Run("connected PacketEndpoint routes Write through outbound faults", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(91)
+			defer vnet.Close()
+
+			srv := vnet.MustListenPacket("udp", "127.0.0.1:9100")
+			rawCli, err := vnet.Dial("udp", srv.LocalAddr().String())
+			if err != nil {
+				t.Fatalf("vnet.Dial udp: %v", err)
+			}
+			cliEP := rawCli.(*wiretest.PacketEndpoint)
+
+			fpc := wiretest.WrapPacketConn(cliEP, wiretest.PacketFault{
+				Delay:           25 * time.Millisecond,
+				DropFirst:       1,
+				TruncateAt:      4,
+				DisconnectAfter: 2,
+				Direction:       wiretest.DirBoth,
+			})
+			defer fpc.Close()
+
+			var conn net.Conn = fpc
+			if got := conn.LocalAddr().String(); got != cliEP.LocalAddr().String() {
+				t.Fatalf("LocalAddr = %q, want %q", got, cliEP.LocalAddr().String())
+			}
+			if got := conn.RemoteAddr().String(); got != srv.LocalAddr().String() {
+				t.Fatalf("RemoteAddr = %q, want %q", got, srv.LocalAddr().String())
+			}
+
+			start := time.Now()
+			if n, err := conn.Write([]byte("dropped")); err != nil || n != len("dropped") {
+				t.Fatalf("dropped Write = (%d, %v), want (%d, nil)", n, err, len("dropped"))
+			}
+			if elapsed := time.Since(start); elapsed != 0 {
+				t.Fatalf("dropped Write elapsed = %v, want 0", elapsed)
+			}
+			var buf [16]byte
+			if _, _, ok := srv.TryReadFrom(buf[:]); ok {
+				t.Fatal("dropped packet unexpectedly reached server")
+			}
+
+			if _, err := fpc.WriteTo([]byte("wrong"), srv.LocalAddr()); !errors.Is(err, net.ErrWriteToConnected) {
+				t.Fatalf("WriteTo on connected PacketEndpoint = %v, want net.ErrWriteToConnected", err)
+			}
+
+			writeStart := time.Now()
+			if n, err := conn.Write([]byte("ABCDEF")); err != nil || n != 6 {
+				t.Fatalf("Write = (%d, %v), want (6, nil)", n, err)
+			}
+			if elapsed := time.Since(writeStart); elapsed != 25*time.Millisecond {
+				t.Fatalf("Write elapsed = %v, want 25ms", elapsed)
+			}
+			rn, from, err := srv.ReadFrom(buf[:])
+			if err != nil || string(buf[:rn]) != "ABCD" {
+				t.Fatalf("srv.ReadFrom = (%q, %v), want (\"ABCD\", nil)", buf[:rn], err)
+			}
+
+			if _, err := srv.WriteTo([]byte("drop-in"), from); err != nil {
+				t.Fatalf("srv.WriteTo drop-in: %v", err)
+			}
+			if _, err := srv.WriteTo([]byte("123456"), from); err != nil {
+				t.Fatalf("srv.WriteTo: %v", err)
+			}
+			readStart := time.Now()
+			rn, err = conn.Read(buf[:])
+			if err != nil || string(buf[:rn]) != "1234" {
+				t.Fatalf("conn.Read = (%q, %v), want (\"1234\", nil)", buf[:rn], err)
+			}
+			if elapsed := time.Since(readStart); elapsed != 25*time.Millisecond {
+				t.Fatalf("conn.Read elapsed = %v, want 25ms", elapsed)
+			}
+
+			if _, err := conn.Write([]byte("after")); !errors.Is(err, wiretest.ErrDisconnected) {
+				t.Fatalf("Write after DisconnectAfter = %v, want ErrDisconnected", err)
+			}
+			if _, err := conn.Read(buf[:]); !errors.Is(err, wiretest.ErrDisconnected) {
+				t.Fatalf("Read after DisconnectAfter = %v, want ErrDisconnected", err)
+			}
+		})
+	})
+
+	t.Run("PacketConn without net.Conn returns ErrUnsupported on Write", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			srv, cli := wiretest.NewPacketPair(30231, 30232)
+			defer srv.Close()
+			defer cli.Close()
+
+			fpc := wiretest.WrapPacketConn(onlyPacketConn{pc: cli}, wiretest.PacketFault{
+				Delay:           50 * time.Millisecond,
+				DropFirst:       1,
+				DisconnectAfter: 1,
+				Direction:       wiretest.DirBoth,
+			})
+			if got := fpc.RemoteAddr(); got != nil {
+				t.Fatalf("RemoteAddr = %v, want nil", got)
+			}
+
+			start := time.Now()
+			n, err := fpc.Write([]byte("unsupported"))
+			if n != 0 || !errors.Is(err, errors.ErrUnsupported) {
+				t.Fatalf("Write = (%d, %v), want (0, errors.ErrUnsupported)", n, err)
+			}
+			var opErr *net.OpError
+			if !errors.As(err, &opErr) || opErr.Op != "write" {
+				t.Fatalf("Write err = %T (%v), want *net.OpError with Op=write", err, err)
+			}
+			if elapsed := time.Since(start); elapsed != 0 {
+				t.Fatalf("unsupported Write elapsed = %v, want 0", elapsed)
+			}
+
+			fpc.SetFault(wiretest.PacketFault{
+				Delay:     10 * time.Millisecond,
+				Direction: wiretest.DirInbound,
+			})
+			if _, err := srv.WriteTo([]byte("inbound"), cli.LocalAddr()); err != nil {
+				t.Fatalf("srv.WriteTo: %v", err)
+			}
+			var buf [16]byte
+			rn, err := fpc.Read(buf[:])
+			if err != nil || string(buf[:rn]) != "inbound" {
+				t.Fatalf("Read = (%q, %v), want (\"inbound\", nil)", buf[:rn], err)
+			}
+		})
+	})
+}
+
+func TestFaultPacketConnReadFromBufferHygiene(t *testing.T) {
+	t.Run("dropped packet followed by timeout leaves caller slice untouched", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			srv, cli := wiretest.NewPacketPair(30241, 30242)
+			defer srv.Close()
+			defer cli.Close()
+
+			fpc := wiretest.WrapPacketConn(srv, wiretest.PacketFault{
+				DropFirst: 1,
+				Direction: wiretest.DirInbound,
+			})
+			if _, err := cli.WriteTo([]byte("DROPPED-SECRET"), srv.LocalAddr()); err != nil {
+				t.Fatal(err)
+			}
+
+			want := bytes.Repeat([]byte{'.'}, 16)
+			buf := slices.Clone(want)
+			if err := fpc.SetReadDeadline(time.Now().Add(20 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			n, addr, err := fpc.ReadFrom(buf)
+			if n != 0 || addr != nil || !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("ReadFrom = (%d, %v, %v), want (0, nil, os.ErrDeadlineExceeded)", n, addr, err)
+			}
+			if !bytes.Equal(buf, want) {
+				t.Fatalf("caller slice modified by dropped packet: got %q, want %q", buf, want)
+			}
+		})
+	})
+
+	t.Run("dropped long packet does not leak tail bytes after shorter packet", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			srv, cli := wiretest.NewPacketPair(30243, 30244)
+			defer srv.Close()
+			defer cli.Close()
+
+			fpc := wiretest.WrapPacketConn(srv, wiretest.PacketFault{
+				DropFirst: 1,
+				Direction: wiretest.DirInbound,
+			})
+			if _, err := cli.WriteTo([]byte("DROPPED-LONG-SECRET"), srv.LocalAddr()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := cli.WriteTo([]byte("OK"), srv.LocalAddr()); err != nil {
+				t.Fatal(err)
+			}
+
+			buf := make([]byte, 24)
+			n, _, err := fpc.ReadFrom(buf)
+			if err != nil || n != 2 || string(buf[:n]) != "OK" {
+				t.Fatalf("ReadFrom = (%d, %q, %v), want (2, \"OK\", nil)", n, buf[:n], err)
+			}
+			if !bytes.Equal(buf[n:], make([]byte, len(buf)-n)) {
+				t.Fatalf("dropped packet bytes leaked into tail of caller buffer: %q", buf)
+			}
+		})
+	})
+
+	t.Run("delayed packet interrupted by deadline leaves caller slice untouched", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			srv, cli := wiretest.NewPacketPair(30245, 30246)
+			defer srv.Close()
+			defer cli.Close()
+
+			fpc := wiretest.WrapPacketConn(srv, wiretest.PacketFault{
+				Delay:     100 * time.Millisecond,
+				Direction: wiretest.DirInbound,
+			})
+			if _, err := cli.WriteTo([]byte("STAGED-LATER"), srv.LocalAddr()); err != nil {
+				t.Fatal(err)
+			}
+
+			want := bytes.Repeat([]byte{'?'}, 16)
+			buf := slices.Clone(want)
+			if err := fpc.SetReadDeadline(time.Now().Add(40 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			n, addr, err := fpc.ReadFrom(buf)
+			if n != 0 || addr != nil || !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("timed-out ReadFrom = (%d, %v, %v), want (0, nil, os.ErrDeadlineExceeded)", n, addr, err)
+			}
+			if !bytes.Equal(buf, want) {
+				t.Fatalf("caller slice modified before delayed delivery: got %q, want %q", buf, want)
+			}
+
+			if err := fpc.SetReadDeadline(time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			deliverBuf := make([]byte, 16)
+			n, _, err = fpc.ReadFrom(deliverBuf)
+			if err != nil || string(deliverBuf[:n]) != "STAGED-LATER" {
+				t.Fatalf("retry ReadFrom = (%q, %v), want (\"STAGED-LATER\", nil)", deliverBuf[:n], err)
+			}
+		})
+	})
+}
+
+func TestFaultPacketConnDialContextHermeticVsOSFallback(t *testing.T) {
+	srv, cli := wiretest.NewPacketPair(30251, 30252)
+	defer srv.Close()
+	defer cli.Close()
+
+	wrappedPair := wiretest.WrapPacketConn(srv, wiretest.PacketFault{})
+	if _, err := wrappedPair.DialContext(t.Context(), "udp", srv.LocalAddr().String()); err == nil || errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("wrapped PacketConn DialContext err = %v, want non-ErrUnsupported *net.OpError", err)
+	} else {
+		var opErr *net.OpError
+		if !errors.As(err, &opErr) {
+			t.Fatalf("wrapped PacketConn DialContext err = %T (%v), want *net.OpError", err, err)
+		}
+	}
+
+	realUDP, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.ListenPacket: %v", err)
+	}
+	defer realUDP.Close()
+
+	wrappedReal := wiretest.WrapPacketConn(realUDP, wiretest.PacketFault{})
+	if _, err := wrappedReal.DialContext(t.Context(), "udp", realUDP.LocalAddr().String()); !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("wrapped real *net.UDPConn DialContext err = %v, want errors.ErrUnsupported", err)
+	}
+}
