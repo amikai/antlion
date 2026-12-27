@@ -62,6 +62,62 @@ func TestDeadlockHelperRecursive(t *testing.T) {
 	a.Lock()
 }
 
+func TestDeadlockDetectsChanMutexABBAPotentialCycle(t *testing.T) {
+	runDeadlockHelper(t, "TestDeadlockHelperChanMutexABBA", "chan_abba", "POTENTIAL DEADLOCK: Inconsistent locking.")
+}
+
+func TestDeadlockHelperChanMutexABBA(t *testing.T) {
+	if os.Getenv(helperEnv) != "chan_abba" {
+		return
+	}
+	cm := lock.NewChanMutex()
+	var mu lock.Mutex
+
+	cm.Lock()
+	mu.Lock()
+	mu.Unlock()
+	cm.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		mu.Lock()
+		if err := cm.LockContext(t.Context()); err == nil {
+			cm.Unlock()
+		}
+		mu.Unlock()
+	}()
+	<-done
+}
+
+func TestDeadlockDetectsChanMutexRecursiveLock(t *testing.T) {
+	runDeadlockHelper(t, "TestDeadlockHelperChanMutexRecursiveLock", "chan_recursive", "POTENTIAL DEADLOCK: Recursive locking:")
+}
+
+func TestDeadlockHelperChanMutexRecursiveLock(t *testing.T) {
+	if os.Getenv(helperEnv) != "chan_recursive" {
+		return
+	}
+	cm := lock.NewChanMutex()
+	cm.Lock()
+	defer cm.Unlock()
+	cm.Lock()
+}
+
+func TestDeadlockDetectsChanMutexRecursiveLockContext(t *testing.T) {
+	runDeadlockHelper(t, "TestDeadlockHelperChanMutexRecursiveLockContext", "chan_recursive_ctx", "POTENTIAL DEADLOCK: Recursive locking:")
+}
+
+func TestDeadlockHelperChanMutexRecursiveLockContext(t *testing.T) {
+	if os.Getenv(helperEnv) != "chan_recursive_ctx" {
+		return
+	}
+	cm := lock.NewChanMutex()
+	cm.Lock()
+	defer cm.Unlock()
+	_ = cm.LockContext(t.Context())
+}
+
 func runDeadlockHelper(t *testing.T, testName, mode, wantSubstr string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -109,6 +165,46 @@ func TestDeadlockSynctestCompatible(t *testing.T) {
 			rw.Lock()
 			rw.Unlock()
 			mu.Unlock()
+		})
+	}
+}
+
+func TestDeadlockChanMutexSynctestCompatible(t *testing.T) {
+	for i := range 3 {
+		synctest.Test(t, func(t *testing.T) {
+			cm := lock.NewChanMutex()
+			var mu lock.Mutex
+			start := time.Now()
+
+			cm.Lock()
+			waiterDone := make(chan time.Duration, 1)
+			go func() {
+				cm.Lock()
+				mu.Lock()
+				elapsed := time.Since(start)
+				mu.Unlock()
+				cm.Unlock()
+				waiterDone <- elapsed
+			}()
+
+			ctxErrCh := make(chan error, 1)
+			go func() {
+				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+				defer cancel()
+				ctxErrCh <- cm.LockContext(ctx)
+			}()
+
+			synctest.Wait()
+			time.Sleep(50 * time.Millisecond)
+			if err := <-ctxErrCh; !errors.Is(err, context.DeadlineExceeded) {
+				cm.Unlock()
+				t.Fatalf("bubble %d LockContext err = %v; want DeadlineExceeded", i, err)
+			}
+			cm.Unlock()
+
+			if got := <-waiterDone; got != 50*time.Millisecond {
+				t.Fatalf("bubble %d waiter elapsed = %v; want 50ms", i, got)
+			}
 		})
 	}
 }

@@ -2,6 +2,7 @@ package tlstest
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -9,8 +10,12 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"io"
 	"math/big"
 	"net"
+	"net/http"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -398,5 +403,200 @@ func TestIssueClientCertWithExtensions(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("missing role extension on issued client cert: %+v", cert.Leaf.Extensions)
+	}
+}
+
+type customSANAddr string
+
+func (a customSANAddr) Network() string { return "tcp" }
+func (a customSANAddr) String() string  { return string(a) }
+
+func TestSetupServerWithAddrsVerifiesCustomIPAndDNSSANs(t *testing.T) {
+	t.Parallel()
+
+	srvCfg := &tls.Config{}
+	var typedNilTCP *net.TCPAddr
+	pki, err := SetupServerWithAddrs(
+		"pkgtest",
+		srvCfg,
+		nil,
+		typedNilTCP,
+		&net.TCPAddr{IP: net.IPv4zero, Port: 8443},
+		&net.TCPAddr{IP: net.IPv6unspecified, Port: 8443},
+		&net.TCPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 8443},
+		customSANAddr("[::ffff:10.0.0.1]:9443"),
+		customSANAddr("virtual.test:8443"),
+		customSANAddr("VIRTUAL.TEST:9443"),
+		customSANAddr("LOCALHOST:8443"),
+		&net.UnixAddr{Name: "/tmp/non-san.sock", Net: "unix"},
+	)
+	if err != nil || pki == nil {
+		t.Fatalf("SetupServerWithAddrs = (%v, %v)", pki, err)
+	}
+
+	leaf := pki.Certificate()
+	if !slices.Equal(leaf.DNSNames, []string{"localhost", "virtual.test"}) {
+		t.Fatalf("DNSNames = %v; want [localhost virtual.test]", leaf.DNSNames)
+	}
+	wantIPs := []net.IP{
+		net.IPv4(127, 0, 0, 1),
+		net.IPv6loopback,
+		net.IPv4(10, 0, 0, 1),
+	}
+	if len(leaf.IPAddresses) != len(wantIPs) {
+		t.Fatalf("IPAddresses = %v; want %v", leaf.IPAddresses, wantIPs)
+	}
+	for i, want := range wantIPs {
+		if !leaf.IPAddresses[i].Equal(want) {
+			t.Fatalf("IPAddresses[%d] = %v; want %v", i, leaf.IPAddresses[i], want)
+		}
+	}
+
+	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		rawLn, err = net.Listen("tcp6", "[::1]:0")
+	}
+	if err != nil {
+		t.Fatalf("listen loopback: %v", err)
+	}
+	defer rawLn.Close()
+
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("ok"))
+		}),
+	}
+	defer srv.Close()
+	go func() { _ = srv.Serve(tls.NewListener(rawLn, srvCfg)) }()
+
+	targetAddr := rawLn.Addr().String()
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, network, targetAddr)
+		},
+		TLSClientConfig: &tls.Config{
+			RootCAs: pki.CertPool(),
+		},
+	}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr}
+
+	for _, url := range []string{
+		"https://10.0.0.1:8443/",
+		"https://virtual.test:8443/",
+		"https://127.0.0.1:8443/",
+		"https://[::1]:8443/",
+		"https://localhost:8443/",
+	} {
+		resp, err := client.Get(url)
+		if err != nil {
+			t.Fatalf("GET %s failed TLS verification: %v", url, err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil || string(body) != "ok" {
+			t.Fatalf("GET %s body = (%q, %v); want ok", url, body, err)
+		}
+	}
+
+	for _, untrustedURL := range []string{
+		"https://10.0.0.2:8443/",
+		"https://unlisted.test:8443/",
+	} {
+		if resp, err := client.Get(untrustedURL); err == nil {
+			_ = resp.Body.Close()
+			t.Fatalf("GET %s unexpectedly succeeded without matching SAN", untrustedURL)
+		}
+	}
+}
+
+func TestCloneConnectionStateFieldInventory(t *testing.T) {
+	t.Parallel()
+
+	accountedExportedRefs := map[string]bool{
+		"PeerCertificates":            true,
+		"VerifiedChains":              true,
+		"SignedCertificateTimestamps": true,
+		"OCSPResponse":                true,
+		"TLSUnique":                   true,
+		"LocalCertificate":            true,
+	}
+	accountedUnexportedRefs := map[string]reflect.Kind{
+		"ekm": reflect.Func,
+	}
+
+	csType := reflect.TypeFor[tls.ConnectionState]()
+	var src tls.ConnectionState
+	srcVal := reflect.ValueOf(&src).Elem()
+
+	for i := range csType.NumField() {
+		f := csType.Field(i)
+		if !typeContainsReference(f.Type) {
+			continue
+		}
+		if !f.IsExported() {
+			if wantKind, ok := accountedUnexportedRefs[f.Name]; !ok || f.Type.Kind() != wantKind {
+				t.Fatalf("unaccounted unexported reference field tls.ConnectionState.%s (%v); review CloneConnectionState", f.Name, f.Type)
+			}
+			continue
+		}
+		if !accountedExportedRefs[f.Name] {
+			t.Fatalf("unaccounted exported reference field tls.ConnectionState.%s (%v); update CloneConnectionState and TestCloneConnectionStateFieldInventory", f.Name, f.Type)
+		}
+
+		fv := srcVal.Field(i)
+		switch f.Name {
+		case "PeerCertificates":
+			fv.Set(reflect.ValueOf([]*x509.Certificate{{Raw: []byte{1, 2}}}))
+		case "VerifiedChains":
+			fv.Set(reflect.ValueOf([][]*x509.Certificate{{{Raw: []byte{3, 4}}}}))
+		case "SignedCertificateTimestamps", "LocalCertificate":
+			fv.Set(reflect.ValueOf([][]byte{{0xaa, 0xbb}}))
+		case "OCSPResponse", "TLSUnique":
+			fv.Set(reflect.ValueOf([]byte{0xcc, 0xdd}))
+		default:
+			t.Fatalf("populate test fixture for tls.ConnectionState.%s", f.Name)
+		}
+	}
+
+	cp := CloneConnectionState(&src)
+	cpVal := reflect.ValueOf(cp).Elem()
+	for i := range csType.NumField() {
+		f := csType.Field(i)
+		if !f.IsExported() || !typeContainsReference(f.Type) {
+			continue
+		}
+		sv := srcVal.Field(i)
+		cv := cpVal.Field(i)
+		if sv.IsZero() || cv.IsZero() {
+			t.Fatalf("field tls.ConnectionState.%s was zero in CloneConnectionState check", f.Name)
+		}
+		if sv.Pointer() == cv.Pointer() {
+			t.Fatalf("CloneConnectionState aliased backing storage for tls.ConnectionState.%s", f.Name)
+		}
+	}
+}
+
+func typeContainsReference(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Bool,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+		reflect.Float32, reflect.Float64,
+		reflect.Complex64, reflect.Complex128,
+		reflect.String:
+		return false
+	case reflect.Array:
+		return typeContainsReference(t.Elem())
+	case reflect.Struct:
+		for i := range t.NumField() {
+			if typeContainsReference(t.Field(i).Type) {
+				return true
+			}
+		}
+		return false
+	default:
+		return true
 	}
 }

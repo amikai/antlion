@@ -1,6 +1,12 @@
 package lock
 
-import deadlock "github.com/sasha-s/go-deadlock"
+import (
+	"context"
+	"runtime"
+	"sync/atomic"
+
+	deadlock "github.com/sasha-s/go-deadlock"
+)
 
 const Enabled = true
 
@@ -15,3 +21,79 @@ func init() {
 type Mutex = deadlock.Mutex
 
 type RWMutex = deadlock.RWMutex
+
+type chanMutexState struct {
+	ch      chan struct{}
+	owner   atomic.Int64
+	orderMu deadlock.Mutex
+}
+
+type ChanMutex struct {
+	state *chanMutexState
+}
+
+func NewChanMutex() ChanMutex {
+	return ChanMutex{
+		state: &chanMutexState{
+			ch: make(chan struct{}, 1),
+		},
+	}
+}
+
+func (m ChanMutex) Lock() {
+	gid := currentGoroutineID()
+	if gid != 0 && m.state.owner.Load() == gid {
+		m.state.orderMu.Lock()
+	}
+	m.state.ch <- struct{}{}
+	m.state.orderMu.Lock()
+	m.state.owner.Store(gid)
+}
+
+func (m ChanMutex) LockContext(ctx context.Context) error {
+	gid := currentGoroutineID()
+	if gid != 0 && m.state.owner.Load() == gid {
+		m.state.orderMu.Lock()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case m.state.ch <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-m.state.ch
+			return err
+		}
+		m.state.orderMu.Lock()
+		m.state.owner.Store(gid)
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m ChanMutex) Unlock() {
+	m.state.owner.Store(0)
+	m.state.orderMu.Unlock()
+	<-m.state.ch
+}
+
+func currentGoroutineID() int64 {
+	var buf [64]byte
+	b := buf[:runtime.Stack(buf[:], false)]
+	const prefix = "goroutine "
+	if len(b) <= len(prefix) || string(b[:len(prefix)]) != prefix {
+		return 0
+	}
+	b = b[len(prefix):]
+	var id int64
+	i := 0
+	for i < len(b) && b[i] >= '0' && b[i] <= '9' {
+		id = id*10 + int64(b[i]-'0')
+		i++
+	}
+	if i == 0 || i >= len(b) || b[i] != ' ' {
+		return 0
+	}
+	return id
+}

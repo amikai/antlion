@@ -299,7 +299,7 @@ func copySkillSandbox(t *testing.T, pkg, skill string) string {
 	root := filepath.Join("..", "..")
 	tmp := t.TempDir()
 	skillDir := filepath.Join(".agents", "skills", skill)
-	for _, dir := range []string{pkg, filepath.Join("internal", "lock"), skillDir} {
+	for _, dir := range []string{pkg, "internal", skillDir} {
 		dst := filepath.Join(tmp, dir)
 		if err := os.MkdirAll(dst, 0755); err != nil {
 			t.Fatal(err)

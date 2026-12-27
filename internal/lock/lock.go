@@ -2,10 +2,43 @@
 
 package lock
 
-import "sync"
+import (
+	"context"
+	"sync"
+)
 
 const Enabled = false
 
 type Mutex = sync.Mutex
 
 type RWMutex = sync.RWMutex
+
+type ChanMutex chan struct{}
+
+func NewChanMutex() ChanMutex {
+	return make(ChanMutex, 1)
+}
+
+func (m ChanMutex) Lock() {
+	m <- struct{}{}
+}
+
+func (m ChanMutex) LockContext(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case m <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-m
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m ChanMutex) Unlock() {
+	<-m
+}

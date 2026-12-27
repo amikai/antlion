@@ -12,8 +12,10 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"net/netip"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -54,6 +56,13 @@ func verifiesClientCert(auth tls.ClientAuthType) bool {
 //     leave cfg.ClientCAs untouched so CertificateRequest does not restrict
 //     AcceptableCAs against self-signed or external-CA client certificates.
 func SetupServer(pkg string, cfg *tls.Config) (*PKI, error) {
+	return SetupServerWithAddrs(pkg, cfg)
+}
+
+// SetupServerWithAddrs behaves like SetupServer and includes any non-unspecified
+// IP addresses or DNS hostnames from addrs in the generated server certificate's
+// Subject Alternative Names alongside localhost, 127.0.0.1, and ::1.
+func SetupServerWithAddrs(pkg string, cfg *tls.Config, addrs ...net.Addr) (*PKI, error) {
 	if cfg == nil {
 		return nil, nil
 	}
@@ -65,7 +74,7 @@ func SetupServer(pkg string, cfg *tls.Config) (*PKI, error) {
 
 	pki := &PKI{}
 	if needServerCert {
-		srvCert, srvLeaf, err := GenerateLoopbackCert(pkg)
+		srvCert, srvLeaf, err := generateServerCert(pkg, addrs...)
 		if err != nil {
 			return nil, err
 		}
@@ -167,6 +176,10 @@ func (p *PKI) IssueClientCertWithExtensions(pkg, commonName string, extraExts ..
 // GenerateLoopbackCert generates a self-signed ECDSA P-256 loopback server
 // certificate valid for localhost, 127.0.0.1, and ::1.
 func GenerateLoopbackCert(pkg string) (tls.Certificate, *x509.Certificate, error) {
+	return generateServerCert(pkg)
+}
+
+func generateServerCert(pkg string, addrs ...net.Addr) (tls.Certificate, *x509.Certificate, error) {
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return tls.Certificate{}, nil, fmt.Errorf("%s: generate TLS key: %w", pkg, err)
@@ -177,6 +190,7 @@ func GenerateLoopbackCert(pkg string) (tls.Certificate, *x509.Certificate, error
 		return tls.Certificate{}, nil, fmt.Errorf("%s: generate TLS serial: %w", pkg, err)
 	}
 
+	dnsNames, ipAddrs := collectServerSANs(addrs...)
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
@@ -188,11 +202,8 @@ func GenerateLoopbackCert(pkg string) (tls.Certificate, *x509.Certificate, error
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
 		IsCA:                  true,
-		DNSNames:              []string{"localhost"},
-		IPAddresses: []net.IP{
-			net.IPv4(127, 0, 0, 1),
-			net.IPv6loopback,
-		},
+		DNSNames:              dnsNames,
+		IPAddresses:           ipAddrs,
 	}
 
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
@@ -208,6 +219,70 @@ func GenerateLoopbackCert(pkg string) (tls.Certificate, *x509.Certificate, error
 		PrivateKey:  priv,
 		Leaf:        leaf,
 	}, leaf, nil
+}
+
+func collectServerSANs(addrs ...net.Addr) ([]string, []net.IP) {
+	dnsNames := []string{"localhost"}
+	ipAddrs := []net.IP{
+		net.IPv4(127, 0, 0, 1),
+		net.IPv6loopback,
+	}
+	for _, a := range addrs {
+		if isNilAddr(a) || strings.HasPrefix(a.Network(), "unix") {
+			continue
+		}
+		raw := strings.TrimSpace(a.String())
+		if raw == "" || raw == "<nil>" {
+			continue
+		}
+		host, _, err := net.SplitHostPort(raw)
+		if err != nil {
+			host = raw
+		}
+		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+			host = host[1 : len(host)-1]
+		}
+		if ip, err := netip.ParseAddr(host); err == nil {
+			if !ip.IsUnspecified() {
+				candidate := net.IP(ip.Unmap().AsSlice())
+				if !slices.ContainsFunc(ipAddrs, func(existing net.IP) bool { return existing.Equal(candidate) }) {
+					ipAddrs = append(ipAddrs, candidate)
+				}
+			}
+			continue
+		}
+		if host != "" && !strings.ContainsAny(host, "/\\") && isIA5ASCII(host) &&
+			!slices.ContainsFunc(dnsNames, func(existing string) bool { return strings.EqualFold(existing, host) }) {
+			dnsNames = append(dnsNames, host)
+		}
+	}
+	return dnsNames, ipAddrs
+}
+
+func isNilAddr(a net.Addr) bool {
+	if a == nil {
+		return true
+	}
+	switch v := a.(type) {
+	case *net.TCPAddr:
+		return v == nil
+	case *net.UDPAddr:
+		return v == nil
+	case *net.IPAddr:
+		return v == nil
+	case *net.UnixAddr:
+		return v == nil
+	}
+	return false
+}
+
+func isIA5ASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] == 0 || s[i] > 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 func generateClientCA(pkg string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
