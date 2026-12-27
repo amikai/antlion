@@ -188,7 +188,7 @@ func TestSaramaGroupHeartbeat(t *testing.T) {
 // Every claim stops, and the member has to join again, which rebalances the group.
 func TestSaramaGroupHeartbeatCoordinatorRestart(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in IBM/sarama v1.62.0, not reported yet: a short restart of the coordinator ends the consumer group session, because heartbeats are retried without a backoff")
+		t.Skip("upstream bug in IBM/sarama v1.62.0, not reported yet: a coordinator that refuses connections for a moment ends the consumer group session, because heartbeats are retried without a backoff")
 	}
 	testSaramaGroupSession(t, 300*time.Millisecond)
 }
