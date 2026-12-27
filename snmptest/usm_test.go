@@ -894,3 +894,67 @@ func TestPasswordToKeyHashesRepeatedPassword(t *testing.T) {
 		}
 	}
 }
+
+func TestUSMDecodeDoesNotCacheForgedEngineIDsAndCapsCache(t *testing.T) {
+	proc := newUSMProcessorWithSeed(1)
+	user := V3User{
+		Name:         "ops",
+		AuthProtocol: AuthSHA256,
+		AuthPass:     "authpass-1234",
+		PrivProtocol: PrivAES128,
+		PrivPass:     "privpass-1234",
+	}
+	lookup := func(name string, _ []byte) (V3User, bool) {
+		return user, name == user.Name
+	}
+
+	validWire, err := proc.encodeV3Message(Packet{
+		Version:   Version3,
+		PDUType:   PDUTrapV2,
+		RequestID: 1,
+		VarBinds:  []VarBind{{OID: OID{1, 3, 6, 1, 2, 1, 1, 3, 0}, Value: TimeTicks(1)}},
+		V3: &V3Header{
+			MsgID:       1,
+			Flags:       v3FlagAuth,
+			EngineID:    []byte("eng-valid"),
+			EngineBoots: 1,
+			EngineTime:  1,
+			UserName:    user.Name,
+		},
+	}, &user)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Clear kulCache from encodeV3Message and verify forged MAC packets with
+	// distinct EngineIDs do not populate kulCache.
+	proc.mu.Lock()
+	clear(proc.kulCache)
+	proc.mu.Unlock()
+
+	for i := range 20 {
+		forged := bytes.Replace(validWire, []byte("eng-valid"), []byte{byte('e'), byte('n'), byte('g'), byte('-'), byte('b'), byte('a'), byte('d'), byte('0' + i/10), byte('0' + i%10)}, 1)
+		if _, err := proc.decodeV3Message(forged, lookup); !errors.Is(err, ErrAuthenticationFailure) {
+			t.Fatalf("forged %d err = %v, want ErrAuthenticationFailure", i, err)
+		}
+	}
+	proc.mu.RLock()
+	forgedCached := len(proc.kulCache)
+	proc.mu.RUnlock()
+	if forgedCached != 0 {
+		t.Fatalf("kulCache len after forged packets = %d, want 0", forgedCached)
+	}
+
+	for i := range maxUSMCacheEntries + 32 {
+		eng := []byte{0x80, 0x00, byte(i >> 8), byte(i)}
+		if _, err := proc.localizedKey(user.AuthProtocol, user.AuthPass, eng); err != nil {
+			t.Fatal(err)
+		}
+	}
+	proc.mu.RLock()
+	cappedLen := len(proc.kulCache)
+	proc.mu.RUnlock()
+	if cappedLen > maxUSMCacheEntries {
+		t.Fatalf("kulCache len = %d, exceeds cap %d", cappedLen, maxUSMCacheEntries)
+	}
+}

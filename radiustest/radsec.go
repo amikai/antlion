@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/amikai/testkit/internal/lock"
 	"github.com/amikai/testkit/internal/tlstest"
 )
 
@@ -137,31 +138,24 @@ func dialStreamEndpoint(ctx context.Context, ln net.Listener, fallbackAddr strin
 }
 
 // chanWriter serializes concurrent RADIUS replies on a single TCP/TLS stream
-// connection using a 1-buffered channel rather than sync.Mutex so goroutines
-// remain durably blocked inside testing/synctest bubbles when virtual stream
-// delays are injected.
+// connection using lock.ChanMutex so goroutines remain durably blocked inside
+// testing/synctest bubbles when virtual stream delays are injected while
+// remaining tracked under deadlocktest.
 type chanWriter struct {
-	sem    chan struct{}
+	mu     lock.ChanMutex
 	conn   net.Conn
 	cancel context.CancelFunc
 }
 
 func newChanWriter(conn net.Conn, cancel context.CancelFunc) *chanWriter {
-	sem := make(chan struct{}, 1)
-	sem <- struct{}{}
-	return &chanWriter{sem: sem, conn: conn, cancel: cancel}
+	return &chanWriter{mu: lock.NewChanMutex(), conn: conn, cancel: cancel}
 }
 
 func (w *chanWriter) writePacket(ctx context.Context, wire []byte) error {
-	select {
-	case <-w.sem:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	defer func() { w.sem <- struct{}{} }()
-	if err := ctx.Err(); err != nil {
+	if err := w.mu.LockContext(ctx); err != nil {
 		return err
 	}
+	defer w.mu.Unlock()
 
 	for len(wire) > 0 {
 		n, err := w.conn.Write(wire)
@@ -364,18 +358,18 @@ func (s *Server) handleStreamPacket(ctx context.Context, in streamPacketInput) {
 	if in.snap.onPacket != nil && !s.invokeOnPacket(in.snap.onPacket, ex) {
 		return
 	}
-	s.recordRequest(finishRecordedRadiusRequest(orig, ex))
 	if ex.action == actionDrop {
+		s.recordRequest(finishRecordedRadiusRequest(orig, ex, nil))
 		return
 	}
+	wire, encErr := encodeRadiusExchange(in.parsed.req.Authenticator, ex)
+	s.recordRequest(finishRecordedRadiusRequest(orig, ex, encErr))
 	if !sleepContext(ctx, radiusResponseDelay(ex, in.snap.delay)) {
 		return
 	}
-
-	wire, err := encodeRadiusExchange(in.parsed.req.Authenticator, ex)
-	if err != nil {
+	if encErr != nil {
 		if ctx.Err() == nil {
-			s.reportError("radiustest: sign stream response failed: %v", err)
+			s.reportError("radiustest: sign stream response failed: %v", encErr)
 		}
 		return
 	}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/internal/tlstest"
 )
 
@@ -337,6 +338,8 @@ func (s *Server) Start() {
 		} else {
 			s.Conn = listenLoopbackUDP()
 		}
+	} else if s.Conn != nil {
+		s.Conn = nettest.AllowMaxDatagram(s.Conn)
 	}
 
 	var primaryAddr net.Addr
@@ -365,7 +368,11 @@ func (s *Server) Start() {
 			if cfg.MinVersion == 0 {
 				cfg.MinVersion = tls.VersionTLS12
 			}
-			pki, err := tlstest.SetupServer("radiustest", cfg)
+			sanAddrs := []net.Addr{lnAddr}
+			if s.Conn != nil && s.Conn.LocalAddr() != nil {
+				sanAddrs = append(sanAddrs, s.Conn.LocalAddr())
+			}
+			pki, err := tlstest.SetupServerWithAddrs("radiustest", cfg, sanAddrs...)
 			if err != nil {
 				panic(err)
 			}
@@ -750,18 +757,18 @@ func (s *Server) handlePacket(ctx context.Context, in packetInput) {
 	if in.snap.onPacket != nil && !s.invokeOnPacket(in.snap.onPacket, ex) {
 		return
 	}
-	s.recordRequest(finishRecordedRadiusRequest(orig, ex))
 	if ex.action == actionDrop {
+		s.recordRequest(finishRecordedRadiusRequest(orig, ex, nil))
 		return
 	}
+	wire, encErr := encodeRadiusExchange(in.parsed.req.Authenticator, ex)
+	s.recordRequest(finishRecordedRadiusRequest(orig, ex, encErr))
 	if !sleepContext(ctx, radiusResponseDelay(ex, in.snap.delay)) {
 		return
 	}
-
-	wire, err := encodeRadiusExchange(in.parsed.req.Authenticator, ex)
-	if err != nil {
+	if encErr != nil {
 		if ctx.Err() == nil {
-			s.reportError("radiustest: sign response failed: %v", err)
+			s.reportError("radiustest: sign response failed: %v", encErr)
 		}
 		return
 	}

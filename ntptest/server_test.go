@@ -1453,3 +1453,68 @@ func TestWaitForRequestPrefersStoredRecordOverContextError(t *testing.T) {
 		}
 	}
 }
+
+func TestEncodeFailureRecordsDroppedBeforeDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rec := &recordingTB{TB: t, errCh: make(chan struct{}, 2)}
+		srvConn, cliConn := wiretest.NewPacketPair(12390, 12391)
+		defer cliConn.Close()
+
+		srv := NewUnstartedServer(t)
+		srv.t = rec
+		srv.Conn = srvConn
+		srv.SetOnPacket(func(ex *Exchange) {
+			switch ex.Seq {
+			case 1:
+				// Unknown ResponseKeyID fails encodeNTPExchange.
+				ex.ResponseKeyID = 999
+				ex.Delay = 200 * time.Millisecond
+			case 2:
+				// Valid reply with delay still wakes WaitForRequest before sleeping.
+				ex.Delay = 500 * time.Millisecond
+			}
+		})
+		srv.Start()
+		defer srv.Close()
+
+		reqWire, err := (Packet{Version: 4, Mode: ModeClient, TransmitTime: 0x100}).MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t0 := time.Now()
+		if _, err := cliConn.Write(reqWire); err != nil {
+			t.Fatal(err)
+		}
+
+		// WaitForRequest returns immediately (at t=0, before the 200ms delay) with Dropped=true.
+		got1, err := srv.WaitForRequest(t.Context(), func(r RecordedRequest) bool { return r.Seq == 1 })
+		if err != nil {
+			t.Fatalf("WaitForRequest(Seq 1): %v", err)
+		}
+		if time.Since(t0) != 0 {
+			t.Fatalf("WaitForRequest waited %v, want 0 (recorded before SleepContext)", time.Since(t0))
+		}
+		if !got1.Dropped || got1.Response != (Packet{}) || got1.CryptoNAK {
+			t.Fatalf("encode-failed RecordedRequest = %+v, want Dropped=true and zero Response", got1)
+		}
+
+		time.Sleep(250 * time.Millisecond)
+		synctest.Wait()
+		rec.mu.Lock()
+		errCnt := len(rec.errors)
+		rec.mu.Unlock()
+		if errCnt != 1 {
+			t.Fatalf("reported errors = %d, want 1 unknown ResponseKeyID error", errCnt)
+		}
+
+		t1 := time.Now()
+		if _, err := cliConn.Write(reqWire); err != nil {
+			t.Fatal(err)
+		}
+		got2, err := srv.WaitForRequest(t.Context(), func(r RecordedRequest) bool { return r.Seq == 2 })
+		if err != nil || got2.Dropped || time.Since(t1) != 0 {
+			t.Fatalf("Seq 2 WaitForRequest = (%+v, %v, elapsed=%v), want Dropped=false at elapsed=0",
+				got2, err, time.Since(t1))
+		}
+	})
+}

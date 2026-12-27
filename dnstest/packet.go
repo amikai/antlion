@@ -95,6 +95,9 @@ type Header struct {
 	Truncated          bool
 	RecursionDesired   bool
 	RecursionAvailable bool
+	Zero               bool
+	AuthenticatedData  bool
+	CheckingDisabled   bool
 	RCode              RCode
 }
 
@@ -871,6 +874,9 @@ func ParseMessage(wire []byte) (Message, error) {
 			Truncated:          flags&(1<<9) != 0,
 			RecursionDesired:   flags&(1<<8) != 0,
 			RecursionAvailable: flags&(1<<7) != 0,
+			Zero:               flags&(1<<6) != 0,
+			AuthenticatedData:  flags&(1<<5) != 0,
+			CheckingDisabled:   flags&(1<<4) != 0,
 			RCode:              RCode(flags & 0x0F),
 		},
 	}
@@ -1093,14 +1099,18 @@ func (msg Message) MarshalBinary() ([]byte, error) {
 		len(msg.Authorities) > 0xFFFF || len(msg.Additionals) > 0xFFFF {
 		return nil, errors.New("dnstest: DNS section count exceeds uint16")
 	}
-	if msg.Header.RCode > 0x0F {
-		i := slices.IndexFunc(msg.Additionals, func(r Record) bool { return r.Type == TypeOPT })
-		if i < 0 {
-			return nil, fmt.Errorf("dnstest: extended RCode %d requires an EDNS0 OPT record", msg.Header.RCode)
+	if i := slices.IndexFunc(msg.Additionals, func(r Record) bool { return r.Type == TypeOPT }); i >= 0 {
+		optUpper := msg.Additionals[i].TTL >> 24
+		if msg.Header.RCode > 0x0F || optUpper <= 0x0F {
+			wantUpper := uint32(msg.Header.RCode>>4) << 24
+			if msg.Additionals[i].TTL&0xFF000000 != wantUpper {
+				msg.Additionals = slices.Clone(msg.Additionals)
+				opt := &msg.Additionals[i]
+				opt.TTL = (opt.TTL & 0x00FFFFFF) | wantUpper
+			}
 		}
-		msg.Additionals = slices.Clone(msg.Additionals)
-		opt := &msg.Additionals[i]
-		opt.TTL = opt.TTL&0x00FFFFFF | uint32(msg.Header.RCode>>4)<<24
+	} else if msg.Header.RCode > 0x0F {
+		return nil, fmt.Errorf("dnstest: extended RCode %d requires an EDNS0 OPT record", msg.Header.RCode)
 	}
 	buf := make([]byte, dnsHeaderSize, 64)
 	binary.BigEndian.PutUint16(buf[0:2], msg.Header.ID)
@@ -1121,6 +1131,15 @@ func (msg Message) MarshalBinary() ([]byte, error) {
 	}
 	if msg.Header.RecursionAvailable {
 		flags |= 1 << 7
+	}
+	if msg.Header.Zero {
+		flags |= 1 << 6
+	}
+	if msg.Header.AuthenticatedData {
+		flags |= 1 << 5
+	}
+	if msg.Header.CheckingDisabled {
+		flags |= 1 << 4
 	}
 	flags |= uint16(msg.Header.RCode & 0x0F)
 	binary.BigEndian.PutUint16(buf[2:4], flags)
@@ -1196,6 +1215,21 @@ func marshalWithLimit(msg Message, maxBytes int) ([]byte, bool, error) {
 	wire, err = trunc.MarshalBinary()
 	if err != nil {
 		return nil, true, err
+	}
+	if len(wire) > maxBytes && len(trunc.Additionals) > 0 {
+		stripped := false
+		for i := range trunc.Additionals {
+			if len(trunc.Additionals[i].Data) > 0 {
+				trunc.Additionals[i].Data = nil
+				stripped = true
+			}
+		}
+		if stripped {
+			wire, err = trunc.MarshalBinary()
+			if err != nil {
+				return nil, true, err
+			}
+		}
 	}
 	return wire, true, nil
 }

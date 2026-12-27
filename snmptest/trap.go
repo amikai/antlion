@@ -185,6 +185,8 @@ func (r *TrapReceiver) Start() {
 	r.core.ensureDefaults(newUSMProcessor())
 	if r.Conn == nil {
 		r.Conn = listenLoopbackUDP()
+	} else {
+		r.Conn = allowMaxDatagram(r.Conn)
 	}
 	localAddr := r.Conn.LocalAddr()
 	if localAddr == nil {
@@ -457,6 +459,9 @@ func (r *TrapReceiver) handleDatagram(ctx context.Context, conn net.PacketConn, 
 	if ev.record {
 		ev.ex.Trap, onTrap = r.recordTrap(ev.trap)
 	}
+	if onTrap == nil && len(ev.immediateWire) == 0 && ev.immediateErr == nil && (ev.ex == nil || ev.ex.action == actionDrop) {
+		return
+	}
 	r.wg.Add(1)
 	go r.respond(ctx, conn, addr, snap.usm, ev, onTrap)
 }
@@ -482,7 +487,7 @@ func (r *TrapReceiver) respond(ctx context.Context, conn net.PacketConn, addr ne
 	if ev.ex.action == actionDrop {
 		return
 	}
-	if !sleepContext(ctx, max(ev.ex.Delay, 0)) {
+	if !sleepContext(ctx, responseDelay(0, ev.ex.Delay)) {
 		return
 	}
 

@@ -252,4 +252,44 @@ func TestEngineHelpersAndTimeWindowBoundaries(t *testing.T) {
 	if !sleepContext(context.Background(), 0) {
 		t.Fatal("sleepContext(active, 0) = false, want true")
 	}
+	if got := responseDelay(time.Second, time.Duration(math.MaxInt64)); got != time.Duration(math.MaxInt64) {
+		t.Fatalf("responseDelay overflow = %v, want MaxInt64", got)
+	}
+}
+
+func TestMIBGetNextAndGetBulkSkipMidTableExceptions(t *testing.T) {
+	var s mibStore
+	s.set(MustParseOID("1.3.6.1.4.1.99.1.0"), OctetString("first"), false)
+	s.set(MustParseOID("1.3.6.1.4.1.99.2.0"), NoSuchObject(), false)
+	s.set(MustParseOID("1.3.6.1.4.1.99.3.0"), NoSuchInstance(), false)
+	s.set(MustParseOID("1.3.6.1.4.1.99.4.0"), EndOfMibView(), false)
+	s.set(MustParseOID("1.3.6.1.4.1.99.5.0"), OctetString("last"), false)
+	entries := s.snapshot()
+
+	for _, ver := range []Version{Version1, Version2c, Version3} {
+		vbs, errSt, errIdx, err := evalGetNext(entries, ver, []VarBind{
+			{OID: MustParseOID("1.3.6.1.4.1.99.1.0"), Value: Null()},
+		})
+		if err != nil || errSt != ErrNoError || errIdx != 0 {
+			t.Fatalf("ver %v evalGetNext err = (%v, %v, %d)", ver, err, errSt, errIdx)
+		}
+		if len(vbs) != 1 || vbs[0].OID.String() != "1.3.6.1.4.1.99.5.0" || vbs[0].Value.String() != "last" {
+			t.Fatalf("ver %v evalGetNext = %+v, want 1.3.6.1.4.1.99.5.0=last", ver, vbs)
+		}
+	}
+
+	bulkVBs, errSt, errIdx, err := evalGetBulk(entries, 1, 3, defaultBulkMaxBytes, []VarBind{
+		{OID: MustParseOID("1.3.6.1.4.1.99.1.0"), Value: Null()},
+		{OID: MustParseOID("1.3.6.1.4.1.99"), Value: Null()},
+	})
+	if err != nil || errSt != ErrNoError || errIdx != 0 {
+		t.Fatalf("evalGetBulk err = (%v, %v, %d)", err, errSt, errIdx)
+	}
+	if len(bulkVBs) != 4 ||
+		bulkVBs[0].OID.String() != "1.3.6.1.4.1.99.5.0" ||
+		bulkVBs[1].OID.String() != "1.3.6.1.4.1.99.1.0" ||
+		bulkVBs[2].OID.String() != "1.3.6.1.4.1.99.5.0" ||
+		bulkVBs[3].Value.Type() != TypeEndOfMibView {
+		t.Fatalf("evalGetBulk = %+v", bulkVBs)
+	}
 }

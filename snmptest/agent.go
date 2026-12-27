@@ -166,6 +166,8 @@ func (a *Agent) Start() {
 	a.core.ensureDefaults(newUSMProcessor())
 	if a.Conn == nil {
 		a.Conn = listenLoopbackUDP()
+	} else {
+		a.Conn = allowMaxDatagram(a.Conn)
 	}
 	localAddr := a.Conn.LocalAddr()
 	if localAddr == nil {
@@ -579,7 +581,7 @@ func (a *Agent) respond(ctx context.Context, conn net.PacketConn, addr net.Addr,
 		a.mu.Unlock()
 	}
 
-	totalDelay := snap.delay + max(ex.Delay, 0)
+	totalDelay := responseDelay(snap.delay, ex.Delay)
 	if !sleepContext(ctx, totalDelay) {
 		return
 	}

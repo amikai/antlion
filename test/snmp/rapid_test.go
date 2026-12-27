@@ -115,6 +115,20 @@ func (m *mibModelMachine) nextAfter(oid snmptest.OID) (refEntry, bool) {
 	return m.entries[idx], true
 }
 
+func (m *mibModelMachine) nextVisibleV2(oid snmptest.OID) (refEntry, bool) {
+	cur := oid
+	for {
+		next, ok := m.nextAfter(cur)
+		if !ok {
+			return refEntry{}, false
+		}
+		if !isExceptionType(next.val.Type()) {
+			return next, true
+		}
+		cur = next.oid
+	}
+}
+
 func (m *mibModelMachine) isNoSuchInstance(reqOID snmptest.OID) bool {
 	if len(m.entries) == 0 || len(reqOID) == 0 {
 		return false
@@ -497,7 +511,7 @@ func (m *mibModelMachine) GetNextV2c(rt *rapid.T) {
 	}
 	wantVars := make([]snmptest.VarBind, count)
 	for i, vb := range reqVars {
-		if next, ok := m.nextAfter(vb.OID); ok {
+		if next, ok := m.nextVisibleV2(vb.OID); ok {
 			wantVars[i] = snmptest.VarBind{OID: next.oid.Clone(), Value: next.val.Clone()}
 		} else {
 			wantVars[i] = snmptest.VarBind{OID: vb.OID.Clone(), Value: snmptest.EndOfMibView()}
@@ -548,7 +562,7 @@ func (m *mibModelMachine) GetBulk(rt *rapid.T) {
 
 	var want []snmptest.VarBind
 	for i := range n {
-		if next, ok := m.nextAfter(reqVars[i].OID); ok {
+		if next, ok := m.nextVisibleV2(reqVars[i].OID); ok {
 			want = append(want, snmptest.VarBind{OID: next.oid.Clone(), Value: next.val.Clone()})
 		} else {
 			want = append(want, snmptest.VarBind{OID: reqVars[i].OID.Clone(), Value: snmptest.EndOfMibView()})
@@ -567,7 +581,7 @@ func (m *mibModelMachine) GetBulk(rt *rapid.T) {
 					want = append(want, snmptest.VarBind{OID: cursors[j].Clone(), Value: snmptest.EndOfMibView()})
 					continue
 				}
-				if next, ok := m.nextAfter(cursors[j]); ok {
+				if next, ok := m.nextVisibleV2(cursors[j]); ok {
 					cursors[j] = next.oid.Clone()
 					want = append(want, snmptest.VarBind{OID: next.oid.Clone(), Value: next.val.Clone()})
 					allEnded = false
@@ -696,8 +710,14 @@ func (m *mibModelMachine) Check(rt *rapid.T) {
 	}
 	cursor := snmptest.OID{0, 0}
 	var walked []refEntry
-	if val, ok := m.agent.Get("0.0"); ok {
+	if val, ok := m.agent.Get("0.0"); ok && !isExceptionType(val.Type()) {
 		walked = append(walked, refEntry{oid: snmptest.OID{0, 0}, val: val})
+	}
+	var wantWalked []refEntry
+	for _, e := range m.entries {
+		if !isExceptionType(e.val.Type()) {
+			wantWalked = append(wantWalked, e)
+		}
 	}
 	for {
 		resp := m.exchange(rt, snmptest.Packet{
@@ -712,17 +732,17 @@ func (m *mibModelMachine) Check(rt *rapid.T) {
 		}
 		walked = append(walked, refEntry{oid: vb.OID, val: vb.Value})
 		cursor = vb.OID
-		if len(walked) > len(m.entries)+1 {
-			rt.Fatalf("Check: Agent walk exceeded model length %d", len(m.entries))
+		if len(walked) > len(wantWalked)+1 {
+			rt.Fatalf("Check: Agent walk exceeded model length %d", len(wantWalked))
 		}
 	}
-	if len(walked) != len(m.entries) {
-		rt.Fatalf("Check: walked %d entries, want %d", len(walked), len(m.entries))
+	if len(walked) != len(wantWalked) {
+		rt.Fatalf("Check: walked %d entries, want %d", len(walked), len(wantWalked))
 	}
-	for i := range m.entries {
-		if !walked[i].oid.Equal(m.entries[i].oid) || !walked[i].val.Equal(m.entries[i].val) {
+	for i := range wantWalked {
+		if !walked[i].oid.Equal(wantWalked[i].oid) || !walked[i].val.Equal(wantWalked[i].val) {
 			rt.Fatalf("Check: walk[%d] = (%s, %v), want (%s, %v)",
-				i, walked[i].oid, walked[i].val, m.entries[i].oid, m.entries[i].val)
+				i, walked[i].oid, walked[i].val, wantWalked[i].oid, wantWalked[i].val)
 		}
 	}
 }

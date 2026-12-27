@@ -214,6 +214,7 @@ func authDigestLen(proto AuthProtocol) int {
 const (
 	usmPasswordExpandLen = 1 << 20
 	usmPasswordBlockLen  = 1 << 14
+	maxUSMCacheEntries   = 256
 )
 
 func passwordToKey(proto AuthProtocol, password string) ([]byte, error) {
@@ -284,6 +285,10 @@ func newUSMProcessorWithSeed(seed uint64) *usmProcessor {
 }
 
 func (p *usmProcessor) localizedKey(proto AuthProtocol, pass string, engineID []byte) ([]byte, error) {
+	return p.deriveLocalizedKey(proto, pass, engineID, true)
+}
+
+func (p *usmProcessor) deriveLocalizedKey(proto AuthProtocol, pass string, engineID []byte, cacheKul bool) ([]byte, error) {
 	kulKey := kulCacheKey{proto: proto, pass: pass, engineID: string(engineID)}
 	p.mu.RLock()
 	if kul, ok := p.kulCache[kulKey]; ok {
@@ -305,13 +310,41 @@ func (p *usmProcessor) localizedKey(proto AuthProtocol, pass string, engineID []
 		return nil, err
 	}
 
-	p.mu.Lock()
-	if !hasKu {
-		p.kuCache[kuCacheKey{proto: proto, pass: pass}] = ku
+	if !hasKu || cacheKul {
+		p.mu.Lock()
+		if !hasKu {
+			if len(p.kuCache) >= maxUSMCacheEntries {
+				clear(p.kuCache)
+			}
+			p.kuCache[kuCacheKey{proto: proto, pass: pass}] = ku
+		}
+		if cacheKul {
+			if len(p.kulCache) >= maxUSMCacheEntries {
+				clear(p.kulCache)
+			}
+			p.kulCache[kulKey] = kul
+		}
+		p.mu.Unlock()
 	}
-	p.kulCache[kulKey] = kul
-	p.mu.Unlock()
 	return kul, nil
+}
+
+func (p *usmProcessor) storeLocalizedKey(proto AuthProtocol, pass string, engineID, kul []byte) {
+	kulKey := kulCacheKey{proto: proto, pass: pass, engineID: string(engineID)}
+	p.mu.RLock()
+	_, exists := p.kulCache[kulKey]
+	p.mu.RUnlock()
+	if exists {
+		return
+	}
+	p.mu.Lock()
+	if _, exists = p.kulCache[kulKey]; !exists {
+		if len(p.kulCache) >= maxUSMCacheEntries {
+			clear(p.kulCache)
+		}
+		p.kulCache[kulKey] = kul
+	}
+	p.mu.Unlock()
 }
 
 func extendPrivKeyBlumenthal(authProto AuthProtocol, baseKul []byte, minLen int) ([]byte, error) {
@@ -393,6 +426,9 @@ func (p *usmProcessor) localizedPrivKey(authProto AuthProtocol, privProto PrivPr
 	derived := bytes.Clone(ext[:keyLen])
 
 	p.mu.Lock()
+	if len(p.privCache) >= maxUSMCacheEntries {
+		clear(p.privCache)
+	}
 	p.privCache[pKey] = derived
 	p.mu.Unlock()
 	return derived, nil
@@ -659,7 +695,7 @@ func (p *usmProcessor) decodeV3MessageWithUser(raw []byte, lookup v3UserLookup, 
 		return Packet{}, nil, ErrAuthenticationFailure
 	}
 
-	authKul, err := p.localizedKey(user.AuthProtocol, user.AuthPass, h.EngineID)
+	authKul, err := p.deriveLocalizedKey(user.AuthProtocol, user.AuthPass, h.EngineID, false)
 	if err != nil {
 		return Packet{}, nil, err
 	}
@@ -670,6 +706,7 @@ func (p *usmProcessor) decodeV3MessageWithUser(raw []byte, lookup v3UserLookup, 
 	if subtle.ConstantTimeCompare(h.AuthParams, expectedMAC) != 1 {
 		return Packet{}, nil, ErrAuthenticationFailure
 	}
+	p.storeLocalizedKey(user.AuthProtocol, user.AuthPass, h.EngineID, authKul)
 
 	var scopedBytes []byte
 	if priv {

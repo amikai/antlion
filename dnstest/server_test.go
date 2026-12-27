@@ -6,8 +6,10 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
+	"net/http"
 	"runtime"
 	"strings"
 	"sync"
@@ -638,6 +640,235 @@ func TestUnencodableResponseIsReported(t *testing.T) {
 		defer rec.mu.Unlock()
 		if len(rec.errors) != 1 || !strings.Contains(rec.errors[0], "encode response") {
 			t.Fatalf("reported errors = %q, want one encode response error", rec.errors)
+		}
+		qs := srv.Queries()
+		if len(qs) != 1 || !qs[0].Dropped {
+			t.Fatalf("unencodable query recording = %+v, want Dropped=true", qs)
+		}
+	})
+}
+
+type finalDatagramPacketConn struct {
+	net.PacketConn
+	finalWire []byte
+	finalPeer net.Addr
+	delivered bool
+}
+
+func (c *finalDatagramPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	if !c.delivered {
+		c.delivered = true
+		n := copy(p, c.finalWire)
+		return n, c.finalPeer, net.ErrClosed
+	}
+	return 0, nil, net.ErrClosed
+}
+
+func TestExternalTransportCloseWakesWaitForQuery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// 1. External PacketConn.Close() wakes WaitForQuery immediately without t.Errorf.
+		recUDP := &recordingDNSTB{TB: t}
+		srvUDP, cliUDP := wiretest.NewPacketPair(53070, 53071)
+		defer cliUDP.Close()
+
+		udpSrv := NewUnstartedServer(t)
+		udpSrv.t = recUDP
+		udpSrv.PacketConn = srvUDP
+		udpSrv.Start()
+		defer udpSrv.Close()
+
+		udpWaitErr := make(chan error, 1)
+		go func() {
+			_, err := udpSrv.WaitForQuery(t.Context(), func(RecordedQuery) bool { return true })
+			udpWaitErr <- err
+		}()
+		synctest.Wait()
+
+		if err := srvUDP.Close(); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+
+		select {
+		case err := <-udpWaitErr:
+			if !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("WaitForQuery after external PacketConn.Close() = %v, want net.ErrClosed", err)
+			}
+		default:
+			t.Fatal("WaitForQuery hung after external PacketConn.Close()")
+		}
+		recUDP.mu.Lock()
+		if len(recUDP.errors) != 0 {
+			t.Fatalf("unexpected error reported on external PacketConn.Close(): %v", recUDP.errors)
+		}
+		recUDP.mu.Unlock()
+
+		// 2. External Listener.Close() wakes WaitForQuery immediately without t.Errorf.
+		recTCP := &recordingDNSTB{TB: t}
+		ln := wiretest.NewPipeListener()
+
+		tcpSrv := NewUnstartedServer(t)
+		tcpSrv.t = recTCP
+		tcpSrv.Listener = ln
+		tcpSrv.Start()
+		defer tcpSrv.Close()
+
+		tcpWaitErr := make(chan error, 1)
+		go func() {
+			_, err := tcpSrv.WaitForQuery(t.Context(), func(RecordedQuery) bool { return true })
+			tcpWaitErr <- err
+		}()
+		synctest.Wait()
+
+		if err := ln.Close(); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+
+		select {
+		case err := <-tcpWaitErr:
+			if !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("WaitForQuery after external Listener.Close() = %v, want net.ErrClosed", err)
+			}
+		default:
+			t.Fatal("WaitForQuery hung after external Listener.Close()")
+		}
+		recTCP.mu.Lock()
+		if len(recTCP.errors) != 0 {
+			t.Fatalf("unexpected error reported on external Listener.Close(): %v", recTCP.errors)
+		}
+		recTCP.mu.Unlock()
+
+		// 3. ReadFrom returning n > 0 with net.ErrClosed still processes the final datagram.
+		baseUDP, peerUDP := wiretest.NewPacketPair(53072, 53073)
+		defer baseUDP.Close()
+		defer peerUDP.Close()
+		qWire, err := (Message{
+			Header:    Header{ID: 0x55AA, Opcode: OpcodeQuery},
+			Questions: []Question{{Name: "last.example.com.", Type: TypeA, Class: ClassIN}},
+		}).MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		finalPC := &finalDatagramPacketConn{
+			PacketConn: baseUDP,
+			finalWire:  qWire,
+			finalPeer:  peerUDP.LocalAddr(),
+		}
+		finalSrv := NewUnstartedServer(t)
+		finalSrv.PacketConn = finalPC
+		finalSrv.AddRecord(RecordA("last.example.com", "192.0.2.88", 60))
+		finalSrv.Start()
+		defer finalSrv.Close()
+		synctest.Wait()
+
+		qs := finalSrv.Queries()
+		if len(qs) != 1 || qs[0].Message.Header.ID != 0x55AA {
+			t.Fatalf("final n>0 datagram before error not recorded: %+v", qs)
+		}
+	})
+}
+
+func TestDoHHTTPClientIgnoresAmbientProxyAndVirtualIPCertPool(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("http_proxy", "http://127.0.0.1:1")
+	t.Setenv("https_proxy", "http://127.0.0.1:1")
+	t.Setenv("no_proxy", "")
+
+	srv := NewDoHServer(t)
+	srv.AddRecord(RecordA("noproxy.example.com", "192.0.2.45", 60))
+
+	qWire, err := (Message{
+		Header:    Header{ID: 0, Opcode: OpcodeQuery, RecursionDesired: true},
+		Questions: []Question{{Name: "noproxy.example.com.", Type: TypeA, Class: ClassIN}},
+	}).MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := srv.HTTPClient().Post(srv.URL, MediaTypeDNSMessage, bytes.NewReader(qWire))
+	if err != nil {
+		t.Fatalf("DoH HTTPClient failed under ambient HTTPS_PROXY: %v", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("DoH response = (status=%d, err=%v)", resp.StatusCode, err)
+	}
+	parsed, err := ParseMessage(body)
+	if err != nil || len(parsed.Answers) != 1 {
+		t.Fatalf("DoH parsed = (%+v, %v)", parsed, err)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		vnet := wiretest.NewNet(7)
+		defer vnet.Close()
+
+		dotSrv := NewUnstartedServer(t)
+		dotSrv.Listener = vnet.MustListen("tcp", "10.0.0.53:853")
+		dotSrv.TLS = &tls.Config{}
+		dotSrv.AddRecord(RecordA("san.example.com", "192.0.2.53", 60))
+		dotSrv.Start()
+		defer dotSrv.Close()
+
+		rawConn, err := vnet.DialContext(t.Context(), "tcp", dotSrv.Addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rawConn.Close()
+		// Verify solely via CertPool() against the non-loopback IP 10.0.0.53 (no localhost ServerName override).
+		tlsConn := tls.Client(rawConn, &tls.Config{
+			RootCAs:    dotSrv.CertPool(),
+			ServerName: "10.0.0.53",
+		})
+		if err := tlsConn.HandshakeContext(t.Context()); err != nil {
+			t.Fatalf("DoT TLS handshake to virtual IP 10.0.0.53 with CertPool() failed: %v", err)
+		}
+		_ = tlsConn.Close()
+	})
+}
+
+func TestRecordedQueryDropped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srvUDP, cliUDP := wiretest.NewPacketPair(53080, 53081)
+		defer cliUDP.Close()
+
+		srv := NewUnstartedServer(t)
+		srv.PacketConn = srvUDP
+		srv.AddRecord(RecordA("drop.example.com", "192.0.2.1", 60))
+		srv.SetOnQuery(func(ex *Exchange) {
+			if ex.Seq == 1 {
+				ex.Drop()
+			}
+		})
+		srv.Start()
+		defer srv.Close()
+
+		qWire, err := (Message{
+			Header:    Header{ID: 1, Opcode: OpcodeQuery},
+			Questions: []Question{{Name: "drop.example.com.", Type: TypeA, Class: ClassIN}},
+		}).MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if _, err := cliUDP.WriteTo(qWire, srvUDP.LocalAddr()); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+		}
+
+		qs := srv.Queries()
+		if len(qs) != 2 {
+			t.Fatalf("len(Queries()) = %d, want 2", len(qs))
+		}
+		if !qs[0].Dropped {
+			t.Fatalf("Seq 1 (ex.Drop) RecordedQuery.Dropped = false, want true")
+		}
+		if qs[1].Dropped || qs[1].ResponseRCode != RCodeNoError {
+			t.Fatalf("Seq 2 (answered) = (Dropped=%v, RCode=%d), want (false, NOERROR)",
+				qs[1].Dropped, qs[1].ResponseRCode)
 		}
 	})
 }

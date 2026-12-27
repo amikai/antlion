@@ -1738,3 +1738,108 @@ func TestWaitForRequestPrefersStoredRecordOverContextError(t *testing.T) {
 		}
 	}
 }
+
+func TestEncodeFailureRecordsDroppedAndRadSecVirtualIPCertPool(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const secret = "radius-enc-secret"
+		rec := &recordingTB{TB: t, errCh: make(chan struct{}, 4)}
+
+		vnet := wiretest.NewNet(42)
+		defer vnet.Close()
+
+		srv := NewUnstartedServer(t)
+		srv.t = rec
+		srv.Secret = secret
+		srv.Conn = vnet.MustListenPacket("udp", "10.0.0.20:1812")
+		srv.Listener = vnet.MustListen("tcp", "10.0.0.20:2083")
+		srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12}
+		srv.SetUser("alice", "pw")
+		srv.SetOnPacket(func(ex *Exchange) {
+			if ex.Request.Identifier == 1 {
+				// 20B hdr + 15*255B + 245B = 4090B (<= 4096B), plus 18B Message-Authenticator = 4108B > 4096B.
+				ex.Response.Attributes = nil
+				for range 15 {
+					ex.Response.Add(Attribute{Type: AttrReplyMessage, Value: make([]byte, 253)})
+				}
+				ex.Response.Add(Attribute{Type: AttrReplyMessage, Value: make([]byte, 243)})
+				ex.SignMessageAuth = true
+				ex.Delay = 100 * time.Millisecond
+			}
+		})
+		srv.Start()
+		defer srv.Close()
+
+		// 1. UDP packet exceeding 4096B after SignMessageAuth records Dropped=true before SleepContext.
+		udpCli, err := vnet.DialContext(t.Context(), "udp", "10.0.0.20:1812")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer udpCli.Close()
+
+		req1 := buildPAPWire(t, 1, [16]byte{1, 2, 3, 4}, secret, "alice", "pw")
+		t0 := time.Now()
+		if _, err := udpCli.Write(req1); err != nil {
+			t.Fatal(err)
+		}
+		gotUDP, err := srv.WaitForRequest(t.Context(), func(r RecordedRequest) bool {
+			return r.Network == "udp" && r.Packet.Identifier == 1
+		})
+		if err != nil {
+			t.Fatalf("WaitForRequest UDP encode failure: %v", err)
+		}
+		if time.Since(t0) != 0 {
+			t.Fatalf("WaitForRequest waited %v, want 0 (recorded before SleepContext)", time.Since(t0))
+		}
+		if !gotUDP.Dropped || gotUDP.ResponseCode != 0 {
+			t.Fatalf("UDP encode failure RecordedRequest = %+v, want Dropped=true and ResponseCode=0", gotUDP)
+		}
+
+		// 2. RadSec TLS over non-loopback wiretest.Net IP 10.0.0.20 using CertPool() (no localhost override).
+		rawTCP, err := vnet.DialContext(t.Context(), "tcp", "10.0.0.20:2083")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rawTCP.Close()
+
+		tlsCli := tls.Client(rawTCP, &tls.Config{
+			RootCAs:    srv.CertPool(),
+			ServerName: "10.0.0.20",
+			MinVersion: tls.VersionTLS12,
+		})
+		if err := tlsCli.HandshakeContext(t.Context()); err != nil {
+			t.Fatalf("RadSec TLS handshake over non-loopback IP 10.0.0.20 with CertPool() failed: %v", err)
+		}
+		defer tlsCli.Close()
+
+		// Stream encode failure on Identifier=1 records Dropped=true.
+		if _, err := tlsCli.Write(req1); err != nil {
+			t.Fatal(err)
+		}
+		gotTLSFail, err := srv.WaitForRequest(t.Context(), func(r RecordedRequest) bool {
+			return r.Network == "tls" && r.Packet.Identifier == 1
+		})
+		if err != nil || !gotTLSFail.Dropped || gotTLSFail.ResponseCode != 0 {
+			t.Fatalf("RadSec encode failure RecordedRequest = (%+v, %v), want Dropped=true", gotTLSFail, err)
+		}
+
+		// Valid request on Identifier=2 succeeds over the same RadSec connection.
+		req2 := buildPAPWire(t, 2, [16]byte{5, 6, 7, 8}, secret, "alice", "pw")
+		if _, err := tlsCli.Write(req2); err != nil {
+			t.Fatal(err)
+		}
+		respWire, err := ReadPacketStream(tlsCli)
+		if err != nil {
+			t.Fatalf("ReadPacketStream valid RadSec reply: %v", err)
+		}
+		respPkt, err := ParsePacket(respWire)
+		if err != nil || respPkt.Code != CodeAccessAccept || respPkt.Identifier != 2 {
+			t.Fatalf("RadSec reply = (%+v, %v), want Access-Accept ID=2", respPkt, err)
+		}
+		gotTLSOK, err := srv.WaitForRequest(t.Context(), func(r RecordedRequest) bool {
+			return r.Network == "tls" && r.Packet.Identifier == 2
+		})
+		if err != nil || gotTLSOK.Dropped || gotTLSOK.ResponseCode != CodeAccessAccept {
+			t.Fatalf("RadSec valid RecordedRequest = (%+v, %v)", gotTLSOK, err)
+		}
+	})
+}
