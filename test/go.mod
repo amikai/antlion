@@ -12,6 +12,7 @@ require (
 	github.com/IBM/sarama v1.62.0
 	github.com/Juniper/go-netconf v0.3.1
 	github.com/RackSec/srslog v0.0.0-20180709174129-a4725f04ec91
+	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/amikai/testkit v0.0.0-00010101000000-000000000000
 	github.com/appleboy/easyssh-proxy v1.5.4
 	github.com/at-wat/mqtt-go v0.19.6
@@ -45,6 +46,7 @@ require (
 	github.com/hashicorp/memberlist v0.7.0
 	github.com/hashicorp/raft v1.8.0
 	github.com/hashicorp/yamux v0.1.2
+	github.com/hibiken/asynq v0.26.0
 	github.com/jlaffaye/ftp v0.2.4
 	github.com/jordan-wright/email v4.0.1-0.20210109023952-943e75fe5223+incompatible
 	github.com/k-sone/snmpgo v3.2.0+incompatible
@@ -184,7 +186,6 @@ require (
 	github.com/klauspost/crc32 v1.3.0 // indirect
 	github.com/koron/go-ssdp v0.9.2 // indirect
 	github.com/kr/fs v0.1.0 // indirect
-	github.com/kr/pretty v0.3.1 // indirect
 	github.com/kylelemons/godebug v1.1.0 // indirect
 	github.com/leodido/ragel-machinery v0.0.0-20190525184631-5f46317e436b // indirect
 	github.com/libp2p/go-buffer-pool v0.1.0 // indirect
@@ -240,6 +241,7 @@ require (
 	github.com/shopspring/decimal v1.6.0 // indirect
 	github.com/sirikothe/gotextfsm v1.0.1-0.20200816110946-6aa2cfd355e4 // indirect
 	github.com/spaolacci/murmur3 v1.1.0 // indirect
+	github.com/spf13/cast v1.10.0 // indirect
 	github.com/tidwall/gjson v1.20.2 // indirect
 	github.com/tidwall/match v1.2.0 // indirect
 	github.com/tidwall/pretty v1.3.0 // indirect
@@ -255,6 +257,7 @@ require (
 	github.com/xhit/go-str2duration/v2 v2.1.0 // indirect
 	github.com/xtaci/xlib-go v1.0.0 // indirect
 	github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78 // indirect
+	github.com/yuin/gopher-lua v1.1.1 // indirect
 	github.com/zeebo/xxh3 v1.1.0 // indirect
 	go.etcd.io/etcd/client/pkg/v3 v3.7.5 // indirect
 	go.opentelemetry.io/otel v1.47.0 // indirect
