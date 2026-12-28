@@ -39,7 +39,7 @@ var coveredFiles = []coveredFile{
 	{path: "wiretest/packet.go", sha256: "ab3bb1d8e43688f2f39d4a6e188be1754a23e003f24542f42297d2aea248869c"},
 	{path: "wiretest/pipe.go", sha256: "7af450e9a2eba077f9a956c0b73771659f0c433844110b5ed428073af86e6119"},
 	{path: "wiretest/fault.go", sha256: "48e5b98530cffff593b4231bfff339266ab7a582c8cc06491585f592ec3f562f"},
-	{path: "wiretest/net.go", sha256: "4b1a94fdc9362592d5b7bb7caf6ae69938893e65732f1b969609dd5420cc57f8"},
+	{path: "wiretest/net.go", sha256: "aae5a3810a1dfab72e9feab870365a61995837705d84402941d6bec2b34ce433"},
 }
 
 type extractedFacts struct {
@@ -81,6 +81,7 @@ type extractedFacts struct {
 	BlockedTimeoutAttributesNetAndListener               bool
 	ResolveCancelsOnNetCloseAndDrainsAfterFunc           bool
 	RefuseClearsUnblockedDialsUnderLock                  bool
+	HandshakeWaitsOutsideNetMuAndRespectsBlockers        bool
 }
 
 func (f extractedFacts) renderTLA() string {
@@ -129,6 +130,7 @@ UnregisterClearsBlockedDialListenerAndRetainsRefused == %s
 BlockedTimeoutAttributesNetAndListener == %s
 ResolveCancelsOnNetCloseAndDrainsAfterFunc == %s
 RefuseClearsUnblockedDialsUnderLock == %s
+HandshakeWaitsOutsideNetMuAndRespectsBlockers == %s
 ====
 `,
 		b(f.NotifyChanClosesBeforeReplace),
@@ -169,6 +171,7 @@ RefuseClearsUnblockedDialsUnderLock == %s
 		b(f.BlockedTimeoutAttributesNetAndListener),
 		b(f.ResolveCancelsOnNetCloseAndDrainsAfterFunc),
 		b(f.RefuseClearsUnblockedDialsUnderLock),
+		b(f.HandshakeWaitsOutsideNetMuAndRespectsBlockers),
 	)
 }
 
@@ -236,6 +239,7 @@ func run() int {
 	fmt.Printf("  BlockedTimeoutAttributesNetAndListener        = %v\n", facts.BlockedTimeoutAttributesNetAndListener)
 	fmt.Printf("  ResolveCancelsOnNetCloseAndDrainsAfterFunc    = %v\n", facts.ResolveCancelsOnNetCloseAndDrainsAfterFunc)
 	fmt.Printf("  RefuseClearsUnblockedDialsUnderLock           = %v\n", facts.RefuseClearsUnblockedDialsUnderLock)
+	fmt.Printf("  HandshakeWaitsOutsideNetMuAndRespectsBlockers = %v\n", facts.HandshakeWaitsOutsideNetMuAndRespectsBlockers)
 
 	stageDir := *exportDir
 	cleanup := func() {}
@@ -613,6 +617,7 @@ func extractCodeFacts(repoRoot string) (extractedFacts, error) {
 		BlockedTimeoutAttributesNetAndListener:               checkBlockedTimeoutAttribution(netFile),
 		ResolveCancelsOnNetCloseAndDrainsAfterFunc:           checkResolveCancelsOnNetClose(netFile),
 		RefuseClearsUnblockedDialsUnderLock:                  checkRefuseClearsUnblockedDialsUnderLock(netFile),
+		HandshakeWaitsOutsideNetMuAndRespectsBlockers:        checkHandshakeWaitsOutsideNetMuAndRespectsBlockers(netFile),
 	}, nil
 }
 
@@ -3771,6 +3776,121 @@ func checkRefuseClearsUnblockedDialsUnderLock(netFile *ast.File) bool {
 		if ifs, ok := stmt.(*ast.IfStmt); ok && matchesNode(ifs.Cond, "!n.closed") {
 			return hasStmts(ifs.Body, "clear(n.refused)")
 		}
+	}
+	return false
+}
+
+func checkHandshakeWaitsOutsideNetMuAndRespectsBlockers(netFile *ast.File) bool {
+	dialFn := findMethod(netFile, "Net", "dialTCP")
+	if dialFn == nil || dialFn.Body == nil {
+		return false
+	}
+	guardIdx := -1
+	callIdx := -1
+	for i, stmt := range dialFn.Body.List {
+		ifs, ok := stmt.(*ast.IfStmt)
+		if !ok {
+			continue
+		}
+		if guardIdx < 0 && matchesNode(ifs.Cond, "ln == nil || ln.isClosed() || n.isRefusedLocked(localAP, remoteAP)") {
+			guardIdx = i
+			continue
+		}
+		if callIdx < 0 && matchesNode(ifs.Cond, "cfg.HandshakeDelay > 0") {
+			if hasStmts(ifs.Body, "ok, shareExpired := n.waitHandshakeDelayLocked(ln, pd, cfg.HandshakeDelay)") {
+				callIdx = i
+			}
+		}
+	}
+	if guardIdx < 0 || callIdx <= guardIdx {
+		return false
+	}
+
+	fn := findMethod(netFile, "Net", "waitHandshakeDelayLocked")
+	if fn == nil || fn.Body == nil || len(contextNames(fn.Type.Params)) > 0 || blockHasDeferUnlock(fn.Body) {
+		return false
+	}
+	if !hasStmts(fn.Body,
+		"pd.ln = ln",
+		"pd.blocked = false",
+		"pd.blockedByPart = false",
+		"n.blockedDials = append(n.blockedDials, pd)",
+		"n.mu.Unlock()",
+		"timer := time.NewTimer(delay)",
+		"defer timer.Stop()",
+		"n.mu.Lock()",
+		"n.blockedDials.removeLocked(pd)",
+		"if pd.ended() {\n\treturn false, false\n}",
+		"if !pd.blocked && chanClosed(pd.blockedDone) {\n\treturn false, true\n}",
+	) {
+		return false
+	}
+	if !hasStmts(fn.Body,
+		"if !delayDone || pd.blocked || ln.isClosed() || n.isRefusedLocked(pd.cliAP, pd.srvAP) {\n\tif ln.isClosed() || n.isRefusedLocked(pd.cliAP, pd.srvAP) {\n\t\tpd.closeErr = syscall.ECONNREFUSED\n\t}\n\treturn false, false\n}",
+		"return true, false",
+	) {
+		return false
+	}
+	var loop *ast.ForStmt
+	for _, stmt := range fn.Body.List {
+		if fs, ok := stmt.(*ast.ForStmt); ok && fs.Cond != nil && matchesNode(fs.Cond, "!pd.ended()") {
+			loop = fs
+			break
+		}
+	}
+	if loop == nil || loop.Body == nil {
+		return false
+	}
+	if !hasStmts(loop.Body,
+		"if !pd.blocked && ln.isClosed() {\n\tpd.closeErr = syscall.ECONNREFUSED\n\tbreak\n}",
+		"if !pd.blocked && chanClosed(pd.blockedDone) {\n\tbreak\n}",
+		"if delayDone && !pd.blocked {\n\tbreak\n}",
+		"lnClosed := ln.pipe.closed",
+		"if pd.blocked {\n\tlnClosed = nil\n}",
+		"var waitTimer <-chan time.Time",
+		"if !delayDone {\n\twaitTimer = timerC\n}",
+		"blockWake, partWake := pd.blockWake, n.partWake",
+		"n.mu.Unlock()",
+		"n.mu.Lock()",
+	) {
+		return false
+	}
+	for _, stmt := range loop.Body.List {
+		sel, ok := stmt.(*ast.SelectStmt)
+		if !ok || sel.Body == nil {
+			continue
+		}
+		want := map[string]bool{
+			"<-waitTimer":      false,
+			"<-blockWake":      false,
+			"<-partWake":       false,
+			"<-lnClosed":       false,
+			"<-n.closedCh":     false,
+			"<-pd.ctxDone":     false,
+			"<-pd.blockedDone": false,
+		}
+		for _, arm := range sel.Body.List {
+			cc, ok := arm.(*ast.CommClause)
+			if !ok || cc.Comm == nil {
+				return false
+			}
+			for key := range want {
+				if matchesNode(cc.Comm, key) {
+					want[key] = true
+					if key == "<-waitTimer" {
+						if !hasStmts(&ast.BlockStmt{List: cc.Body}, "delayDone = true", "timerC = nil") {
+							return false
+						}
+					}
+				}
+			}
+		}
+		for _, found := range want {
+			if !found {
+				return false
+			}
+		}
+		return true
 	}
 	return false
 }

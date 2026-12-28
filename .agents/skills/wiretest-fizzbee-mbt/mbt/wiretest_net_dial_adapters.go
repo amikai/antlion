@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	clientAddrStr = "10.0.0.1:41001"
-	serverAddrStr = "10.0.1.1:8080"
-	dialTimeout   = 10 * time.Second
+	clientAddrStr  = "10.0.0.1:41001"
+	serverAddrStr  = "10.0.1.1:8080"
+	dialTimeout    = 10 * time.Second
+	handshakeDelay = 50 * time.Millisecond
 )
 
 var (
@@ -109,12 +110,13 @@ type bubbleState struct {
 	vnet *wiretest.Net
 	ln   *wiretest.StreamListener
 
-	partC2S     bool
-	partS2C     bool
-	isolatedCli bool
-	holdC2S     bool
-	holdS2C     bool
-	refusedSrv  bool
+	partC2S          bool
+	partS2C          bool
+	isolatedCli      bool
+	holdC2S          bool
+	holdS2C          bool
+	refusedSrv       bool
+	handshakeEnabled bool
 
 	listenerOpen bool
 	dialsStarted int64
@@ -167,11 +169,25 @@ func (s *bubbleState) settle() error {
 			}
 		default:
 			if s.isBlocked() {
-				if s.dialWaitStage == "await_accept" {
+				switch s.dialWaitStage {
+				case "await_accept":
 					s.dialWaitStage = "queued_blocked"
+				case "handshaking":
+					s.dialWaitStage = "handshaking_blocked"
 				}
-			} else if s.dialWaitStage == "blocked" || s.dialWaitStage == "queued_blocked" {
-				s.dialWaitStage = "await_accept"
+			} else {
+				switch s.dialWaitStage {
+				case "blocked":
+					if s.handshakeEnabled {
+						s.dialWaitStage = "handshaking"
+					} else {
+						s.dialWaitStage = "await_accept"
+					}
+				case "handshaking_done_blocked", "queued_blocked":
+					s.dialWaitStage = "await_accept"
+				case "handshaking_blocked":
+					s.dialWaitStage = "handshaking"
+				}
 			}
 		}
 	}
@@ -260,23 +276,24 @@ func (s *bubbleState) snapshot() (map[string]any, error) {
 	// Convert uint64 StreamStats counters to int64 because fizzbee/mbt/lib/go
 	// calls reflect.Value.Int() on all integer kinds.
 	return map[string]any{
-		"part_c2s":        s.partC2S,
-		"part_s2c":        s.partS2C,
-		"isolated_cli":    s.isolatedCli,
-		"hold_c2s":        s.holdC2S,
-		"hold_s2c":        s.holdS2C,
-		"refused_srv":     s.refusedSrv,
-		"listener_open":   s.listenerOpen,
-		"accept_waiting":  s.acceptInFlight,
-		"dial_state":      dialState,
-		"last_err":        s.lastErr,
-		"dials_started":   s.dialsStarted,
-		"dialed":          int64(netStats.Dialed),
-		"accepted":        int64(netStats.Accepted),
-		"net_partitioned": int64(netStats.Partitioned),
-		"ln_partitioned":  int64(lnStats.Partitioned),
-		"net_held":        int64(netStats.Held),
-		"ln_held":         int64(lnStats.Held),
+		"part_c2s":          s.partC2S,
+		"part_s2c":          s.partS2C,
+		"isolated_cli":      s.isolatedCli,
+		"hold_c2s":          s.holdC2S,
+		"hold_s2c":          s.holdS2C,
+		"refused_srv":       s.refusedSrv,
+		"handshake_enabled": s.handshakeEnabled,
+		"listener_open":     s.listenerOpen,
+		"accept_waiting":    s.acceptInFlight,
+		"dial_state":        dialState,
+		"last_err":          s.lastErr,
+		"dials_started":     s.dialsStarted,
+		"dialed":            int64(netStats.Dialed),
+		"accepted":          int64(netStats.Accepted),
+		"net_partitioned":   int64(netStats.Partitioned),
+		"ln_partitioned":    int64(lnStats.Partitioned),
+		"net_held":          int64(netStats.Held),
+		"ln_held":           int64(lnStats.Held),
 	}, nil
 }
 
@@ -542,6 +559,20 @@ func (a *NetSwitchRoleAdapter) ActionUnblockThenAllowSrv(_ []mbt.Arg) (any, erro
 	})
 }
 
+func (a *NetSwitchRoleAdapter) ActionToggleHandshakeDelay(_ []mbt.Arg) (any, error) {
+	return a.apply(func(s *bubbleState) {
+		if s.dialInFlight || s.cliConn != nil {
+			return
+		}
+		s.handshakeEnabled = !s.handshakeEnabled
+		if s.handshakeEnabled {
+			s.vnet.SetLinkStreamConfig(clientTCPAddr, serverTCPAddr, wiretest.StreamConfig{HandshakeDelay: handshakeDelay})
+		} else {
+			s.vnet.ClearLinkStreamConfig(clientTCPAddr, serverTCPAddr)
+		}
+	})
+}
+
 func (a *NetSwitchRoleAdapter) ActionStartDial(_ []mbt.Arg) (any, error) {
 	return nil, a.do(func(s *bubbleState) error {
 		if s.dialInFlight || s.cliConn != nil || s.dialsStarted >= 2 {
@@ -552,9 +583,12 @@ func (a *NetSwitchRoleAdapter) ActionStartDial(_ []mbt.Arg) (any, error) {
 		dialCtx, cancel := context.WithTimeout(context.Background(), dialTimeout)
 		s.dialCancel = cancel
 		s.dialInFlight = true
-		if s.isBlocked() {
+		switch {
+		case s.isBlocked():
 			s.dialWaitStage = "blocked"
-		} else {
+		case s.handshakeEnabled && s.listenerOpen && !s.refusedSrv:
+			s.dialWaitStage = "handshaking"
+		default:
 			s.dialWaitStage = "await_accept"
 		}
 		resCh := s.dialResCh
@@ -563,6 +597,21 @@ func (a *NetSwitchRoleAdapter) ActionStartDial(_ []mbt.Arg) (any, error) {
 			conn, err := vnet.DialFromContext(dialCtx, "tcp", clientAddrStr, serverAddrStr)
 			resCh <- dialOutcome{conn: conn, err: err}
 		}()
+		return s.settle()
+	})
+}
+
+func (a *NetSwitchRoleAdapter) ActionAdvanceHandshake(_ []mbt.Arg) (any, error) {
+	return nil, a.do(func(s *bubbleState) error {
+		if !s.dialInFlight || (s.dialWaitStage != "handshaking" && s.dialWaitStage != "handshaking_blocked") {
+			return nil
+		}
+		time.Sleep(handshakeDelay)
+		if s.dialWaitStage == "handshaking_blocked" {
+			s.dialWaitStage = "handshaking_done_blocked"
+		} else if s.dialWaitStage == "handshaking" {
+			s.dialWaitStage = "await_accept"
+		}
 		return s.settle()
 	})
 }
@@ -632,7 +681,7 @@ func (a *NetSwitchRoleAdapter) ActionCancelDial(_ []mbt.Arg) (any, error) {
 
 func (a *NetSwitchRoleAdapter) ActionTimeoutDial(_ []mbt.Arg) (any, error) {
 	return nil, a.do(func(s *bubbleState) error {
-		if !s.dialInFlight {
+		if !s.dialInFlight || (s.dialWaitStage == "handshaking" && s.acceptInFlight) {
 			return nil
 		}
 		time.Sleep(dialTimeout + time.Second)
