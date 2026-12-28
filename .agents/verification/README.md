@@ -184,7 +184,7 @@ See [wiretest bounds](../skills/wiretest-synchronization/SKILL.md). Paths are re
 | PendingFIFOAndNoHOLBlocking | net.go StreamListener.acceptFromNet | AcceptIteratesPendingInFIFOOrder | accept-reverse-order | TestNetMultiClientUDPRoutingAndDial, TestNetDialTriesNextAddressWhenFirstIsBlocked |
 | MultiDialBlockedTimeoutAccounting | net.go Net.unregisterListenerLocked, dialFailure, recordTCPBlockedTimeoutLocked | UnregisterClearsBlockedDialListenerAndRetainsRefused, BlockedTimeoutAttributesNetAndListener | unregister-keeps-blocked-ln, blocked-timeout-no-record, blocked-timeout-swap-held, blocked-timeout-no-listener-stats | TestNetHoldReleaseMicroburstAndStall, TestNetBlockedOperationsCloseNoLeak |
 | ResolveCancellationAndNoLeak | net.go Net.resolveDialTargets, Close | ResolveCancelsOnNetCloseAndDrainsAfterFunc | resolve-no-drain-done, resolve-no-post-close-check, net-close-no-cancel | TestNetDialResolveWakesOnNetClose, TestNetDialHostNameWithReentrantContext |
-| RefusedUnblockedDialNeverSucceeds | net.go Net.dialTCP, Net.syncActiveStreamsLocked, Net.refusePendingDialsLocked, Net.refuseMatchingDialsLocked, Net.RefuseDials, Net.AllowDials, Net.Close | RefuseClearsUnblockedDialsUnderLock | refuse-skips-blocked-dials | TestNetRefuseAndAllowDials, TestNetRefuseInteractionWithBlockers |
+| RefusedUnblockedDialNeverSucceeds | net.go Net.dialTCP, Net.syncActiveStreamsLocked, Net.refusePendingDialsLocked, Net.refuseMatchingDialsLocked, Net.RefuseDials, Net.AllowDials, Net.Close | RefuseClearsUnblockedDialsUnderLock | refuse-skips-blocked-dials, refuse-split-lock | TestNetRefuseAndAllowDials, TestNetRefuseInteractionWithBlockers |
 
 ## Dial queue liveness
 
@@ -229,7 +229,7 @@ The Go adapter drives `wiretest.Net` inside `testing/synctest` bubbles and compa
 | NoAwaitAcceptWithoutListener | net.go Net.dialTCP, StreamListener.Close | - | TestNetBlockedOperationsCloseNoLeak, TestNetAddressErrorsRebindAndIPv6 |
 | NoAcceptWaitingWhenAwaitAcceptOrClosed | net.go Net.dialTCP, StreamListener.Accept, StreamListener.Close | - | TestNetBlockedOperationsCloseNoLeak, TestNetAddressErrorsRebindAndIPv6 |
 | OpenConnRequiresAccepted | net.go Net.dialTCP, StreamListener.acceptFromNet, StreamListener.Accept | - | TestNetMultiClientUDPRoutingAndDial, TestNetPendingDialKeepsStreamConfig |
-| NoAwaitAcceptWhenRefused | net.go Net.dialTCP, Net.syncActiveStreamsLocked, Net.refusePendingDialsLocked, Net.refuseMatchingDialsLocked, Net.RefuseDials, Net.AllowDials | refuse-skips-blocked-dials | TestNetRefuseAndAllowDials, TestNetRefuseInteractionWithBlockers |
+| NoAwaitAcceptWhenRefused | net.go Net.dialTCP, Net.syncActiveStreamsLocked, Net.refusePendingDialsLocked, Net.refuseMatchingDialsLocked, Net.RefuseDials, Net.AllowDials | - | TestNetRefuseAndAllowDials, TestNetRefuseInteractionWithBlockers |
 
 ## WiretestNetDial MBT
 
@@ -238,6 +238,7 @@ Trace-level contracts checked by `fizzbee-mbt-runner` action sequences beyond th
 | Property | Go implementation | Mutations | Related Go tests |
 |---|---|---|---|
 | PortReservationAndReuse | net.go Net.dialTCP, Net.removeStream | cancel-port-leak | TestNetTCPClientPortReusableAfterClose, TestNetAddressErrorsRebindAndIPv6 |
+| UnblockThenAllowRefusal | net.go Net.syncActiveStreamsLocked, Net.refusePendingDialsLocked, Net.refuseMatchingDialsLocked, Net.RefuseDials, Net.AllowDials | refuse-skips-blocked-dials | TestNetRefuseInteractionWithBlockers |
 
 ## NetconfSessionProtocol
 

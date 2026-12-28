@@ -74,6 +74,7 @@ var wire = []mutation{
 	{"resolve-no-post-close-check", "net.go", []edit{{"if n.closeCtx.Err() != nil {\n\t\treturn nil, false, &net.OpError{Op: \"dial\", Net: proto, Err: net.ErrClosed}\n\t}", ""}}, "ResolveCancelsOnNetCloseAndDrainsAfterFunc", "ResolveCancellationAndNoLeak"},
 	{"net-close-no-cancel", "net.go", []edit{{"n.mu.Unlock()\n\tn.closeCancel()", "n.mu.Unlock()"}}, "ResolveCancelsOnNetCloseAndDrainsAfterFunc", "ResolveCancellationAndNoLeak"},
 	{"refuse-skips-blocked-dials", "net.go", []edit{{"n.refuseMatchingDialsLocked(n.blockedDials)", ""}}, "RefuseClearsUnblockedDialsUnderLock", "RefusedUnblockedDialNeverSucceeds"},
+	{"refuse-split-lock", "net.go", []edit{{"for _, sel := range sels {\n\t\tn.refused[sel] = true\n\t}\n\tn.syncActiveStreamsLocked()", "for _, sel := range sels {\n\t\tn.refused[sel] = true\n\t}\n\tn.mu.Unlock()\n\tn.mu.Lock()\n\tn.syncActiveStreamsLocked()"}}, "RefuseClearsUnblockedDialsUnderLock", "RefusedUnblockedDialNeverSucceeds"},
 }
 
 const ctxGuard = "if se.ctx.Err() != nil {\n\t\ts.mu.Unlock()\n\t\treturn sessionAborted\n\t}\n\trep, effect"
@@ -204,7 +205,7 @@ var fizzbeeGoMutations = []fizzbeeMutation{
 		name:     "refuse-skips-blocked-dials",
 		file:     "wiretest/net.go",
 		edits:    []edit{{"n.refuseMatchingDialsLocked(n.blockedDials)", ""}},
-		property: "NoAwaitAcceptWhenRefused",
+		property: "UnblockThenAllowRefusal",
 		wantAny:  []string{"dial_state", "last_err"},
 	},
 }

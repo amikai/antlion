@@ -3755,12 +3755,11 @@ func checkRefuseClearsUnblockedDialsUnderLock(netFile *ast.File) bool {
 	) {
 		return false
 	}
-	if !methodHasStmts(netFile, "Net", "RefuseDials",
-		"n.mu.Lock()",
+	refuseLockedRegion, _, _ := netCloseLockedRegion(findMethod(netFile, "Net", "RefuseDials"))
+	if refuseLockedRegion == nil || !hasStmts(refuseLockedRegion,
 		"for _, sel := range sels {\n\tn.refused[sel] = true\n}",
 		"n.syncActiveStreamsLocked()",
 		"notifyChan(&n.partWake)",
-		"n.mu.Unlock()",
 	) {
 		return false
 	}
