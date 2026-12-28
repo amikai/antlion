@@ -1,6 +1,7 @@
 package wiretest
 
 import (
+	"bytes"
 	"container/heap"
 	"context"
 	"encoding/binary"
@@ -127,6 +128,133 @@ type PacketStats struct {
 	Reordered    uint64
 	Truncated    uint64
 	Corrupted    uint64
+}
+
+// PacketInfo describes a non-partitioned outbound UDP datagram passed to a
+// [Net.SetOnPacket] hook. Seq is 1-based and increments independently per
+// directed (From, To) link (even when no hook is installed or DropRate drops a
+// datagram; only datagrams dropped by an active partition before the hook do
+// not advance Seq). Data is a detached copy of the caller's send buffer.
+type PacketInfo struct {
+	From netip.AddrPort
+	To   netip.AddrPort
+	Seq  uint64
+	Data []byte
+}
+
+// PacketAction describes the fault decision returned by a [Net.SetOnPacket]
+// hook. Its zero value passes the datagram through to [PacketConfig] or
+// [Net.SetLinkPacketConfig] unchanged.
+//
+// Any non-zero action skips probabilistic fault draws (DropRate, TruncateRate,
+// CorruptRate, and DupRate) for that datagram while keeping delay settings
+// unless [PacketAction.Delay] is set, and keeping receive-queue capacity
+// enforcement at delivery time.
+type PacketAction struct {
+	drop       bool
+	hold       bool
+	hasDelay   bool
+	delay      time.Duration
+	hasTrunc   bool
+	truncTo    int
+	hasCorrupt bool
+	corruptIdx int
+	corruptXOR byte
+	hasReplace bool
+	replace    []byte
+	hasDup     bool
+	dupDelay   time.Duration
+}
+
+// Drop discards the datagram and increments [PacketStats.Dropped]. Drop
+// overrides all other fields on the action and any active [Net.Hold] rule,
+// while [Net.SetPartition] and [Net.Isolate] still take precedence.
+func (a PacketAction) Drop() PacketAction {
+	a.drop = true
+	return a
+}
+
+// Hold buffers the datagram until [Net.Release] or [Net.ReleaseAll] releases
+// it, incrementing [PacketStats.Held]. If a [Net.Hold] rule is also active for
+// the link, the datagram remains held until that rule is cleared too.
+func (a PacketAction) Hold() PacketAction {
+	a.hold = true
+	return a
+}
+
+// Delay overrides the datagram's flight delay to exactly d, skipping
+// [PacketConfig.MinDelay], [PacketConfig.MaxDelay], [PacketConfig.TailRate],
+// and [PacketConfig.TailDelay]. Zero is allowed. Delay panics if d is negative.
+func (a PacketAction) Delay(d time.Duration) PacketAction {
+	if d < 0 {
+		panic("wiretest: negative packet Delay")
+	}
+	a.hasDelay = true
+	a.delay = d
+	return a
+}
+
+// Truncate caps the datagram payload length to maxBytes after any
+// [PacketAction.Replace]. Zero is allowed. Truncate increments
+// [PacketStats.Truncated] only when maxBytes is smaller than the payload
+// length. Truncate panics if maxBytes is negative.
+func (a PacketAction) Truncate(maxBytes int) PacketAction {
+	if maxBytes < 0 {
+		panic("wiretest: negative packet Truncate length")
+	}
+	a.hasTrunc = true
+	a.truncTo = maxBytes
+	return a
+}
+
+// Corrupt XORs the byte at byteIndex with xorMask after any
+// [PacketAction.Replace] and [PacketAction.Truncate]. Only the last Corrupt
+// call takes effect. Corrupt increments [PacketStats.Corrupted] only when
+// byteIndex is in range and xorMask is non-zero (unless [PacketAction.Replace]
+// already marked the datagram corrupted). Corrupt panics if byteIndex is
+// negative.
+func (a PacketAction) Corrupt(byteIndex int, xorMask byte) PacketAction {
+	if byteIndex < 0 {
+		panic("wiretest: negative packet Corrupt index")
+	}
+	a.hasCorrupt = true
+	a.corruptIdx = byteIndex
+	a.corruptXOR = xorMask
+	return a
+}
+
+// Replace substitutes a defensive copy of data as the datagram payload before
+// [PacketAction.Truncate] and [PacketAction.Corrupt]. A nil or empty slice
+// produces an empty payload. Compared against the original payload, an
+// identical replacement records neither fault stat, a strict prefix records
+// [PacketStats.Truncated], and any other difference records
+// [PacketStats.Corrupted].
+func (a PacketAction) Replace(data []byte) PacketAction {
+	a.hasReplace = true
+	if len(data) == 0 {
+		a.replace = []byte{}
+	} else {
+		a.replace = append([]byte(nil), data...)
+	}
+	return a
+}
+
+// Duplicate delivers a second copy of the post-action payload extraDelay after
+// the original datagram's scheduled delivery time, clamped at math.MaxInt64
+// against overflow, and increments [PacketStats.Duplicated]. Zero is allowed.
+// If the datagram is held, both copies are held. Duplicate panics if extraDelay
+// is negative.
+func (a PacketAction) Duplicate(extraDelay time.Duration) PacketAction {
+	if extraDelay < 0 {
+		panic("wiretest: negative packet Duplicate delay")
+	}
+	a.hasDup = true
+	a.dupDelay = extraDelay
+	return a
+}
+
+func (a PacketAction) isExplicit() bool {
+	return a.drop || a.hold || a.hasDelay || a.hasTrunc || a.hasCorrupt || a.hasReplace || a.hasDup
 }
 
 // StreamConfig configures ranges and probabilities used by [StreamListener] to
@@ -452,9 +580,11 @@ type Net struct {
 
 	linkRNGs   map[linkKey]*rand.Rand
 	linkSeq    map[linkKey]uint64
+	pktSeq     map[linkKey]uint64
 	maxDeliv   map[linkKey]uint64
 	enqueueSeq uint64
 	inflight   packetHeap
+	onPacket   func(PacketInfo) PacketAction
 
 	pktStats    PacketStats
 	streamStats StreamStats
@@ -485,6 +615,7 @@ func NewNet(seed uint64) *Net {
 		linkStreamCfgs: make(map[linkKey]StreamConfig),
 		linkRNGs:       make(map[linkKey]*rand.Rand),
 		linkSeq:        make(map[linkKey]uint64),
+		pktSeq:         make(map[linkKey]uint64),
 		maxDeliv:       make(map[linkKey]uint64),
 	}
 }
@@ -505,6 +636,28 @@ func (n *Net) PacketConfig() PacketConfig {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.pktCfg
+}
+
+// SetOnPacket installs or clears a per-packet fault hook invoked for each
+// non-partitioned outbound UDP datagram sent on n. Passing nil clears the hook.
+// SetOnPacket is a no-op on a closed [Net], and [Net.Close] clears the hook.
+//
+// The hook runs without holding n's mutex, so it may safely call other [Net]
+// methods without deadlocking. Concurrent writes may invoke the hook
+// concurrently. Inside a [testing/synctest] bubble, hooks must not block
+// indefinitely unless another goroutine unblocks them.
+//
+// Mutating [PacketInfo.Data] inside the hook does not affect the caller's send
+// buffer or the delivered payload. After the hook returns, endpoint or [Net]
+// closure, write-deadline expiration, and partition rules are re-checked and
+// take precedence: closure and deadline errors do not increment
+// [PacketStats.Sent], and a partition increments [PacketStats.Partitioned].
+func (n *Net) SetOnPacket(fn func(PacketInfo) PacketAction) {
+	n.mu.Lock()
+	if !n.closed {
+		n.onPacket = fn
+	}
+	n.mu.Unlock()
 }
 
 // SetStreamConfig updates the default [StreamConfig] for future listeners and
@@ -1939,7 +2092,7 @@ func (n *Net) InFlightPackets() int {
 }
 
 // HeldPackets returns the number of UDP datagrams currently buffered by active
-// [Net.Hold] rules on n.
+// [Net.Hold] rules or [PacketAction.Hold] decisions on n.
 func (n *Net) HeldPackets() int {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -1957,6 +2110,7 @@ func (n *Net) Close() error {
 	n.mu.Lock()
 	if !n.closed {
 		n.closed = true
+		n.onPacket = nil
 		n.inflight = nil
 		n.held = nil
 		clear(n.holds)
@@ -2315,18 +2469,66 @@ func (e *PacketEndpoint) writeTo(p []byte, addr net.Addr) (int, error) {
 		}
 	}
 
-	vn.pktStats.Sent++
 	if vn.isPartitionedLocked(e.ap, dstAP) {
+		vn.pktStats.Sent++
 		vn.pktStats.Partitioned++
 		vn.mu.Unlock()
 		return len(p), nil
 	}
 
 	lk := linkKey{from: e.ap, to: dstAP}
+	vn.pktSeq[lk]++
+	seq := vn.pktSeq[lk]
+	var action PacketAction
+	if hook := vn.onPacket; hook != nil {
+		info := PacketInfo{
+			From: e.ap,
+			To:   dstAP,
+			Seq:  seq,
+			Data: append([]byte(nil), p...),
+		}
+		vn.mu.Unlock()
+		action = hook(info)
+		vn.mu.Lock()
+		if e.closed || vn.closed {
+			vn.mu.Unlock()
+			return 0, &net.OpError{
+				Op:     "write",
+				Net:    "udp",
+				Source: cloneUDPAddr(e.localAddr),
+				Err:    net.ErrClosed,
+			}
+		}
+		now = time.Now()
+		if !e.writeDeadline.IsZero() && !now.Before(e.writeDeadline) {
+			vn.mu.Unlock()
+			return 0, &net.OpError{
+				Op:     "write",
+				Net:    "udp",
+				Source: cloneUDPAddr(e.localAddr),
+				Err:    os.ErrDeadlineExceeded,
+			}
+		}
+		if vn.isPartitionedLocked(e.ap, dstAP) {
+			vn.pktStats.Sent++
+			vn.pktStats.Partitioned++
+			vn.mu.Unlock()
+			return len(p), nil
+		}
+	}
+
+	vn.pktStats.Sent++
+	if action.drop {
+		vn.pktStats.Dropped++
+		vn.mu.Unlock()
+		return len(p), nil
+	}
+
 	cfg := vn.packetConfigLocked(e.ap, dstAP)
 	rng := vn.rngForLinkLocked(lk)
+	explicit := action.isExplicit()
 
-	if cfg.DropRate > 0 && rng.Float64() < cfg.DropRate {
+	if !explicit && cfg.DropRate > 0 && rng.Float64() < cfg.DropRate {
 		vn.pktStats.Dropped++
 		vn.mu.Unlock()
 		return len(p), nil
@@ -2335,38 +2537,73 @@ func (e *PacketEndpoint) writeTo(p []byte, addr net.Addr) (int, error) {
 	payload := make([]byte, len(p))
 	copy(payload, p)
 
-	if cfg.TruncateRate > 0 && len(payload) > 0 && rng.Float64() < cfg.TruncateRate {
-		if len(payload) == 1 {
-			payload = payload[:0]
-		} else {
-			maxKeep := len(payload) - 1
-			if cfg.MaxTruncate > 0 && cfg.MaxTruncate < maxKeep {
-				maxKeep = cfg.MaxTruncate
+	if explicit {
+		var truncated, corrupted bool
+		if action.hasReplace {
+			payload = make([]byte, len(action.replace))
+			copy(payload, action.replace)
+			if !bytes.Equal(payload, p) {
+				if len(payload) < len(p) && bytes.Equal(payload, p[:len(payload)]) {
+					truncated = true
+				} else {
+					corrupted = true
+				}
 			}
-			keep := 1 + rng.IntN(maxKeep)
-			payload = payload[:keep]
 		}
-		vn.pktStats.Truncated++
+		if action.hasTrunc && action.truncTo < len(payload) {
+			payload = payload[:action.truncTo]
+			truncated = true
+		}
+		if action.hasCorrupt && action.corruptIdx < len(payload) && action.corruptXOR != 0 {
+			payload[action.corruptIdx] ^= action.corruptXOR
+			corrupted = true
+		}
+		if truncated {
+			vn.pktStats.Truncated++
+		}
+		if corrupted {
+			vn.pktStats.Corrupted++
+		}
+	} else {
+		if cfg.TruncateRate > 0 && len(payload) > 0 && rng.Float64() < cfg.TruncateRate {
+			if len(payload) == 1 {
+				payload = payload[:0]
+			} else {
+				maxKeep := len(payload) - 1
+				if cfg.MaxTruncate > 0 && cfg.MaxTruncate < maxKeep {
+					maxKeep = cfg.MaxTruncate
+				}
+				keep := 1 + rng.IntN(maxKeep)
+				payload = payload[:keep]
+			}
+			vn.pktStats.Truncated++
+		}
+
+		if cfg.CorruptRate > 0 && len(payload) > 0 && rng.Float64() < cfg.CorruptRate {
+			byteIdx := rng.IntN(len(payload))
+			bitIdx := uint(rng.IntN(8))
+			payload[byteIdx] ^= byte(1 << bitIdx)
+			vn.pktStats.Corrupted++
+		}
 	}
 
-	if cfg.CorruptRate > 0 && len(payload) > 0 && rng.Float64() < cfg.CorruptRate {
-		byteIdx := rng.IntN(len(payload))
-		bitIdx := uint(rng.IntN(8))
-		payload[byteIdx] ^= byte(1 << bitIdx)
-		vn.pktStats.Corrupted++
-	}
-
-	minD := cfg.MinDelay
-	maxD := max(cfg.MaxDelay, minD)
-	delay := minD
-	if span := maxD - minD; span > 0 {
-		delay += drawDurationInclusive(rng, span)
-	}
-	if cfg.TailRate > 0 && cfg.TailDelay > 0 && rng.Float64() < cfg.TailRate {
-		if delay > math.MaxInt64-cfg.TailDelay {
-			delay = math.MaxInt64
-		} else {
-			delay += cfg.TailDelay
+	var maxD time.Duration
+	var delay time.Duration
+	if action.hasDelay {
+		delay = action.delay
+	} else {
+		minD := cfg.MinDelay
+		maxD = max(cfg.MaxDelay, minD)
+		delay = minD
+		if span := maxD - minD; span > 0 {
+			delay += drawDurationInclusive(rng, span)
+		}
+		if cfg.TailRate > 0 && cfg.TailDelay > 0 && rng.Float64() < cfg.TailRate {
+			if delay > math.MaxInt64-cfg.TailDelay {
+				delay = math.MaxInt64
+			} else {
+				delay += cfg.TailDelay
+			}
 		}
 	}
 
@@ -2376,10 +2613,23 @@ func (e *PacketEndpoint) writeTo(p []byte, addr net.Addr) (int, error) {
 		data: payload, queueCap: cfg.QueueCap,
 	}
 
-	hasDup := cfg.DupRate > 0 && rng.Float64() < cfg.DupRate
+	var hasDup bool
 	var dup routedPacket
 	var dupDelay time.Duration
-	if hasDup {
+	if explicit {
+		if action.hasDup {
+			hasDup = true
+			dupDelay = delay
+			if action.dupDelay > 0 {
+				if dupDelay > math.MaxInt64-action.dupDelay {
+					dupDelay = math.MaxInt64
+				} else {
+					dupDelay += action.dupDelay
+				}
+			}
+		}
+	} else if cfg.DupRate > 0 && rng.Float64() < cfg.DupRate {
+		hasDup = true
 		var extra time.Duration
 		if maxD > 0 {
 			extra = time.Duration(rng.Int64N(int64(maxD)) + 1)
@@ -2388,6 +2638,8 @@ func (e *PacketEndpoint) writeTo(p []byte, addr net.Addr) (int, error) {
 		if extra > 0 && dupDelay <= math.MaxInt64-extra {
 			dupDelay += extra
 		}
+	}
+	if hasDup {
 		dup = pkt
 		dup.isDup = true
 		dup.from = cloneUDPAddr(e.localAddr)
@@ -2395,7 +2647,7 @@ func (e *PacketEndpoint) writeTo(p []byte, addr net.Addr) (int, error) {
 		vn.pktStats.Duplicated++
 	}
 
-	if vn.isHeldLocked(e.ap, dstAP) {
+	if vn.isHeldLocked(e.ap, dstAP) || action.hold {
 		vn.holdPacketLocked(heldPacket{routedPacket: pkt, delay: delay})
 		if hasDup {
 			vn.holdPacketLocked(heldPacket{routedPacket: dup, delay: dupDelay})

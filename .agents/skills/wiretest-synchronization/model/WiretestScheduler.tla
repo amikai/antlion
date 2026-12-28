@@ -8,6 +8,7 @@ CONSTANTS
     MaxPartOps,
     MaxHoldOps,
     MaxDeadlines,
+    MaxHookCalls,
     AllowEndpointClose,
     AllowNetClose
 
@@ -88,7 +89,10 @@ VARIABLES
     sendsCount,
     partitionedCount,
     queueDropped,
-    deliveredCount
+    deliveredCount,
+    hookPC,
+    hookCalls,
+    hookDelay
 
 clockVars == <<netMu, now>>
 closeVars == <<netClosed, closePC>>
@@ -97,6 +101,7 @@ holdVars == <<linkHeld, holdOps, held>>
 schedVars == <<inflight, sawPositiveDelay, schedStarted, wgCount, schedPC, schedTimerDue, schedWoken, schedWatchesClose, schedBusySpun>>
 epVars == <<epQueue, epClosed, readPC, readWoken, readSnapshottedUnderMu, readDeadlineSet, readDeadline, readSnapDeadlineSet, readSnapDeadline, deadlineCount>>
 statVars == <<sendsCount, partitionedCount, queueDropped, deliveredCount>>
+hookVars == <<hookPC, hookCalls, hookDelay>>
 
 vars == <<
     netMu, now,
@@ -105,7 +110,8 @@ vars == <<
     linkHeld, holdOps, held,
     inflight, sawPositiveDelay, schedStarted, wgCount, schedPC, schedTimerDue, schedWoken, schedWatchesClose, schedBusySpun,
     epQueue, epClosed, readPC, readWoken, readSnapshottedUnderMu, readDeadlineSet, readDeadline, readSnapDeadlineSet, readSnapDeadline, deadlineCount,
-    sendsCount, partitionedCount, queueDropped, deliveredCount
+    sendsCount, partitionedCount, queueDropped, deliveredCount,
+    hookPC, hookCalls, hookDelay
 >>
 
 Init ==
@@ -141,20 +147,23 @@ Init ==
     /\ partitionedCount = 0
     /\ queueDropped = 0
     /\ deliveredCount = 0
+    /\ hookPC = "idle"
+    /\ hookCalls = 0
+    /\ hookDelay = 0
 
 PacketWriteTo(delay) ==
     /\ delay \in Delays
     /\ netMu = "free"
     /\ ~netClosed
     /\ ~epClosed
-    /\ sendsCount < MaxSends
+    /\ sendsCount + (IF hookPC = "in_hook" THEN 1 ELSE 0) < MaxSends
     /\ sendsCount' = sendsCount + 1
     /\ IF partitioned
        THEN /\ partitionedCount' = partitionedCount + 1
-            /\ UNCHANGED <<clockVars, closeVars, partVars, holdVars, schedVars, epVars, queueDropped, deliveredCount>>
+            /\ UNCHANGED <<clockVars, closeVars, partVars, holdVars, schedVars, epVars, queueDropped, deliveredCount, hookVars>>
        ELSE IF linkHeld
             THEN /\ held' = Append(held, delay)
-                 /\ UNCHANGED <<clockVars, closeVars, partVars, linkHeld, holdOps, schedVars, epVars, partitionedCount, queueDropped, deliveredCount>>
+                 /\ UNCHANGED <<clockVars, closeVars, partVars, linkHeld, holdOps, schedVars, epVars, partitionedCount, queueDropped, deliveredCount, hookVars>>
             ELSE /\ sawPositiveDelay' = (sawPositiveDelay \/ delay > 0)
                  /\ LET hadHead == Len(inflight) > 0
                         prevHead == IF hadHead THEN Head(inflight) ELSE 0
@@ -185,8 +194,71 @@ PacketWriteTo(delay) ==
                  /\ UNCHANGED <<
                          clockVars, closeVars, partVars, holdVars, schedBusySpun,
                          epClosed, readPC, readSnapshottedUnderMu, readDeadlineSet, readDeadline, readSnapDeadlineSet, readSnapDeadline, deadlineCount,
-                         partitionedCount, deliveredCount
+                         partitionedCount, deliveredCount, hookVars
                     >>
+
+PacketWriteToHookBegin(delay) ==
+    /\ delay \in Delays
+    /\ netMu = "free"
+    /\ ~netClosed
+    /\ ~epClosed
+    /\ ~partitioned
+    /\ hookPC = "idle"
+    /\ hookCalls < MaxHookCalls
+    /\ sendsCount < MaxSends
+    /\ hookPC' = "in_hook"
+    /\ hookCalls' = hookCalls + 1
+    /\ hookDelay' = delay
+    /\ netMu' = IF OnPacketHookCalledOutsideNetMu THEN "free" ELSE "hook"
+    /\ UNCHANGED <<
+            now, closeVars, partVars, holdVars, schedVars, epVars, statVars
+       >>
+
+PacketWriteToHookFinish ==
+    /\ hookPC = "in_hook"
+    /\ netMu = "free"
+    /\ hookPC' = "idle"
+    /\ IF netClosed \/ epClosed
+       THEN UNCHANGED <<clockVars, closeVars, partVars, holdVars, schedVars, epVars, statVars, hookCalls, hookDelay>>
+       ELSE /\ sendsCount' = sendsCount + 1
+            /\ IF partitioned
+               THEN /\ partitionedCount' = partitionedCount + 1
+                    /\ UNCHANGED <<clockVars, closeVars, partVars, holdVars, schedVars, epVars, queueDropped, deliveredCount, hookCalls, hookDelay>>
+               ELSE IF linkHeld
+                    THEN /\ held' = Append(held, hookDelay)
+                         /\ UNCHANGED <<clockVars, closeVars, partVars, linkHeld, holdOps, schedVars, epVars, partitionedCount, queueDropped, deliveredCount, hookCalls, hookDelay>>
+                    ELSE /\ sawPositiveDelay' = (sawPositiveDelay \/ hookDelay > 0)
+                         /\ LET hadHead == Len(inflight) > 0
+                                prevHead == IF hadHead THEN Head(inflight) ELSE 0
+                                pushed == InsertSorted(inflight, now + hookDelay)
+                                due == IF SchedulerFlushesBeforeLazyStart THEN DueCount(pushed, now) ELSE 0
+                                afterFlush == IF SchedulerFlushesBeforeLazyStart THEN DropDue(pushed, now) ELSE pushed
+                                effCap == IF DeliverEnforcesQueueCap THEN QueueCap ELSE (QueueCap + MaxSends + 1)
+                                avail == IF effCap > Len(epQueue) THEN effCap - Len(epQueue) ELSE 0
+                                enq == Min(due, avail)
+                                dropped == due - enq
+                            IN /\ inflight' = afterFlush
+                               /\ epQueue' = epQueue \o RepeatOnes(enq)
+                               /\ queueDropped' = queueDropped + dropped
+                               /\ readWoken' = IF enq > 0 /\ DeliverNotifiesReadable /\ NotifyChanClosesBeforeReplace /\ readPC = "waiting" /\ readSnapshottedUnderMu
+                                               THEN TRUE
+                                               ELSE readWoken
+                               /\ IF Len(afterFlush) > 0
+                                  THEN IF ~schedStarted
+                                       THEN /\ schedStarted' = TRUE
+                                            /\ wgCount' = wgCount + 1
+                                            /\ schedPC' = "runnable"
+                                            /\ UNCHANGED <<schedTimerDue, schedWoken, schedWatchesClose>>
+                                       ELSE /\ IF NotifyChanClosesBeforeReplace /\ SchedulerWakesOnEmptyOrEarlierHead /\ (~hadHead \/ Head(afterFlush) < prevHead)
+                                               THEN schedWoken' = IF schedPC \in {"wait_idle", "wait_timer"} THEN TRUE ELSE schedWoken
+                                               ELSE schedWoken' = schedWoken
+                                            /\ UNCHANGED <<schedStarted, wgCount, schedPC, schedTimerDue, schedWatchesClose>>
+                                  ELSE UNCHANGED <<schedStarted, wgCount, schedPC, schedTimerDue, schedWoken, schedWatchesClose>>
+                         /\ UNCHANGED <<
+                                 clockVars, closeVars, partVars, holdVars, schedBusySpun,
+                                 epClosed, readPC, readSnapshottedUnderMu, readDeadlineSet, readDeadline, readSnapDeadlineSet, readSnapDeadline, deadlineCount,
+                                 partitionedCount, deliveredCount, hookCalls, hookDelay
+                            >>
 
 NetHold ==
     /\ netMu = "free"
@@ -195,7 +267,7 @@ NetHold ==
     /\ holdOps < MaxHoldOps
     /\ linkHeld' = TRUE
     /\ holdOps' = holdOps + 1
-    /\ UNCHANGED <<clockVars, closeVars, partVars, held, schedVars, epVars, statVars>>
+    /\ UNCHANGED <<clockVars, closeVars, partVars, held, schedVars, epVars, statVars, hookVars>>
 
 NetRelease ==
     /\ netMu = "free"
@@ -204,12 +276,12 @@ NetRelease ==
     /\ linkHeld' = FALSE
     /\ held' = IF ReleaseDrainsHeldPackets THEN << >> ELSE held
     /\ IF Len(held) = 0
-       THEN UNCHANGED <<clockVars, closeVars, partVars, holdOps, schedVars, epVars, statVars>>
+       THEN UNCHANGED <<clockVars, closeVars, partVars, holdOps, schedVars, epVars, statVars, hookVars>>
        ELSE IF partitioned
             THEN /\ partitionedCount' = IF HoldReleaseConservesAccounting
                                         THEN partitionedCount + Len(held)
                                         ELSE partitionedCount
-                 /\ UNCHANGED <<clockVars, closeVars, partVars, holdOps, schedVars, epVars, sendsCount, queueDropped, deliveredCount>>
+                 /\ UNCHANGED <<clockVars, closeVars, partVars, holdOps, schedVars, epVars, sendsCount, queueDropped, deliveredCount, hookVars>>
             ELSE /\ sawPositiveDelay' = (sawPositiveDelay \/ HasPositiveDelay(held))
                  /\ LET hadHead == Len(inflight) > 0
                         prevHead == IF hadHead THEN Head(inflight) ELSE 0
@@ -243,7 +315,7 @@ NetRelease ==
                  /\ UNCHANGED <<
                          clockVars, closeVars, partVars, holdOps, schedBusySpun,
                          epClosed, readPC, readSnapshottedUnderMu, readDeadlineSet, readDeadline, readSnapDeadlineSet, readSnapDeadline, deadlineCount,
-                         sendsCount, partitionedCount, deliveredCount
+                         sendsCount, partitionedCount, deliveredCount, hookVars
                     >>
 
 SchedulerLockAndStep ==
@@ -281,7 +353,7 @@ SchedulerLockAndStep ==
             clockVars, closeVars, partVars, holdVars,
             sawPositiveDelay, schedStarted, schedBusySpun,
             epClosed, readPC, readSnapshottedUnderMu, readDeadlineSet, readDeadline, readSnapDeadlineSet, readSnapDeadline, deadlineCount,
-            sendsCount, partitionedCount, deliveredCount
+            sendsCount, partitionedCount, deliveredCount, hookVars
        >>
 
 SchedulerWakeFromSelect ==
@@ -294,7 +366,7 @@ SchedulerWakeFromSelect ==
     /\ UNCHANGED <<
             clockVars, closeVars, partVars, holdVars,
             inflight, sawPositiveDelay, schedStarted, wgCount, schedBusySpun,
-            epVars, statVars
+            epVars, statVars, hookVars
        >>
 
 SchedulerCloseFromSelect ==
@@ -309,7 +381,7 @@ SchedulerCloseFromSelect ==
     /\ UNCHANGED <<
             clockVars, closeVars, partVars, holdVars,
             inflight, sawPositiveDelay, schedStarted, schedBusySpun,
-            epVars, statVars
+            epVars, statVars, hookVars
        >>
 
 SchedulerSpuriousSpin ==
@@ -320,7 +392,7 @@ SchedulerSpuriousSpin ==
     /\ UNCHANGED <<
             clockVars, closeVars, partVars, holdVars,
             inflight, sawPositiveDelay, schedStarted, wgCount, schedPC, schedTimerDue, schedWoken, schedWatchesClose,
-            epVars, statVars
+            epVars, statVars, hookVars
        >>
 
 PacketReadFromStep ==
@@ -362,7 +434,7 @@ PacketReadFromStep ==
             clockVars, closeVars, partVars, holdVars,
             sawPositiveDelay, schedStarted, wgCount, schedPC, schedTimerDue, schedWoken, schedWatchesClose, schedBusySpun,
             epClosed, readDeadlineSet, readDeadline, deadlineCount,
-            sendsCount, partitionedCount
+            sendsCount, partitionedCount, hookVars
        >>
 
 PacketSetReadDeadline(delta) ==
@@ -380,7 +452,7 @@ PacketSetReadDeadline(delta) ==
     /\ UNCHANGED <<
             clockVars, closeVars, partVars, holdVars, schedVars,
             epQueue, epClosed, readPC, readSnapshottedUnderMu, readSnapDeadlineSet, readSnapDeadline,
-            statVars
+            statVars, hookVars
        >>
 
 NetSetPartition ==
@@ -390,14 +462,14 @@ NetSetPartition ==
     /\ partOps < MaxPartOps
     /\ partitioned' = TRUE
     /\ partOps' = partOps + 1
-    /\ UNCHANGED <<clockVars, closeVars, holdVars, schedVars, epVars, statVars>>
+    /\ UNCHANGED <<clockVars, closeVars, holdVars, schedVars, epVars, statVars, hookVars>>
 
 NetHealAll ==
     /\ netMu = "free"
     /\ ~netClosed
     /\ partitioned
     /\ partitioned' = FALSE
-    /\ UNCHANGED <<clockVars, closeVars, partOps, holdVars, schedVars, epVars, statVars>>
+    /\ UNCHANGED <<clockVars, closeVars, partOps, holdVars, schedVars, epVars, statVars, hookVars>>
 
 PacketEndpointClose ==
     /\ AllowEndpointClose
@@ -412,7 +484,7 @@ PacketEndpointClose ==
     /\ UNCHANGED <<
             clockVars, closeVars, partVars, holdVars, schedVars,
             readPC, readSnapshottedUnderMu, readDeadlineSet, readDeadline, readSnapDeadlineSet, readSnapDeadline, deadlineCount,
-            statVars
+            statVars, hookVars
        >>
 
 NetCloseBegin ==
@@ -435,7 +507,7 @@ NetCloseBegin ==
             now, partVars, holdOps,
             sawPositiveDelay, schedStarted, wgCount, schedPC, schedTimerDue, schedWoken, schedWatchesClose, schedBusySpun,
             readPC, readSnapshottedUnderMu, readDeadlineSet, readDeadline, readSnapDeadlineSet, readSnapDeadline, deadlineCount,
-            statVars
+            statVars, hookVars
        >>
 
 NetCloseFinishWgWait ==
@@ -443,7 +515,7 @@ NetCloseFinishWgWait ==
     /\ wgCount = 0
     /\ closePC' = "done"
     /\ netMu' = "free"
-    /\ UNCHANGED <<now, netClosed, partVars, holdVars, schedVars, epVars, statVars>>
+    /\ UNCHANGED <<now, netClosed, partVars, holdVars, schedVars, epVars, statVars, hookVars>>
 
 SchedulerDurablyBlocked ==
     /\ schedPC # "runnable"
@@ -467,10 +539,11 @@ AdvanceClock ==
     /\ HasPendingTimer
     /\ now < MaxTime
     /\ now' = now + 1
-    /\ UNCHANGED <<netMu, closeVars, partVars, holdVars, schedVars, epVars, statVars>>
+    /\ UNCHANGED <<netMu, closeVars, partVars, holdVars, schedVars, epVars, statVars, hookVars>>
 
 AllQuiescent ==
     /\ netMu = "free"
+    /\ hookPC = "idle"
     /\ Len(inflight) = 0
     /\ readPC = "idle"
     /\ \/ (netClosed /\ closePC = "done" /\ wgCount = 0 /\ schedPC \in {"unstarted", "exited"} /\ Len(epQueue) = 0 /\ Len(held) = 0)
@@ -482,10 +555,13 @@ Done ==
     /\ UNCHANGED vars
 
 StepPacketWriteTo == \E d \in Delays : PacketWriteTo(d)
+StepPacketWriteToHookBegin == \E d \in Delays : PacketWriteToHookBegin(d)
 StepPacketSetReadDeadline == \E d \in {0, 1} : PacketSetReadDeadline(d)
 
 Next ==
     \/ StepPacketWriteTo
+    \/ StepPacketWriteToHookBegin
+    \/ PacketWriteToHookFinish
     \/ NetHold
     \/ NetRelease
     \/ SchedulerLockAndStep
@@ -567,4 +643,7 @@ QueueBoundAndDeliveryAccounting ==
     /\ Len(epQueue) <= QueueCap
     /\ ((~netClosed /\ ~epClosed) =>
         sendsCount = partitionedCount + queueDropped + deliveredCount + Len(epQueue) + Len(inflight) + Len(held))
+
+OnPacketHookOutsideNetMu ==
+    (hookPC = "in_hook") => (netMu = "free")
 ====

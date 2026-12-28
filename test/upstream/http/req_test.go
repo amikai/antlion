@@ -75,7 +75,7 @@ func TestReqRetryClosesPreviousResponse(t *testing.T) {
 		require.NoError(t, resp.Body.Close())
 		synctest.Wait()
 
-		open := vnet.CloseConnections(host.Addr())
+		open := vnet.ActiveConnections(host.Addr())
 		time.Sleep(time.Minute) // the client's timeout ends what still waits for a body
 		require.LessOrEqual(t, open, 1, "open connections after the last body was closed")
 	})

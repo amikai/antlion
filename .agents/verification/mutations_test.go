@@ -79,6 +79,7 @@ var wire = []mutation{
 	{"refuse-split-lock", "net.go", []edit{{"for _, sel := range sels {\n\t\tn.refused[sel] = true\n\t}\n\tn.syncActiveStreamsLocked()", "for _, sel := range sels {\n\t\tn.refused[sel] = true\n\t}\n\tn.mu.Unlock()\n\tn.mu.Lock()\n\tn.syncActiveStreamsLocked()"}}, "RefuseClearsUnblockedDialsUnderLock", "RefusedUnblockedDialNeverSucceeds"},
 	{"handshake-skip-delay", "net.go", []edit{{"if cfg.HandshakeDelay > 0 {", "if false && cfg.HandshakeDelay > 0 {"}}, "HandshakeWaitsOutsideNetMuAndRespectsBlockers", "HandshakeRespectsTimerAndBlockers"},
 	{"handshake-watch-closed-ln-while-blocked", "net.go", []edit{{"if pd.blocked {\n\t\t\tlnClosed = nil\n\t\t}", "if false {\n\t\t\tlnClosed = nil\n\t\t}"}}, "HandshakeBlockedIgnoresClosedListener", "HandshakeRespectsTimerAndBlockers"},
+	{"on-packet-under-lock", "net.go", []edit{{"vn.mu.Unlock()\n\t\taction = hook(info)\n\t\tvn.mu.Lock()", "action = hook(info)"}}, "OnPacketHookCalledOutsideNetMu", "OnPacketHookOutsideNetMu"},
 }
 
 const ctxGuard = "if se.ctx.Err() != nil {\n\t\ts.mu.Unlock()\n\t\treturn sessionAborted\n\t}\n\trep, effect"
@@ -487,6 +488,8 @@ func sweep(t *testing.T, pkg, skill string, cases []mutation) {
 				{"\t\t\tdf.err = err\n\t\t}\n\t}\n\tf.mu.Unlock()", "\t\t\tdf.err = err\n\t\t}\n\t}\n\tf.mu.Unlock()\n\tnotifyChan(&f.readWake)\n\tnotifyChan(&f.writeWake)"},
 			}, "extract Go AST facts: FaultConn.Fail must notify readWake and writeWake"},
 			{"drop-reset-flag-missing", "fault.go", []edit{{"f.disconnectReset = true\n\t\tuseReset = true", "useReset = true"}}, "extract Go AST facts: disconnectDropLocked must call disconnectLocked"},
+			{"on-packet-no-recheck-close", "net.go", []edit{{"\t\tif e.closed || vn.closed {\n\t\t\tvn.mu.Unlock()\n\t\t\treturn 0, &net.OpError{\n\t\t\t\tOp:     \"write\",\n\t\t\t\tNet:    \"udp\",\n\t\t\t\tSource: cloneUDPAddr(e.localAddr),\n\t\t\t\tErr:    net.ErrClosed,\n\t\t\t}\n\t\t}\n", ""}}, "extract Go AST facts: writeTo must re-check closed state after SetOnPacket hook"},
+			{"on-packet-no-recheck-partition", "net.go", []edit{{"\t\tif vn.isPartitionedLocked(e.ap, dstAP) {\n\t\t\tvn.pktStats.Sent++\n\t\t\tvn.pktStats.Partitioned++\n\t\t\tvn.mu.Unlock()\n\t\t\treturn len(p), nil\n\t\t}\n", ""}}, "extract Go AST facts: writeTo must re-check isPartitionedLocked after SetOnPacket hook"},
 		} {
 			t.Run(reject.name, func(t *testing.T) {
 				path := filepath.Join(tmp, pkg, reject.file)
