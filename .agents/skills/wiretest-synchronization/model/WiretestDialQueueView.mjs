@@ -96,6 +96,10 @@ export const step = (action, from, to) => {
       return "switch releases hold on client link";
     case "StepHeal":
       return "switch heals partition/isolation on client";
+    case "NetRefuse":
+      return "switch refuses new and unblocked dials";
+    case "NetAllow":
+      return "switch allows dials again";
     case "StepDialBlockedResume":
       return "unblocked dial leaves blockedDials";
     case "StepDialTimeout":

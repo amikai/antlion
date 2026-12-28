@@ -364,39 +364,23 @@ func (s *etcdServer) serveWatch(ctx context.Context, r *pb.WatchCreateRequest, i
 // host is one machine with an etcd client. Its connections can be cut.
 type host struct {
 	*clientv3.Client
-	ip string
-
-	mu    sync.Mutex
-	conns []net.Conn
-	down  bool
+	vnet *wiretest.Net
+	ip   string
+	addr net.Addr
 }
 
 func newHost(t *testing.T, vnet *wiretest.Net, ip string) *host {
-	h := &host{ip: ip}
 	d := vnet.Dialer(ip)
+	h := &host{
+		vnet: vnet,
+		ip:   ip,
+		addr: d.Addr(),
+	}
 	client, err := clientv3.New(clientv3.Config{
 		Endpoints: []string{serverAddr},
 		Logger:    zap.NewNop(),
 		DialOptions: []grpc.DialOption{grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {
-			h.mu.Lock()
-			down := h.down
-			h.mu.Unlock()
-			if down {
-				return nil, net.ErrClosed
-			}
-			conn, err := d.DialContext(ctx, "tcp", addr)
-			if err != nil {
-				return nil, err
-			}
-			h.mu.Lock()
-			if h.down {
-				h.mu.Unlock()
-				conn.Close()
-				return nil, net.ErrClosed
-			}
-			h.conns = append(h.conns, conn)
-			h.mu.Unlock()
-			return conn, nil
+			return d.DialContext(ctx, "tcp", addr)
 		})},
 	})
 	require.NoError(t, err)
@@ -406,19 +390,12 @@ func newHost(t *testing.T, vnet *wiretest.Net, ip string) *host {
 
 // disconnect closes the connections and refuses new ones until reconnect.
 func (h *host) disconnect() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.down = true
-	for _, conn := range h.conns {
-		conn.Close()
-	}
-	h.conns = nil
+	h.vnet.RefuseDials(h.addr)
+	h.vnet.CloseConnections(h.addr)
 }
 
 func (h *host) reconnect() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.down = false
+	h.vnet.AllowDials(h.addr)
 }
 
 func sortByCreation(kvs []*mvccpb.KeyValue, descending bool) {

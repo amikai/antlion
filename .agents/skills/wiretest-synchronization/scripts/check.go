@@ -39,7 +39,7 @@ var coveredFiles = []coveredFile{
 	{path: "wiretest/packet.go", sha256: "ab3bb1d8e43688f2f39d4a6e188be1754a23e003f24542f42297d2aea248869c"},
 	{path: "wiretest/pipe.go", sha256: "7af450e9a2eba077f9a956c0b73771659f0c433844110b5ed428073af86e6119"},
 	{path: "wiretest/fault.go", sha256: "48e5b98530cffff593b4231bfff339266ab7a582c8cc06491585f592ec3f562f"},
-	{path: "wiretest/net.go", sha256: "9d0d4ec50dd91bfdd705aea7fe41ea01c33ce58bb63733c2ca6a2f9081febac5"},
+	{path: "wiretest/net.go", sha256: "4b1a94fdc9362592d5b7bb7caf6ae69938893e65732f1b969609dd5420cc57f8"},
 }
 
 type extractedFacts struct {
@@ -80,6 +80,7 @@ type extractedFacts struct {
 	UnregisterClearsBlockedDialListenerAndRetainsRefused bool
 	BlockedTimeoutAttributesNetAndListener               bool
 	ResolveCancelsOnNetCloseAndDrainsAfterFunc           bool
+	RefuseClearsUnblockedDialsUnderLock                  bool
 }
 
 func (f extractedFacts) renderTLA() string {
@@ -127,6 +128,7 @@ AcceptIteratesPendingInFIFOOrder == %s
 UnregisterClearsBlockedDialListenerAndRetainsRefused == %s
 BlockedTimeoutAttributesNetAndListener == %s
 ResolveCancelsOnNetCloseAndDrainsAfterFunc == %s
+RefuseClearsUnblockedDialsUnderLock == %s
 ====
 `,
 		b(f.NotifyChanClosesBeforeReplace),
@@ -166,6 +168,7 @@ ResolveCancelsOnNetCloseAndDrainsAfterFunc == %s
 		b(f.UnregisterClearsBlockedDialListenerAndRetainsRefused),
 		b(f.BlockedTimeoutAttributesNetAndListener),
 		b(f.ResolveCancelsOnNetCloseAndDrainsAfterFunc),
+		b(f.RefuseClearsUnblockedDialsUnderLock),
 	)
 }
 
@@ -232,6 +235,7 @@ func run() int {
 	fmt.Printf("  UnregisterClearsBlockedDialListenerAndRetainsRefused = %v\n", facts.UnregisterClearsBlockedDialListenerAndRetainsRefused)
 	fmt.Printf("  BlockedTimeoutAttributesNetAndListener        = %v\n", facts.BlockedTimeoutAttributesNetAndListener)
 	fmt.Printf("  ResolveCancelsOnNetCloseAndDrainsAfterFunc    = %v\n", facts.ResolveCancelsOnNetCloseAndDrainsAfterFunc)
+	fmt.Printf("  RefuseClearsUnblockedDialsUnderLock           = %v\n", facts.RefuseClearsUnblockedDialsUnderLock)
 
 	stageDir := *exportDir
 	cleanup := func() {}
@@ -608,6 +612,7 @@ func extractCodeFacts(repoRoot string) (extractedFacts, error) {
 		UnregisterClearsBlockedDialListenerAndRetainsRefused: checkUnregisterClearsBlockedDialListener(netFile),
 		BlockedTimeoutAttributesNetAndListener:               checkBlockedTimeoutAttribution(netFile),
 		ResolveCancelsOnNetCloseAndDrainsAfterFunc:           checkResolveCancelsOnNetClose(netFile),
+		RefuseClearsUnblockedDialsUnderLock:                  checkRefuseClearsUnblockedDialsUnderLock(netFile),
 	}, nil
 }
 
@@ -3707,6 +3712,64 @@ func checkResolveCancelsOnNetClose(netFile *ast.File) bool {
 	for i := unlockIdx + 1; i < len(closeFn.Body.List); i++ {
 		if matchesNode(closeFn.Body.List[i], "n.closeCancel()") {
 			return true
+		}
+	}
+	return false
+}
+
+func checkRefuseClearsUnblockedDialsUnderLock(netFile *ast.File) bool {
+	dialFn := findMethod(netFile, "Net", "dialTCP")
+	if dialFn == nil || dialFn.Body == nil {
+		return false
+	}
+	dialChecksRefused := false
+	for _, stmt := range dialFn.Body.List {
+		ifs, ok := stmt.(*ast.IfStmt)
+		if !ok || !matchesNode(ifs.Cond, "ln == nil || ln.isClosed() || n.isRefusedLocked(localAP, remoteAP)") {
+			continue
+		}
+		if hasStmts(ifs.Body, "delete(n.tcpClientPorts, localAP)", "n.mu.Unlock()") &&
+			nodeMentionsSelector(ifs.Body, "ECONNREFUSED") {
+			dialChecksRefused = true
+			break
+		}
+	}
+	if !dialChecksRefused {
+		return false
+	}
+	if !methodHasStmts(netFile, "Net", "syncActiveStreamsLocked",
+		"n.syncPendingDialsLocked(n.blockedDials)",
+		"for _, ln := range n.tcpListeners {\n\tn.syncPendingDialsLocked(ln.pending)\n}",
+		"n.refusePendingDialsLocked()",
+	) {
+		return false
+	}
+	if !methodHasStmts(netFile, "Net", "refusePendingDialsLocked",
+		"n.refuseMatchingDialsLocked(n.blockedDials)",
+		"for _, ln := range n.tcpListeners {\n\tn.refuseMatchingDialsLocked(ln.pending)\n}",
+	) {
+		return false
+	}
+	if !methodHasStmts(netFile, "Net", "refuseMatchingDialsLocked",
+		"for _, pd := range dials {\n\tif !pd.ended() && !pd.blocked && n.isRefusedLocked(pd.cliAP, pd.srvAP) {\n\t\tpd.closeErr = syscall.ECONNREFUSED\n\t}\n}",
+	) {
+		return false
+	}
+	refuseLockedRegion, _, _ := netCloseLockedRegion(findMethod(netFile, "Net", "RefuseDials"))
+	if refuseLockedRegion == nil || !hasStmts(refuseLockedRegion,
+		"for _, sel := range sels {\n\tn.refused[sel] = true\n}",
+		"n.syncActiveStreamsLocked()",
+		"notifyChan(&n.partWake)",
+	) {
+		return false
+	}
+	lockedRegion, _, _ := netCloseLockedRegion(findMethod(netFile, "Net", "Close"))
+	if lockedRegion == nil {
+		return false
+	}
+	for _, stmt := range lockedRegion.List {
+		if ifs, ok := stmt.(*ast.IfStmt); ok && matchesNode(ifs.Cond, "!n.closed") {
+			return hasStmts(ifs.Body, "clear(n.refused)")
 		}
 	}
 	return false

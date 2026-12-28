@@ -280,15 +280,8 @@ func testRueidisLockWait(t *testing.T, outage time.Duration) {
 		vnet := wiretest.NewNet(1)
 		defer vnet.Close()
 		locks := newRueidisLocks()
-		var conns []net.Conn
-		handle := func(conn net.Conn, id int, cmd []string) string {
-			locks.mu.Lock()
-			conns = append(conns, conn)
-			locks.mu.Unlock()
-			return locks.handle(conn, id, cmd)
-		}
 		ln := vnet.MustListen("tcp", rueidisAddr)
-		go serveRueidis(ln, handle)
+		go serveRueidis(ln, locks.handle)
 		locker := newRueidisLocker(t, rueidisOption(vnet.Dialer("10.0.0.1")))
 		defer locker.Close()
 
@@ -296,14 +289,11 @@ func testRueidisLockWait(t *testing.T, outage time.Duration) {
 		require.NoError(t, err)
 		release()
 		if outage > 0 {
-			ln.Close()
-			locks.mu.Lock()
-			for _, conn := range conns {
-				conn.Close()
-			}
-			locks.mu.Unlock()
+			addr := ln.Addr()
+			vnet.RefuseDials(addr)
+			vnet.CloseConnections(addr)
 			time.AfterFunc(outage, func() {
-				go serveRueidis(vnet.MustListen("tcp", rueidisAddr), handle)
+				vnet.AllowDials(addr)
 			})
 			time.Sleep(100 * time.Millisecond)
 		}
