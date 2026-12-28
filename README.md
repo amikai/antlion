@@ -70,7 +70,7 @@ defer ln.Close()
 | Capability | APIs |
 | --- | --- |
 | Multi-endpoint IPv4 and IPv6 switch | `NewNet(seed)`, `Listen`, `MustListen`, `ListenPacket`, `MustListenPacket`, `DialContext`, `DialFromContext`, `Dialer(host)`, `SetResolver` |
-| Directed partitions, drops, and gray failures | `SetPartition`, `Isolate`, `Rejoin`, partial `Heal`, `HealAll`, `CloseConnections`, `ResetConnections`, `RefuseDials`, `AllowDials`, `SetLinkPacketConfig`, `SetLinkStreamConfig` |
+| Directed partitions, drops, and gray failures | `SetPartition`, `Isolate`, `PartitionHalves`, `PartitionBridge`, `PartitionMajoritiesRing`, `Rejoin`, partial `Heal`, `HealAll`, `CloseConnections`, `ResetConnections`, `RefuseDials`, `AllowDials`, `SetLinkPacketConfig`, `SetLinkStreamConfig` |
 | Microbursts and stalled links | `Hold`, `Release`, `ReleaseAll`, `HeldPackets` |
 | Per-packet UDP fault hooks | `SetOnPacket` (`PacketInfo`, `PacketAction`: `Drop`, `Hold`, `Delay`, `Truncate`, `Corrupt`, `Replace`, `Duplicate`) |
 | Seeded packet and stream faults | `Delay`, `Jitter`, `TailRate`, `TailDelay`, `DropRate`, `DupRate`, `TruncateRate`, `CorruptRate`, `MaxSegment`, `DisconnectAfterBytes`, `ResetRate` |
