@@ -246,23 +246,22 @@ func evalGetNext(entries []mibEntry, ver Version, reqVars []VarBind) ([]VarBind,
 
 	out := make([]VarBind, len(reqVars))
 	for i, vb := range reqVars {
-		next, ok := nextEntry(entries, vb.OID)
+		nextOID, val, ok, err := nextV2(entries, vb.OID)
+		if err != nil {
+			return cloneVarBinds(reqVars), ErrGenErr, int32(i + 1), err
+		}
 		if !ok {
 			out[i] = VarBind{OID: vb.OID.Clone(), Value: EndOfMibView()}
 			continue
 		}
-		val, err := next.read()
-		if err != nil {
-			return cloneVarBinds(reqVars), ErrGenErr, int32(i + 1), err
-		}
-		out[i] = VarBind{OID: next.oid.Clone(), Value: val}
+		out[i] = VarBind{OID: nextOID.Clone(), Value: val}
 	}
 	return out, ErrNoError, 0, nil
 }
 
 // nextV1 returns the first successor of oid that SNMPv1 can express, or
 // EndOfMibView. RFC 3584 section 4.2.2.1 excludes Counter64 objects from the
-// view. A stored noSuchObject or noSuchInstance marks an object that is absent.
+// view. A stored exception value marks an object that is absent.
 func nextV1(entries []mibEntry, oid OID) (OID, Value, error) {
 	for {
 		next, ok := nextEntry(entries, oid)
@@ -273,12 +272,34 @@ func nextV1(entries []mibEntry, oid OID) (OID, Value, error) {
 		if err != nil {
 			return nil, Value{}, err
 		}
-		switch val.Type() {
-		case TypeCounter64, TypeNoSuchObject, TypeNoSuchInstance:
+		if val.Type() == TypeCounter64 || isExceptionValue(val.Type()) {
 			oid = next.oid
-		default:
-			return next.oid, val, nil
+			continue
 		}
+		return next.oid, val, nil
+	}
+}
+
+// nextV2 returns the first non-exception successor of oid for SNMPv2c/v3
+// GetNext and GetBulk. Stored exception values mark absent objects for Get and
+// must never appear in GetNext or GetBulk varbinds (RFC 3416 sections 4.2.2 and
+// 4.2.3).
+func nextV2(entries []mibEntry, oid OID) (OID, Value, bool, error) {
+	cur := oid
+	for {
+		next, ok := nextEntry(entries, cur)
+		if !ok {
+			return nil, EndOfMibView(), false, nil
+		}
+		val, err := next.read()
+		if err != nil {
+			return nil, Value{}, false, err
+		}
+		if isExceptionValue(val.Type()) {
+			cur = next.oid
+			continue
+		}
+		return next.oid, val, true, nil
 	}
 }
 
@@ -297,14 +318,13 @@ func evalGetBulk(entries []mibEntry, nonRepeaters, maxRepetitions int32, maxByte
 	totalBytes := 0
 
 	for i := 0; i < n; i++ {
-		next, ok := nextEntry(entries, reqVars[i].OID)
+		nextOID, val, ok, err := nextV2(entries, reqVars[i].OID)
+		if err != nil {
+			return cloneVarBinds(reqVars), ErrGenErr, int32(i + 1), err
+		}
 		var vb VarBind
 		if ok {
-			val, err := next.read()
-			if err != nil {
-				return cloneVarBinds(reqVars), ErrGenErr, int32(i + 1), err
-			}
-			vb = VarBind{OID: next.oid.Clone(), Value: val}
+			vb = VarBind{OID: nextOID.Clone(), Value: val}
 		} else {
 			vb = VarBind{OID: reqVars[i].OID.Clone(), Value: EndOfMibView()}
 		}
@@ -333,14 +353,13 @@ func evalGetBulk(entries []mibEntry, nonRepeaters, maxRepetitions int32, maxByte
 				rowBytes += encodedVarBindLen(row[j])
 				continue
 			}
-			next, ok := nextEntry(entries, cursors[j])
+			nextOID, val, ok, err := nextV2(entries, cursors[j])
+			if err != nil {
+				return cloneVarBinds(reqVars), ErrGenErr, int32(n + j + 1), err
+			}
 			if ok {
-				cursors[j] = next.oid
-				val, err := next.read()
-				if err != nil {
-					return cloneVarBinds(reqVars), ErrGenErr, int32(n + j + 1), err
-				}
-				row[j] = VarBind{OID: next.oid.Clone(), Value: val}
+				cursors[j] = nextOID
+				row[j] = VarBind{OID: nextOID.Clone(), Value: val}
 				allEnded = false
 			} else {
 				ended[j] = true

@@ -22,6 +22,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/amikai/testkit/internal/lock"
 	"github.com/amikai/testkit/wiretest"
 )
 
@@ -174,8 +175,8 @@ var (
 	rpcLockCandidate      = []byte(`<rpc xmlns="` + baseNS + `" message-id="op"><lock><target><candidate/></target></lock></rpc>`)
 	rpcUnlockRunning      = []byte(`<rpc xmlns="` + baseNS + `" message-id="op"><unlock><target><running/></target></unlock></rpc>`)
 	rpcUnlockCandidate    = []byte(`<rpc xmlns="` + baseNS + `" message-id="op"><unlock><target><candidate/></target></unlock></rpc>`)
-	rpcEditRunning        = []byte(`<rpc xmlns="` + baseNS + `" message-id="op"><edit-config><target><running/></target><config>` + formalCfg1 + `</config></edit-config></rpc>`)
-	rpcEditCandidate      = []byte(`<rpc xmlns="` + baseNS + `" message-id="op"><edit-config><target><candidate/></target><config>` + formalCfg1 + `</config></edit-config></rpc>`)
+	rpcEditRunning        = []byte(`<rpc xmlns="` + baseNS + `" message-id="op"><edit-config><target><running/></target><default-operation>replace</default-operation><config>` + formalCfg1 + `</config></edit-config></rpc>`)
+	rpcEditCandidate      = []byte(`<rpc xmlns="` + baseNS + `" message-id="op"><edit-config><target><candidate/></target><default-operation>replace</default-operation><config>` + formalCfg1 + `</config></edit-config></rpc>`)
 	rpcCopyInlineRunning1 = []byte(`<rpc xmlns="` + baseNS + `" message-id="op"><copy-config><target><running/></target><source><config>` + formalCfg1 + `</config></source></copy-config></rpc>`)
 	rpcCopyInlineCand1    = []byte(`<rpc xmlns="` + baseNS + `" message-id="op"><copy-config><target><candidate/></target><source><config>` + formalCfg1 + `</config></source></copy-config></rpc>`)
 	rpcCopyCandToRunning  = []byte(`<rpc xmlns="` + baseNS + `" message-id="op"><copy-config><target><running/></target><source><candidate/></source></copy-config></rpc>`)
@@ -502,7 +503,7 @@ func openFormalSession(srv *Server, sess *[2]*session, slot int) error {
 		srv: srv, id: id,
 		conn: mc, ch: ch, fr: &framer{w: ch},
 		ctx: ctx, cancel: cancel,
-		wmu:       make(chanMutex, 1),
+		wmu:       lock.NewChanMutex(),
 		notifWake: make(chan struct{}, 1),
 	}
 	mc.se = se
@@ -575,7 +576,7 @@ func hydrateFormalState(caps []string, st netconfModelState) (*Server, [2]*sessi
 			srv: srv, id: id,
 			conn: mc, ch: ch, fr: &framer{w: ch, chunked: chunked},
 			ctx: ctx, cancel: cancel,
-			wmu:        make(chanMutex, 1),
+			wmu:        lock.NewChanMutex(),
 			subscribed: sn.subscribed,
 			notifWake:  make(chan struct{}, 1),
 		}

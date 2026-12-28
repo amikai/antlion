@@ -36,10 +36,10 @@ type coveredFile struct {
 }
 
 var coveredFiles = []coveredFile{
-	{path: "wiretest/packet.go", sha256: "2b7561590bab7916d4a53f9d4489d8df8c185617cab5990139d3d19ea8f72ecd"},
+	{path: "wiretest/packet.go", sha256: "ab3bb1d8e43688f2f39d4a6e188be1754a23e003f24542f42297d2aea248869c"},
 	{path: "wiretest/pipe.go", sha256: "7af450e9a2eba077f9a956c0b73771659f0c433844110b5ed428073af86e6119"},
-	{path: "wiretest/fault.go", sha256: "6a18c3813a6fa71a5ab9052ff79e0209dc6acf36a2776c81c9d335efa5d21db2"},
-	{path: "wiretest/net.go", sha256: "89285c76b44597295295749ac9e8c2bb7ca71f6b48632b300494fdb4e7255acd"},
+	{path: "wiretest/fault.go", sha256: "d703074b280a050fa412414bbe9836d745800686438bba15e39dabd3a914519e"},
+	{path: "wiretest/net.go", sha256: "58abddb95ecabda9cfacb92c7c0c7d9b88c62975aa1a8f34300ddf22a9f0e489"},
 }
 
 type extractedFacts struct {
@@ -1206,7 +1206,7 @@ func checkPartitionGatesPeerObs(pipeFile, netFile *ast.File) bool {
 		return false
 	}
 	if claim := acceptClaimBlock(netFile); claim == nil || !hasStmts(claim,
-		"pd.claimed = true", "close(pd.accepted)", "n.mu.Unlock()", "return pd.srvConn, nil") {
+		"pd.claimed = true", "conn := net.Conn(pd.srvConn)", "close(pd.accepted)", "n.mu.Unlock()", "return conn, nil") {
 		return false
 	}
 

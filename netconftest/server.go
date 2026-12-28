@@ -4,16 +4,17 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"log"
 	"net"
 	"slices"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/testkit/internal/nettest"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -25,6 +26,7 @@ const (
 	CapWritableRunning   = "urn:ietf:params:netconf:capability:writable-running:1.0"
 	CapCandidate         = "urn:ietf:params:netconf:capability:candidate:1.0"
 	CapStartup           = "urn:ietf:params:netconf:capability:startup:1.0"
+	CapURL               = "urn:ietf:params:netconf:capability:url:1.0"
 	CapValidate          = "urn:ietf:params:netconf:capability:validate:1.1"
 	CapNotification      = "urn:ietf:params:netconf:capability:notification:1.0"
 	CapInterleave        = "urn:ietf:params:netconf:capability:interleave:1.0"
@@ -78,9 +80,11 @@ type Server struct {
 	// [CapWritableRunning], commit and discard-changes need [CapCandidate],
 	// confirmed commit and cancel-commit need [CapCandidate] plus
 	// [CapConfirmedCommit] (or [CapConfirmedCommit10] for basic confirmed
-	// commit), validate needs [CapValidate] or its version 1.0,
-	// urn:ietf:params:netconf:capability:validate:1.0, create-subscription needs
-	// [CapNotification],
+	// commit), validate and edit-config test-option need [CapValidate] (or
+	// urn:ietf:params:netconf:capability:validate:1.0 for validate and
+	// test-then-set/set), edit-config rollback-on-error needs
+	// [CapRollbackOnError], <url> parameters need [CapURL],
+	// create-subscription needs [CapNotification],
 	// and subscribed sessions accept RPCs other than close-session only with
 	// [CapInterleave].
 	Capabilities []string
@@ -90,6 +94,7 @@ type Server struct {
 	mu        lock.Mutex
 	started   bool
 	closed    bool
+	serveErr  error
 	closeDone chan struct{} // closed when the first Close finishes
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -194,9 +199,9 @@ func (s *Server) Start() {
 	}
 
 	if s.Listener == nil {
-		s.Listener = listenLoopbackTCP()
+		s.Listener = nettest.ListenLoopbackTCP("netconftest")
 	}
-	s.Addr = dialableAddr(s.Listener.Addr())
+	s.Addr = nettest.DialableAddr(s.Listener.Addr())
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.conns = make(map[net.Conn]struct{})
 	s.live = make(map[uint32]*session)
@@ -520,6 +525,7 @@ func (s *Server) WaitForRPC(ctx context.Context, match func(RPC) bool) (RPC, err
 			next = len(s.rpcs)
 		}
 		closed := s.closed
+		serveErr := s.serveErr
 		ch := s.waitChanLocked()
 		s.mu.Unlock()
 
@@ -533,6 +539,9 @@ func (s *Server) WaitForRPC(ctx context.Context, match func(RPC) bool) (RPC, err
 		}
 		if closed {
 			return RPC{}, fmt.Errorf("netconftest: WaitForRPC: %w", net.ErrClosed)
+		}
+		if serveErr != nil {
+			return RPC{}, fmt.Errorf("netconftest: WaitForRPC: %w", serveErr)
 		}
 		select {
 		case <-ch:
@@ -569,7 +578,16 @@ func (s *Server) serve(ln net.Listener) {
 		raw, err := ln.Accept()
 		if err != nil {
 			if s.ctx.Err() == nil {
-				s.reportError("netconftest: accept loop exited: %v", err)
+				s.mu.Lock()
+				closed := s.closed
+				if !closed && s.serveErr == nil {
+					s.serveErr = err
+					s.broadcastLocked()
+				}
+				s.mu.Unlock()
+				if !closed && !errors.Is(err, net.ErrClosed) {
+					s.reportError("netconftest: accept loop exited: %v", err)
+				}
 			}
 			return
 		}
@@ -594,20 +612,27 @@ func (s *Server) serve(ln net.Listener) {
 }
 
 func (s *Server) sshConfig() *ssh.ServerConfig {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	cfg := &ssh.ServerConfig{NoClientAuth: len(s.users) == 0}
-	cfg.PasswordCallback = func(meta ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
-		s.mu.Lock()
-		open := len(s.users) == 0
-		want, ok := s.users[meta.User()]
-		s.mu.Unlock()
-		// Clients such as paramiko skip "none" and send a password at once;
-		// with no users registered, accept it like any other client.
-		if open || (ok && want == string(password)) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("netconftest: password rejected for %q", meta.User())
+	cfg := &ssh.ServerConfig{
+		NoClientAuth: true,
+		NoClientAuthCallback: func(meta ssh.ConnMetadata) (*ssh.Permissions, error) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if len(s.users) == 0 {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("netconftest: password required for %q", meta.User())
+		},
+		PasswordCallback: func(meta ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			want, ok := s.users[meta.User()]
+			// Clients such as paramiko skip "none" and send a password at once;
+			// with no users registered, accept it like any other client.
+			if len(s.users) == 0 || (ok && want == string(password)) {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("netconftest: password rejected for %q", meta.User())
+		},
 	}
 	cfg.AddHostKey(s.hostKey)
 	return cfg
@@ -625,27 +650,4 @@ func (s *Server) reportError(format string, args ...any) {
 	} else {
 		log.Printf(format, args...)
 	}
-}
-
-func listenLoopbackTCP() net.Listener {
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err == nil {
-		return ln
-	}
-	ln6, err6 := net.Listen("tcp6", "[::1]:0")
-	if err6 == nil {
-		return ln6
-	}
-	panic(fmt.Sprintf("netconftest: listen on loopback TCP: %v; %v", err, err6))
-}
-
-func dialableAddr(addr net.Addr) string {
-	if a, ok := addr.(*net.TCPAddr); ok && a.IP.IsUnspecified() {
-		host := "127.0.0.1"
-		if a.IP.To4() == nil {
-			host = "::1"
-		}
-		return net.JoinHostPort(host, strconv.Itoa(a.Port))
-	}
-	return addr.String()
 }

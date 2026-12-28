@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/testkit/internal/nettest"
 )
 
 const defaultPrecision = int8(-20)
@@ -202,14 +203,16 @@ func (s *Server) Start() {
 		s.notify = make(chan struct{})
 	}
 	if s.Conn == nil {
-		s.Conn = listenLoopbackUDP()
+		s.Conn = nettest.ListenLoopbackUDP("ntptest")
+	} else {
+		s.Conn = nettest.AllowMaxDatagram(s.Conn)
 	}
 	localAddr := s.Conn.LocalAddr()
 	if localAddr == nil {
 		panic("ntptest: Server.Conn.LocalAddr returned nil")
 	}
 
-	s.Addr = dialableAddr(localAddr)
+	s.Addr = nettest.DialableAddr(localAddr)
 
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.started = true
@@ -509,7 +512,7 @@ func (s *Server) handlePacket(ctx context.Context, in packetInput) {
 	defer s.wg.Done()
 
 	snap := in.snap
-	if !sleepContext(ctx, snap.toServerDelay) {
+	if !nettest.SleepContext(ctx, snap.toServerDelay) {
 		return
 	}
 
@@ -518,7 +521,7 @@ func (s *Server) handlePacket(ctx context.Context, in packetInput) {
 		exRaw = bytes.Clone(in.raw)
 	}
 
-	remoteAP, _ := addrToAddrPort(in.addr)
+	remoteAP, _ := nettest.AddrToAddrPort(in.addr)
 	orig := ntpOrigRequest{
 		seq:        in.seq,
 		receivedAt: time.Now(),
@@ -532,23 +535,18 @@ func (s *Server) handlePacket(ctx context.Context, in packetInput) {
 		return
 	}
 	applyNTPProcessingDelay(ex)
-	s.recordRequest(finishRecordedNTPRequest(orig, ex))
 	if ex.action == actionDrop {
+		s.recordRequest(finishRecordedNTPRequest(orig, ex, nil))
 		return
 	}
-	if ex.Delay > 0 {
-		if !sleepContext(ctx, ex.Delay) {
-			return
-		}
-	}
-	if !sleepContext(ctx, snap.toClientDelay) {
+	wire, send, encErr := encodeNTPExchange(ex, snap.keys)
+	s.recordRequest(finishRecordedNTPRequest(orig, ex, encErr))
+	if !nettest.SleepContext(ctx, nettest.ResponseDelay(ex.Delay, snap.toClientDelay)) {
 		return
 	}
-
-	wire, send, err := encodeNTPExchange(ex, snap.keys)
-	if err != nil {
+	if encErr != nil {
 		if ctx.Err() == nil {
-			s.reportError("ntptest: marshal response failed: %v", err)
+			s.reportError("ntptest: marshal response failed: %v", encErr)
 		}
 		return
 	}

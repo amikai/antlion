@@ -564,20 +564,6 @@ func (n *Net) packetConfigLocked(from, to netip.AddrPort) PacketConfig {
 	return cfg
 }
 
-func (n *Net) dialInfoForConn(raw net.Conn) (StreamConfig, netip.AddrPort, bool) {
-	pc, ok := raw.(*PipeConn)
-	if !ok {
-		return StreamConfig{}, netip.AddrPort{}, false
-	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	st := n.streams[pc]
-	if st == nil {
-		return StreamConfig{}, netip.AddrPort{}, false
-	}
-	return st.cfg, st.dialedAP, true
-}
-
 // SetResolver configures an optional [*net.Resolver] used by [Net.Dial],
 // [Net.DialContext], and [Net.DialFromContext] to resolve non-literal host
 // names (other than "localhost") before dialing across n. Pass nil to disable
@@ -705,12 +691,12 @@ func (n *Net) DialContext(ctx context.Context, network, address string) (net.Con
 // address matches the remote address family; an explicit IPv4 or IPv6 localAddr
 // restricts name resolution and dialing to that family. When [Net.SetResolver]
 // is configured and remoteAddr contains a non-literal host name other than
-// "localhost", DialFromContext resolves the host name first. A TCP dial tries
-// the resolved addresses in order. Like [net.Dialer], it gives a partitioned or
-// held address only a share of the time left before the ctx deadline, then tries
-// the next one. Without a ctx deadline it waits on such an address until the
-// path opens. An empty or zero local port allocates the next free port of the
-// local host IP. Give concurrent clients distinct host IPs or fixed ports to
+// "localhost", DialFromContext resolves the host name first and tries the
+// resolved addresses in order. Like [net.Dialer], a TCP dial gives a partitioned
+// or held address only a share of the time left before the ctx deadline, then
+// tries the next one. Without a ctx deadline it waits on such an address until
+// the path opens. An empty or zero local port allocates the next free port of
+// the local host IP. Give concurrent clients distinct host IPs or fixed ports to
 // keep their seeded faults reproducible.
 //
 // A TCP dial has no listen backlog: it waits for [StreamListener.Accept] to
@@ -755,7 +741,20 @@ func (n *Net) DialFromContext(ctx context.Context, network, localAddr, remoteAdd
 		if !resolved {
 			return n.dialUDP(ctx, fam, localAddr, remoteAddr)
 		}
-		return n.dialUDP(ctx, fam, localAddr, targets[0])
+		var firstErr error
+		for _, target := range targets {
+			conn, dialErr := n.dialUDP(ctx, fam, localAddr, target)
+			if dialErr == nil {
+				return conn, nil
+			}
+			if firstErr == nil {
+				firstErr = dialErr
+			}
+			if ctx.Err() != nil || errors.Is(dialErr, net.ErrClosed) {
+				return nil, dialErr
+			}
+		}
+		return nil, firstErr
 	}
 	return nil, &net.OpError{Op: "dial", Net: network, Err: net.UnknownNetworkError(network)}
 }
@@ -867,32 +866,44 @@ func (n *Net) resolveDialTargets(ctx context.Context, proto string, fam addrFami
 	return targets, true, nil
 }
 
-func (n *Net) dialUDP(ctx context.Context, fam addrFamily, localAddr, remoteAddr string) (net.Conn, error) {
-	remIP, remPort, err := parseVirtualHostPort(remoteAddr, fam, false, false)
+func resolveDialEndpoints(proto string, fam addrFamily, localAddr, remoteAddr string, addrFn func(netip.AddrPort) net.Addr) (netip.Addr, int, netip.AddrPort, error) {
+	preferV6 := false
+	if localAddr != "" {
+		if _, _, locFam, locErr := parseLocalDialAddr(localAddr, fam, false); locErr == nil && locFam == fam6 {
+			preferV6 = true
+		}
+	}
+	remIP, remPort, err := parseVirtualHostPort(remoteAddr, fam, false, preferV6)
 	if err != nil {
-		return nil, &net.OpError{Op: "dial", Net: "udp", Err: err}
+		return netip.Addr{}, 0, netip.AddrPort{}, &net.OpError{Op: "dial", Net: proto, Err: err}
 	}
 	remoteAP := netip.AddrPortFrom(remIP, uint16(remPort))
-	remoteUDP := udpAddrFromAddrPort(remoteAP)
-
-	var locIP netip.Addr
-	var locPort int
 	if localAddr == "" {
-		locIP = defaultLoopbackFor(remIP)
-	} else {
-		locIP, locPort, _, err = parseLocalDialAddr(localAddr, fam, remIP.Is6())
-		if err != nil {
-			return nil, &net.OpError{Op: "dial", Net: "udp", Addr: cloneUDPAddr(remoteUDP), Err: err}
-		}
-		if locIP.Is6() != remIP.Is6() {
-			return nil, &net.OpError{
-				Op:   "dial",
-				Net:  "udp",
-				Addr: cloneUDPAddr(remoteUDP),
-				Err:  net.InvalidAddrError("mismatched local and remote address families"),
-			}
+		return defaultLoopbackFor(remIP), 0, remoteAP, nil
+	}
+	locIP, locPort, _, err := parseLocalDialAddr(localAddr, fam, remIP.Is6())
+	if err != nil {
+		return netip.Addr{}, 0, netip.AddrPort{}, &net.OpError{Op: "dial", Net: proto, Addr: addrFn(remoteAP), Err: err}
+	}
+	if locIP.Is6() != remIP.Is6() {
+		return netip.Addr{}, 0, netip.AddrPort{}, &net.OpError{
+			Op:   "dial",
+			Net:  proto,
+			Addr: addrFn(remoteAP),
+			Err:  net.InvalidAddrError("mismatched local and remote address families"),
 		}
 	}
+	return locIP, locPort, remoteAP, nil
+}
+
+func (n *Net) dialUDP(ctx context.Context, fam addrFamily, localAddr, remoteAddr string) (net.Conn, error) {
+	locIP, locPort, remoteAP, err := resolveDialEndpoints("udp", fam, localAddr, remoteAddr, func(ap netip.AddrPort) net.Addr {
+		return udpAddrFromAddrPort(ap)
+	})
+	if err != nil {
+		return nil, err
+	}
+	remoteUDP := udpAddrFromAddrPort(remoteAP)
 
 	if err := ctx.Err(); err != nil {
 		return nil, &net.OpError{Op: "dial", Net: "udp", Addr: cloneUDPAddr(remoteUDP), Err: err}
@@ -914,31 +925,13 @@ func (n *Net) dialUDP(ctx context.Context, fam addrFamily, localAddr, remoteAddr
 // or a child of it. A dial that only waits for Accept keeps the whole of ctx:
 // real TCP would already have connected through the listen backlog.
 func (n *Net) dialTCP(ctx, blockedCtx context.Context, fam addrFamily, localAddr, remoteAddr string) (net.Conn, error) {
-	remIP, remPort, err := parseVirtualHostPort(remoteAddr, fam, false, false)
+	locIP, locPort, remoteAP, err := resolveDialEndpoints("tcp", fam, localAddr, remoteAddr, func(ap netip.AddrPort) net.Addr {
+		return tcpAddrFromAddrPort(ap)
+	})
 	if err != nil {
-		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: err}
+		return nil, err
 	}
-	remoteAP := netip.AddrPortFrom(remIP, uint16(remPort))
 	remoteTCP := tcpAddrFromAddrPort(remoteAP)
-
-	var locIP netip.Addr
-	var locPort int
-	if localAddr == "" {
-		locIP = defaultLoopbackFor(remIP)
-	} else {
-		locIP, locPort, _, err = parseLocalDialAddr(localAddr, fam, remIP.Is6())
-		if err != nil {
-			return nil, &net.OpError{Op: "dial", Net: "tcp", Addr: cloneTCPAddr(remoteTCP), Err: err}
-		}
-		if locIP.Is6() != remIP.Is6() {
-			return nil, &net.OpError{
-				Op:   "dial",
-				Net:  "tcp",
-				Addr: cloneTCPAddr(remoteTCP),
-				Err:  net.InvalidAddrError("mismatched local and remote address families"),
-			}
-		}
-	}
 
 	ctxDone, blockedDone := ctx.Done(), blockedCtx.Done()
 
@@ -1227,36 +1220,6 @@ func (n *Net) recordTCPBlockedTimeoutLocked(ln *StreamListener, partitioned bool
 		}
 		ln.mu.Unlock()
 	}
-}
-
-func (n *Net) registerAcceptedStream(raw net.Conn, wrapped *FaultConn, fault StreamFault) bool {
-	n.mu.Lock()
-	if n.closed {
-		n.mu.Unlock()
-		return false
-	}
-	n.streamStats.Accepted++
-	if fault.MaxSegment > 0 {
-		n.streamStats.SegmentedConns++
-	}
-	if fault.Delay > 0 || fault.Jitter > 0 {
-		n.streamStats.DelayedConns++
-	}
-	if fault.DisconnectAfterBytes > 0 {
-		n.streamStats.Disconnects++
-		if fault.ResetOnDisconnect {
-			n.streamStats.Resets++
-		}
-	}
-	if wrapped != nil {
-		if pc, ok := raw.(*PipeConn); ok {
-			if st := n.streams[pc]; st != nil {
-				st.srvWrapped = wrapped
-			}
-		}
-	}
-	n.mu.Unlock()
-	return true
 }
 
 func (n *Net) unregisterListenerLocked(ln *StreamListener) {
@@ -2213,6 +2176,38 @@ func newStreamListener(seed uint64, cfg StreamConfig, vn *Net, ap netip.AddrPort
 	}
 }
 
+func addAcceptedStreamStats(stats *StreamStats, fault StreamFault) {
+	stats.Accepted++
+	if fault.MaxSegment > 0 {
+		stats.SegmentedConns++
+	}
+	if fault.Delay > 0 || fault.Jitter > 0 {
+		stats.DelayedConns++
+	}
+	if fault.DisconnectAfterBytes > 0 {
+		stats.Disconnects++
+		if fault.ResetOnDisconnect {
+			stats.Resets++
+		}
+	}
+}
+
+func (l *StreamListener) drawAcceptedFault(seed uint64, client netip.AddrPort, dialCfg *StreamConfig) StreamFault {
+	l.mu.Lock()
+	seq := l.acceptedByClient[client]
+	l.acceptedByClient[client]++
+	cfg := l.cfg
+	if dialCfg != nil {
+		cfg = *dialCfg
+	}
+	fault := drawStreamFault(seed, seq, cfg)
+	l.faults = append(l.faults, fault)
+	l.stats.Dialed++
+	addAcceptedStreamStats(&l.stats, fault)
+	l.mu.Unlock()
+	return fault
+}
+
 func (l *StreamListener) acceptFromNet() (net.Conn, error) {
 	n := l.net
 	for {
@@ -2228,13 +2223,27 @@ func (l *StreamListener) acceptFromNet() (net.Conn, error) {
 			if !n.isBlockedLocked(pd.cliAP, pd.srvAP) && !n.isBlockedLocked(pd.srvAP, pd.cliAP) {
 				l.pending = slices.Delete(l.pending, i, i+1)
 				pd.claimed = true
+				st := n.streams[pd.srvConn]
+				var client netip.AddrPort
+				var dialCfg *StreamConfig
+				if st != nil {
+					client = st.dialedAP
+					dialCfg = &st.cfg
+				}
+				fault := l.drawAcceptedFault(hashAddrPort(l.seed, client), client, dialCfg)
+				conn := net.Conn(pd.srvConn)
+				if fault.active() {
+					fc := WrapConn(pd.srvConn, fault)
+					if st != nil {
+						st.srvWrapped = fc
+					}
+					conn = fc
+				}
 				n.streamStats.Dialed++
-				l.mu.Lock()
-				l.stats.Dialed++
-				l.mu.Unlock()
+				addAcceptedStreamStats(&n.streamStats, fault)
 				close(pd.accepted)
 				n.mu.Unlock()
-				return pd.srvConn, nil
+				return conn, nil
 			}
 		}
 		acceptWake := l.acceptWake
@@ -2339,14 +2348,7 @@ func (l *StreamListener) DialContext(ctx context.Context, network, address strin
 		}
 		return l.net.DialContext(ctx, dialNet, target)
 	}
-	c, err := l.pipe.DialContext(ctx, network, address)
-	if err != nil {
-		return nil, err
-	}
-	l.mu.Lock()
-	l.stats.Dialed++
-	l.mu.Unlock()
-	return c, nil
+	return l.pipe.DialContext(ctx, network, address)
 }
 
 // Accept waits for an inbound connection and draws a deterministic
@@ -2358,64 +2360,18 @@ func (l *StreamListener) DialContext(ctx context.Context, network, address strin
 // Accept wraps the server connection with [WrapConn]. Otherwise Accept returns
 // the underlying [*PipeConn] directly.
 func (l *StreamListener) Accept() (net.Conn, error) {
-	var (
-		c   net.Conn
-		err error
-	)
 	if l.net != nil {
-		c, err = l.acceptFromNet()
-	} else {
-		c, err = l.pipe.Accept()
+		return l.acceptFromNet()
 	}
+	c, err := l.pipe.Accept()
 	if err != nil {
 		return nil, err
 	}
-	var dialCfg StreamConfig
-	var hasDialCfg bool
-	seed := l.seed
-	var client netip.AddrPort
-	if l.net != nil {
-		dialCfg, client, hasDialCfg = l.net.dialInfoForConn(c)
-		seed = hashAddrPort(l.seed, client)
-	}
-	l.mu.Lock()
-	seq := l.acceptedByClient[client]
-	l.acceptedByClient[client]++
-	cfg := l.cfg
-	if hasDialCfg {
-		cfg = dialCfg
-	}
-	fault := drawStreamFault(seed, seq, cfg)
-	l.faults = append(l.faults, fault)
-	l.stats.Accepted++
-	if fault.MaxSegment > 0 {
-		l.stats.SegmentedConns++
-	}
-	if fault.Delay > 0 || fault.Jitter > 0 {
-		l.stats.DelayedConns++
-	}
-	if fault.DisconnectAfterBytes > 0 {
-		l.stats.Disconnects++
-		if fault.ResetOnDisconnect {
-			l.stats.Resets++
-		}
-	}
-	l.mu.Unlock()
-
+	fault := l.drawAcceptedFault(l.seed, netip.AddrPort{}, nil)
 	if !fault.active() {
-		if l.net != nil && !l.net.registerAcceptedStream(c, nil, fault) {
-			_ = c.Close()
-			return nil, net.ErrClosed
-		}
 		return c, nil
 	}
-
-	fc := WrapConn(c, fault)
-	if l.net != nil && !l.net.registerAcceptedStream(c, fc, fault) {
-		_ = fc.Close()
-		return nil, net.ErrClosed
-	}
-	return fc, nil
+	return WrapConn(c, fault), nil
 }
 
 // Close closes l and, when bound on a [Net], unregisters its TCP address so the

@@ -1,6 +1,8 @@
 package wiretest
 
 import (
+	"context"
+	"errors"
 	"net"
 	"os"
 	"time"
@@ -109,6 +111,26 @@ func (c *PacketConn) Read(b []byte) (int, error)  { n, _, err := c.ReadFrom(b); 
 func (c *PacketConn) Write(b []byte) (int, error) { return c.WriteTo(b, c.peer.localAddr) }
 func (c *PacketConn) LocalAddr() net.Addr         { return cloneUDPAddr(c.localAddr) }
 func (c *PacketConn) RemoteAddr() net.Addr        { return cloneUDPAddr(c.peer.localAddr) }
+
+// DialContext rejects dial requests on a point-to-point [PacketConn] with a
+// [*net.OpError] that does not wrap [errors.ErrUnsupported], preventing callers
+// from falling back to OS sockets. Use the paired [PacketConn] from
+// [NewPacketPair] or [Net.ListenPacket] when DialContext is needed.
+func (c *PacketConn) DialContext(ctx context.Context, network, _ string) (net.Conn, error) {
+	if ctx == nil {
+		panic("wiretest: nil Context")
+	}
+	dialNet := "udp"
+	if network != "" {
+		dialNet = network
+	}
+	return nil, &net.OpError{
+		Op:     "dial",
+		Net:    dialNet,
+		Source: cloneUDPAddr(c.localAddr),
+		Err:    errors.New("wiretest: PacketConn is a point-to-point pair (NewPacketPair); use the paired PacketConn or wiretest.Net.ListenPacket"),
+	}
+}
 
 // ReadFrom receives the next queued datagram into p. A zero-length p still
 // consumes one queued datagram and returns its source address.

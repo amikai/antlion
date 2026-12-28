@@ -9,11 +9,11 @@ This skill checks the TCP dial, link fault, listener accept, teardown, port reus
 
 ## Coverage and sync record
 
-The last confirmed sync commit is `8765bf5`. Advance the sync commit and pinned digest only after `model/WiretestNetDial.fizz` and `mbt/wiretest_net_dial_adapters.go` match the updated Go code and pass `--thorough --strict-drift --check-scaffold`.
+The last confirmed sync commit is `9fec407`. Advance the sync commit and pinned digest only after `model/WiretestNetDial.fizz` and `mbt/wiretest_net_dial_adapters.go` match the updated Go code and pass `--thorough --strict-drift --check-scaffold`.
 
 The runner checks the LF-normalized SHA-256 digest of the covered file with `--strict-drift`:
 
-- `wiretest/net.go` has digest `89285c76b44597295295749ac9e8c2bb7ca71f6b48632b300494fdb4e7255acd`. Covered paths are `(*Net).Listen`, `(*Net).DialFromContext`, `(*Net).dialTCP`, `(*Net).dialFailure`, `(*Net).syncPendingDialsLocked`, `(tcpDialQueue).refuseLocked`, `(*Net).removeStream`, `(*Net).recordTCPBlockedTimeoutLocked`, `(*Net).registerAcceptedStream`, `(*Net).unregisterListenerLocked`, `(*Net).SetPartition`, `(*Net).Isolate`, `(*Net).Rejoin`, `(*Net).HealAll`, `(*Net).Hold`, `(*Net).Release`, `(*Net).ReleaseAll`, `(*Net).StreamStats`, `(*StreamListener).Accept`, `(*StreamListener).acceptFromNet`, `(*StreamListener).Close`, and `(*StreamListener).Stats`.
+- `wiretest/net.go` has digest `58abddb95ecabda9cfacb92c7c0c7d9b88c62975aa1a8f34300ddf22a9f0e489`. Covered paths are `(*Net).Listen`, `(*Net).DialFromContext`, `(*Net).dialTCP`, `(*Net).dialFailure`, `(*Net).syncPendingDialsLocked`, `(tcpDialQueue).refuseLocked`, `(*Net).removeStream`, `(*Net).recordTCPBlockedTimeoutLocked`, `(*Net).unregisterListenerLocked`, `(*Net).SetPartition`, `(*Net).Isolate`, `(*Net).Rejoin`, `(*Net).HealAll`, `(*Net).Hold`, `(*Net).Release`, `(*Net).ReleaseAll`, `(*Net).StreamStats`, `(*StreamListener).Accept`, `(*StreamListener).acceptFromNet`, `(*StreamListener).Close`, and `(*StreamListener).Stats`.
 
 Pinned tool versions and archive SHA-256 digests live in `scripts/check.go`:
 

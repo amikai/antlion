@@ -9,11 +9,16 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
+	"github.com/amikai/testkit/internal/lock"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -35,7 +40,7 @@ func TestFailedNotificationWriteEndsSession(t *testing.T) {
 	ch := &failingChannel{}
 	se := &session{
 		srv: &Server{}, ch: ch, fr: newFramer(ch, ch), ctx: ctx, cancel: cancel,
-		wmu: make(chanMutex, 1), subscribed: true, notifWake: make(chan struct{}, 1),
+		wmu: lock.NewChanMutex(), subscribed: true, notifWake: make(chan struct{}, 1),
 	}
 	if !se.queueNotificationLocked([]byte(`<event/>`)) {
 		t.Fatal("notification not queued")
@@ -54,11 +59,18 @@ func TestPasswordAcceptedWithoutUsers(t *testing.T) {
 	s := NewUnstartedServer(t)
 	s.Start()
 	defer s.Close()
+	if _, err := s.sshConfig().NoClientAuthCallback(connMeta{}); err != nil {
+		t.Errorf("none auth rejected with no users registered: %v", err)
+	}
 	if _, err := s.sshConfig().PasswordCallback(connMeta{}, []byte("anything")); err != nil {
 		t.Errorf("password rejected with no users registered: %v", err)
 	}
+	cfgBeforeSetUser := s.sshConfig()
 	s.SetUser("admin", "right")
-	if _, err := s.sshConfig().PasswordCallback(connMeta{}, []byte("wrong")); err == nil {
+	if _, err := cfgBeforeSetUser.NoClientAuthCallback(connMeta{}); err == nil {
+		t.Error("none auth accepted on pre-existing sshConfig after SetUser")
+	}
+	if _, err := cfgBeforeSetUser.PasswordCallback(connMeta{}, []byte("wrong")); err == nil {
 		t.Error("wrong password accepted once a user is registered")
 	}
 }
@@ -190,7 +202,7 @@ func TestDeliverNotificationsClearsPoppedSliceSlots(t *testing.T) {
 	ch := &sinkChannel{}
 	se := &session{
 		srv: &Server{}, ch: ch, fr: newFramer(ch, ch), ctx: ctx, cancel: cancel,
-		wmu: make(chanMutex, 1), subscribed: true, notifWake: make(chan struct{}, 1),
+		wmu: lock.NewChanMutex(), subscribed: true, notifWake: make(chan struct{}, 1),
 	}
 	backing := make([][]byte, 2, 4)
 	backing[0] = []byte(`<ev1 xmlns="urn:test"/>`)
@@ -293,4 +305,121 @@ func TestWaitForRPCPrefersRecordedRPCOverCanceledContext(t *testing.T) {
 			t.Fatalf("attempt %d: WaitForRPC = %q, %v; want the recorded RPC", i, got.Operation, err)
 		}
 	}
+}
+
+type spyInternalTB struct {
+	testing.TB
+	mu     sync.Mutex
+	errors []string
+}
+
+func (s *spyInternalTB) Helper() {}
+
+func (s *spyInternalTB) Errorf(format string, args ...any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.errors = append(s.errors, fmt.Sprintf(format, args...))
+}
+
+func (s *spyInternalTB) reported() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.errors)
+}
+
+type failingAcceptListener struct {
+	addr    net.Addr
+	trigger chan error
+}
+
+func (l *failingAcceptListener) Accept() (net.Conn, error) {
+	err, ok := <-l.trigger
+	if !ok {
+		return nil, net.ErrClosed
+	}
+	return nil, err
+}
+
+func (l *failingAcceptListener) Close() error { return nil }
+
+func (l *failingAcceptListener) Addr() net.Addr { return l.addr }
+
+func TestWaitForRPCWakesOnExternalListenerCloseAndAcceptError(t *testing.T) {
+	t.Parallel()
+
+	t.Run("external_listener_close_suppresses_reportError_and_drains_rpcs", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			spy := &spyInternalTB{TB: t}
+			ln := &failingAcceptListener{
+				addr:    &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8300},
+				trigger: make(chan error, 1),
+			}
+			srv := NewUnstartedServer(spy)
+			srv.Listener = ln
+			srv.Start()
+
+			srv.mu.Lock()
+			srv.recordLocked(RPC{Seq: 1, Operation: "already-recorded"})
+			srv.mu.Unlock()
+
+			waitErr := make(chan error, 1)
+			go func() {
+				_, err := srv.WaitForRPC(t.Context(), func(r RPC) bool {
+					return r.Operation == "never"
+				})
+				waitErr <- err
+			}()
+			synctest.Wait()
+
+			close(ln.trigger)
+			synctest.Wait()
+
+			if err := <-waitErr; !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("WaitForRPC after external ln.Close() = %v, want net.ErrClosed", err)
+			}
+
+			got, err := srv.WaitForRPC(t.Context(), func(r RPC) bool {
+				return r.Operation == "already-recorded"
+			})
+			if err != nil || got.Operation != "already-recorded" {
+				t.Fatalf("WaitForRPC failed to drain recorded match after serveErr: (%+v, %v)", got, err)
+			}
+
+			if errs := spy.reported(); len(errs) != 0 {
+				t.Fatalf("unexpected reportError on external net.ErrClosed: %v", errs)
+			}
+		})
+	})
+
+	t.Run("accept_error_reported_and_returned_from_WaitForRPC", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			spy := &spyInternalTB{TB: t}
+			sentinel := errors.New("synthetic accept failure")
+			ln := &failingAcceptListener{
+				addr:    &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8301},
+				trigger: make(chan error, 1),
+			}
+			srv := NewUnstartedServer(spy)
+			srv.Listener = ln
+			srv.Start()
+
+			waitErr := make(chan error, 1)
+			go func() {
+				_, err := srv.WaitForRPC(t.Context(), func(RPC) bool { return false })
+				waitErr <- err
+			}()
+			synctest.Wait()
+
+			ln.trigger <- sentinel
+			synctest.Wait()
+
+			if err := <-waitErr; !errors.Is(err, sentinel) {
+				t.Fatalf("WaitForRPC = %v, want sentinel %v", err, sentinel)
+			}
+			errs := spy.reported()
+			if len(errs) != 1 || !strings.Contains(errs[0], sentinel.Error()) {
+				t.Fatalf("reported errors = %v, want single accept error", errs)
+			}
+		})
+	})
 }

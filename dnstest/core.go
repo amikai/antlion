@@ -6,11 +6,11 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/internal/tlstest"
 )
 
@@ -34,6 +34,7 @@ type RecordedQuery struct {
 	Message       Message
 	ResponseRCode RCode
 	Truncated     bool
+	Dropped       bool
 }
 
 func cloneRecordedQuery(q RecordedQuery) RecordedQuery {
@@ -84,6 +85,13 @@ func (e *Exchange) SendRaw(wire []byte) {
 func (e *Exchange) SetRCode(rc RCode) {
 	e.Response.Header.RCode = rc
 	e.Response.Answers = nil
+	if rc <= 0x0F {
+		for i := range e.Response.Additionals {
+			if e.Response.Additionals[i].Type == TypeOPT {
+				e.Response.Additionals[i].TTL &^= 0xFF000000
+			}
+		}
+	}
 }
 
 type coreQuery struct {
@@ -231,6 +239,16 @@ func (c *serverCore) prepare(now time.Time, req coreQuery) preparedDNS {
 	optCount := 0
 	badOPT := false
 	var ednsVersion uint8
+	for _, r := range msg.Answers {
+		if r.Type == TypeOPT {
+			badOPT = true
+		}
+	}
+	for _, r := range msg.Authorities {
+		if r.Type == TypeOPT {
+			badOPT = true
+		}
+	}
 	for _, r := range msg.Additionals {
 		if r.Type == TypeOPT {
 			optCount++
@@ -249,6 +267,7 @@ func (c *serverCore) prepare(now time.Time, req coreQuery) preparedDNS {
 			Authoritative:      true,
 			RecursionDesired:   msg.Header.RecursionDesired,
 			RecursionAvailable: true,
+			CheckingDisabled:   msg.Header.CheckingDisabled,
 			RCode:              RCodeNoError,
 		},
 		Questions: slices.Clone(msg.Questions),
@@ -364,7 +383,7 @@ func encodeDNSReply(prep preparedDNS) (coreReply, error) {
 	if ex.dropConn {
 		return coreReply{Drop: true}, nil
 	}
-	delay := responseDelay(prep.serverDelay, ex.Delay)
+	delay := nettest.ResponseDelay(prep.serverDelay, ex.Delay)
 	if ex.rawSet {
 		// HTTP can carry an oversized body, so DoH sends it as the hook asked.
 		if ex.Network == "tcp" || ex.Network == "tls" {
@@ -434,6 +453,7 @@ func (c *serverCore) recordQuery(prep preparedDNS, reply coreReply) {
 		Message:       cloneMessage(ex.Query),
 		ResponseRCode: reply.RCode,
 		Truncated:     reply.Truncated,
+		Dropped:       reply.Drop,
 	}
 	idx, _ := slices.BinarySearchFunc(c.queries, rec.Seq, func(q RecordedQuery, seq int) int {
 		return cmp.Compare(q.Seq, seq)
@@ -452,13 +472,4 @@ func (c *serverCore) step(now time.Time, req coreQuery) coreReply {
 	reply, _ := encodeDNSReply(prep) // on error reply.Drop is set
 	c.recordQuery(prep, reply)
 	return reply
-}
-
-func responseDelay(serverDelay, exDelay time.Duration) time.Duration {
-	a := max(serverDelay, 0)
-	b := max(exDelay, 0)
-	if a > time.Duration(math.MaxInt64)-b {
-		return time.Duration(math.MaxInt64)
-	}
-	return a + b
 }

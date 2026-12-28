@@ -6,11 +6,11 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"math"
 	"net/netip"
 	"slices"
 	"time"
 
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/internal/tlstest"
 )
 
@@ -29,7 +29,7 @@ type RecordedRequest struct {
 	UserName      string               // User-Name attribute value, if present
 	Authenticated bool                 // true if credentials matched a registered user
 	ResponseCode  Code                 // final reply code (0 if Dropped or unparseable SendRaw)
-	Dropped       bool                 // true if [Exchange.Drop] suppressed the reply
+	Dropped       bool                 // true if [Exchange.Drop] or an encoding error suppressed the reply
 }
 
 func clonePacket(p Packet) Packet {
@@ -97,7 +97,7 @@ func (c *serverCore) resetRequests() {
 	c.reqGen++
 }
 
-func finishRecordedRadiusRequest(orig radiusOrigRequest, ex *Exchange) RecordedRequest {
+func finishRecordedRadiusRequest(orig radiusOrigRequest, ex *Exchange, encodeErr error) RecordedRequest {
 	var recvAt time.Time
 	if !orig.receivedAt.IsZero() {
 		recvAt = orig.receivedAt.UTC()
@@ -113,6 +113,10 @@ func finishRecordedRadiusRequest(orig radiusOrigRequest, ex *Exchange) RecordedR
 		AuthMethod:    orig.authMethod,
 		UserName:      orig.userName,
 		Authenticated: orig.authenticated,
+	}
+	if encodeErr != nil {
+		rec.Dropped = true
+		return rec
 	}
 	switch ex.action {
 	case actionDrop:
@@ -278,15 +282,6 @@ func buildRadiusExchange(in radiusInput) (*Exchange, error) {
 	return ex, nil
 }
 
-func radiusResponseDelay(ex *Exchange, serverDelay time.Duration) time.Duration {
-	proc := max(ex.Delay, 0)
-	srv := max(serverDelay, 0)
-	if proc > time.Duration(math.MaxInt64)-srv {
-		return time.Duration(math.MaxInt64)
-	}
-	return proc + srv
-}
-
 func encodeRadiusExchange(reqAuth [16]byte, ex *Exchange) ([]byte, error) {
 	if ex.action == actionRaw {
 		return ex.rawResp, nil
@@ -346,13 +341,14 @@ func (c *serverCore) stepAt(now time.Time, remoteAP netip.AddrPort, network stri
 	if snap.onPacket != nil {
 		snap.onPacket(ex)
 	}
-	c.recordRequest(finishRecordedRadiusRequest(orig, ex))
 	if ex.action == actionDrop {
+		c.recordRequest(finishRecordedRadiusRequest(orig, ex, nil))
 		return radiusStepResult{seq: seq, exchange: ex}
 	}
 
-	delay := radiusResponseDelay(ex, snap.delay)
+	delay := nettest.ResponseDelay(snap.delay, ex.Delay)
 	wire, err := encodeRadiusExchange(parsed.req.Authenticator, ex)
+	c.recordRequest(finishRecordedRadiusRequest(orig, ex, err))
 	return radiusStepResult{
 		seq:       seq,
 		exchange:  ex,

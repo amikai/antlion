@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/testkit/internal/nettest"
 )
 
 // Exchange describes a received SNMP request and its mutable reply plan passed
@@ -165,14 +166,16 @@ func (a *Agent) Start() {
 	}
 	a.core.ensureDefaults(newUSMProcessor())
 	if a.Conn == nil {
-		a.Conn = listenLoopbackUDP()
+		a.Conn = nettest.ListenLoopbackUDP("snmptest")
+	} else {
+		a.Conn = nettest.AllowMaxDatagram(a.Conn)
 	}
 	localAddr := a.Conn.LocalAddr()
 	if localAddr == nil {
 		panic("snmptest: Agent.Conn.LocalAddr returned nil")
 	}
 
-	a.Addr = dialableAddr(localAddr)
+	a.Addr = nettest.DialableAddr(localAddr)
 	a.core.startTime = time.Now()
 	a.ctx, a.cancel = context.WithCancel(context.Background())
 	a.started = true
@@ -546,7 +549,7 @@ func (a *Agent) handleDatagram(ctx context.Context, conn net.PacketConn, raw []b
 		a.reportError("%v", ev.callbackErr)
 	}
 
-	remoteAP, _ := addrToAddrPort(addr)
+	remoteAP, _ := nettest.AddrToAddrPort(addr)
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
@@ -579,8 +582,8 @@ func (a *Agent) respond(ctx context.Context, conn net.PacketConn, addr net.Addr,
 		a.mu.Unlock()
 	}
 
-	totalDelay := snap.delay + max(ex.Delay, 0)
-	if !sleepContext(ctx, totalDelay) {
+	totalDelay := nettest.ResponseDelay(snap.delay, ex.Delay)
+	if !nettest.SleepContext(ctx, totalDelay) {
 		return
 	}
 

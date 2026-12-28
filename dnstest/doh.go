@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/amikai/testkit/internal/nettest"
 )
 
 // MediaTypeDNSMessage is the RFC 8484 DNS-over-HTTPS media type.
@@ -225,7 +227,7 @@ func (s *Server) serveDoH(w http.ResponseWriter, r *http.Request) {
 		abortHTTPConn(w)
 		return
 	}
-	if !sleepContext(r.Context(), reply.Delay) {
+	if !nettest.SleepContext(r.Context(), reply.Delay) {
 		abortHTTPConn(w)
 		return
 	}

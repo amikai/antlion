@@ -5,13 +5,13 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
-	"math"
 	"net"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/internal/tlstest"
 )
 
@@ -124,6 +124,25 @@ func firstHeader(headers map[string][]string, name string) string {
 	return ""
 }
 
+func joinHeader(h http.Header, name string) string {
+	if len(h) == 0 {
+		return ""
+	}
+	canon := http.CanonicalHeaderKey(name)
+	all := slices.Clone(h[canon])
+	var extraKeys []string
+	for k := range h {
+		if k != canon && strings.EqualFold(k, canon) {
+			extraKeys = append(extraKeys, k)
+		}
+	}
+	slices.Sort(extraKeys)
+	for _, k := range extraKeys {
+		all = append(all, h[k]...)
+	}
+	return strings.Join(all, ", ")
+}
+
 func headerValuesCaseInsensitive(h map[string][]string, name string) []string {
 	var out []string
 	for k, vals := range h {
@@ -166,15 +185,6 @@ func writeExchangeResponse(w http.ResponseWriter, method string, ex *Exchange) {
 	if len(ex.ResponseBody) > 0 && method != http.MethodHead {
 		_, _ = w.Write(ex.ResponseBody)
 	}
-}
-
-func responseDelay(serverDelay, exDelay time.Duration) time.Duration {
-	a := max(serverDelay, 0)
-	b := max(exDelay, 0)
-	if a > time.Duration(math.MaxInt64)-b {
-		return time.Duration(math.MaxInt64)
-	}
-	return a + b
 }
 
 type responseCapture struct {
@@ -291,7 +301,7 @@ func (c *responseCapture) Flush() {
 			abortHTTPConn(c.raw)
 			return
 		}
-		if !sleepContext(c.req.Context(), responseDelay(c.delay, c.ex.Delay)) {
+		if !nettest.SleepContext(c.req.Context(), nettest.ResponseDelay(c.delay, c.ex.Delay)) {
 			c.abortStream()
 			abortHTTPConn(c.raw)
 			return

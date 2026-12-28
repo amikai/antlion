@@ -2,6 +2,7 @@ package wiretest
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"net"
@@ -295,4 +296,53 @@ func TestPacketConnShortReadTruncationAndZoneCopy(t *testing.T) {
 			t.Fatalf("from = %#v, want fe80::2%%en1:20016", from)
 		}
 	})
+}
+
+func TestPacketConnDialContextHermeticOpError(t *testing.T) {
+	srv, cli := NewPacketPair(20021, 20022)
+	defer srv.Close()
+	defer cli.Close()
+
+	for _, tc := range []struct {
+		network string
+		wantNet string
+	}{
+		{"udp", "udp"},
+		{"", "udp"},
+		{"udp4", "udp4"},
+	} {
+		conn, err := srv.DialContext(t.Context(), tc.network, srv.LocalAddr().String())
+		if conn != nil {
+			_ = conn.Close()
+			t.Fatalf("DialContext(%q) returned non-nil conn", tc.network)
+		}
+		if err == nil {
+			t.Fatalf("DialContext(%q) succeeded, want hermetic *net.OpError", tc.network)
+		}
+		if errors.Is(err, errors.ErrUnsupported) {
+			t.Fatalf("DialContext(%q) err = %v, must not wrap errors.ErrUnsupported", tc.network, err)
+		}
+		var opErr *net.OpError
+		if !errors.As(err, &opErr) {
+			t.Fatalf("DialContext(%q) err = %T (%v), want *net.OpError", tc.network, err, err)
+		}
+		if opErr.Op != "dial" || opErr.Net != tc.wantNet {
+			t.Fatalf("DialContext(%q) OpError = (Op=%q, Net=%q), want (dial, %q)", tc.network, opErr.Op, opErr.Net, tc.wantNet)
+		}
+		if msg := err.Error(); !strings.Contains(msg, "NewPacketPair") || !strings.Contains(msg, "ListenPacket") {
+			t.Fatalf("DialContext(%q) message = %q, want guidance naming NewPacketPair and ListenPacket", tc.network, msg)
+		}
+	}
+
+	defer func() {
+		r := recover()
+		if r == nil {
+			t.Fatal("expected panic on nil Context")
+		}
+		if msg, ok := r.(string); !ok || !strings.HasPrefix(msg, "wiretest:") {
+			t.Fatalf("panic = %v, want wiretest: prefix", r)
+		}
+	}()
+	var nilCtx context.Context
+	_, _ = srv.DialContext(nilCtx, "udp", srv.LocalAddr().String())
 }

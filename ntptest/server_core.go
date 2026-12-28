@@ -21,7 +21,7 @@ type RecordedRequest struct {
 	KeyID         uint32         // verified symmetric key ID (0 if unauthenticated)
 	Authenticated bool           // true if request carried a valid symmetric MAC
 	Response      Packet         // final 48-byte response header (zero if Dropped or unparseable SendRaw)
-	Dropped       bool           // true if [Exchange.Drop] suppressed the reply
+	Dropped       bool           // true if [Exchange.Drop] or an encoding error suppressed the reply
 	CryptoNAK     bool           // true if [Exchange.CryptoNAK] was sent
 }
 
@@ -90,7 +90,7 @@ func (c *serverCore) resetRequests() {
 	c.reqGen++
 }
 
-func finishRecordedNTPRequest(orig ntpOrigRequest, ex *Exchange) RecordedRequest {
+func finishRecordedNTPRequest(orig ntpOrigRequest, ex *Exchange, encodeErr error) RecordedRequest {
 	rec := RecordedRequest{
 		Seq:           orig.seq,
 		ReceivedAt:    orig.receivedAt.UTC(),
@@ -99,6 +99,10 @@ func finishRecordedNTPRequest(orig ntpOrigRequest, ex *Exchange) RecordedRequest
 		Raw:           orig.raw,
 		KeyID:         orig.mac.keyID,
 		Authenticated: orig.mac.authenticated,
+	}
+	if encodeErr != nil {
+		rec.Dropped = true
+		return rec
 	}
 	switch ex.action {
 	case actionDrop:
@@ -280,8 +284,8 @@ func (c *serverCore) step(arrivalNow time.Time, remoteAP netip.AddrPort, raw []b
 		snap.onPacket(ex)
 	}
 	applyNTPProcessingDelay(ex)
-	c.recordRequest(finishRecordedNTPRequest(orig, ex))
 	if ex.action == actionDrop {
+		c.recordRequest(finishRecordedNTPRequest(orig, ex, nil))
 		return ntpStepResult{
 			seq:           seq,
 			exchange:      ex,
@@ -290,6 +294,7 @@ func (c *serverCore) step(arrivalNow time.Time, remoteAP netip.AddrPort, raw []b
 	}
 
 	wire, send, err := encodeNTPExchange(ex, snap.keys)
+	c.recordRequest(finishRecordedNTPRequest(orig, ex, err))
 	return ntpStepResult{
 		seq:             seq,
 		exchange:        ex,

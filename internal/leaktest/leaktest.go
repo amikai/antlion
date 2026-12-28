@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,18 +16,23 @@ const (
 	pollInterval   = 5 * time.Millisecond
 )
 
-var ignoredStackSubstrings = []string{
+var postMainIgnoredStackSubstrings = []string{
 	"os/signal.loop",
 	"os/signal.signal_recv",
 	"internal/fuzz.",
-	"testing.(*T).Run",
 	"testing.(*M).Run",
 	"runtime.ensureSigM",
 	"net._C2func",
 }
 
+var midTestIgnoredStackSubstrings = append(
+	slices.Clone(postMainIgnoredStackSubstrings),
+	"testing.(*T).Run",
+)
+
 // Snapshot captures the set of active goroutine IDs at the time of the call.
 func Snapshot() map[uint64]bool {
+	assertNotInSynctest("Snapshot")
 	stacks := allStacks()
 	ids := make(map[uint64]bool)
 	for block := range strings.SplitSeq(stacks, "\n\n") {
@@ -47,11 +53,37 @@ func Check(baseline map[uint64]bool) string {
 // baseline to exit and returns "" if none remain, or the formatted leaked
 // goroutine stacks.
 func CheckWithTimeout(baseline map[uint64]bool, timeout time.Duration) string {
+	assertNotInSynctest("Check")
+	return checkWithIgnored(baseline, timeout, midTestIgnoredStackSubstrings)
+}
+
+func assertNotInSynctest(op string) {
+	var buf [256]byte
+	n := runtime.Stack(buf[:], false)
+	header, _, _ := strings.Cut(string(buf[:n]), "\n")
+	if strings.Contains(header, ", synctest bubble ") {
+		panic("leaktest: " + op + " must run outside testing/synctest bubbles")
+	}
+}
+
+func VerifyMain(m *testing.M) {
+	base := Snapshot()
+	code := m.Run()
+	if code == 0 {
+		if leaked := checkWithIgnored(base, defaultTimeout, postMainIgnoredStackSubstrings); leaked != "" {
+			fmt.Fprintf(os.Stderr, "leaktest: leaked goroutines after package tests:\n%s\n", leaked)
+			os.Exit(1)
+		}
+	}
+	os.Exit(code)
+}
+
+func checkWithIgnored(baseline map[uint64]bool, timeout time.Duration, ignored []string) string {
 	selfID := currentGoroutineID()
 	deadline := time.Now().Add(timeout)
 	for {
 		runtime.Gosched()
-		leaked := findLeaked(baseline, selfID)
+		leaked := filterLeakedStacks(allStacks(), baseline, selfID, ignored)
 		if len(leaked) == 0 {
 			return ""
 		}
@@ -65,22 +97,7 @@ func CheckWithTimeout(baseline map[uint64]bool, timeout time.Duration) string {
 	}
 }
 
-// VerifyMain runs m and exits non-zero if any unexpected goroutines remain
-// alive after a passing test run.
-func VerifyMain(m *testing.M) {
-	base := Snapshot()
-	code := m.Run()
-	if code == 0 {
-		if leaked := Check(base); leaked != "" {
-			fmt.Fprintf(os.Stderr, "leaktest: leaked goroutines after package tests:\n%s\n", leaked)
-			os.Exit(1)
-		}
-	}
-	os.Exit(code)
-}
-
-func findLeaked(baseline map[uint64]bool, selfID uint64) []string {
-	stacks := allStacks()
+func filterLeakedStacks(stacks string, baseline map[uint64]bool, selfID uint64, ignored []string) []string {
 	var leaked []string
 	for raw := range strings.SplitSeq(stacks, "\n\n") {
 		block := strings.TrimSpace(raw)
@@ -88,7 +105,7 @@ func findLeaked(baseline map[uint64]bool, selfID uint64) []string {
 			continue
 		}
 		id, ok := parseGoroutineID(block)
-		if !ok || id == selfID || baseline[id] || isIgnoredStack(block) {
+		if !ok || id == selfID || baseline[id] || isIgnoredStack(block, ignored) {
 			continue
 		}
 		leaked = append(leaked, block)
@@ -96,8 +113,8 @@ func findLeaked(baseline map[uint64]bool, selfID uint64) []string {
 	return leaked
 }
 
-func isIgnoredStack(block string) bool {
-	for _, sub := range ignoredStackSubstrings {
+func isIgnoredStack(block string, ignored []string) bool {
+	for _, sub := range ignored {
 		if strings.Contains(block, sub) {
 			return true
 		}

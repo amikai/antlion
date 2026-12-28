@@ -1000,3 +1000,200 @@ func TestTrailingWhiteSpaceBeforeEOFIsCleanEnd(t *testing.T) {
 		})
 	}
 }
+
+func TestSetUserDuringHandshake(t *testing.T) {
+	srv := netconftest.NewServer(t)
+	cfg := srv.ClientConfig("any", "")
+	cfg.Auth = nil
+	check := cfg.HostKeyCallback
+	cfg.HostKeyCallback = func(host string, addr net.Addr, key ssh.PublicKey) error {
+		srv.SetUser("admin", "right")
+		return check(host, addr, key)
+	}
+	if conn, err := ssh.Dial("tcp", srv.Addr, cfg); err == nil {
+		_ = conn.Close()
+		t.Fatal("login without a password succeeded after SetUser during handshake")
+	}
+	conn, err := ssh.Dial("tcp", srv.Addr, srv.ClientConfig("admin", "right"))
+	if err != nil {
+		t.Fatalf("login with right password after SetUser failed: %v", err)
+	}
+	_ = conn.Close()
+}
+
+func TestDuplicateParameterElementsAreRejected(t *testing.T) {
+	const notif = "urn:ietf:params:xml:ns:netconf:notification:1.0"
+	srv := netconftest.NewUnstartedServer(t)
+	srv.Capabilities = append(netconftest.DefaultCapabilities(), netconftest.CapURL, netconftest.CapRollbackOnError)
+	srv.Start()
+	c := open(t, srv)
+
+	for _, tc := range []struct {
+		name, op, bad string
+	}{
+		{"get_filter", `<get><filter type="subtree"/><filter type="subtree"/></get>`, "filter"},
+		{"get_config_filter", `<get-config><source><running/></source><filter/><filter/></get-config>`, "filter"},
+		{"edit_config_config", `<edit-config><target><candidate/></target><config/><config/></edit-config>`, "config"},
+		{"edit_config_default_op", `<edit-config><target><candidate/></target><default-operation>merge</default-operation><default-operation>replace</default-operation><config/></edit-config>`, "default-operation"},
+		{"edit_config_test_option", `<edit-config><target><candidate/></target><test-option>set</test-option><test-option>test-only</test-option><config/></edit-config>`, "test-option"},
+		{"edit_config_error_option", `<edit-config><target><candidate/></target><error-option>stop-on-error</error-option><error-option>continue-on-error</error-option><config/></edit-config>`, "error-option"},
+		{"edit_config_url", `<edit-config><target><candidate/></target><url>https://example.com/1.xml</url><url>https://example.com/2.xml</url></edit-config>`, "url"},
+		{"sub_stream", `<create-subscription xmlns="` + notif + `"><stream>NETCONF</stream><stream>NETCONF</stream></create-subscription>`, "stream"},
+		{"sub_filter_same_ns", `<create-subscription xmlns="` + notif + `"><filter/><filter/></create-subscription>`, "filter"},
+		{"sub_filter_mixed_ns", `<create-subscription xmlns="` + notif + `"><filter/><filter xmlns="` + baseNS + `"/></create-subscription>`, "filter"},
+		{"sub_filter_base_ns", `<create-subscription xmlns="` + notif + `"><filter xmlns="` + baseNS + `"/><filter xmlns="` + baseNS + `"/></create-subscription>`, "filter"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := c.rpc(tc.op).err(t, "unknown-element")
+			if !strings.Contains(e.Info.Inner, "<bad-element>"+tc.bad+"</bad-element>") {
+				t.Fatalf("error-info = %q, want bad-element %q", e.Info.Inner, tc.bad)
+			}
+		})
+	}
+}
+
+func TestNonEmptyDatastoreElementsAreRejected(t *testing.T) {
+	srv := netconftest.NewServer(t)
+	srv.SetConfig(netconftest.Running, runningCfg)
+	srv.SetConfig(netconftest.Startup, runningCfg)
+	c := open(t, srv)
+
+	for _, tc := range []struct {
+		name, op, bad string
+	}{
+		{"get_config_text", `<get-config><source><running>extra</running></source></get-config>`, "running"},
+		{"edit_config_child", `<edit-config><target><candidate><x/></candidate></target><config/></edit-config>`, "candidate"},
+		{"copy_config_source", `<copy-config><target><candidate/></target><source><startup>1</startup></source></copy-config>`, "startup"},
+		{"copy_config_target", `<copy-config><target><startup>1</startup></target><source><running/></source></copy-config>`, "startup"},
+		{"delete_config_running_junk", `<delete-config><target><running>junk</running></target></delete-config>`, "running"},
+		{"delete_config_startup_junk", `<delete-config><target><startup>junk</startup></target></delete-config>`, "startup"},
+		{"lock_text", `<lock><target><running>0</running></target></lock>`, "running"},
+		{"unlock_text", `<unlock><target><candidate>0</candidate></target></unlock>`, "candidate"},
+		{"validate_text", `<validate><source><candidate>0</candidate></source></validate>`, "candidate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := c.rpc(tc.op).err(t, "invalid-value")
+			if !strings.Contains(e.Info.Inner, "<bad-element>"+tc.bad+"</bad-element>") {
+				t.Fatalf("error-info = %q, want bad-element %q", e.Info.Inner, tc.bad)
+			}
+		})
+	}
+
+	if got := c.rpc("<get-config><source><running> \t\r\n </running></source></get-config>").data(t); got != runningCfg {
+		t.Fatalf("whitespace-only <running> returned %q, want %q", got, runningCfg)
+	}
+}
+
+func TestEditConfigOptionsAndReplace(t *testing.T) {
+	t.Run("default_caps_options_and_replace_mutation", func(t *testing.T) {
+		srv := netconftest.NewServer(t)
+		srv.SetConfig(netconftest.Running, runningCfg)
+		c := open(t, srv)
+
+		c.rpc(`<edit-config><target><candidate/></target><default-operation>bogus</default-operation><config/></edit-config>`).err(t, "invalid-value")
+		c.rpc(`<edit-config><target><candidate/></target><test-option>bogus</test-option><config/></edit-config>`).err(t, "invalid-value")
+		c.rpc(`<edit-config><target><candidate/></target><error-option>bogus</error-option><config/></edit-config>`).err(t, "invalid-value")
+		c.rpc(`<edit-config><target><candidate/></target><error-option>rollback-on-error</error-option><config/></edit-config>`).err(t, "operation-not-supported")
+		c.rpc(`<edit-config><target><candidate/></target><error-option>continue-on-error</error-option><test-option>test-then-set</test-option><default-operation>none</default-operation><config>` + otherCfg + `</config></edit-config>`).ok(t)
+		if got := srv.Config(netconftest.Candidate); got != runningCfg {
+			t.Fatalf("default-operation=none mutated candidate to %q", got)
+		}
+
+		c.rpc(`<edit-config><target><candidate/></target><default-operation>replace</default-operation><test-option>test-only</test-option><config>` + otherCfg + `</config></edit-config>`).ok(t)
+		if got := srv.Config(netconftest.Candidate); got != runningCfg {
+			t.Fatalf("test-only replace mutated candidate to %q", got)
+		}
+		c.rpc(`<lock><target><candidate/></target></lock>`).ok(t)
+		c.rpc(`<unlock><target><candidate/></target></unlock>`).ok(t)
+
+		c.send(`<nc:rpc xmlns:nc="` + baseNS + `" xmlns:app="urn:example:lifted" message-id="rep-1">` +
+			`<nc:edit-config><nc:target><nc:candidate/></nc:target>` +
+			`<nc:default-operation>replace</nc:default-operation>` +
+			`<nc:config><app:box><app:v>7</app:v></app:box></nc:config>` +
+			`</nc:edit-config></nc:rpc>`)
+		parseReply(t, c.recv()).ok(t)
+
+		c.rpc(`<lock><target><candidate/></target></lock>`).err(t, "lock-denied")
+		c.rpc(`<commit/>`).ok(t)
+		gotRun := c.rpc(`<get-config><source><running/></source></get-config>`).data(t)
+		if !strings.Contains(gotRun, `xmlns:app="urn:example:lifted"`) || !strings.Contains(gotRun, `<app:v>7</app:v>`) {
+			t.Fatalf("running after replace+commit = %q", gotRun)
+		}
+
+		c.rpc(`<edit-config><target><running/></target><default-operation>replace</default-operation><config>` + otherCfg + `</config></edit-config>`).ok(t)
+		if got := srv.Config(netconftest.Running); got != otherCfg {
+			t.Fatalf("running after direct replace = %q, want %q", got, otherCfg)
+		}
+	})
+
+	t.Run("capability_gating_url_validate_and_rollback_on_error", func(t *testing.T) {
+		minSrv := netconftest.NewUnstartedServer(t)
+		minSrv.Capabilities = []string{netconftest.CapBase11, netconftest.CapCandidate, netconftest.CapWritableRunning}
+		minSrv.Start()
+		mc := open(t, minSrv)
+		mc.rpc(`<edit-config><target><candidate/></target><test-option>set</test-option><config/></edit-config>`).err(t, "operation-not-supported")
+		mc.rpc(`<edit-config><target><candidate/></target><url>https://example.com/cfg.xml</url></edit-config>`).err(t, "operation-not-supported")
+
+		v10Srv := netconftest.NewUnstartedServer(t)
+		v10Srv.Capabilities = []string{netconftest.CapBase11, netconftest.CapCandidate, "urn:ietf:params:netconf:capability:validate:1.0"}
+		v10Srv.Start()
+		vc := open(t, v10Srv)
+		vc.rpc(`<edit-config><target><candidate/></target><test-option>set</test-option><config/></edit-config>`).ok(t)
+		vc.rpc(`<edit-config><target><candidate/></target><test-option>test-only</test-option><config/></edit-config>`).err(t, "operation-not-supported")
+
+		fullSrv := netconftest.NewUnstartedServer(t)
+		fullSrv.Capabilities = append(netconftest.DefaultCapabilities(), netconftest.CapURL, netconftest.CapRollbackOnError)
+		fullSrv.Start()
+		fc := open(t, fullSrv)
+		fc.rpc(`<edit-config><target><candidate/></target><error-option>rollback-on-error</error-option><url>https://example.com/cfg.xml</url></edit-config>`).ok(t)
+		fc.rpc(`<edit-config><target><candidate/></target><url>   </url></edit-config>`).err(t, "invalid-value")
+		fc.rpc(`<edit-config><target><candidate/></target><url>https://example.com/<nested/></url></edit-config>`).err(t, "invalid-value")
+		fc.rpc(`<edit-config><target><candidate/></target><config/><url>https://example.com/cfg.xml</url></edit-config>`).err(t, "invalid-value")
+		fc.rpc(`<delete-config><target><url>https://example.com/old.xml</url></target></delete-config>`).ok(t)
+		fc.rpc(`<delete-config><target><url>   </url></target></delete-config>`).err(t, "invalid-value")
+		fc.rpc(`<validate><source><url>https://example.com/cfg.xml</url></source></validate>`).ok(t)
+		fc.rpc(`<validate><source><url><bad/></url></source></validate>`).err(t, "invalid-value")
+		fc.rpc(`<copy-config><target><url>https://example.com/backup.xml</url></target><source><running/></source></copy-config>`).ok(t)
+		fc.rpc(`<copy-config><target><candidate/></target><source><url>https://example.com/src.xml</url></source></copy-config>`).err(t, "operation-not-supported")
+		fc.rpc(`<get-config><source><url>   </url></source></get-config>`).err(t, "invalid-value")
+		fc.rpc(`<get-config><source><url><bad/></url></source></get-config>`).err(t, "invalid-value")
+		if e := fc.rpc(`<get-config><source><url>https://example.com/src.xml</url></source></get-config>`).err(t, "operation-not-supported"); !strings.Contains(e.Message, "requires SetOnRPC") {
+			t.Fatalf("get-config url with CapURL message = %q, want SetOnRPC hint", e.Message)
+		}
+
+		mc.rpc(`<delete-config><target><url>https://example.com/old.xml</url></target></delete-config>`).err(t, "operation-not-supported")
+		mc.rpc(`<copy-config><target><url>https://example.com/backup.xml</url></target><source><running/></source></copy-config>`).err(t, "operation-not-supported")
+		if e := mc.rpc(`<get-config><source><url>https://example.com/src.xml</url></source></get-config>`).err(t, "operation-not-supported"); !strings.Contains(e.Message, ":url capability is not supported") {
+			t.Fatalf("get-config url without CapURL message = %q, want :url capability error", e.Message)
+		}
+	})
+}
+
+func TestXMLNamespace10Declarations(t *testing.T) {
+	srv := netconftest.NewServer(t)
+	c := open(t, srv)
+
+	c.rpc(`<get xmlns:xml="http://www.w3.org/XML/1998/namespace"><filter type="subtree"><x xmlns=""/></filter></get>`).data(t)
+
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"empty_prefixed_ns", `<rpc xmlns="` + baseNS + `" xmlns:p="" message-id="1"><get/></rpc>`},
+		{"xml_prefix_wrong_uri", `<rpc xmlns="` + baseNS + `" xmlns:xml="urn:wrong" message-id="1"><get/></rpc>`},
+		{"xml_prefix_empty_uri", `<rpc xmlns="` + baseNS + `" xmlns:xml="" message-id="1"><get/></rpc>`},
+		{"other_prefix_xml_uri", `<rpc xmlns="` + baseNS + `" xmlns:p="http://www.w3.org/XML/1998/namespace" message-id="1"><get/></rpc>`},
+		{"default_ns_xml_uri", `<nc:rpc xmlns:nc="` + baseNS + `" xmlns="http://www.w3.org/XML/1998/namespace" message-id="1"><nc:get/></nc:rpc>`},
+		{"xmlns_prefix_declared", `<rpc xmlns="` + baseNS + `" xmlns:xmlns="http://www.w3.org/2000/xmlns/" message-id="1"><get/></rpc>`},
+		{"xmlns_prefix_other_uri", `<rpc xmlns="` + baseNS + `" xmlns:xmlns="urn:other" message-id="1"><get/></rpc>`},
+		{"other_prefix_xmlns_uri", `<rpc xmlns="` + baseNS + `" xmlns:p="http://www.w3.org/2000/xmlns/" message-id="1"><get/></rpc>`},
+		{"default_ns_xmlns_uri", `<nc:rpc xmlns:nc="` + baseNS + `" xmlns="http://www.w3.org/2000/xmlns/" message-id="1"><nc:get/></nc:rpc>`},
+		{"colon_in_local_elem", `<rpc xmlns="` + baseNS + `" xmlns:a="urn:a" message-id="1"><get><filter><a:b:c/></filter></get></rpc>`},
+		{"colon_in_local_attr", `<rpc xmlns="` + baseNS + `" xmlns:a="urn:a" message-id="1"><get><filter a:b:c="1"/></get></rpc>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c.send(tc.raw)
+			parseReply(t, c.recv()).err(t, "malformed-message")
+		})
+	}
+}

@@ -27,8 +27,8 @@ func parsePath(arg, keyword string) (path string, params []string, ok bool) {
 		return "", nil, false
 	}
 	if strings.HasPrefix(path, "@") {
-		_, mailbox, found := strings.Cut(path, ":")
-		if !found || mailbox == "" {
+		adl, mailbox, found := strings.Cut(path, ":")
+		if !found || mailbox == "" || !validSourceRoute(adl) {
 			return "", nil, false
 		}
 		path = mailbox
@@ -76,21 +76,56 @@ func quotedLocalPart(s string) int {
 	return 0
 }
 
-func looksLikeMailbox(s string) bool {
-	n := quotedLocalPart(s)
-	return printableToken(strings.ReplaceAll(s[:n], " ", "")+s[n:]) && strings.Contains(s, "@")
+// validSourceRoute reports whether adl satisfies RFC 5321 §4.1.2 A-d-l syntax
+// (`@domain *( "," "@" domain )` with printable ASCII non-empty domain labels).
+func validSourceRoute(adl string) bool {
+	if adl == "" {
+		return false
+	}
+	for hop := range strings.SplitSeq(adl, ",") {
+		if !strings.HasPrefix(hop, "@") {
+			return false
+		}
+		dom := hop[1:]
+		if !printableToken(dom) || strings.ContainsAny(dom, "@<>:[]\"\\") {
+			return false
+		}
+		for label := range strings.SplitSeq(dom, ".") {
+			if label == "" {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // looksLikeUTF8Mailbox reports whether s is a syntactically plausible mailbox
-// under RFC 6531 (valid UTF-8 containing '@', with printable ASCII and
-// non-control, non-whitespace UTF-8 non-ASCII runes, plus ASCII spaces inside a
-// quoted local part) and whether it contains any non-ASCII rune requiring the
-// SMTPUTF8 MAIL parameter.
+// under RFC 6531 (valid UTF-8 with a non-empty local-part and non-empty domain
+// separated by '@', printable ASCII and non-control, non-whitespace UTF-8
+// non-ASCII runes, plus ASCII spaces inside a quoted local part) and whether it
+// contains any non-ASCII rune requiring the SMTPUTF8 MAIL parameter.
 func looksLikeUTF8Mailbox(s string) (ok, hasNonASCII bool) {
-	if s == "" || !utf8.ValidString(s) || !strings.Contains(s, "@") {
+	if s == "" || !utf8.ValidString(s) {
 		return false, false
 	}
 	quoted := quotedLocalPart(s)
+	if s[0] == '"' && quoted == 0 {
+		return false, false
+	}
+	var domain string
+	if quoted > 0 {
+		domain = s[quoted+1:]
+	} else {
+		var local string
+		var found bool
+		local, domain, found = strings.Cut(s, "@")
+		if !found || local == "" || strings.ContainsAny(local, "\"\\<>") {
+			return false, false
+		}
+	}
+	if domain == "" || strings.ContainsAny(domain, "@\"\\<>") {
+		return false, false
+	}
 	for i, r := range s {
 		if r < 0x80 {
 			if r < ' ' || r == ' ' && i >= quoted || r == 0x7f {

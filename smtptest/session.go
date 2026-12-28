@@ -18,6 +18,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/internal/tlstest"
 )
 
@@ -325,7 +326,7 @@ func (c *session) finish(ex *Exchange, st step, quarantine string) (open bool) {
 			return false
 		}
 	}
-	if !sleepContext(c.ctx, ex.Delay) {
+	if !nettest.SleepContext(c.ctx, ex.Delay) {
 		return false
 	}
 	switch ex.action {
@@ -935,7 +936,7 @@ func (c *session) cmdAUTH(arg string) step {
 	if len(fields) == 0 || len(fields) > 2 {
 		return reject(501, "5.5.4 Syntax: AUTH mechanism [initial-response]")
 	}
-	mech := newMechanism(strings.ToUpper(fields[0]), c.srv.hostname, c.srv.password)
+	mech := newMechanism(strings.ToUpper(fields[0]), c.srv.hostname, c.srv.password, c.srv.nextCRAMSeq)
 	if mech == nil {
 		return reject(504, "5.5.4 Unrecognized authentication type")
 	}

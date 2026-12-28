@@ -13,6 +13,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"strings"
 	"sync"
@@ -769,4 +770,260 @@ func TestClientVirtualDialingAndStandaloneGoexit(t *testing.T) {
 			t.Fatalf("missing standalone Goexit logs: %q", logged)
 		}
 	})
+}
+
+func TestErrorValueImplementsErrorAndWriteError(t *testing.T) {
+	t.Parallel()
+
+	valErr := Error{
+		ErrorType:    "application",
+		ErrorTag:     "invalid-value",
+		ErrorAppTag:  "range-violation",
+		ErrorPath:    "/example:system/mtu",
+		ErrorMessage: "mtu out of range",
+	}
+	wrapped := fmt.Errorf("apply patch: %w", valErr)
+	gotErr, ok := errors.AsType[Error](wrapped)
+	if !ok || gotErr != valErr {
+		t.Fatalf("errors.AsType[Error] = (%+v, %v), want %+v", gotErr, ok, valErr)
+	}
+	if want := "apply patch: restconftest: application error invalid-value: mtu out of range"; wrapped.Error() != want {
+		t.Fatalf("Error() = %q, want %q", wrapped.Error(), want)
+	}
+	shortErr := Error{ErrorType: "protocol", ErrorTag: "in-use"}
+	if want := "restconftest: protocol error in-use"; shortErr.Error() != want {
+		t.Fatalf("short Error() = %q, want %q", shortErr.Error(), want)
+	}
+
+	secondErr := Error{
+		ErrorType:    "protocol",
+		ErrorTag:     "access-denied",
+		ErrorMessage: "insufficient permissions",
+	}
+	srv := NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		WriteError(w, r, http.StatusBadRequest, valErr, secondErr)
+	}))
+	cli := srv.Client()
+
+	resp, err := cli.Get(srv.URL + "/restconf/data/example:system")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	var jEnv jsonErrorEnvelope
+	if resp.StatusCode != http.StatusBadRequest || resp.Header.Get("Content-Type") != MediaTypeJSON ||
+		json.Unmarshal(body, &jEnv) != nil || len(jEnv.Errors.Error) != 2 ||
+		jEnv.Errors.Error[0] != valErr || jEnv.Errors.Error[1] != secondErr {
+		t.Fatalf("WriteError JSON = (%d, %q, %q)", resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	}
+
+	multiReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/restconf/data/example:system", nil)
+	multiReq.Header.Add("Accept", "application/json;q=0.2")
+	multiReq.Header.Add("Accept", MediaTypeXML+";q=0.9")
+	resp, err = cli.Do(multiReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	var xEnv xmlErrorEnvelope
+	if resp.StatusCode != http.StatusBadRequest || resp.Header.Get("Content-Type") != MediaTypeXML ||
+		xml.Unmarshal(body, &xEnv) != nil || len(xEnv.Error) != 2 ||
+		xEnv.Error[0] != valErr || xEnv.Error[1] != secondErr {
+		t.Fatalf("WriteError multi-header XML = (%d, %q, %q)", resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	}
+
+	headReq, _ := http.NewRequest(http.MethodHead, srv.URL+"/restconf/data/example:system", nil)
+	headReq.Header.Add("Accept", "text/plain;q=0.1")
+	headReq.Header.Add("Accept", MediaTypeXML+";q=0.8")
+	resp, err = cli.Do(headReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || resp.Header.Get("Content-Type") != MediaTypeXML || len(body) != 0 {
+		t.Fatalf("WriteError HEAD = (%d, %q, len=%d)", resp.StatusCode, resp.Header.Get("Content-Type"), len(body))
+	}
+
+	unauthSrv := NewServer(t, nil)
+	unauthSrv.SetToken("secret")
+	unauthReq, _ := http.NewRequest(http.MethodGet, unauthSrv.URL+"/restconf/data", nil)
+	unauthReq.Header.Add("Accept", MediaTypeJSON+";q=0.1")
+	unauthReq.Header.Add("Accept", MediaTypeXML+";q=0.9")
+	resp, err = unauthSrv.Client().Do(unauthReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("Content-Type") != MediaTypeXML ||
+		!strings.Contains(string(body), "<error-tag>access-denied</error-tag>") {
+		t.Fatalf("multi-header 401 = (%d, %q, %q)", resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	}
+
+	hostMetaReq, _ := http.NewRequest(http.MethodGet, unauthSrv.URL+"/.well-known/host-meta", nil)
+	hostMetaReq.Header.Add("Accept", "text/html")
+	hostMetaReq.Header.Add("Accept", "application/xml")
+	resp, err = unauthSrv.Client().Do(hostMetaReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotImplemented || resp.Header.Get("Content-Type") != MediaTypeXML ||
+		!strings.Contains(string(body), "<error-tag>operation-not-supported</error-tag>") {
+		t.Fatalf("multi-header 501 = (%d, %q, %q)", resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	}
+
+	rec := httptest.NewRecorder()
+	WriteError(rec, nil, http.StatusConflict, shortErr)
+	if rec.Code != http.StatusConflict || rec.Header().Get("Content-Type") != MediaTypeJSON || !strings.Contains(rec.Body.String(), `"in-use"`) {
+		t.Fatalf("WriteError(nil req) = (%d, %q, %q)", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+}
+
+func TestDeleteTokenAndEmptyCredentialPanics(t *testing.T) {
+	t.Parallel()
+
+	assertPanicsWith := func(name, wantSub string, fn func()) {
+		t.Helper()
+		defer func() {
+			v := recover()
+			if v == nil {
+				t.Fatalf("%s: expected panic containing %q", name, wantSub)
+			}
+			if msg := fmt.Sprint(v); !strings.Contains(msg, wantSub) {
+				t.Fatalf("%s: panic = %q, want substring %q", name, msg, wantSub)
+			}
+		}()
+		fn()
+	}
+
+	srv := NewServer(t, okJSONHandler(`{"ok":true}`))
+	assertPanicsWith("empty_username", "SetUser username must not be empty", func() {
+		srv.SetUser("", "pw")
+	})
+	assertPanicsWith("empty_token", "SetToken token must not be empty", func() {
+		srv.SetToken("")
+	})
+	assertPanicsWith("empty_cert_cn", "SetClientCertUser commonName must not be empty", func() {
+		srv.SetClientCertUser("")
+	})
+
+	cli := srv.Client()
+	doBearer := func(tok string) int {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/restconf/data/example:item", nil)
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		resp, err := cli.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	srv.SetToken("tok-a")
+	srv.SetToken("tok-b")
+	if got := doBearer("tok-a"); got != http.StatusOK {
+		t.Fatalf("tok-a status = %d, want 200", got)
+	}
+	srv.DeleteToken("tok-a")
+	if got := doBearer("tok-a"); got != http.StatusUnauthorized {
+		t.Fatalf("deleted tok-a status = %d, want 401", got)
+	}
+	if got := doBearer("tok-b"); got != http.StatusOK {
+		t.Fatalf("remaining tok-b status = %d, want 200", got)
+	}
+	srv.DeleteToken("tok-b")
+	if got := doBearer(""); got != http.StatusOK {
+		t.Fatalf("unauthenticated status after deleting last token = %d, want 200", got)
+	}
+}
+
+func TestNonLoopbackWiretestNetTLSSANs(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		vnet := wiretest.NewNet(2026)
+		defer vnet.Close()
+
+		srv := NewUnstartedServer(t, okJSONHandler(`{"san":"ok"}`))
+		srv.Listener = vnet.MustListen("tcp", "10.20.30.40:8443")
+		srv.TLS = &tls.Config{}
+		srv.Start()
+		defer srv.Close()
+
+		cert := srv.Certificate()
+		if cert == nil {
+			t.Fatal("Certificate() returned nil")
+		}
+		wantIP := net.IPv4(10, 20, 30, 40)
+		foundIP := false
+		for _, ip := range cert.IPAddresses {
+			if ip.Equal(wantIP) {
+				foundIP = true
+				break
+			}
+		}
+		if !foundIP {
+			t.Fatalf("Certificate().IPAddresses = %v, missing %v", cert.IPAddresses, wantIP)
+		}
+
+		strictCli := &http.Client{
+			Transport: &http.Transport{
+				DialContext: vnet.DialContext,
+				TLSClientConfig: &tls.Config{
+					RootCAs: srv.CertPool(),
+				},
+			},
+		}
+		defer strictCli.CloseIdleConnections()
+
+		resp, err := strictCli.Get(srv.URL + "/restconf/data/example:san")
+		if err != nil {
+			t.Fatalf("strict IP-SAN HTTPS GET %s failed: %v", srv.URL, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || string(body) != `{"san":"ok"}` {
+			t.Fatalf("strict IP-SAN GET = (%d, %q)", resp.StatusCode, body)
+		}
+	})
+}
+
+func TestClientIgnoresAmbientHTTPProxy(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	t.Setenv("http_proxy", "http://127.0.0.1:1")
+	t.Setenv("https_proxy", "http://127.0.0.1:1")
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+
+	plainSrv := NewServer(t, okJSONHandler(`{"proxy":"ignored"}`))
+	resp, err := plainSrv.Client().Get(plainSrv.URL + "/restconf/data")
+	if err != nil {
+		t.Fatalf("plaintext Client().Get failed under HTTP_PROXY: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("plaintext status = %d, want 200", resp.StatusCode)
+	}
+
+	tlsSrv := NewTLSServer(t, okJSONHandler(`{"proxy":"ignored"}`))
+	resp, err = tlsSrv.Client().Get(tlsSrv.URL + "/restconf/data")
+	if err != nil {
+		t.Fatalf("TLS Client().Get failed under HTTPS_PROXY: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("TLS status = %d, want 200", resp.StatusCode)
+	}
 }

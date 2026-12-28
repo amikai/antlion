@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/internal/tlstest"
 )
 
@@ -92,7 +93,7 @@ func NewUDPServer(t testing.TB) *Server {
 func NewTCPServer(t testing.TB) *Server {
 	t.Helper()
 	s := NewUnstartedServer(t)
-	s.Listener = listenLoopbackTCP()
+	s.Listener = nettest.ListenLoopbackTCP("syslogtest")
 	s.Start()
 	return s
 }
@@ -105,7 +106,7 @@ func NewTCPServer(t testing.TB) *Server {
 func NewTLSServer(t testing.TB) *Server {
 	t.Helper()
 	s := NewUnstartedServer(t)
-	s.Listener = listenLoopbackTCP()
+	s.Listener = nettest.ListenLoopbackTCP("syslogtest")
 	s.TLS = &tls.Config{}
 	s.Start()
 	return s
@@ -120,7 +121,7 @@ func NewTLSServer(t testing.TB) *Server {
 func NewMTLSServer(t testing.TB) *Server {
 	t.Helper()
 	s := NewUnstartedServer(t)
-	s.Listener = listenLoopbackTCP()
+	s.Listener = nettest.ListenLoopbackTCP("syslogtest")
 	s.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert}
 	s.Start()
 	return s
@@ -170,10 +171,12 @@ func (s *Server) Start() {
 
 	if s.PacketConn == nil && s.Listener == nil {
 		if s.TLS != nil {
-			s.Listener = listenLoopbackTCP()
+			s.Listener = nettest.ListenLoopbackTCP("syslogtest")
 		} else {
-			s.PacketConn = listenLoopbackUDP()
+			s.PacketConn = nettest.ListenLoopbackUDP("syslogtest")
 		}
+	} else if s.PacketConn != nil {
+		s.PacketConn = nettest.AllowMaxDatagram(s.PacketConn)
 	}
 
 	var localAddr net.Addr
@@ -191,14 +194,14 @@ func (s *Server) Start() {
 
 	if s.TLS != nil {
 		cfg := s.TLS.Clone()
-		pki, err := tlstest.SetupServer("syslogtest", cfg)
+		pki, err := tlstest.SetupServerWithAddrs("syslogtest", cfg, s.Listener.Addr())
 		if err != nil {
 			panic(err)
 		}
 		s.pki = pki
 		s.tlsConfig = cfg
 	}
-	s.Addr = dialableAddr(localAddr)
+	s.Addr = nettest.DialableAddr(localAddr)
 
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.conns = make(map[net.Conn]struct{})
@@ -243,9 +246,8 @@ func (s *Server) ClientTLSConfig() *tls.Config {
 	s.mu.Unlock()
 
 	serverName := "localhost"
-	if host, _, err := net.SplitHostPort(addr); err == nil {
-		switch host {
-		case "127.0.0.1", "::1", "localhost":
+	if host, _, err := net.SplitHostPort(addr); err == nil && host != "" {
+		if cert := pki.Certificate(); cert != nil && cert.VerifyHostname(host) == nil {
 			serverName = host
 		}
 	}
@@ -412,6 +414,7 @@ func (s *Server) WaitFor(ctx context.Context, match func(Message) bool) (Message
 	scannedIdx := 0
 	var gen uint64
 	haveGen := false
+	var ctxErr error
 
 	for {
 		s.mu.Lock()
@@ -442,6 +445,9 @@ func (s *Server) WaitFor(ctx context.Context, match func(Message) bool) (Message
 			}
 		}
 
+		if ctxErr != nil {
+			return Message{}, fmt.Errorf("syslogtest: WaitFor failed: %w", ctxErr)
+		}
 		if closed {
 			return Message{}, fmt.Errorf("syslogtest: WaitFor aborted: %w", net.ErrClosed)
 		}
@@ -452,7 +458,7 @@ func (s *Server) WaitFor(ctx context.Context, match func(Message) bool) (Message
 		select {
 		case <-ch:
 		case <-ctx.Done():
-			return Message{}, fmt.Errorf("syslogtest: WaitFor failed: %w", ctx.Err())
+			ctxErr = ctx.Err()
 		}
 	}
 }

@@ -6,6 +6,7 @@ replace github.com/amikai/testkit => ../
 
 require (
 	codeberg.org/miekg/dns v0.6.158
+	connectrpc.com/connect/v2 v2.2.0
 	github.com/AdguardTeam/dnsproxy v0.87.1
 	github.com/ClickHouse/ch-go v0.76.0
 	github.com/ClickHouse/clickhouse-go/v2 v2.53.0
@@ -147,6 +148,7 @@ require (
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bits-and-blooms/bitset v1.12.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
+	github.com/coder/websocket v1.8.15 // indirect
 	github.com/coreos/go-semver v0.3.1 // indirect
 	github.com/coreos/go-systemd/v22 v22.7.0 // indirect
 	github.com/creack/pty v1.1.23 // indirect

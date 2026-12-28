@@ -6,22 +6,13 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"fmt"
-	"math"
 	"net/netip"
 	"slices"
 	"time"
 
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/internal/tlstest"
 )
-
-func clampAddDuration(base, extra time.Duration) time.Duration {
-	base = max(base, 0)
-	extra = max(extra, 0)
-	if base > time.Duration(math.MaxInt64)-extra {
-		return time.Duration(math.MaxInt64)
-	}
-	return base + extra
-}
 
 // MaxDeviceIDObjectLen is the maximum single object value length (244 bytes)
 // that fits inside a standard 253-byte Modbus Read Device Identification PDU
@@ -937,7 +928,7 @@ func (c *serverCore) commit(prep preparedModbus) modbusCommitResult {
 		Raw:        prep.orig.raw,
 	}
 
-	totalDelay := clampAddDuration(prep.baseDelay, ex.Delay)
+	totalDelay := nettest.ResponseDelay(prep.baseDelay, ex.Delay)
 
 	switch {
 	case ex.action == actionDrop:

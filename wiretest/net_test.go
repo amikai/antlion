@@ -2318,8 +2318,9 @@ func TestNetVirtualHostnameResolutionAndEndpointDialers(t *testing.T) {
 		pairA, pairB := wiretest.NewPacketPair(54001, 54002)
 		defer pairA.Close()
 		defer pairB.Close()
-		if _, err := wiretest.WrapPacketConn(pairA, wiretest.PacketFault{}).DialContext(t.Context(), "udp", "127.0.0.1:5300"); !errors.Is(err, errors.ErrUnsupported) {
-			t.Fatalf("FaultPacketConn on PacketPair DialContext err = %v, want ErrUnsupported", err)
+		var pairOpErr *net.OpError
+		if _, err := wiretest.WrapPacketConn(pairA, wiretest.PacketFault{}).DialContext(t.Context(), "udp", "127.0.0.1:5300"); !errors.As(err, &pairOpErr) || errors.Is(err, errors.ErrUnsupported) {
+			t.Fatalf("FaultPacketConn on PacketPair DialContext err = %v, want non-ErrUnsupported *net.OpError", err)
 		}
 
 		serveEcho := func(ln *wiretest.StreamListener) {
@@ -2590,4 +2591,269 @@ func TestNetDialResolveWakesOnNetClose(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestStreamListenerAtomicAcceptAccounting(t *testing.T) {
+	t.Run("standalone Dialed equals Accepted on Accept return", func(t *testing.T) {
+		ln := wiretest.NewStreamListener(4242, wiretest.StreamConfig{
+			MinSegment: 4,
+			MaxSegment: 8,
+		})
+		defer ln.Close()
+
+		const rounds = 64
+		for i := range rounds {
+			dialDone := make(chan net.Conn, 1)
+			go func() {
+				cc, err := ln.DialContext(t.Context(), "pipe", "localhost:0")
+				if err != nil {
+					dialDone <- nil
+					return
+				}
+				dialDone <- cc
+			}()
+
+			sc, err := ln.Accept()
+			if err != nil {
+				t.Fatalf("Accept %d: %v", i, err)
+			}
+			st := ln.Stats()
+			want := uint64(i + 1)
+			if st.Accepted != want || st.Dialed != want {
+				_ = sc.Close()
+				t.Fatalf("Stats immediately after Accept %d = %+v, want Dialed=%d Accepted=%d", i, st, want, want)
+			}
+			_ = sc.Close()
+			if cc := <-dialDone; cc != nil {
+				_ = cc.Close()
+			}
+		}
+	})
+
+	t.Run("concurrent Accept and Net.Close preserves stats invariants", func(t *testing.T) {
+		for trial := range 64 {
+			vnet := wiretest.NewNet(uint64(1000 + trial))
+			vnet.SetStreamConfig(wiretest.StreamConfig{
+				MinDelay:          time.Millisecond,
+				MaxDelay:          2 * time.Millisecond,
+				MaxJitter:         time.Millisecond,
+				MinSegment:        2,
+				MaxSegment:        8,
+				DisconnectRate:    1,
+				MinDisconnectByte: 8,
+				MaxDisconnectByte: 16,
+				ResetRate:         1,
+			})
+			ln := vnet.MustListen("tcp", "127.0.0.1:8080")
+
+			const dialers = 4
+			var wg sync.WaitGroup
+			startGate := make(chan struct{})
+
+			for range dialers {
+				wg.Go(func() {
+					<-startGate
+					cc, err := vnet.DialContext(t.Context(), "tcp", ln.Addr().String())
+					if err == nil {
+						_ = cc.Close()
+					}
+				})
+			}
+
+			var acceptedCount atomic.Uint64
+			for range dialers {
+				wg.Go(func() {
+					<-startGate
+					sc, err := ln.Accept()
+					if err != nil {
+						if !errors.Is(err, net.ErrClosed) {
+							t.Errorf("trial %d Accept err = %v, want net.ErrClosed", trial, err)
+						}
+						return
+					}
+					acceptedCount.Add(1)
+					_ = sc.Close()
+				})
+			}
+
+			wg.Go(func() {
+				<-startGate
+				runtime.Gosched()
+				_ = vnet.Close()
+			})
+
+			close(startGate)
+			wg.Wait()
+
+			ns := vnet.StreamStats()
+			ls := ln.Stats()
+			faults := ln.Faults()
+			gotAccepted := acceptedCount.Load()
+
+			if ls.Accepted != gotAccepted || ls.Dialed != gotAccepted {
+				t.Fatalf("trial %d listener stats = %+v, accepted returns = %d", trial, ls, gotAccepted)
+			}
+			if ns.Dialed != ns.Accepted {
+				t.Fatalf("trial %d net Dialed != Accepted: %+v", trial, ns)
+			}
+			if uint64(len(faults)) != ls.Accepted {
+				t.Fatalf("trial %d len(Faults) = %d, want Accepted = %d", trial, len(faults), ls.Accepted)
+			}
+			if ns.Accepted < ls.Accepted ||
+				ns.Dialed < ls.Dialed ||
+				ns.SegmentedConns < ls.SegmentedConns ||
+				ns.DelayedConns < ls.DelayedConns ||
+				ns.Disconnects < ls.Disconnects ||
+				ns.Resets < ls.Resets ||
+				ns.Partitioned < ls.Partitioned ||
+				ns.Held < ls.Held {
+				t.Fatalf("trial %d net stats < listener stats: net=%+v ln=%+v", trial, ns, ls)
+			}
+			if ns != ls {
+				t.Fatalf("trial %d net stats != listener stats: net=%+v ln=%+v", trial, ns, ls)
+			}
+		}
+	})
+}
+
+func TestNetIPv6LocalAddrShorthandAndMultiTargetUDPDial(t *testing.T) {
+	t.Run("IPv6 localAddr dialing localhost and empty-host remoteAddr", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(2026)
+			defer vnet.Close()
+
+			ln4 := vnet.MustListen("tcp4", "127.0.0.1:8080")
+			defer ln4.Close()
+			ln6 := vnet.MustListen("tcp6", "[::1]:8080")
+			defer ln6.Close()
+
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				for {
+					sc, err := ln6.Accept()
+					if err != nil {
+						return
+					}
+					wg.Go(func() {
+						defer sc.Close()
+						_, _ = io.WriteString(sc, sc.RemoteAddr().String()+"->"+sc.LocalAddr().String())
+					})
+				}
+			})
+
+			for _, tc := range []struct {
+				localAddr      string
+				remoteAddr     string
+				wantLocalPrefx string
+			}{
+				{"[::1]:0", "localhost:8080", "[::1]:"},
+				{"[2001:db8::1]:5000", ":8080", "[2001:db8::1]:5000"},
+			} {
+				cc, err := vnet.DialFromContext(t.Context(), "tcp", tc.localAddr, tc.remoteAddr)
+				if err != nil {
+					t.Fatalf("DialFromContext(tcp, %q, %q): %v", tc.localAddr, tc.remoteAddr, err)
+				}
+				body, err := io.ReadAll(cc)
+				_ = cc.Close()
+				if err != nil {
+					t.Fatalf("ReadAll(tcp, %q, %q): %v", tc.localAddr, tc.remoteAddr, err)
+				}
+				if !strings.HasPrefix(cc.LocalAddr().String(), tc.wantLocalPrefx) {
+					t.Fatalf("LocalAddr = %q, want prefix %q", cc.LocalAddr().String(), tc.wantLocalPrefx)
+				}
+				if got := cc.RemoteAddr().String(); got != "[::1]:8080" {
+					t.Fatalf("RemoteAddr = %q, want [::1]:8080 (body=%q)", got, body)
+				}
+			}
+
+			ep4 := vnet.MustListenPacket("udp4", "127.0.0.1:8080")
+			defer ep4.Close()
+			ep6 := vnet.MustListenPacket("udp6", "[::1]:8080")
+			defer ep6.Close()
+
+			for _, tc := range []struct {
+				localAddr      string
+				remoteAddr     string
+				payload        string
+				wantLocalPrefx string
+			}{
+				{"[::1]:0", ":8080", "v6-empty-host", "[::1]:"},
+				{"[2001:db8::1]:5001", "localhost:8080", "v6-localhost", "[2001:db8::1]:5001"},
+			} {
+				uc, err := vnet.DialFromContext(t.Context(), "udp", tc.localAddr, tc.remoteAddr)
+				if err != nil {
+					t.Fatalf("DialFromContext(udp, %q, %q): %v", tc.localAddr, tc.remoteAddr, err)
+				}
+				if !strings.HasPrefix(uc.LocalAddr().String(), tc.wantLocalPrefx) {
+					_ = uc.Close()
+					t.Fatalf("UDP LocalAddr = %q, want prefix %q", uc.LocalAddr().String(), tc.wantLocalPrefx)
+				}
+				if got := uc.RemoteAddr().String(); got != "[::1]:8080" {
+					_ = uc.Close()
+					t.Fatalf("UDP RemoteAddr = %q, want [::1]:8080", got)
+				}
+				if _, err := uc.Write([]byte(tc.payload)); err != nil {
+					_ = uc.Close()
+					t.Fatalf("UDP Write: %v", err)
+				}
+				_ = uc.Close()
+
+				var buf [32]byte
+				if _, _, ok := ep4.TryReadFrom(buf[:]); ok {
+					t.Fatalf("IPv4 endpoint unexpectedly received packet for (%q -> %q)", tc.localAddr, tc.remoteAddr)
+				}
+				n, from, err := ep6.ReadFrom(buf[:])
+				if err != nil || string(buf[:n]) != tc.payload || !strings.HasPrefix(from.String(), tc.wantLocalPrefx) {
+					t.Fatalf("ep6.ReadFrom = (%q, %v, %v), want (%q, prefix %q, nil)", buf[:n], from, err, tc.payload, tc.wantLocalPrefx)
+				}
+			}
+
+			_ = ln6.Close()
+			wg.Wait()
+		})
+	})
+
+	t.Run("multi-record DNS UDP dial fallback", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(2027)
+			defer vnet.Close()
+
+			ips := resolveDualHost(t, vnet)
+			occupiedFirst := vnet.MustListenPacket("udp", net.JoinHostPort(loopbackFor(ips[0]).String(), "41500"))
+			defer occupiedFirst.Close()
+
+			wantTarget := netip.AddrPortFrom(ips[1], 9000).String()
+			srvSecond := vnet.MustListenPacket("udp", wantTarget)
+			defer srvSecond.Close()
+
+			conn, err := vnet.DialFromContext(t.Context(), "udp", ":41500", dualHost+":9000")
+			if err != nil {
+				t.Fatalf("DialFromContext UDP fallback failed: %v", err)
+			}
+			defer conn.Close()
+
+			if got := conn.RemoteAddr().String(); got != wantTarget {
+				t.Fatalf("RemoteAddr = %q, want second DNS target %q", got, wantTarget)
+			}
+			if _, err := conn.Write([]byte("udp-fallback")); err != nil {
+				t.Fatalf("conn.Write: %v", err)
+			}
+			var buf [32]byte
+			n, _, err := srvSecond.ReadFrom(buf[:])
+			if err != nil || string(buf[:n]) != "udp-fallback" {
+				t.Fatalf("srvSecond.ReadFrom = (%q, %v), want (\"udp-fallback\", nil)", buf[:n], err)
+			}
+
+			occupiedA := vnet.MustListenPacket("udp", net.JoinHostPort(loopbackFor(ips[0]).String(), "41501"))
+			defer occupiedA.Close()
+			occupiedB := vnet.MustListenPacket("udp", net.JoinHostPort(loopbackFor(ips[1]).String(), "41501"))
+			defer occupiedB.Close()
+			if c, err := vnet.DialFromContext(t.Context(), "udp", ":41501", dualHost+":9000"); !errors.Is(err, syscall.EADDRINUSE) {
+				if c != nil {
+					_ = c.Close()
+				}
+				t.Fatalf("DialFromContext when all targets fail = %v, want EADDRINUSE", err)
+			}
+		})
+	})
 }
