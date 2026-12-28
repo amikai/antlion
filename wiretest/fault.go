@@ -1030,6 +1030,13 @@ func (f *FaultConn) SetFault(fault StreamFault) {
 	f.mu.Unlock()
 }
 
+// Fault returns a copy of the active [StreamFault] configuration.
+func (f *FaultConn) Fault() StreamFault {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fault
+}
+
 func (f *FaultConn) clampDisconnectLocked(bufLen int) int {
 	limit := bufLen
 	if f.fault.DisconnectAfterBytes > 0 {
