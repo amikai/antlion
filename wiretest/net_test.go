@@ -2931,6 +2931,15 @@ func TestNetPacketTailLatency(t *testing.T) {
 			return trace
 		}
 
+		wantGolden := []string{
+			"0@6.708935ms", "15@12.966961ms", "14@13.667308ms", "13@17.018698ms",
+			"1@17.698332ms", "6@19.422196ms", "18@19.993889ms", "2@20.462464ms",
+			"11@20.767584ms", "12@22.543314ms", "20@24.061119ms", "14@25.795189ms",
+			"19@25.955102ms", "22@27.926286ms", "7@30.277881ms", "3@30.927817ms",
+			"21@31.784096ms", "16@32.411434ms", "8@33.680866ms", "0@36.008454ms",
+			"18@37.440604ms", "9@38.085703ms", "22@42.199314ms", "13@49.692653ms",
+			"16@60.51433ms",
+		}
 		baseCfg := wiretest.PacketConfig{
 			MinDelay: 5 * time.Millisecond,
 			MaxDelay: 40 * time.Millisecond,
@@ -2938,24 +2947,27 @@ func TestNetPacketTailLatency(t *testing.T) {
 			DupRate:  0.2,
 		}
 		base := run(baseCfg)
+		if !slices.Equal(base, wantGolden) {
+			t.Fatalf("baseline diverged from golden 6880c01 trace:\ngot:  %v\nwant: %v", base, wantGolden)
+		}
 
 		zeroRateCfg := baseCfg
 		zeroRateCfg.TailRate = 0
 		zeroRateCfg.TailDelay = 300 * time.Millisecond
-		if got := run(zeroRateCfg); !slices.Equal(base, got) {
-			t.Fatalf("TailRate=0 diverged from baseline RNG:\ngot:  %v\nwant: %v", got, base)
+		if got := run(zeroRateCfg); !slices.Equal(got, wantGolden) {
+			t.Fatalf("TailRate=0 diverged from golden 6880c01 trace:\ngot:  %v\nwant: %v", got, wantGolden)
 		}
 
 		zeroDelayCfg := baseCfg
 		zeroDelayCfg.TailRate = 1
 		zeroDelayCfg.TailDelay = 0
-		if got := run(zeroDelayCfg); !slices.Equal(base, got) {
-			t.Fatalf("TailDelay=0 diverged from baseline RNG:\ngot:  %v\nwant: %v", got, base)
+		if got := run(zeroDelayCfg); !slices.Equal(got, wantGolden) {
+			t.Fatalf("TailDelay=0 diverged from golden 6880c01 trace:\ngot:  %v\nwant: %v", got, wantGolden)
 		}
 	})
 
 	t.Run("TailRate=0.25 bimodal replay determinism", func(t *testing.T) {
-		run := func(seed uint64) []time.Duration {
+		run := func(seed uint64, tailRate float64) []time.Duration {
 			var out []time.Duration
 			synctest.Test(t, func(t *testing.T) {
 				vnet := wiretest.NewNet(seed)
@@ -2963,7 +2975,7 @@ func TestNetPacketTailLatency(t *testing.T) {
 				vnet.SetPacketConfig(wiretest.PacketConfig{
 					MinDelay:  10 * time.Millisecond,
 					MaxDelay:  10 * time.Millisecond,
-					TailRate:  0.25,
+					TailRate:  tailRate,
 					TailDelay: 90 * time.Millisecond,
 				})
 				a := vnet.MustListenPacket("udp", "127.0.0.1:42021")
@@ -2984,17 +2996,24 @@ func TestNetPacketTailLatency(t *testing.T) {
 			return out
 		}
 
-		r1 := run(4242)
-		r2 := run(4242)
-		rOther := run(9999)
+		r1 := run(4242, 0.25)
+		r2 := run(4242, 0.25)
+		r50 := run(4242, 0.50)
+		rOther := run(9999, 0.25)
 
-		var baseHits, tailHits int
+		var baseHits, tailHits, extraAt50 int
 		for i, d := range r1 {
 			switch d {
 			case 10 * time.Millisecond:
 				baseHits++
+				if r50[i] == 100*time.Millisecond {
+					extraAt50++
+				}
 			case 100 * time.Millisecond:
 				tailHits++
+				if r50[i] != 100*time.Millisecond {
+					t.Fatalf("packet[%d] spiked at 0.25 (%v) but not at 0.50 (%v)", i, d, r50[i])
+				}
 			default:
 				t.Fatalf("packet[%d] delay = %v, want 10ms or 100ms", i, d)
 			}
@@ -3002,12 +3021,80 @@ func TestNetPacketTailLatency(t *testing.T) {
 		if baseHits == 0 || tailHits == 0 {
 			t.Fatalf("expected bimodal packet latencies, got baseHits=%d tailHits=%d", baseHits, tailHits)
 		}
+		if extraAt50 == 0 {
+			t.Fatalf("TailRate=0.50 produced no extra spikes over TailRate=0.25 on seed 4242")
+		}
 		if !slices.Equal(r1, r2) {
 			t.Fatalf("same seed diverged: %v vs %v", r1, r2)
 		}
 		if slices.Equal(r1, rOther) {
 			t.Fatalf("different seeds produced identical packet tail delays: %v", r1)
 		}
+	})
+
+	t.Run("burst with zero base jitter reorders via tail spikes and preempts scheduler timer", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(4243)
+			defer vnet.Close()
+			vnet.SetPacketConfig(wiretest.PacketConfig{
+				MinDelay:  10 * time.Millisecond,
+				MaxDelay:  10 * time.Millisecond,
+				TailRate:  0.25,
+				TailDelay: 90 * time.Millisecond,
+			})
+			a := vnet.MustListenPacket("udp", "127.0.0.1:42031")
+			b := vnet.MustListenPacket("udp", "127.0.0.1:42032")
+
+			const total = 32
+			start := time.Now()
+			for i := range total {
+				if _, err := a.WriteTo([]byte{byte(i)}, b.LocalAddr()); err != nil {
+					t.Fatalf("WriteTo[%d]: %v", i, err)
+				}
+			}
+			if elapsed := time.Since(start); elapsed != 0 {
+				t.Fatalf("burst WriteTo advanced clock by %v, want 0", elapsed)
+			}
+			if got := vnet.InFlightPackets(); got != total {
+				t.Fatalf("InFlightPackets = %d, want %d", got, total)
+			}
+
+			var order []byte
+			var fastCount, tailCount int
+			var buf [4]byte
+			for range total {
+				n, _, err := b.ReadFrom(buf[:])
+				if err != nil || n != 1 {
+					t.Fatalf("ReadFrom = (%d, %v)", n, err)
+				}
+				switch at := time.Since(start); at {
+				case 10 * time.Millisecond:
+					if tailCount > 0 {
+						t.Fatalf("fast packet %d arrived at %v after tail packet", buf[0], at)
+					}
+					fastCount++
+				case 100 * time.Millisecond:
+					tailCount++
+				default:
+					t.Fatalf("packet %d arrived at %v, want 10ms or 100ms", buf[0], at)
+				}
+				order = append(order, buf[0])
+			}
+
+			if fastCount == 0 || tailCount == 0 {
+				t.Fatalf("expected both fast and tail burst arrivals, got fast=%d tail=%d", fastCount, tailCount)
+			}
+			sawOutOfOrder := false
+			for i := 1; i < len(order); i++ {
+				if order[i] < order[i-1] {
+					sawOutOfOrder = true
+					break
+				}
+			}
+			if st := vnet.PacketStats(); !sawOutOfOrder || st.Reordered == 0 {
+				t.Fatalf("expected tail-induced reordering: sawOutOfOrder=%v stats=%+v order=%v", sawOutOfOrder, st, order)
+			}
+		})
 	})
 }
 
@@ -3107,7 +3194,7 @@ func TestNetStreamTailLatencyAndClamping(t *testing.T) {
 	})
 
 	t.Run("bimodal replay determinism across seeds", func(t *testing.T) {
-		run := func(seed uint64) []time.Duration {
+		run := func(seed uint64, tailRate float64) []time.Duration {
 			var out []time.Duration
 			synctest.Test(t, func(t *testing.T) {
 				vnet := wiretest.NewNet(seed)
@@ -3115,7 +3202,7 @@ func TestNetStreamTailLatencyAndClamping(t *testing.T) {
 				vnet.SetStreamConfig(wiretest.StreamConfig{
 					MinDelay:  5 * time.Millisecond,
 					MaxDelay:  5 * time.Millisecond,
-					TailRate:  0.25,
+					TailRate:  tailRate,
 					TailDelay: 50 * time.Millisecond,
 					Direction: wiretest.DirOutbound,
 				})
@@ -3150,9 +3237,22 @@ func TestNetStreamTailLatencyAndClamping(t *testing.T) {
 			return out
 		}
 
-		r1 := run(7001)
-		r2 := run(7001)
-		rOther := run(7002)
+		r1 := run(7001, 0.25)
+		r2 := run(7001, 0.25)
+		r50 := run(7001, 0.50)
+		rOther := run(7002, 0.25)
+		extraAt50 := 0
+		for i, d := range r1 {
+			if d == 55*time.Millisecond && r50[i] != 55*time.Millisecond {
+				t.Fatalf("chunk[%d] spiked at 0.25 (%v) but not at 0.50 (%v)", i, d, r50[i])
+			}
+			if d == 5*time.Millisecond && r50[i] == 55*time.Millisecond {
+				extraAt50++
+			}
+		}
+		if extraAt50 == 0 {
+			t.Fatalf("TailRate=0.50 produced no extra stream spikes over TailRate=0.25 on seed 7001")
+		}
 		if !slices.Equal(r1, r2) {
 			t.Fatalf("same seed stream tail diverged: %v vs %v", r1, r2)
 		}

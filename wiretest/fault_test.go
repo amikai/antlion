@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
 	"net"
 	"os"
 	"slices"
@@ -3202,12 +3203,29 @@ func TestFaultTailLatency(t *testing.T) {
 		return out
 	}
 
+	expectedPCGDelays := func(seed, stream uint64, delay, jitter time.Duration, tailRate float64, tailDelay time.Duration, count int) []time.Duration {
+		rng := rand.New(rand.NewPCG(seed, stream))
+		out := make([]time.Duration, count)
+		for i := range count {
+			d := delay
+			if jitter > 0 {
+				d += time.Duration(rng.Int64N(int64(jitter)))
+			}
+			if tailRate > 0 && tailDelay > 0 && rng.Float64() < tailRate {
+				d += tailDelay
+			}
+			out[i] = d
+		}
+		return out
+	}
+
 	dirs := []struct {
-		name string
-		dir  wiretest.Direction
+		name   string
+		dir    wiretest.Direction
+		stream uint64
 	}{
-		{"Inbound", wiretest.DirInbound},
-		{"Outbound", wiretest.DirOutbound},
+		{"Inbound", wiretest.DirInbound, 0},
+		{"Outbound", wiretest.DirOutbound, 1},
 	}
 
 	for _, d := range dirs {
@@ -3224,6 +3242,7 @@ func TestFaultTailLatency(t *testing.T) {
 				}
 			}
 
+			wantBase := expectedPCGDelays(1234, d.stream, 10*time.Millisecond, 50*time.Millisecond, 0, 0, 16)
 			base := measurePacket(t, d.dir, wiretest.PacketFault{
 				Delay:  10 * time.Millisecond,
 				Jitter: 50 * time.Millisecond,
@@ -3243,13 +3262,17 @@ func TestFaultTailLatency(t *testing.T) {
 				TailDelay: 0,
 				Seed:      1234,
 			}, 16)
-			if !slices.Equal(base, zeroRate) {
-				t.Fatalf("TailRate=0 diverged from baseline RNG: %v vs %v", zeroRate, base)
+			if !slices.Equal(base, wantBase) {
+				t.Fatalf("baseline diverged from reference PCG: %v vs %v", base, wantBase)
 			}
-			if !slices.Equal(base, zeroDelay) {
-				t.Fatalf("TailDelay=0 diverged from baseline RNG: %v vs %v", zeroDelay, base)
+			if !slices.Equal(zeroRate, wantBase) {
+				t.Fatalf("TailRate=0 diverged from reference PCG: %v vs %v", zeroRate, wantBase)
+			}
+			if !slices.Equal(zeroDelay, wantBase) {
+				t.Fatalf("TailDelay=0 diverged from reference PCG: %v vs %v", zeroDelay, wantBase)
 			}
 
+			wantBimodal := expectedPCGDelays(42, d.stream, 10*time.Millisecond, 0, 0.25, 100*time.Millisecond, 40)
 			run1 := measurePacket(t, d.dir, wiretest.PacketFault{
 				Delay:     10 * time.Millisecond,
 				TailRate:  0.25,
@@ -3283,6 +3306,9 @@ func TestFaultTailLatency(t *testing.T) {
 			if baseHits == 0 || tailHits == 0 {
 				t.Fatalf("expected bimodal distribution, got baseHits=%d tailHits=%d", baseHits, tailHits)
 			}
+			if !slices.Equal(run1, wantBimodal) {
+				t.Fatalf("bimodal sequence diverged from reference PCG:\ngot:  %v\nwant: %v", run1, wantBimodal)
+			}
 			if !slices.Equal(run1, run2) {
 				t.Fatalf("same seed diverged: %v vs %v", run1, run2)
 			}
@@ -3304,6 +3330,7 @@ func TestFaultTailLatency(t *testing.T) {
 				}
 			}
 
+			wantBase := expectedPCGDelays(5678, d.stream, 10*time.Millisecond, 50*time.Millisecond, 0, 0, 16)
 			base := measureStream(t, d.dir, wiretest.StreamFault{
 				Delay:  10 * time.Millisecond,
 				Jitter: 50 * time.Millisecond,
@@ -3323,13 +3350,17 @@ func TestFaultTailLatency(t *testing.T) {
 				TailDelay: 0,
 				Seed:      5678,
 			}, 16)
-			if !slices.Equal(base, zeroRate) {
-				t.Fatalf("TailRate=0 diverged from baseline RNG: %v vs %v", zeroRate, base)
+			if !slices.Equal(base, wantBase) {
+				t.Fatalf("baseline diverged from reference PCG: %v vs %v", base, wantBase)
 			}
-			if !slices.Equal(base, zeroDelay) {
-				t.Fatalf("TailDelay=0 diverged from baseline RNG: %v vs %v", zeroDelay, base)
+			if !slices.Equal(zeroRate, wantBase) {
+				t.Fatalf("TailRate=0 diverged from reference PCG: %v vs %v", zeroRate, wantBase)
+			}
+			if !slices.Equal(zeroDelay, wantBase) {
+				t.Fatalf("TailDelay=0 diverged from reference PCG: %v vs %v", zeroDelay, wantBase)
 			}
 
+			wantBimodal := expectedPCGDelays(42, d.stream, 5*time.Millisecond, 0, 0.25, 95*time.Millisecond, 40)
 			run1 := measureStream(t, d.dir, wiretest.StreamFault{
 				Delay:     5 * time.Millisecond,
 				TailRate:  0.25,
@@ -3362,6 +3393,9 @@ func TestFaultTailLatency(t *testing.T) {
 			}
 			if baseHits == 0 || tailHits == 0 {
 				t.Fatalf("expected bimodal distribution, got baseHits=%d tailHits=%d", baseHits, tailHits)
+			}
+			if !slices.Equal(run1, wantBimodal) {
+				t.Fatalf("bimodal sequence diverged from reference PCG:\ngot:  %v\nwant: %v", run1, wantBimodal)
 			}
 			if !slices.Equal(run1, run2) {
 				t.Fatalf("same seed diverged: %v vs %v", run1, run2)

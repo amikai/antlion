@@ -42,9 +42,10 @@ var (
 // PacketConfig configures deterministic packet delay, reordering, loss,
 // duplication, truncation, corruption, and receive-queue capacity on a [Net].
 type PacketConfig struct {
-	// MinDelay and MaxDelay bound the uniform random flight delay of each
-	// datagram, both inclusive. When MaxDelay is zero, every datagram takes
-	// exactly MinDelay. Datagrams with different delays can arrive out of order.
+	// MinDelay and MaxDelay bound the uniform random base flight delay of each
+	// datagram, both inclusive. When MaxDelay is zero, every datagram's base
+	// flight delay is MinDelay (before TailDelay). Datagrams with different
+	// delays can arrive out of order.
 	MinDelay time.Duration
 	MaxDelay time.Duration
 

@@ -13,7 +13,7 @@ The last confirmed sync commit is `6880c01`. Advance the sync commit and pinned 
 
 The runner checks the LF-normalized SHA-256 digest of the covered file with `--strict-drift`:
 
-- `wiretest/net.go` has digest `832f95c4651166745842de0155649727555262ee62b8ab09d79160caa138a4d6`. Covered paths are `(*Net).Listen`, `(*Net).DialFromContext`, `(*Net).dialTCP`, `(*Net).dialFailure`, `(*Net).syncPendingDialsLocked`, `(tcpDialQueue).refuseLocked`, `(*Net).removeStream`, `(*Net).recordTCPBlockedTimeoutLocked`, `(*Net).unregisterListenerLocked`, `(*Net).SetPartition`, `(*Net).Isolate`, `(*Net).Rejoin`, `(*Net).HealAll`, `(*Net).Hold`, `(*Net).Release`, `(*Net).ReleaseAll`, `(*Net).StreamStats`, `(*StreamListener).Accept`, `(*StreamListener).acceptFromNet`, `(*StreamListener).Close`, and `(*StreamListener).Stats`.
+- `wiretest/net.go` has digest `9d0d4ec50dd91bfdd705aea7fe41ea01c33ce58bb63733c2ca6a2f9081febac5`. Covered paths are `(*Net).Listen`, `(*Net).DialFromContext`, `(*Net).dialTCP`, `(*Net).dialFailure`, `(*Net).syncPendingDialsLocked`, `(tcpDialQueue).refuseLocked`, `(*Net).removeStream`, `(*Net).recordTCPBlockedTimeoutLocked`, `(*Net).unregisterListenerLocked`, `(*Net).SetPartition`, `(*Net).Isolate`, `(*Net).Rejoin`, `(*Net).HealAll`, `(*Net).Hold`, `(*Net).Release`, `(*Net).ReleaseAll`, `(*Net).StreamStats`, `(*StreamListener).Accept`, `(*StreamListener).acceptFromNet`, `(*StreamListener).Close`, and `(*StreamListener).Stats`.
 
 Pinned tool versions and archive SHA-256 digests live in `scripts/check.go`:
 
