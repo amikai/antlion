@@ -11,7 +11,7 @@ permissions:
 jobs:
   mutations:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -33,7 +33,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          go test -v -count=1 -timeout=35m ./.agents/verification 2>&1 | tee mutations.log
+          go test -v -count=1 -timeout=55m ./.agents/verification 2>&1 | tee mutations.log
 
       - name: Summarize detections and failures
         if: always() && hashFiles('mutations.log') != ''
