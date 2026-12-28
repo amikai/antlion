@@ -17,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/wiretest"
 )
 
@@ -911,12 +912,12 @@ func TestVersion1AddrBoundariesAndTransportErrors(t *testing.T) {
 
 	var typedNilUDP *net.UDPAddr
 	for _, badAddr := range []net.Addr{nil, typedNilUDP, &net.UDPAddr{}, customStringAddr("not-an-addrport")} {
-		if ap, ok := addrToAddrPort(badAddr); ok || ap.IsValid() {
-			t.Fatalf("addrToAddrPort(%#v) = (%v, %v), want invalid", badAddr, ap, ok)
+		if ap, ok := nettest.AddrToAddrPort(badAddr); ok || ap.IsValid() {
+			t.Fatalf("AddrToAddrPort(%#v) = (%v, %v), want invalid", badAddr, ap, ok)
 		}
 	}
-	if ap, ok := addrToAddrPort(customStringAddr("127.0.0.1:9123")); !ok || ap.Port() != 9123 {
-		t.Fatalf("addrToAddrPort(custom 127.0.0.1:9123) = (%v, %v)", ap, ok)
+	if ap, ok := nettest.AddrToAddrPort(customStringAddr("127.0.0.1:9123")); !ok || ap.Port() != 9123 {
+		t.Fatalf("AddrToAddrPort(custom 127.0.0.1:9123) = (%v, %v)", ap, ok)
 	}
 
 	enter := make(chan struct{})
@@ -1452,4 +1453,66 @@ func TestWaitForRequestPrefersStoredRecordOverContextError(t *testing.T) {
 			t.Fatalf("WaitForRequest = (Seq %d, %v), want the stored Seq 2", got.Seq, err)
 		}
 	}
+}
+
+func TestEncodeFailureRecordsDroppedBeforeDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rec := &recordingTB{TB: t, errCh: make(chan struct{}, 2)}
+		srvConn, cliConn := wiretest.NewPacketPair(12390, 12391)
+		defer cliConn.Close()
+
+		srv := NewUnstartedServer(t)
+		srv.t = rec
+		srv.Conn = srvConn
+		srv.SetOnPacket(func(ex *Exchange) {
+			switch ex.Seq {
+			case 1:
+				ex.ResponseKeyID = 999
+				ex.Delay = 200 * time.Millisecond
+			case 2:
+				ex.Delay = 500 * time.Millisecond
+			}
+		})
+		srv.Start()
+		defer srv.Close()
+
+		reqWire, err := (Packet{Version: 4, Mode: ModeClient, TransmitTime: 0x100}).MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t0 := time.Now()
+		if _, err := cliConn.Write(reqWire); err != nil {
+			t.Fatal(err)
+		}
+
+		got1, err := srv.WaitForRequest(t.Context(), func(r RecordedRequest) bool { return r.Seq == 1 })
+		if err != nil {
+			t.Fatalf("WaitForRequest(Seq 1): %v", err)
+		}
+		if time.Since(t0) != 0 {
+			t.Fatalf("WaitForRequest waited %v, want 0 (recorded before SleepContext)", time.Since(t0))
+		}
+		if !got1.Dropped || got1.Response != (Packet{}) || got1.CryptoNAK {
+			t.Fatalf("encode-failed RecordedRequest = %+v, want Dropped=true and zero Response", got1)
+		}
+
+		time.Sleep(250 * time.Millisecond)
+		synctest.Wait()
+		rec.mu.Lock()
+		errCnt := len(rec.errors)
+		rec.mu.Unlock()
+		if errCnt != 1 {
+			t.Fatalf("reported errors = %d, want 1 unknown ResponseKeyID error", errCnt)
+		}
+
+		t1 := time.Now()
+		if _, err := cliConn.Write(reqWire); err != nil {
+			t.Fatal(err)
+		}
+		got2, err := srv.WaitForRequest(t.Context(), func(r RecordedRequest) bool { return r.Seq == 2 })
+		if err != nil || got2.Dropped || time.Since(t1) != 0 {
+			t.Fatalf("Seq 2 WaitForRequest = (%+v, %v, elapsed=%v), want Dropped=false at elapsed=0",
+				got2, err, time.Since(t1))
+		}
+	})
 }

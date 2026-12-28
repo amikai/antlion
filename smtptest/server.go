@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"net/netip"
-	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/internal/tlstest"
 )
 
@@ -86,6 +86,7 @@ type Server struct {
 	onExchange  func(*Exchange)
 	connSeq     int
 	exchangeSeq int
+	cramSeq     atomic.Uint64
 
 	msgs   []Message
 	seq    int
@@ -223,7 +224,7 @@ func (s *Server) start(implicit bool) {
 		s.notify = make(chan struct{})
 	}
 	if s.Listener == nil {
-		s.Listener = listenLoopbackTCP()
+		s.Listener = nettest.ListenLoopbackTCP("smtptest")
 	}
 	localAddr := s.Listener.Addr()
 	if localAddr == nil {
@@ -235,7 +236,7 @@ func (s *Server) start(implicit bool) {
 	}
 	if s.TLS != nil {
 		cfg := s.TLS.Clone()
-		pki, err := tlstest.SetupServer("smtptest", cfg)
+		pki, err := tlstest.SetupServerWithAddrs("smtptest", cfg, localAddr)
 		if err != nil {
 			panic(err)
 		}
@@ -243,7 +244,7 @@ func (s *Server) start(implicit bool) {
 		s.tlsConfig = cfg
 		s.implicitTLS = implicit
 	}
-	s.Addr = dialableAddr(localAddr)
+	s.Addr = nettest.DialableAddr(localAddr)
 
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.conns = make(map[int]net.Conn)
@@ -283,9 +284,8 @@ func (s *Server) ClientTLSConfig() *tls.Config {
 	s.mu.Unlock()
 
 	serverName := "localhost"
-	if host, _, err := net.SplitHostPort(addr); err == nil {
-		switch host {
-		case "127.0.0.1", "::1", "localhost":
+	if host, _, err := net.SplitHostPort(addr); err == nil && host != "" {
+		if cert := pki.Certificate(); cert != nil && cert.VerifyHostname(host) == nil {
 			serverName = host
 		}
 	}
@@ -658,6 +658,10 @@ func (s *Server) nextExchange() (seq int, hook func(*Exchange)) {
 	return s.exchangeSeq, s.onExchange
 }
 
+func (s *Server) nextCRAMSeq() uint64 {
+	return s.cramSeq.Add(1)
+}
+
 func (s *Server) invokeHook(fn func(*Exchange), ex *Exchange) (ok bool) {
 	normalReturn := false
 	defer func() {
@@ -707,68 +711,12 @@ func cloneStrings(s []string) []string {
 	return append([]string(nil), s...)
 }
 
-func sleepContext(ctx context.Context, d time.Duration) bool {
-	if d <= 0 {
-		return ctx.Err() == nil
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return true
-	case <-ctx.Done():
-		return false
-	}
-}
-
-func listenLoopbackTCP() net.Listener {
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err == nil {
-		return ln
-	}
-	ln6, err6 := net.Listen("tcp6", "[::1]:0")
-	if err6 == nil {
-		return ln6
-	}
-	panic(fmt.Sprintf("smtptest: failed to listen on loopback TCP: %v; %v", err, err6))
-}
-
-func dialableAddr(addr net.Addr) string {
-	if ap, ok := addrToAddrPort(addr); ok && ap.Addr().IsUnspecified() {
-		host := "::1"
-		if ap.Addr().Is4() {
-			host = "127.0.0.1"
-		}
-		return net.JoinHostPort(host, strconv.Itoa(int(ap.Port())))
-	}
-	return addr.String()
-}
-
 func formatRemoteAddr(addr net.Addr) string {
 	if addr == nil {
 		return ""
 	}
-	if ap, ok := addrToAddrPort(addr); ok {
+	if ap, ok := nettest.AddrToAddrPort(addr); ok {
 		return ap.String()
 	}
 	return addr.String()
-}
-
-func addrToAddrPort(addr net.Addr) (netip.AddrPort, bool) {
-	if addr == nil {
-		return netip.AddrPort{}, false
-	}
-	if a, ok := addr.(*net.TCPAddr); ok {
-		if a != nil {
-			if ap := a.AddrPort(); ap.IsValid() {
-				return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), true
-			}
-		}
-		return netip.AddrPort{}, false
-	}
-	ap, err := netip.ParseAddrPort(addr.String())
-	if err != nil {
-		return netip.AddrPort{}, false
-	}
-	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), true
 }

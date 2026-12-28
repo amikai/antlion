@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/internal/tlstest"
 )
 
@@ -69,7 +71,7 @@ func (s *Server) Dial(ctx context.Context) (net.Conn, error) {
 	}
 	udpAddr := addr
 	if conn != nil && conn.LocalAddr() != nil {
-		udpAddr = dialableAddr(conn.LocalAddr())
+		udpAddr = nettest.DialableAddr(conn.LocalAddr())
 	}
 	if dialer, ok := conn.(contextDialer); ok {
 		c, err := dialer.DialContext(ctx, "udp", udpAddr)
@@ -124,7 +126,7 @@ func (s *Server) DialTLS(ctx context.Context) (net.Conn, error) {
 func dialStreamEndpoint(ctx context.Context, ln net.Listener, fallbackAddr string) (net.Conn, error) {
 	streamAddr := fallbackAddr
 	if lnAddr := ln.Addr(); lnAddr != nil {
-		streamAddr = dialableAddr(lnAddr)
+		streamAddr = nettest.DialableAddr(lnAddr)
 	}
 	if dialer, ok := ln.(contextDialer); ok {
 		conn, err := dialer.DialContext(ctx, "tcp", streamAddr)
@@ -137,31 +139,24 @@ func dialStreamEndpoint(ctx context.Context, ln net.Listener, fallbackAddr strin
 }
 
 // chanWriter serializes concurrent RADIUS replies on a single TCP/TLS stream
-// connection using a 1-buffered channel rather than sync.Mutex so goroutines
-// remain durably blocked inside testing/synctest bubbles when virtual stream
-// delays are injected.
+// connection using lock.ChanMutex so goroutines remain durably blocked inside
+// testing/synctest bubbles when virtual stream delays are injected while
+// remaining tracked under deadlocktest.
 type chanWriter struct {
-	sem    chan struct{}
+	mu     lock.ChanMutex
 	conn   net.Conn
 	cancel context.CancelFunc
 }
 
 func newChanWriter(conn net.Conn, cancel context.CancelFunc) *chanWriter {
-	sem := make(chan struct{}, 1)
-	sem <- struct{}{}
-	return &chanWriter{sem: sem, conn: conn, cancel: cancel}
+	return &chanWriter{mu: lock.NewChanMutex(), conn: conn, cancel: cancel}
 }
 
 func (w *chanWriter) writePacket(ctx context.Context, wire []byte) error {
-	select {
-	case <-w.sem:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	defer func() { w.sem <- struct{}{} }()
-	if err := ctx.Err(); err != nil {
+	if err := w.mu.LockContext(ctx); err != nil {
 		return err
 	}
+	defer w.mu.Unlock()
 
 	for len(wire) > 0 {
 		n, err := w.conn.Write(wire)
@@ -260,7 +255,7 @@ func (s *Server) serveStreamConn(ctx context.Context, conn net.Conn, secret, net
 
 	writer := newChanWriter(conn, connCancel)
 	remoteAddr := conn.RemoteAddr()
-	remoteAP, _ := addrToAddrPort(remoteAddr)
+	remoteAP, _ := nettest.AddrToAddrPort(remoteAddr)
 
 	for {
 		raw, err := ReadPacketStream(conn)
@@ -364,18 +359,18 @@ func (s *Server) handleStreamPacket(ctx context.Context, in streamPacketInput) {
 	if in.snap.onPacket != nil && !s.invokeOnPacket(in.snap.onPacket, ex) {
 		return
 	}
-	s.recordRequest(finishRecordedRadiusRequest(orig, ex))
 	if ex.action == actionDrop {
+		s.recordRequest(finishRecordedRadiusRequest(orig, ex, nil))
 		return
 	}
-	if !sleepContext(ctx, radiusResponseDelay(ex, in.snap.delay)) {
+	wire, encErr := encodeRadiusExchange(in.parsed.req.Authenticator, ex)
+	s.recordRequest(finishRecordedRadiusRequest(orig, ex, encErr))
+	if !nettest.SleepContext(ctx, nettest.ResponseDelay(in.snap.delay, ex.Delay)) {
 		return
 	}
-
-	wire, err := encodeRadiusExchange(in.parsed.req.Authenticator, ex)
-	if err != nil {
+	if encErr != nil {
 		if ctx.Err() == nil {
-			s.reportError("radiustest: sign stream response failed: %v", err)
+			s.reportError("radiustest: sign stream response failed: %v", encErr)
 		}
 		return
 	}

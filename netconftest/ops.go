@@ -1,7 +1,10 @@
 package netconftest
 
 import (
+	"bytes"
 	"encoding/xml"
+	"errors"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,8 +43,14 @@ func (se *session) builtinLocked(p *parsedRPC) (reply, builtinEffect) {
 		if rerr != nil {
 			return errorReply(*rerr), effectNone
 		}
-		if name, _, _ := srcRef.name(); name == "url" {
-			return errorReply(urlNotSupported()), effectNone
+		if name, inner, _ := srcRef.name(); name == "url" {
+			if rerr := s.checkURLInnerLocked(inner); rerr != nil {
+				return errorReply(*rerr), effectNone
+			}
+			return errorReply(RPCError{
+				Type: ErrorTypeProtocol, Tag: ErrorTagOperationNotSupported,
+				Message: "get-config from url source requires SetOnRPC",
+			}), effectNone
 		}
 		ds, rerr := s.readableLocked(srcRef, "source")
 		if rerr != nil {
@@ -50,27 +59,7 @@ func (se *session) builtinLocked(p *parsedRPC) (reply, builtinEffect) {
 		return dataReply(s.configLocked(ds)), effectNone
 
 	case "edit-config":
-		// Applying an edit needs the YANG schema (list keys, operations), so
-		// the built-in only checks the target. Use SetOnRPC and
-		// SetConfig to model the resulting datastore.
-		if p.params.URL != nil {
-			return errorReply(urlNotSupported()), effectNone
-		}
-		if p.params.Config == nil {
-			return errorReply(RPCError{
-				Type: ErrorTypeProtocol, Tag: ErrorTagMissingElement,
-				Message: "edit-config needs config or url",
-				Info:    "<bad-element>config</bad-element>",
-			}), effectNone
-		}
-		targetRef, rerr := singleRef(p.params.Target, "target")
-		if rerr != nil {
-			return errorReply(*rerr), effectNone
-		}
-		if _, rerr := se.writableLocked(targetRef, Running, Candidate); rerr != nil {
-			return errorReply(*rerr), effectNone
-		}
-		return okReply(), effectNone
+		return se.editConfigLocked(p), effectNone
 
 	case "copy-config":
 		srcRef, rerr := singleRef(p.params.Source, "source")
@@ -81,10 +70,34 @@ func (se *session) builtinLocked(p *parsedRPC) (reply, builtinEffect) {
 		if rerr != nil {
 			return errorReply(*rerr), effectNone
 		}
-		src, _, srcOK := srcRef.name()
-		dst, _, dstOK := targetRef.name()
-		if src == "url" || dst == "url" {
-			return errorReply(urlNotSupported()), effectNone
+		src, srcInner, srcOK := srcRef.name()
+		dst, dstInner, dstOK := targetRef.name()
+		if src == "url" {
+			if rerr := s.checkURLInnerLocked(srcInner); rerr != nil {
+				return errorReply(*rerr), effectNone
+			}
+		}
+		if dst == "url" {
+			if rerr := s.checkURLInnerLocked(dstInner); rerr != nil {
+				return errorReply(*rerr), effectNone
+			}
+		}
+		if src == "url" {
+			if dst != "url" {
+				if _, rerr := se.writableLocked(targetRef, Running, Candidate, Startup); rerr != nil {
+					return errorReply(*rerr), effectNone
+				}
+			}
+			return errorReply(RPCError{
+				Type: ErrorTypeProtocol, Tag: ErrorTagOperationNotSupported,
+				Message: "copy-config from url source requires SetOnRPC",
+			}), effectNone
+		}
+		if dst == "url" {
+			if _, rerr := s.copySourceLocked(p, srcRef); rerr != nil {
+				return errorReply(*rerr), effectNone
+			}
+			return okReply(), effectNone
 		}
 		if srcOK && dstOK && src == dst && isDatastoreName(src) {
 			// RFC 6241 §7.3: checked before access and locks.
@@ -109,11 +122,14 @@ func (se *session) builtinLocked(p *parsedRPC) (reply, builtinEffect) {
 		if rerr != nil {
 			return errorReply(*rerr), effectNone
 		}
-		name, _, ok := targetRef.name()
+		name, inner, ok := targetRef.name()
 		if name == "url" {
-			return errorReply(urlNotSupported()), effectNone
+			if rerr := s.checkURLInnerLocked(inner); rerr != nil {
+				return errorReply(*rerr), effectNone
+			}
+			return okReply(), effectNone
 		}
-		if ok && name == string(Running) {
+		if ok && name == string(Running) && isXMLSpace(inner) {
 			return errorReply(RPCError{
 				Type: ErrorTypeProtocol, Tag: ErrorTagOperationNotSupported,
 				Message: "the running datastore cannot be deleted",
@@ -216,11 +232,14 @@ func (se *session) builtinLocked(p *parsedRPC) (reply, builtinEffect) {
 		if rerr != nil {
 			return errorReply(*rerr), effectNone
 		}
-		switch name, _, _ := srcRef.name(); name {
+		switch name, inner, _ := srcRef.name(); name {
 		case "config":
 			return okReply(), effectNone
 		case "url":
-			return errorReply(urlNotSupported()), effectNone
+			if rerr := s.checkURLInnerLocked(inner); rerr != nil {
+				return errorReply(*rerr), effectNone
+			}
+			return okReply(), effectNone
 		}
 		if _, rerr := s.readableLocked(srcRef, "source"); rerr != nil {
 			return errorReply(*rerr), effectNone
@@ -234,6 +253,97 @@ func (se *session) builtinLocked(p *parsedRPC) (reply, builtinEffect) {
 		return se.killSessionLocked(p.params.SessionID), effectNone
 	}
 	return notSupported(p.op.Local), effectNone // unreachable: supportedLocked
+}
+
+func (se *session) editConfigLocked(p *parsedRPC) reply {
+	s := se.srv
+	defaultOp := "merge"
+	if p.params.DefaultOperation != nil {
+		switch *p.params.DefaultOperation {
+		case "merge", "replace", "none":
+			defaultOp = *p.params.DefaultOperation
+		default:
+			return errorReply(RPCError{
+				Type: ErrorTypeProtocol, Tag: ErrorTagInvalidValue,
+				Message: "invalid default-operation " + strconv.Quote(*p.params.DefaultOperation),
+				Info:    "<bad-element>default-operation</bad-element>",
+			})
+		}
+	}
+
+	var testOp string
+	if p.params.TestOption != nil {
+		if !hasCap(s.caps, CapValidate) && !hasCap(s.caps, capValidate10) {
+			return errorReply(*s.needCapLocked(CapValidate, "test-option"))
+		}
+		switch *p.params.TestOption {
+		case "test-then-set", "set":
+			testOp = *p.params.TestOption
+		case "test-only":
+			if rerr := s.needCapLocked(CapValidate, "test-only"); rerr != nil {
+				return errorReply(*rerr)
+			}
+			testOp = *p.params.TestOption
+		default:
+			return errorReply(RPCError{
+				Type: ErrorTypeProtocol, Tag: ErrorTagInvalidValue,
+				Message: "invalid test-option " + strconv.Quote(*p.params.TestOption),
+				Info:    "<bad-element>test-option</bad-element>",
+			})
+		}
+	}
+
+	if p.params.ErrorOption != nil {
+		switch *p.params.ErrorOption {
+		case "stop-on-error", "continue-on-error":
+		case "rollback-on-error":
+			if rerr := s.needCapLocked(CapRollbackOnError, "rollback-on-error"); rerr != nil {
+				return errorReply(*rerr)
+			}
+		default:
+			return errorReply(RPCError{
+				Type: ErrorTypeProtocol, Tag: ErrorTagInvalidValue,
+				Message: "invalid error-option " + strconv.Quote(*p.params.ErrorOption),
+				Info:    "<bad-element>error-option</bad-element>",
+			})
+		}
+	}
+
+	if p.params.Config == nil && p.params.URL == nil {
+		return errorReply(RPCError{
+			Type: ErrorTypeProtocol, Tag: ErrorTagMissingElement,
+			Message: "edit-config needs config or url",
+			Info:    "<bad-element>config</bad-element>",
+		})
+	}
+	if p.params.URL != nil {
+		if rerr := s.checkURLInnerLocked(p.params.URL.Inner); rerr != nil {
+			return errorReply(*rerr)
+		}
+		if p.params.Config != nil {
+			return errorReply(RPCError{
+				Type: ErrorTypeProtocol, Tag: ErrorTagInvalidValue,
+				Message: "edit-config cannot specify both config and url",
+				Info:    "<bad-element>url</bad-element>",
+			})
+		}
+	}
+
+	targetRef, rerr := singleRef(p.params.Target, "target")
+	if rerr != nil {
+		return errorReply(*rerr)
+	}
+	target, rerr := se.writableLocked(targetRef, Running, Candidate)
+	if rerr != nil {
+		return errorReply(*rerr)
+	}
+	if p.params.Config != nil && defaultOp == "replace" && testOp != "test-only" {
+		scope := namespaceScope(p.raw,
+			xml.Name{Space: baseNS, Local: "rpc"}, p.op,
+			xml.Name{Space: baseNS, Local: "config"})
+		s.setConfigLocked(target, string(withNamespaces(p.params.Config.Inner, scope)))
+	}
+	return okReply()
 }
 
 type commitParams struct {
@@ -514,10 +624,24 @@ var operationParams = map[string][]string{
 // turn, for example, a confirmed commit into a permanent one.
 func (s *Server) checkChildrenLocked(p *parsedRPC) *RPCError {
 	params := operationParams[p.op.Local]
+	var seen map[string]bool
+	mark := func(local string) *RPCError {
+		if seen[local] {
+			return duplicateElemError(local)
+		}
+		if seen == nil {
+			seen = make(map[string]bool, len(p.children))
+		}
+		seen[local] = true
+		return nil
+	}
 	for _, c := range p.children {
 		isParam := slices.Contains(params, c.Local)
 		if c.Space == p.op.Space {
 			if isParam {
+				if rerr := mark(c.Local); rerr != nil {
+					return rerr
+				}
 				continue
 			}
 			return &RPCError{
@@ -529,6 +653,9 @@ func (s *Server) checkChildrenLocked(p *parsedRPC) *RPCError {
 		// Clients such as ncclient qualify the create-subscription filter with
 		// the base namespace. The server ignores the filter either way.
 		if p.op.Space == notifNS && c == (xml.Name{Space: baseNS, Local: "filter"}) {
+			if rerr := mark(c.Local); rerr != nil {
+				return rerr
+			}
 			continue
 		}
 		if !isParam && s.extensionLocked(p.op, c) {
@@ -656,7 +783,7 @@ func singleRef(refs []datastoreRef, elem string) (*datastoreRef, *RPCError) {
 // readableLocked resolves a <source> or <target> to a datastore that exists
 // under the advertised capabilities.
 func (s *Server) readableLocked(ref *datastoreRef, elem string) (Datastore, *RPCError) {
-	name, _, ok := ref.name()
+	name, inner, ok := ref.name()
 	if !ok {
 		return "", &RPCError{
 			Type: ErrorTypeProtocol, Tag: ErrorTagMissingElement,
@@ -674,6 +801,13 @@ func (s *Server) readableLocked(ref *datastoreRef, elem string) (Datastore, *RPC
 			Type: ErrorTypeProtocol, Tag: ErrorTagInvalidValue,
 			Message: "unsupported datastore " + strconv.Quote(name),
 			Info:    "<bad-element>" + elem + "</bad-element>",
+		}
+	}
+	if !isXMLSpace(inner) {
+		return "", &RPCError{
+			Type: ErrorTypeProtocol, Tag: ErrorTagInvalidValue,
+			Message: name + " must be an empty element",
+			Info:    "<bad-element>" + name + "</bad-element>",
 		}
 	}
 	return ds, nil
@@ -762,11 +896,47 @@ func isDatastoreName(name string) bool {
 	return false
 }
 
-func urlNotSupported() RPCError {
-	return RPCError{
-		Type: ErrorTypeProtocol, Tag: ErrorTagOperationNotSupported,
-		Message: "the :url capability is not supported",
+func (s *Server) checkURLInnerLocked(inner []byte) *RPCError {
+	if !hasCap(s.caps, CapURL) {
+		return &RPCError{
+			Type: ErrorTypeProtocol, Tag: ErrorTagOperationNotSupported,
+			Message: "the :url capability is not supported",
+		}
 	}
+	d := xml.NewDecoder(bytes.NewReader(inner))
+	var sb strings.Builder
+	for {
+		tok, err := d.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return &RPCError{
+				Type: ErrorTypeProtocol, Tag: ErrorTagInvalidValue,
+				Message: "invalid url element",
+				Info:    "<bad-element>url</bad-element>",
+			}
+		}
+		switch v := tok.(type) {
+		case xml.CharData:
+			sb.Write(v)
+		case xml.Comment:
+		default:
+			return &RPCError{
+				Type: ErrorTypeProtocol, Tag: ErrorTagInvalidValue,
+				Message: "url must not contain child elements",
+				Info:    "<bad-element>url</bad-element>",
+			}
+		}
+	}
+	if strings.Trim(sb.String(), " \t\r\n") == "" {
+		return &RPCError{
+			Type: ErrorTypeProtocol, Tag: ErrorTagInvalidValue,
+			Message: "url must not be empty",
+			Info:    "<bad-element>url</bad-element>",
+		}
+	}
+	return nil
 }
 
 // supportedLocked reports operation-not-supported for an operation the server

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/testkit/internal/nettest"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -90,21 +92,11 @@ type session struct {
 	// wmu serializes writes using a bubble-local 1-buffered channel so
 	// contention while a peer write sleeps on a virtual timer remains durably
 	// blocking under testing/synctest. Take it before srv.mu, never after.
-	wmu chanMutex
+	wmu lock.ChanMutex
 
 	subscribed bool     // guarded by srv.mu
 	notifQ     [][]byte // guarded by srv.mu; drained by deliverNotifications
 	notifWake  chan struct{}
-}
-
-type chanMutex chan struct{}
-
-func (m chanMutex) Lock() {
-	m <- struct{}{}
-}
-
-func (m chanMutex) Unlock() {
-	<-m
 }
 
 func (se *session) write(msg []byte) error {
@@ -136,7 +128,7 @@ func (s *Server) runSession(ctx context.Context, cancel context.CancelFunc, conn
 	se := &session{
 		srv: s, id: s.sessionSeq,
 		conn: conn, ch: ch, fr: newFramer(ch, ch), ctx: ctx, cancel: cancel,
-		wmu:       make(chanMutex, 1),
+		wmu:       lock.NewChanMutex(),
 		notifWake: make(chan struct{}, 1),
 	}
 	s.live[se.id] = se
@@ -511,17 +503,7 @@ func (se *session) deliverNotifications() {
 
 // sleep waits for d and reports false if the session ended first.
 func (se *session) sleep(d time.Duration) bool {
-	if d <= 0 {
-		return se.ctx.Err() == nil
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return true
-	case <-se.ctx.Done():
-		return false
-	}
+	return nettest.SleepContext(se.ctx, d)
 }
 
 type requestAction uint8

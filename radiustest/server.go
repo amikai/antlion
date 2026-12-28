@@ -16,8 +16,11 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/internal/tlstest"
 )
+
+const readBufferSize = 65536
 
 type exchangeAction uint8
 
@@ -333,10 +336,12 @@ func (s *Server) Start() {
 
 	if s.Conn == nil && s.Listener == nil {
 		if s.TLS != nil || s.useTCP {
-			s.Listener = listenLoopbackTCP()
+			s.Listener = nettest.ListenLoopbackTCP("radiustest")
 		} else {
-			s.Conn = listenLoopbackUDP()
+			s.Conn = nettest.ListenLoopbackUDP("radiustest")
 		}
+	} else if s.Conn != nil {
+		s.Conn = nettest.AllowMaxDatagram(s.Conn)
 	}
 
 	var primaryAddr net.Addr
@@ -365,7 +370,11 @@ func (s *Server) Start() {
 			if cfg.MinVersion == 0 {
 				cfg.MinVersion = tls.VersionTLS12
 			}
-			pki, err := tlstest.SetupServer("radiustest", cfg)
+			sanAddrs := []net.Addr{lnAddr}
+			if s.Conn != nil && s.Conn.LocalAddr() != nil {
+				sanAddrs = append(sanAddrs, s.Conn.LocalAddr())
+			}
+			pki, err := tlstest.SetupServerWithAddrs("radiustest", cfg, sanAddrs...)
 			if err != nil {
 				panic(err)
 			}
@@ -375,7 +384,7 @@ func (s *Server) Start() {
 		s.streamLn = streamLn
 	}
 
-	s.Addr = dialableAddr(primaryAddr)
+	s.Addr = nettest.DialableAddr(primaryAddr)
 
 	secret := s.Secret
 	s.core.secret = secret
@@ -695,7 +704,7 @@ func (s *Server) dispatch(ctx context.Context, conn net.PacketConn, secret strin
 		return
 	}
 
-	remoteAP, _ := addrToAddrPort(addr)
+	remoteAP, _ := nettest.AddrToAddrPort(addr)
 	in := packetInput{
 		radiusInput: radiusInput{
 			seq:      seq,
@@ -750,18 +759,18 @@ func (s *Server) handlePacket(ctx context.Context, in packetInput) {
 	if in.snap.onPacket != nil && !s.invokeOnPacket(in.snap.onPacket, ex) {
 		return
 	}
-	s.recordRequest(finishRecordedRadiusRequest(orig, ex))
 	if ex.action == actionDrop {
+		s.recordRequest(finishRecordedRadiusRequest(orig, ex, nil))
 		return
 	}
-	if !sleepContext(ctx, radiusResponseDelay(ex, in.snap.delay)) {
+	wire, encErr := encodeRadiusExchange(in.parsed.req.Authenticator, ex)
+	s.recordRequest(finishRecordedRadiusRequest(orig, ex, encErr))
+	if !nettest.SleepContext(ctx, nettest.ResponseDelay(in.snap.delay, ex.Delay)) {
 		return
 	}
-
-	wire, err := encodeRadiusExchange(in.parsed.req.Authenticator, ex)
-	if err != nil {
+	if encErr != nil {
 		if ctx.Err() == nil {
-			s.reportError("radiustest: sign response failed: %v", err)
+			s.reportError("radiustest: sign response failed: %v", encErr)
 		}
 		return
 	}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/testkit/internal/nettest"
 )
 
 var (
@@ -184,14 +185,16 @@ func (r *TrapReceiver) Start() {
 	}
 	r.core.ensureDefaults(newUSMProcessor())
 	if r.Conn == nil {
-		r.Conn = listenLoopbackUDP()
+		r.Conn = nettest.ListenLoopbackUDP("snmptest")
+	} else {
+		r.Conn = nettest.AllowMaxDatagram(r.Conn)
 	}
 	localAddr := r.Conn.LocalAddr()
 	if localAddr == nil {
 		panic("snmptest: TrapReceiver.Conn.LocalAddr returned nil")
 	}
 
-	r.Addr = dialableAddr(localAddr)
+	r.Addr = nettest.DialableAddr(localAddr)
 	r.core.startTime = time.Now()
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	r.started = true
@@ -444,7 +447,7 @@ func (r *TrapReceiver) serve(ctx context.Context, conn net.PacketConn) {
 // follow arrival order, and answers it on its own goroutine, so a slow hook or
 // Delay does not hold up later datagrams.
 func (r *TrapReceiver) handleDatagram(ctx context.Context, conn net.PacketConn, raw []byte, addr net.Addr) {
-	remoteAP, _ := addrToAddrPort(addr)
+	remoteAP, _ := nettest.AddrToAddrPort(addr)
 	parsed := parseTrapDatagram(raw)
 
 	now := time.Now()
@@ -456,6 +459,9 @@ func (r *TrapReceiver) handleDatagram(ctx context.Context, conn net.PacketConn, 
 	var onTrap func(*TrapExchange)
 	if ev.record {
 		ev.ex.Trap, onTrap = r.recordTrap(ev.trap)
+	}
+	if onTrap == nil && len(ev.immediateWire) == 0 && ev.immediateErr == nil && (ev.ex == nil || ev.ex.action == actionDrop) {
+		return
 	}
 	r.wg.Add(1)
 	go r.respond(ctx, conn, addr, snap.usm, ev, onTrap)
@@ -482,7 +488,7 @@ func (r *TrapReceiver) respond(ctx context.Context, conn net.PacketConn, addr ne
 	if ev.ex.action == actionDrop {
 		return
 	}
-	if !sleepContext(ctx, max(ev.ex.Delay, 0)) {
+	if !nettest.SleepContext(ctx, nettest.ResponseDelay(0, ev.ex.Delay)) {
 		return
 	}
 

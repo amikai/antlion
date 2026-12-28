@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/internal/tlstest"
 )
 
@@ -207,16 +208,18 @@ func (s *Server) Start() {
 	if s.PacketConn == nil && s.Listener == nil {
 		switch s.mode {
 		case modeUDP:
-			s.PacketConn = listenLoopbackUDP()
+			s.PacketConn = nettest.ListenLoopbackUDP("dnstest")
 		case modeTCP, modeTLS, modeDoH:
-			s.Listener = listenLoopbackTCP()
+			s.Listener = nettest.ListenLoopbackTCP("dnstest")
 		default:
 			if s.TLS != nil || s.DoH {
-				s.Listener = listenLoopbackTCP()
+				s.Listener = nettest.ListenLoopbackTCP("dnstest")
 			} else {
-				s.PacketConn, s.Listener = listenLoopbackDual()
+				s.PacketConn, s.Listener = nettest.ListenLoopbackDual("dnstest")
 			}
 		}
+	} else if s.PacketConn != nil {
+		s.PacketConn = nettest.AllowMaxDatagram(s.PacketConn)
 	}
 
 	var addr net.Addr
@@ -228,7 +231,7 @@ func (s *Server) Start() {
 	if addr == nil {
 		panic("dnstest: configured transport returned nil address")
 	}
-	s.Addr = dialableAddr(addr)
+	s.Addr = nettest.DialableAddr(addr)
 
 	streamNet := "tcp"
 	if s.Listener != nil {
@@ -239,7 +242,11 @@ func (s *Server) Start() {
 			if s.DoH && len(cfg.NextProtos) == 0 {
 				cfg.NextProtos = []string{"h2", "http/1.1"}
 			}
-			pki, err := tlstest.SetupServer("dnstest", cfg)
+			sanAddrs := []net.Addr{s.Listener.Addr()}
+			if s.PacketConn != nil {
+				sanAddrs = append(sanAddrs, s.PacketConn.LocalAddr())
+			}
+			pki, err := tlstest.SetupServerWithAddrs("dnstest", cfg, sanAddrs...)
 			if err != nil {
 				panic(err)
 			}
@@ -285,9 +292,12 @@ func (s *Server) Start() {
 		go func() {
 			defer s.wg.Done()
 			err := s.httpSrv.Serve(ln)
-			if err != nil && !errors.Is(err, http.ErrServerClosed) && s.ctx.Err() == nil {
+			wasClosing := s.ctx.Err() != nil
+			if err != nil && !errors.Is(err, http.ErrServerClosed) && !wasClosing {
 				s.failServe(err)
-				s.reportError("dnstest: DoH server exited with error: %v", err)
+				if !errors.Is(err, net.ErrClosed) {
+					s.reportError("dnstest: DoH server exited with error: %v", err)
+				}
 			}
 		}()
 	} else if s.streamLn != nil {
@@ -407,31 +417,8 @@ func (s *Server) HTTPClient() *http.Client {
 	ln := s.Listener
 	hasTLS := s.TLS != nil
 	s.mu.Unlock()
-	dialer, hasDial := ln.(contextDialer)
 
-	var tr *http.Transport
-	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
-		tr = dt.Clone()
-	} else {
-		tr = &http.Transport{}
-	}
-	if tlsCfg != nil {
-		tr.TLSClientConfig = tlsCfg
-	}
-	if hasTLS {
-		tr.ForceAttemptHTTP2 = true
-	}
-	if hasDial {
-		tr.Proxy = nil
-		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := dialer.DialContext(ctx, network, addr)
-			if errors.Is(err, errors.ErrUnsupported) {
-				var d net.Dialer
-				return d.DialContext(ctx, network, addr)
-			}
-			return conn, err
-		}
-	}
+	tr := nettest.NewHTTPTransport(ln, tlsCfg, hasTLS)
 	s.registerTransport(tr)
 	return &http.Client{Transport: tr}
 }
@@ -457,11 +444,11 @@ func (s *Server) Resolver() *net.Resolver {
 
 	udpAddr := addr
 	if pc != nil && pc.LocalAddr() != nil {
-		udpAddr = dialableAddr(pc.LocalAddr())
+		udpAddr = nettest.DialableAddr(pc.LocalAddr())
 	}
 	tcpAddr := addr
 	if ln != nil && ln.Addr() != nil {
-		tcpAddr = dialableAddr(ln.Addr())
+		tcpAddr = nettest.DialableAddr(ln.Addr())
 	}
 
 	tlsCfg := s.ClientTLSConfig()
@@ -701,32 +688,32 @@ func (s *Server) serveUDP(ctx context.Context, pc net.PacketConn) {
 	buf := make([]byte, udpReadBufferSize)
 	for {
 		n, peer, err := pc.ReadFrom(buf)
-		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
-				return
+		wasClosing := ctx.Err() != nil
+		if n > 0 && !shouldIgnoreWire(buf[:n]) {
+			remote := ""
+			if peer != nil {
+				remote = peer.String()
 			}
-			s.failServe(err)
-			s.reportError("dnstest: UDP read failed: %v", err)
+			prep := s.admitQueryInOrder(coreQuery{
+				Wire:       buf[:n],
+				RemoteAddr: remote,
+				Network:    "udp",
+			})
+			s.wg.Add(1)
+			go func() {
+				defer s.wg.Done()
+				s.finishUDPQuery(ctx, pc, peer, prep)
+			}()
+		}
+		if err != nil {
+			if !wasClosing {
+				s.failServe(err)
+				if !errors.Is(err, net.ErrClosed) {
+					s.reportError("dnstest: UDP read failed: %v", err)
+				}
+			}
 			return
 		}
-		if shouldIgnoreWire(buf[:n]) {
-			continue
-		}
-		remote := ""
-		if peer != nil {
-			remote = peer.String()
-		}
-		// Assign Seq here, not in the goroutine, so that it follows arrival order.
-		prep := s.beginQuery(coreQuery{
-			Wire:       buf[:n],
-			RemoteAddr: remote,
-			Network:    "udp",
-		})
-		s.wg.Add(1)
-		go func() {
-			defer s.wg.Done()
-			s.finishUDPQuery(ctx, pc, peer, prep)
-		}()
 	}
 }
 
@@ -735,7 +722,7 @@ func (s *Server) finishUDPQuery(ctx context.Context, pc net.PacketConn, peer net
 	if !ok || reply.Drop || len(reply.Wire) == 0 {
 		return
 	}
-	if !sleepContext(ctx, reply.Delay) {
+	if !nettest.SleepContext(ctx, reply.Delay) {
 		return
 	}
 	n, err := pc.WriteTo(reply.Wire, peer)
@@ -751,12 +738,14 @@ func (s *Server) serveStream(ctx context.Context, ln net.Listener, network strin
 	defer s.wg.Done()
 	for {
 		conn, err := ln.Accept()
+		wasClosing := ctx.Err() != nil
 		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
-				return
+			if !wasClosing {
+				s.failServe(err)
+				if !errors.Is(err, net.ErrClosed) {
+					s.reportError("dnstest: %s accept failed: %v", network, err)
+				}
 			}
-			s.failServe(err)
-			s.reportError("dnstest: %s accept failed: %v", network, err)
 			return
 		}
 		s.mu.Lock()
@@ -808,7 +797,7 @@ func (s *Server) handleStreamConn(ctx context.Context, conn net.Conn, network st
 		if !ok || reply.Drop || len(reply.Wire) == 0 {
 			return
 		}
-		if !sleepContext(ctx, reply.Delay) {
+		if !nettest.SleepContext(ctx, reply.Delay) {
 			return
 		}
 		if err := writeTCPFrame(conn, reply.Wire); err != nil {
@@ -821,10 +810,10 @@ func (s *Server) processQuery(ctx context.Context, req coreQuery) (coreReply, bo
 	if shouldIgnoreWire(req.Wire) {
 		return coreReply{Drop: true}, ctx.Err() == nil
 	}
-	return s.finishQuery(ctx, s.beginQuery(req))
+	return s.finishQuery(ctx, s.admitQueryInOrder(req))
 }
 
-func (s *Server) beginQuery(req coreQuery) preparedDNS {
+func (s *Server) admitQueryInOrder(req coreQuery) preparedDNS {
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()

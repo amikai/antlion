@@ -1,81 +1,13 @@
 package tacacstest
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
 	"math"
-	"net"
-	"net/netip"
-	"strconv"
-	"time"
 )
 
 const tacacsReadWindow = 4096
-
-func listenLoopbackTCP() net.Listener {
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err == nil {
-		return ln
-	}
-	ln6, err6 := net.Listen("tcp6", "[::1]:0")
-	if err6 == nil {
-		return ln6
-	}
-	panic(fmt.Sprintf("tacacstest: failed to listen on loopback TCP: %v; %v", err, err6))
-}
-
-func dialableAddr(addr net.Addr) string {
-	if ap, ok := addrToAddrPort(addr); ok && ap.Addr().IsUnspecified() {
-		host := "::1"
-		if ap.Addr().Is4() {
-			host = "127.0.0.1"
-		}
-		return net.JoinHostPort(host, strconv.Itoa(int(ap.Port())))
-	}
-	return addr.String()
-}
-
-func addrToAddrPort(addr net.Addr) (netip.AddrPort, bool) {
-	if addr == nil {
-		return netip.AddrPort{}, false
-	}
-	if tc, ok := addr.(*net.TCPAddr); ok && tc != nil {
-		if ap := tc.AddrPort(); ap.IsValid() {
-			return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), true
-		}
-		return netip.AddrPort{}, false
-	}
-	ap, err := netip.ParseAddrPort(addr.String())
-	if err != nil {
-		return netip.AddrPort{}, false
-	}
-	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), true
-}
-
-func responseDelay(base, extra time.Duration) time.Duration {
-	base = max(base, 0)
-	extra = max(extra, 0)
-	if base > time.Duration(math.MaxInt64)-extra {
-		return time.Duration(math.MaxInt64)
-	}
-	return base + extra
-}
-
-func sleepContext(ctx context.Context, d time.Duration) bool {
-	if d <= 0 {
-		return ctx.Err() == nil
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return true
-	case <-ctx.Done():
-		return false
-	}
-}
 
 func writeAll(w io.Writer, b []byte) error {
 	for len(b) > 0 {
@@ -91,23 +23,35 @@ func writeAll(w io.Writer, b []byte) error {
 	return nil
 }
 
-// ReadPacketFrame reads a single TACACS+ header and body from r, enforcing
-// maxBody and reading large bodies in 4 KiB windows so truncated oversized
+// ReadPacketFrame reads a single TACACS+ header and body from r, validating
+// major version and packet type immediately after the 12-byte header, enforcing
+// maxBody, and reading large bodies in 4 KiB windows so truncated oversized
 // headers cannot trigger upfront allocation spikes. It returns the parsed
 // header and the complete wire frame. The obfuscated body is
 // frame[HeaderLength:].
+//
+// When r hits a clean EOF before reading any byte of the frame, ReadPacketFrame
+// returns [io.EOF]. A read error other than EOF is returned as is before the
+// first byte of a frame, and wrapped with [ErrTruncatedPacket] after it.
 func ReadPacketFrame(r io.Reader, maxBody uint32) (hdr Header, frame []byte, err error) {
 	if maxBody == 0 {
 		maxBody = MaxBodyLength
 	}
 	var hdrBuf [HeaderLength]byte
-	if _, err := io.ReadFull(r, hdrBuf[:]); err != nil {
-		if errors.Is(err, io.ErrUnexpectedEOF) {
+	n, err := io.ReadFull(r, hdrBuf[:])
+	if err != nil {
+		if n == 0 && errors.Is(err, io.EOF) {
+			return Header{}, nil, io.EOF
+		}
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			return Header{}, nil, ErrTruncatedPacket
+		}
+		if n > 0 {
+			err = fmt.Errorf("%w: %w", ErrTruncatedPacket, err)
 		}
 		return Header{}, nil, err
 	}
-	hdr, err = parseHeaderRaw(hdrBuf[:])
+	hdr, err = ParseHeader(hdrBuf[:])
 	if err != nil {
 		return Header{}, nil, err
 	}
@@ -126,7 +70,7 @@ func ReadPacketFrame(r io.Reader, maxBody uint32) (hdr Header, frame []byte, err
 				if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 					return Header{}, nil, ErrTruncatedPacket
 				}
-				return Header{}, nil, err
+				return Header{}, nil, fmt.Errorf("%w: %w", ErrTruncatedPacket, err)
 			}
 		}
 		return hdr, wire, nil
@@ -150,7 +94,7 @@ func ReadPacketFrame(r io.Reader, maxBody uint32) (hdr Header, frame []byte, err
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 				return Header{}, nil, ErrTruncatedPacket
 			}
-			return Header{}, nil, err
+			return Header{}, nil, fmt.Errorf("%w: %w", ErrTruncatedPacket, err)
 		}
 		rem -= step
 	}

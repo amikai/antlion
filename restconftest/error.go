@@ -3,6 +3,7 @@ package restconftest
 import (
 	"encoding/json"
 	"encoding/xml"
+	"net/http"
 )
 
 // Error represents one RFC 8040 §7.1 error entry inside an
@@ -15,13 +16,32 @@ type Error struct {
 	ErrorMessage string `json:"error-message,omitempty" xml:"error-message,omitempty"`
 }
 
+var _ error = Error{}
+
 // Error implements the error interface.
-func (e *Error) Error() string {
+func (e Error) Error() string {
 	msg := "restconftest: " + e.ErrorType + " error " + e.ErrorTag
 	if e.ErrorMessage != "" {
 		msg += ": " + e.ErrorMessage
 	}
 	return msg
+}
+
+// WriteError writes an RFC 8040 ietf-restconf:errors response with the given
+// HTTP status code, negotiating JSON or XML from r.Header.Values("Accept")
+// (defaulting to JSON) and omitting the response body on HEAD requests.
+func WriteError(w http.ResponseWriter, r *http.Request, status int, errs ...Error) {
+	var accept, method string
+	if r != nil {
+		accept = joinHeader(r.Header, "Accept")
+		method = r.Method
+	}
+	format := negotiateErrorAccept(accept)
+	w.Header().Set("Content-Type", format.mediaType())
+	w.WriteHeader(status)
+	if method != http.MethodHead {
+		_, _ = w.Write(marshalErrors(format, errs...))
+	}
 }
 
 type jsonErrorEnvelope struct {
@@ -36,6 +56,9 @@ type xmlErrorEnvelope struct {
 }
 
 func marshalErrors(format wireFormat, errs ...Error) []byte {
+	if errs == nil {
+		errs = []Error{}
+	}
 	if format == formatXML {
 		env := xmlErrorEnvelope{Error: errs}
 		b, _ := xml.Marshal(env)

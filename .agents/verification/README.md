@@ -62,8 +62,9 @@ uses the session model's existing actions. Both sessions open before the first
 request. The caller waits for each reply before issuing the next request.
 The ten operations cover locking and unlocking running and candidate, copying
 inline XML to candidate, commit, confirmed commit, cancel, discard and killing
-the other session. Each session writes a distinct value. Built-in `edit-config`
-checks the target and lock without changing XML, so the write uses `copy-config`.
+the other session. Each session writes a distinct value using inline
+`copy-config` (built-in `edit-config` mutates XML only when
+`default-operation=replace` is selected).
 
 [TestTLAReplay](../../netconftest/tla_replay_test.go) invokes the checker with
 `--replay --strict-drift` and uses the in-memory SSH channels from `formal_test.go`.
@@ -169,11 +170,11 @@ The Go adapter drives `wiretest.Net` inside `testing/synctest` bubbles and compa
 |---|---|---|---|
 | BlockedDialRequiresBlocker | net.go Net.dialTCP, SetPartition, Isolate, Rejoin, HealAll, Hold, Release, ReleaseAll | fizzbee-unblock-guard, bypass-block-guard | TestNetHoldReleaseMicroburstAndStall, TestNetPartialHealAndValidationPanics, TestNetRejoinKeepsPartitions |
 | OpenListenerStatsParity | net.go Net.recordTCPBlockedTimeoutLocked, Net.StreamStats, StreamListener.Stats | hold-counts-as-partition | TestNetHoldReleaseMicroburstAndStall, TestNetCanceledDialDoesNotCountAsTimeout |
-| DialedEqualsAccepted | net.go Net.dialTCP, StreamListener.acceptFromNet, Net.registerAcceptedStream, StreamListener.Accept | - | TestNetMultiClientUDPRoutingAndDial, TestNetTCPClientPortReusableAfterClose |
+| DialedEqualsAccepted | net.go Net.dialTCP, StreamListener.acceptFromNet, StreamListener.Accept | - | TestNetMultiClientUDPRoutingAndDial, TestNetTCPClientPortReusableAfterClose |
 | NetStatsGeListenerStats | net.go Net.recordTCPBlockedTimeoutLocked, Net.dialFailure, Net.syncPendingDialsLocked, Net.unregisterListenerLocked, StreamListener.Close | - | TestNetHoldReleaseMicroburstAndStall, TestNetBlockedOperationsCloseNoLeak |
 | NoAwaitAcceptWithoutListener | net.go Net.dialTCP, StreamListener.Close | - | TestNetBlockedOperationsCloseNoLeak, TestNetAddressErrorsRebindAndIPv6 |
 | NoAcceptWaitingWhenAwaitAcceptOrClosed | net.go Net.dialTCP, StreamListener.Accept, StreamListener.Close | - | TestNetBlockedOperationsCloseNoLeak, TestNetAddressErrorsRebindAndIPv6 |
-| OpenConnRequiresAccepted | net.go Net.dialTCP, StreamListener.Accept, Net.registerAcceptedStream | - | TestNetMultiClientUDPRoutingAndDial, TestNetPendingDialKeepsStreamConfig |
+| OpenConnRequiresAccepted | net.go Net.dialTCP, StreamListener.acceptFromNet, StreamListener.Accept | - | TestNetMultiClientUDPRoutingAndDial, TestNetPendingDialKeepsStreamConfig |
 
 ## WiretestNetDial MBT
 
@@ -192,11 +193,11 @@ See [NETCONF bounds](../skills/netconftest-session-protocol/SKILL.md). Paths are
 | NoLockOrderCycle | session.go session.respond | RespondLockOrder | inverted-locks | TestSynctestOutboundFaultDelayWithConcurrentNotify |
 | NoDeadSessionHoldsLock | session.go session.teardownLocked, Server.releaseLocksLocked, unlockLocked | TeardownReleasesLocks | stale-lock, release-helper | TestKillSessionReleasesLocks, TestTLAReplay |
 | CandidateLockAndRollbackSafety | ops.go session.builtinLocked, session.go Server.unlockLocked | LockRejectsDirtyCandidate, UnlockCandidateClearsDirty | dirty-lock | TestCandidateLockRules, TestReleasingCandidateLockDiscardsChanges, TestTLAReplay |
-| ForeignLockProtectsDatastore | ops.go session.builtinLocked, notLockedByOtherLocked | CommitChecksRunningAndCandidateLocks, CancelCommitChecksLocks | foreign-lock | TestCommitRespectsRunningLock, TestTLAReplay |
+| ForeignLockProtectsDatastore | ops.go session.builtinLocked, editConfigLocked, writableLocked, notLockedByOtherLocked | CommitChecksRunningAndCandidateLocks, CancelCommitChecksLocks | foreign-lock, copy-config-readable, edit-config-unchecked-err, discard-changes-unlocked | TestCommitRespectsRunningLock, TestTLAReplay |
 | RunningLockExcludesForeignConfirmedCommit | ops.go session.builtinLocked | LockRejectsForeignConfirmedCommit | foreign-confirm-lock | TestLockRunningDuringConfirmedCommit, TestTLAReplay |
 | RPCEffectAtomicity | session.go session.respond, handleParseError, abortWith, Server.recordLocked | RespondChecksCtxUnderSrvMu, RespondRecordsUnderSrvMu, ParseErrLocksWmuAndChecksCtx | cancelled-rpc, missing-record | TestKillSessionAbortsPendingWork, TestWaitForRPCReturnsAfterStateApplied |
 | NotificationFramingOrder | session.go session.respond, deliverNotifications | RespondLockOrder | notification-order | TestNotificationNeverPrecedesSubscriptionReply |
-| SynctestWmuDurableBlocking | session.go Server.runSession, chanMutex.Lock, Unlock | WmuIsChannelMutex | sync-mutex | TestSynctestOutboundFaultDelayWithConcurrentNotify |
+| SynctestWmuDurableBlocking | session.go Server.runSession, internal/lock/lock.go ChanMutex.Lock, Unlock | WmuIsChannelMutex | sync-mutex | TestSynctestOutboundFaultDelayWithConcurrentNotify |
 | ConfirmedCommitSafety | session.go session.teardownLocked, server.go Server.rollbackConfirmedLocked | TeardownRollsBackConfirmed | no-rollback, rollback-helper | TestSynctestConfirmedCommitSessionTerminationRollback, TestTLAReplay |
 
 The rollback fact groups owner checks, persistent detachment, clearing the pending

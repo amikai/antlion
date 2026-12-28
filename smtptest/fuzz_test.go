@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"unicode/utf8"
 
 	"github.com/amikai/testkit/internal/tlstest"
 	"github.com/amikai/testkit/wiretest"
@@ -129,6 +130,11 @@ func FuzzParsePathAndCommandLimit(f *testing.F) {
 	f.Add("MAIL", `FROM:<"a AUTH=x SIZE=1 SMTPUTF8"@example.com>`, `a"b\c> SIZE=1 AUTH=y`)
 	f.Add("MAIL", "FROM:<@relay.one,@relay.two:bob@example.com> BODY=8BITMIME", "")
 	f.Add("MAIL", "FROM:<@relay.only:>", "SIZE=9")
+	f.Add("MAIL", "FROM:<@:a@example.com>", "")
+	f.Add("MAIL", "FROM:<@hop,,bad:a@example.com>", "")
+	f.Add("MAIL", "FROM:<@relay.test:@>", "")
+	f.Add("MAIL", "FROM:<@domain>", "")
+	f.Add("MAIL", "FROM:<user@>", "")
 	f.Add("RCPT", "TO:<Postmaster>", "AUTH=smuggled")
 	f.Add("RCPT", `TO:<"weird>local"@example.com> SIZE=10`, "SIZE=10")
 	f.Add("MAIL", `FROM:<"John \"J\" Doe"@example.com>`, "a b")
@@ -148,10 +154,13 @@ func FuzzParsePathAndCommandLimit(f *testing.F) {
 						t.Fatalf("parsePath(%q, %q) returned invalid param token %q", arg, kw, p)
 					}
 				}
-				ascOK := looksLikeMailbox(path)
 				utfOK, nonASCII := looksLikeUTF8Mailbox(path)
-				if !nonASCII && ascOK != utfOK {
-					t.Fatalf("ASCII mailbox mismatch on %q: looksLikeMailbox=%v looksLikeUTF8Mailbox=%v", path, ascOK, utfOK)
+				if utfOK {
+					if !utf8.ValidString(path) || strings.HasPrefix(path, "@") || strings.HasSuffix(path, "@") {
+						t.Fatalf("looksLikeUTF8Mailbox(%q) accepted malformed mailbox", path)
+					}
+				} else if nonASCII {
+					t.Fatalf("looksLikeUTF8Mailbox(%q) returned (!ok, hasNonASCII=true)", path)
 				}
 			}
 		}

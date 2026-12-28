@@ -2,7 +2,10 @@ package smtptest_test
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/md5"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net"
@@ -354,6 +357,143 @@ func TestSynctestWireFaultMidStreamDisconnect(t *testing.T) {
 		synctest.Wait()
 		if got := srv.Count(); got != 0 {
 			t.Fatalf("Count after mid-DATA disconnect = %d, want 0", got)
+		}
+	})
+}
+
+func TestSynctestDeterministicCRAMMD5StreamStats(t *testing.T) {
+	skipCRAMMD5UnderFIPS(t)
+
+	type runResult struct {
+		challenges [2]string
+		stats      wiretest.StreamStats
+	}
+	runOnce := func() runResult {
+		var res runResult
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(20261227)
+			defer vnet.Close()
+			vnet.SetStreamConfig(wiretest.StreamConfig{
+				MinDelay:   2 * time.Millisecond,
+				MaxDelay:   5 * time.Millisecond,
+				MinSegment: 8,
+				MaxSegment: 48,
+			})
+
+			srv := smtptest.NewUnstartedServer(t)
+			srv.Listener = vnet.MustListen("tcp", "10.0.0.1:2525")
+			srv.Hostname = "mx.virtual.test"
+			srv.SetUser("alice", "s3cret")
+			srv.Start()
+			defer srv.Close()
+
+			conn, err := vnet.DialContext(t.Context(), "tcp", srv.Addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+
+			w := newWire(t, conn)
+			w.expect(220)
+			w.cmd("EHLO client.virtual.test", 250)
+
+			res.challenges[0] = unb64(t, w.cmd("AUTH CRAM-MD5", 334))
+			macBad := hmac.New(md5.New, []byte("wrong"))
+			macBad.Write([]byte(res.challenges[0]))
+			w.cmd(b64("alice "+hex.EncodeToString(macBad.Sum(nil))), 535)
+
+			time.Sleep(10 * time.Millisecond)
+			res.challenges[1] = unb64(t, w.cmd("AUTH CRAM-MD5", 334))
+			macOK := hmac.New(md5.New, []byte("s3cret"))
+			macOK.Write([]byte(res.challenges[1]))
+			w.cmd(b64("alice "+hex.EncodeToString(macOK.Sum(nil))), 235)
+
+			w.sendMessage("a@example.com", "b@example.com", "deterministic\r\n.\r\n", 250)
+			w.cmd("QUIT", 221)
+			synctest.Wait()
+
+			res.stats = vnet.StreamStats()
+		})
+		return res
+	}
+
+	r1 := runOnce()
+	r2 := runOnce()
+	if r1.challenges[0] == r1.challenges[1] {
+		t.Fatalf("challenges within one server collided: %q", r1.challenges[0])
+	}
+	if r1 != r2 {
+		t.Fatalf("synctest CRAM-MD5 runs diverged:\nrun1=%+v\nrun2=%+v", r1, r2)
+	}
+}
+
+func TestSynctestWiretestNonLoopbackTLSSAN(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		vnet := wiretest.NewNet(7)
+		defer vnet.Close()
+
+		stSrv := smtptest.NewUnstartedServer(t)
+		stSrv.Listener = vnet.MustListen("tcp", "10.0.0.1:587")
+		stSrv.TLS = &tls.Config{}
+		stSrv.Start()
+		defer stSrv.Close()
+
+		if stSrv.Certificate().VerifyHostname("10.0.0.1") != nil {
+			t.Fatal("generated STARTTLS certificate missing 10.0.0.1 IP SAN")
+		}
+		if got := stSrv.ClientTLSConfig().ServerName; got != "10.0.0.1" {
+			t.Fatalf("ClientTLSConfig().ServerName = %q, want 10.0.0.1", got)
+		}
+
+		raw, err := vnet.DialContext(t.Context(), "tcp", stSrv.Addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := smtp.NewClient(raw, "10.0.0.1")
+		if err != nil {
+			_ = raw.Close()
+			t.Fatal(err)
+		}
+		if err := c.StartTLS(&tls.Config{RootCAs: stSrv.CertPool(), ServerName: "10.0.0.1"}); err != nil {
+			_ = c.Close()
+			t.Fatalf("STARTTLS SAN verification for 10.0.0.1 failed: %v", err)
+		}
+		deliver(t, c, "a@example.com", "b@example.com", "non-loopback starttls\r\n")
+		if err := c.Quit(); err != nil {
+			t.Fatal(err)
+		}
+
+		impSrv := smtptest.NewUnstartedServer(t)
+		impSrv.Listener = vnet.MustListen("tcp", "10.0.0.1:465")
+		impSrv.StartTLS()
+		defer impSrv.Close()
+
+		rawBad, err := vnet.DialContext(t.Context(), "tcp", impSrv.Addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tcBad := tls.Client(rawBad, &tls.Config{
+			RootCAs:    impSrv.CertPool(),
+			ServerName: "10.0.0.2",
+		})
+		if err := tcBad.HandshakeContext(t.Context()); err == nil {
+			_ = tcBad.Close()
+			t.Fatal("expected TLS handshake with unlisted IP 10.0.0.2 to fail")
+		}
+		_ = rawBad.Close()
+
+		rawOK, err := vnet.DialContext(t.Context(), "tcp", impSrv.Addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cImp, err := smtp.NewClient(tls.Client(rawOK, impSrv.ClientTLSConfig()), "10.0.0.1")
+		if err != nil {
+			_ = rawOK.Close()
+			t.Fatalf("implicit TLS client against 10.0.0.1 failed: %v", err)
+		}
+		deliver(t, cImp, "a@example.com", "b@example.com", "non-loopback smtps\r\n")
+		if err := cImp.Quit(); err != nil {
+			t.Fatal(err)
 		}
 	})
 }

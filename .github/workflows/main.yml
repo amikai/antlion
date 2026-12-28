@@ -17,7 +17,9 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: '1.27.x'
-          cache-dependency-path: test/go.sum
+          cache-dependency-path: |
+            go.sum
+            test/go.sum
 
       - name: Test root module
         run: |
@@ -63,6 +65,7 @@ jobs:
         with:
           go-version: '1.27.x'
           cache-dependency-path: |
+            go.sum
             test/go.sum
             .agents/skills/wiretest-fizzbee-mbt/mbt/go.sum
 
@@ -140,7 +143,9 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: '1.26.x'
-          cache-dependency-path: go.sum
+          cache-dependency-path: |
+            go.sum
+            .agents/skills/wiretest-fizzbee-mbt/mbt/go.sum
 
       - name: Test root module on Go 1.26.x
         env:
@@ -148,3 +153,5 @@ jobs:
         run: |
           go version
           go test -count=1 -race -vet=all ./...
+          go test -count=1 -vet=all -run '^TestVerificationMatrix$' ./.agents/verification
+          (cd .agents/skills/wiretest-fizzbee-mbt/mbt && go test -c -o /dev/null .)

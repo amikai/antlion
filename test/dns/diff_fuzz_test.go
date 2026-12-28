@@ -150,6 +150,7 @@ func synthesizeStructuredMessage(cur *dnsFuzzCursor) dnstest.Message {
 	}
 	qClasses := []dnstest.Class{dnstest.ClassIN, dnstest.ClassCH, dnstest.ClassANY}
 
+	flags2 := cur.u8()
 	msg := dnstest.Message{
 		Header: dnstest.Header{
 			ID:                 cur.u16(),
@@ -159,6 +160,9 @@ func synthesizeStructuredMessage(cur *dnsFuzzCursor) dnstest.Message {
 			Truncated:          flags&4 != 0,
 			RecursionDesired:   flags&8 != 0,
 			RecursionAvailable: flags&16 != 0,
+			Zero:               flags&64 != 0,
+			AuthenticatedData:  flags&128 != 0,
+			CheckingDisabled:   flags2&1 != 0,
 			RCode:              dnstest.RCode(cur.u8() % 6),
 		},
 	}
@@ -383,6 +387,9 @@ func assertMessagesAgreeWithMiekg(t *testing.T, label string, dt dnstest.Message
 		dt.Header.Truncated != mk.Truncated ||
 		dt.Header.RecursionDesired != mk.RecursionDesired ||
 		dt.Header.RecursionAvailable != mk.RecursionAvailable ||
+		dt.Header.Zero != mk.Zero ||
+		dt.Header.AuthenticatedData != mk.AuthenticatedData ||
+		dt.Header.CheckingDisabled != mk.CheckingDisabled ||
 		int(dt.Header.RCode) != miekgRCodeAsDnstest(mk) {
 		t.Fatalf("%s: header mismatch:\ndt=%+v\nmk=%+v", label, dt.Header, mk.MsgHdr)
 	}
@@ -532,6 +539,9 @@ func FuzzDiffDNSWireAndMiekg(f *testing.F) {
 					dtRaw.Header.Truncated != mkRaw.Truncated ||
 					dtRaw.Header.RecursionDesired != mkRaw.RecursionDesired ||
 					dtRaw.Header.RecursionAvailable != mkRaw.RecursionAvailable ||
+					dtRaw.Header.Zero != mkRaw.Zero ||
+					dtRaw.Header.AuthenticatedData != mkRaw.AuthenticatedData ||
+					dtRaw.Header.CheckingDisabled != mkRaw.CheckingDisabled ||
 					int(dtRaw.Header.RCode) != miekgRCodeAsDnstest(mkRaw) {
 					t.Fatalf("raw header disagreement:\ndt=%+v\nmk=%+v", dtRaw.Header, mkRaw.MsgHdr)
 				}

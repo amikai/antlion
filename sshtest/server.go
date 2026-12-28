@@ -5,17 +5,18 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
 	"net"
 	"slices"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/testkit/internal/nettest"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -47,6 +48,7 @@ type Server struct {
 	mu        lock.Mutex
 	started   bool
 	closed    bool
+	serveErr  error
 	closeDone chan struct{} // closed when the first Close finishes
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -162,9 +164,9 @@ func (s *Server) Start() {
 	}
 
 	if s.Listener == nil {
-		s.Listener = listenLoopbackTCP()
+		s.Listener = nettest.ListenLoopbackTCP("sshtest")
 	}
-	s.Addr = dialableAddr(s.Listener.Addr())
+	s.Addr = nettest.DialableAddr(s.Listener.Addr())
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.conns = make(map[net.Conn]struct{})
 	s.started = true
@@ -348,6 +350,7 @@ func (s *Server) WaitForCommand(ctx context.Context, match func(Command) bool) (
 		panic("sshtest: WaitForCommand match is nil")
 	}
 	next := 0
+	var ctxErr error
 	var gen uint64
 	for {
 		s.mu.Lock()
@@ -359,6 +362,7 @@ func (s *Server) WaitForCommand(ctx context.Context, match func(Command) bool) (
 		batch := s.commands[next:]
 		next = len(s.commands)
 		closed := s.closed
+		serveErr := s.serveErr
 		ch := s.waitChanLocked()
 		s.mu.Unlock()
 
@@ -367,13 +371,19 @@ func (s *Server) WaitForCommand(ctx context.Context, match func(Command) bool) (
 				return c, nil
 			}
 		}
+		if ctxErr != nil {
+			return Command{}, fmt.Errorf("sshtest: WaitForCommand: %w", ctxErr)
+		}
 		if closed {
 			return Command{}, fmt.Errorf("sshtest: WaitForCommand: %w", net.ErrClosed)
+		}
+		if serveErr != nil {
+			return Command{}, fmt.Errorf("sshtest: WaitForCommand: %w", serveErr)
 		}
 		select {
 		case <-ch:
 		case <-ctx.Done():
-			return Command{}, fmt.Errorf("sshtest: WaitForCommand: %w", ctx.Err())
+			ctxErr = ctx.Err()
 		}
 	}
 }
@@ -397,7 +407,16 @@ func (s *Server) serve(ln net.Listener) {
 		raw, err := ln.Accept()
 		if err != nil {
 			if s.ctx.Err() == nil {
-				s.reportError("sshtest: accept loop exited: %v", err)
+				s.mu.Lock()
+				closed := s.closed
+				if !closed && s.serveErr == nil {
+					s.serveErr = err
+					s.broadcastLocked()
+				}
+				s.mu.Unlock()
+				if !closed && !errors.Is(err, net.ErrClosed) {
+					s.reportError("sshtest: accept loop exited: %v", err)
+				}
 			}
 			return
 		}
@@ -462,27 +481,4 @@ func (s *Server) reportError(format string, args ...any) {
 	} else {
 		log.Printf(format, args...)
 	}
-}
-
-func listenLoopbackTCP() net.Listener {
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err == nil {
-		return ln
-	}
-	ln6, err6 := net.Listen("tcp6", "[::1]:0")
-	if err6 == nil {
-		return ln6
-	}
-	panic(fmt.Sprintf("sshtest: listen on loopback TCP: %v; %v", err, err6))
-}
-
-func dialableAddr(addr net.Addr) string {
-	if a, ok := addr.(*net.TCPAddr); ok && a.IP.IsUnspecified() {
-		host := "127.0.0.1"
-		if a.IP.To4() == nil {
-			host = "::1"
-		}
-		return net.JoinHostPort(host, strconv.Itoa(a.Port))
-	}
-	return addr.String()
 }

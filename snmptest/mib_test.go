@@ -7,6 +7,8 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"github.com/amikai/testkit/internal/nettest"
 )
 
 type stubNetAddr string
@@ -214,42 +216,82 @@ func TestEngineHelpersAndTimeWindowBoundaries(t *testing.T) {
 		t.Fatalf("elapsedEngineTime(overflow) = %d, want MaxInt32", got)
 	}
 
-	if ap, ok := addrToAddrPort(nil); ok || ap.IsValid() {
-		t.Fatalf("addrToAddrPort(nil) = (%v, %v)", ap, ok)
+	if ap, ok := nettest.AddrToAddrPort(nil); ok || ap.IsValid() {
+		t.Fatalf("AddrToAddrPort(nil) = (%v, %v)", ap, ok)
 	}
 	var typedNilUDP *net.UDPAddr
-	if ap, ok := addrToAddrPort(typedNilUDP); ok || ap.IsValid() {
-		t.Fatalf("addrToAddrPort(typed nil *UDPAddr) = (%v, %v)", ap, ok)
+	if ap, ok := nettest.AddrToAddrPort(typedNilUDP); ok || ap.IsValid() {
+		t.Fatalf("AddrToAddrPort(typed nil *UDPAddr) = (%v, %v)", ap, ok)
 	}
-	if ap, ok := addrToAddrPort(&net.UDPAddr{}); ok || ap.IsValid() {
-		t.Fatalf("addrToAddrPort(empty UDPAddr) = (%v, %v)", ap, ok)
+	if ap, ok := nettest.AddrToAddrPort(&net.UDPAddr{}); ok || ap.IsValid() {
+		t.Fatalf("AddrToAddrPort(empty UDPAddr) = (%v, %v)", ap, ok)
 	}
-	if ap, ok := addrToAddrPort(stubNetAddr("192.0.2.10:161")); !ok || ap.String() != "192.0.2.10:161" {
-		t.Fatalf("addrToAddrPort(stubNetAddr) = (%v, %v)", ap, ok)
+	if ap, ok := nettest.AddrToAddrPort(stubNetAddr("192.0.2.10:161")); !ok || ap.String() != "192.0.2.10:161" {
+		t.Fatalf("AddrToAddrPort(stubNetAddr) = (%v, %v)", ap, ok)
 	}
-	if ap, ok := addrToAddrPort(stubNetAddr("not-an-addr")); ok || ap.IsValid() {
-		t.Fatalf("addrToAddrPort(invalid stub) = (%v, %v)", ap, ok)
+	if ap, ok := nettest.AddrToAddrPort(stubNetAddr("not-an-addr")); ok || ap.IsValid() {
+		t.Fatalf("AddrToAddrPort(invalid stub) = (%v, %v)", ap, ok)
 	}
 
-	if got := dialableAddr(&net.UDPAddr{IP: net.IPv4zero, Port: 1161}); got != "127.0.0.1:1161" {
-		t.Fatalf("dialableAddr(0.0.0.0:1161) = %q", got)
+	if got := nettest.DialableAddr(&net.UDPAddr{IP: net.IPv4zero, Port: 1161}); got != "127.0.0.1:1161" {
+		t.Fatalf("DialableAddr(0.0.0.0:1161) = %q", got)
 	}
-	if got := dialableAddr(&net.UDPAddr{IP: net.IPv6unspecified, Port: 1161}); got != "[::1]:1161" {
-		t.Fatalf("dialableAddr([::]:1161) = %q", got)
+	if got := nettest.DialableAddr(&net.UDPAddr{IP: net.IPv6unspecified, Port: 1161}); got != "[::1]:1161" {
+		t.Fatalf("DialableAddr([::]:1161) = %q", got)
 	}
-	if got := dialableAddr(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1161}); got != "127.0.0.1:1161" {
-		t.Fatalf("dialableAddr(127.0.0.1:1161) = %q", got)
+	if got := nettest.DialableAddr(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1161}); got != "127.0.0.1:1161" {
+		t.Fatalf("DialableAddr(127.0.0.1:1161) = %q", got)
 	}
-	if got := dialableAddr(stubNetAddr("custom-endpoint")); got != "custom-endpoint" {
-		t.Fatalf("dialableAddr(invalid addr) = %q", got)
+	if got := nettest.DialableAddr(stubNetAddr("custom-endpoint")); got != "custom-endpoint" {
+		t.Fatalf("DialableAddr(invalid addr) = %q", got)
 	}
 
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
-	if sleepContext(canceled, 0) {
-		t.Fatal("sleepContext(canceled, 0) = true, want false")
+	if nettest.SleepContext(canceled, 0) {
+		t.Fatal("SleepContext(canceled, 0) = true, want false")
 	}
-	if !sleepContext(context.Background(), 0) {
-		t.Fatal("sleepContext(active, 0) = false, want true")
+	if !nettest.SleepContext(context.Background(), 0) {
+		t.Fatal("SleepContext(active, 0) = false, want true")
+	}
+	if got := nettest.ResponseDelay(time.Second, time.Duration(math.MaxInt64)); got != time.Duration(math.MaxInt64) {
+		t.Fatalf("ResponseDelay overflow = %v, want MaxInt64", got)
+	}
+}
+
+func TestMIBGetNextAndGetBulkSkipMidTableExceptions(t *testing.T) {
+	var s mibStore
+	s.set(MustParseOID("1.3.6.1.4.1.99.1.0"), OctetString("first"), false)
+	s.set(MustParseOID("1.3.6.1.4.1.99.2.0"), NoSuchObject(), false)
+	s.set(MustParseOID("1.3.6.1.4.1.99.3.0"), NoSuchInstance(), false)
+	s.set(MustParseOID("1.3.6.1.4.1.99.4.0"), EndOfMibView(), false)
+	s.set(MustParseOID("1.3.6.1.4.1.99.5.0"), OctetString("last"), false)
+	entries := s.snapshot()
+
+	for _, ver := range []Version{Version1, Version2c, Version3} {
+		vbs, errSt, errIdx, err := evalGetNext(entries, ver, []VarBind{
+			{OID: MustParseOID("1.3.6.1.4.1.99.1.0"), Value: Null()},
+		})
+		if err != nil || errSt != ErrNoError || errIdx != 0 {
+			t.Fatalf("ver %v evalGetNext err = (%v, %v, %d)", ver, err, errSt, errIdx)
+		}
+		if len(vbs) != 1 || vbs[0].OID.String() != "1.3.6.1.4.1.99.5.0" || vbs[0].Value.String() != "last" {
+			t.Fatalf("ver %v evalGetNext = %+v, want 1.3.6.1.4.1.99.5.0=last", ver, vbs)
+		}
+	}
+
+	bulkVBs, errSt, errIdx, err := evalGetBulk(entries, 1, 3, defaultBulkMaxBytes, []VarBind{
+		{OID: MustParseOID("1.3.6.1.4.1.99.1.0"), Value: Null()},
+		{OID: MustParseOID("1.3.6.1.4.1.99"), Value: Null()},
+	})
+	if err != nil || errSt != ErrNoError || errIdx != 0 {
+		t.Fatalf("evalGetBulk err = (%v, %v, %d)", err, errSt, errIdx)
+	}
+	if len(bulkVBs) != 4 ||
+		bulkVBs[0].OID.String() != "1.3.6.1.4.1.99.5.0" ||
+		bulkVBs[1].OID.String() != "1.3.6.1.4.1.99.1.0" ||
+		bulkVBs[2].OID.String() != "1.3.6.1.4.1.99.5.0" ||
+		bulkVBs[3].Value.Type() != TypeEndOfMibView {
+		t.Fatalf("evalGetBulk = %+v", bulkVBs)
 	}
 }

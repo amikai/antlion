@@ -25,6 +25,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/internal/tlstest"
 	"github.com/amikai/testkit/wiretest"
 )
@@ -1043,17 +1044,17 @@ func TestServerBoundaryLifecycleTLSAndAddrHelpers(t *testing.T) {
 	<-firstDone
 	<-secondDone
 
-	if got := dialableAddr(&net.UDPAddr{IP: net.IPv4zero, Port: 5140}); got != "127.0.0.1:5140" {
-		t.Fatalf("dialableAddr(0.0.0.0) = %q", got)
+	if got := nettest.DialableAddr(&net.UDPAddr{IP: net.IPv4zero, Port: 5140}); got != "127.0.0.1:5140" {
+		t.Fatalf("DialableAddr(0.0.0.0) = %q", got)
 	}
-	if got := dialableAddr(&net.TCPAddr{IP: net.IPv6unspecified, Port: 5141}); got != "[::1]:5141" {
-		t.Fatalf("dialableAddr(::) = %q", got)
+	if got := nettest.DialableAddr(&net.TCPAddr{IP: net.IPv6unspecified, Port: 5141}); got != "[::1]:5141" {
+		t.Fatalf("DialableAddr(::) = %q", got)
 	}
-	if got := dialableAddr(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 2).To4(), Port: 5142}); got != "127.0.0.2:5142" {
-		t.Fatalf("dialableAddr(127.0.0.2) = %q", got)
+	if got := nettest.DialableAddr(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 2).To4(), Port: 5142}); got != "127.0.0.2:5142" {
+		t.Fatalf("DialableAddr(127.0.0.2) = %q", got)
 	}
-	if got := dialableAddr(customSyslogAddr("/tmp/syslog.sock")); got != "/tmp/syslog.sock" {
-		t.Fatalf("dialableAddr(unix) = %q", got)
+	if got := nettest.DialableAddr(customSyslogAddr("/tmp/syslog.sock")); got != "/tmp/syslog.sock" {
+		t.Fatalf("DialableAddr(unix) = %q", got)
 	}
 	if got := formatRemoteAddr(nil); got != "" {
 		t.Fatalf("formatRemoteAddr(nil) = %q", got)
@@ -1067,8 +1068,8 @@ func TestServerBoundaryLifecycleTLSAndAddrHelpers(t *testing.T) {
 	var nilUDP *net.UDPAddr
 	var nilTCP *net.TCPAddr
 	for _, bad := range []net.Addr{nil, nilUDP, nilTCP, &net.UDPAddr{}, &net.TCPAddr{}, customSyslogAddr("bad")} {
-		if ap, ok := addrToAddrPort(bad); ok || ap.IsValid() {
-			t.Fatalf("addrToAddrPort(%#v) = (%v, %v), want invalid", bad, ap, ok)
+		if ap, ok := nettest.AddrToAddrPort(bad); ok || ap.IsValid() {
+			t.Fatalf("AddrToAddrPort(%#v) = (%v, %v), want invalid", bad, ap, ok)
 		}
 	}
 }
@@ -1135,5 +1136,38 @@ func TestStandaloneOnMessagePanicAndGoexit(t *testing.T) {
 	logged := logBuf.String()
 	if !strings.Contains(logged, "panic in OnMessage: standalone-syslog-panic") || !strings.Contains(logged, "OnMessage exited via runtime.Goexit") {
 		t.Fatalf("missing standalone syslog panic/Goexit logs: %q", logged)
+	}
+}
+
+func TestCallerSuppliedUDPConnAllowsLargeDatagram(t *testing.T) {
+	t.Parallel()
+
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		pc, err = net.ListenPacket("udp6", "[::1]:0")
+	}
+	if err != nil {
+		t.Fatalf("ListenPacket: %v", err)
+	}
+	srv := NewUnstartedServer(t)
+	srv.PacketConn = pc
+	srv.Start()
+
+	cli, err := net.Dial("udp", srv.Addr)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer cli.Close()
+	if uc, ok := cli.(*net.UDPConn); ok {
+		_ = uc.SetWriteBuffer(256 << 10)
+	}
+
+	payload := strings.Repeat("x", 16000)
+	if _, err := fmt.Fprintf(cli, "<14>1 - host app - BIG - %s", payload); err != nil {
+		t.Fatalf("Write large syslog datagram: %v", err)
+	}
+	msg, err := srv.WaitFor(t.Context(), func(m Message) bool { return m.MsgID == "BIG" })
+	if err != nil || msg.Msg != payload {
+		t.Fatalf("WaitFor BIG = (len=%d, err=%v), want len=%d", len(msg.Msg), err, len(payload))
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/netip"
 	"time"
+
+	"github.com/amikai/testkit/internal/nettest"
 )
 
 type agentCore struct {
@@ -351,6 +353,7 @@ func evalAgentV3(stats *usmStats, parsed parsedV3Raw, snap agentSnapshot, raw []
 	if req.V3.MaxSize > 0 {
 		limit = min(max(int(req.V3.MaxSize), v3MinMaxSize), maxUDPPayload)
 	}
+
 	action := actionReply
 	resp, fits := limitResponse(req, resp, limit, func(p Packet) (int, error) {
 		return v3MessageLen(p, res.user)
@@ -516,7 +519,7 @@ func (c *agentCore) step(now time.Time, remoteAP netip.AddrPort, raw []byte) age
 	if hooked && shouldCommitAgentSet(ev, ex) {
 		c.commitSet(ev.req, ex)
 	}
-	delay := snap.delay + max(ex.Delay, 0)
+	delay := nettest.ResponseDelay(snap.delay, ex.Delay)
 	wire, err := encodeAgentExchange(snap.usm, ex, ev.respUser)
 	return agentStepResult{
 		callbackErr: ev.callbackErr,

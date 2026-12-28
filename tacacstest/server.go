@@ -2,6 +2,7 @@ package tacacstest
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/internal/tlstest"
 )
 
@@ -159,13 +161,13 @@ func (s *Server) Start() {
 		s.conns = make(map[net.Conn]struct{})
 	}
 	if s.Listener == nil {
-		s.Listener = listenLoopbackTCP()
+		s.Listener = nettest.ListenLoopbackTCP("tacacstest")
 	}
 	localAddr := s.Listener.Addr()
 	if localAddr == nil {
 		panic("tacacstest: Server.Listener.Addr returned nil")
 	}
-	s.Addr = dialableAddr(localAddr)
+	s.Addr = nettest.DialableAddr(localAddr)
 
 	ln := s.Listener
 	isTLS := s.TLS != nil
@@ -176,7 +178,7 @@ func (s *Server) Start() {
 		} else if cfg.MinVersion < tls.VersionTLS13 {
 			panic("tacacstest: Server.TLS.MinVersion must be at least TLS 1.3 (RFC 9887)")
 		}
-		pki, err := tlstest.SetupServer("tacacstest", cfg)
+		pki, err := tlstest.SetupServerWithAddrs("tacacstest", cfg, localAddr)
 		if err != nil {
 			panic(err)
 		}
@@ -375,7 +377,7 @@ func (s *Server) WaitForRequest(ctx context.Context, pred func(RecordedRequest) 
 	if pred == nil {
 		panic("tacacstest: WaitForRequest predicate is nil")
 	}
-	scanned := 0
+	var seen map[int]struct{}
 	var gen uint64
 	haveGen := false
 	var ctxErr error
@@ -387,15 +389,18 @@ func (s *Server) WaitForRequest(ctx context.Context, pred func(RecordedRequest) 
 			haveGen = true
 		} else if s.reqGen != gen {
 			gen = s.reqGen
-			scanned = 0
+			clear(seen)
 		}
 		var batch []RecordedRequest
-		if scanned < len(s.requests) {
-			batch = make([]RecordedRequest, len(s.requests)-scanned)
-			for i, r := range s.requests[scanned:] {
-				batch[i] = cloneRecordedRequest(r)
+		for _, r := range s.requests {
+			if _, ok := seen[r.Seq]; ok {
+				continue
 			}
-			scanned = len(s.requests)
+			if seen == nil {
+				seen = make(map[int]struct{})
+			}
+			seen[r.Seq] = struct{}{}
+			batch = append(batch, cloneRecordedRequest(r))
 		}
 		closed := s.closed
 		serveErr := s.serveErr
@@ -471,9 +476,18 @@ func (s *Server) snapshotConfig() coreConfig {
 }
 
 func (s *Server) recordRequest(rec RecordedRequest) {
+	cloned := cloneRecordedRequest(rec)
 	s.mu.Lock()
 	if !s.closed {
-		s.requests = append(s.requests, cloneRecordedRequest(rec))
+		n := len(s.requests)
+		if n == 0 || s.requests[n-1].Seq <= cloned.Seq {
+			s.requests = append(s.requests, cloned)
+		} else {
+			idx, _ := slices.BinarySearchFunc(s.requests, cloned.Seq, func(elem RecordedRequest, target int) int {
+				return cmp.Compare(elem.Seq, target)
+			})
+			s.requests = slices.Insert(s.requests, idx, cloned)
+		}
 		s.broadcastLocked()
 	}
 	s.mu.Unlock()
@@ -516,7 +530,7 @@ func (s *Server) serve(ctx context.Context, ln net.Listener, isTLS bool, maxBody
 }
 
 func (s *Server) handleConn(ctx context.Context, conn net.Conn, isTLS bool, maxBody uint32) {
-	remoteAP, _ := addrToAddrPort(conn.RemoteAddr())
+	remoteAP, _ := nettest.AddrToAddrPort(conn.RemoteAddr())
 	state := newConnState()
 
 	var tlsState *tls.ConnectionState
@@ -544,7 +558,7 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn, isTLS bool, maxB
 			return
 		}
 
-		arrivalNow := time.Now()
+		arrivalNow := time.Now().UTC()
 		seq := int(s.reqCount.Add(1))
 		cfg := s.snapshotConfig()
 		// RFC 9887 §4 obsoletes MD5 obfuscation over TLS.
@@ -582,8 +596,8 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn, isTLS bool, maxB
 		}
 
 		if plan.exchange.action != actionDrop && plan.exchange.action != actionAbort {
-			delay := responseDelay(cfg.delay, plan.exchange.Delay)
-			if !sleepContext(ctx, delay) {
+			delay := nettest.ResponseDelay(cfg.delay, plan.exchange.Delay)
+			if !nettest.SleepContext(ctx, delay) {
 				return
 			}
 			if len(replyWire) > 0 {

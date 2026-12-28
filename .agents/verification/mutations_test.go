@@ -70,6 +70,9 @@ var netconf = []mutation{
 	{"dirty-lock", "ops.go", []edit{{"if ds == Candidate && s.candidate != nil {", "if false {"}}, "LockRejectsDirtyCandidate", "CandidateLockAndRollbackSafety"},
 	{"foreign-confirm-lock", "ops.go", []edit{{"cc != nil && cc.sessionID != se.id", "cc != nil && cc.sessionID == se.id"}}, "LockRejectsForeignConfirmedCommit", "RunningLockExcludesForeignConfirmedCommit"},
 	{"foreign-lock", "ops.go", []edit{{"held && owner != se.id", "held && owner == se.id"}}, "CommitChecksRunningAndCandidateLocks", "ForeignLockProtectsDatastore"},
+	{"copy-config-readable", "ops.go", []edit{{"\t\ttarget, rerr := se.writableLocked(targetRef, Running, Candidate, Startup)", "\t\ttarget, rerr := s.readableLocked(targetRef, \"target\")"}}, "CommitChecksRunningAndCandidateLocks", "ForeignLockProtectsDatastore"},
+	{"edit-config-unchecked-err", "ops.go", []edit{{"target, rerr := se.writableLocked(targetRef, Running, Candidate)\n\tif rerr != nil {\n\t\treturn errorReply(*rerr)\n\t}", "target, _ := se.writableLocked(targetRef, Running, Candidate)"}}, "CommitChecksRunningAndCandidateLocks", "ForeignLockProtectsDatastore"},
+	{"discard-changes-unlocked", "ops.go", []edit{{"\tcase \"discard-changes\":\n\t\tif rerr := se.notLockedByOtherLocked(Candidate); rerr != nil {\n\t\t\treturn errorReply(*rerr), effectNone\n\t\t}", "\tcase \"discard-changes\":"}}, "CommitChecksRunningAndCandidateLocks", "ForeignLockProtectsDatastore"},
 	{"cancelled-rpc", "session.go", []edit{{ctxGuard, "rep, effect"}}, "RespondChecksCtxUnderSrvMu", "RPCEffectAtomicity"},
 	{"missing-record", "session.go", []edit{{"s.rpcs = append(s.rpcs, rec)", ""}}, "RespondRecordsUnderSrvMu", "RPCEffectAtomicity"},
 	{"notification-order", "session.go", []edit{
@@ -77,9 +80,9 @@ var netconf = []mutation{
 		{"se.writeLocked(rep.render(p.env))", "se.write(rep.render(p.env))"},
 	}, "RespondLockOrder", "NotificationFramingOrder"},
 	{"sync-mutex", "session.go", []edit{
-		{"\"strings\"", "\"strings\"\n\t\"sync\""},
-		{"wmu chanMutex", "wmu sync.Mutex"},
-		{"wmu:       make(chanMutex, 1),", ""},
+		{"\"github.com/amikai/testkit/internal/lock\"", "\"sync\""},
+		{"wmu lock.ChanMutex", "wmu sync.Mutex"},
+		{"wmu:       lock.NewChanMutex(),", ""},
 	}, "WmuIsChannelMutex", "SynctestWmuDurableBlocking"},
 	{"release-helper", "session.go", []edit{{"if owner == id {", "if owner != id {"}}, "TeardownReleasesLocks", "NoDeadSessionHoldsLock"},
 	{"no-rollback", "session.go", []edit{{"se.srv.rollbackConfirmedLocked()", ""}}, "TeardownRollsBackConfirmed", "ConfirmedCommitSafety"},
@@ -299,7 +302,7 @@ func copySkillSandbox(t *testing.T, pkg, skill string) string {
 	root := filepath.Join("..", "..")
 	tmp := t.TempDir()
 	skillDir := filepath.Join(".agents", "skills", skill)
-	for _, dir := range []string{pkg, filepath.Join("internal", "lock"), skillDir} {
+	for _, dir := range []string{pkg, "internal", skillDir} {
 		dst := filepath.Join(tmp, dir)
 		if err := os.MkdirAll(dst, 0755); err != nil {
 			t.Fatal(err)

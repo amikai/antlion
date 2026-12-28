@@ -22,6 +22,7 @@ var ErrDisconnected = errors.New("wiretest: disconnected")
 
 var (
 	_ net.PacketConn = (*FaultPacketConn)(nil)
+	_ net.Conn       = (*FaultPacketConn)(nil)
 	_ net.Conn       = (*FaultConn)(nil)
 	_ net.Listener   = (*FaultListener)(nil)
 )
@@ -583,14 +584,20 @@ func (f *FaultPacketConn) deliverPending(p []byte) (int, net.Addr, error) {
 
 // ReadFrom reads a datagram with inbound faults applied. Concurrent ReadFrom
 // calls are serialized without guaranteeing strict FIFO order. If an inbound
-// delay is interrupted by a read deadline, the bytes already read into p are
-// retained for a later ReadFrom; any truncation caused by a caller buffer
-// smaller than the datagram cannot be undone on retry.
+// delay is interrupted by a read deadline, the datagram already read from the
+// underlying connection is staged internally for a later ReadFrom without
+// modifying p; any truncation caused by a caller buffer smaller than the
+// datagram cannot be undone on retry.
 func (f *FaultPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	if err := f.acquireDir(true); err != nil {
 		return 0, nil, err
 	}
 	defer f.releaseDir(true)
+
+	var buf []byte
+	if len(p) > 0 {
+		buf = make([]byte, len(p))
+	}
 
 	for {
 		f.mu.Lock()
@@ -608,10 +615,13 @@ func (f *FaultPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 		}
 		f.mu.Unlock()
 
-		n, addr, err := f.pc.ReadFrom(p)
+		n, addr, err := f.pc.ReadFrom(buf)
 		if err != nil {
 			if gateErr := f.gateErr(); gateErr != nil {
 				return 0, nil, gateErr
+			}
+			if n > 0 {
+				copy(p, buf[:n])
 			}
 			return n, addr, err
 		}
@@ -623,47 +633,60 @@ func (f *FaultPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 		}
 		if !f.fault.Direction.inbound() {
 			f.mu.Unlock()
+			copy(p, buf[:n])
 			return n, addr, nil
 		}
 		if f.shouldDropLocked(true) {
 			f.mu.Unlock()
+			clear(buf[:n])
 			continue
 		}
 		delay := nextDelay(f.inRNG, f.fault.Delay, f.fault.Jitter)
 		truncateAt := f.fault.TruncateAt
 		if delay > 0 {
-			stored := p[:n]
+			stored := buf[:n]
 			if truncateAt > 0 && n > truncateAt {
-				stored = p[:truncateAt]
+				stored = buf[:truncateAt]
 			}
 			f.hasPending = true
 			f.pendingData = append([]byte(nil), stored...)
 			f.pendingAddr = addr
 			f.deliverAt = time.Now().Add(delay)
 			f.mu.Unlock()
-			if truncateAt > 0 && n > truncateAt {
-				clear(p[truncateAt:n])
-			}
+			clear(buf[:n])
 			continue
 		}
 		f.mu.Unlock()
 
 		if truncateAt > 0 && n > truncateAt {
-			clear(p[truncateAt:n])
 			n = truncateAt
 		}
+		copy(p, buf[:n])
 		f.recordDelivered(true)
 		return n, addr, nil
 	}
 }
 
-// WriteTo writes a datagram with outbound faults applied. Concurrent WriteTo
-// calls are serialized without guaranteeing strict FIFO order.
-func (f *FaultPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+// Read reads a datagram into b with inbound faults applied.
+func (f *FaultPacketConn) Read(b []byte) (int, error) {
+	n, _, err := f.ReadFrom(b)
+	return n, err
+}
+
+func (f *FaultPacketConn) writePacket(p []byte, preflight func() error, send func([]byte) (int, error)) (int, error) {
 	if err := f.acquireDir(false); err != nil {
 		return 0, err
 	}
 	defer f.releaseDir(false)
+
+	if preflight != nil {
+		if err := preflight(); err != nil {
+			if gateErr := f.gateErr(); gateErr != nil {
+				return 0, gateErr
+			}
+			return 0, err
+		}
+	}
 
 	f.mu.Lock()
 	if err := f.checkLocked(false); err != nil {
@@ -697,7 +720,7 @@ func (f *FaultPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	if truncated {
 		payload = payload[:truncateAt]
 	}
-	n, err := f.pc.WriteTo(payload, addr)
+	n, err := send(payload)
 	if err != nil {
 		if gateErr := f.gateErr(); gateErr != nil {
 			return 0, gateErr
@@ -710,6 +733,98 @@ func (f *FaultPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 		return len(p), nil
 	}
 	return n, nil
+}
+
+func (f *FaultPacketConn) preflightWriteTo(p []byte, addr net.Addr) error {
+	for cur := f; ; {
+		if err := cur.checkDir(false); err != nil {
+			return err
+		}
+		next, ok := cur.pc.(*FaultPacketConn)
+		if !ok {
+			var err error
+			switch base := cur.pc.(type) {
+			case *PacketEndpoint:
+				if base.connected {
+					_, err = base.WriteTo(p, addr)
+				}
+			case *net.UDPConn:
+				if base.RemoteAddr() != nil {
+					_, err = base.WriteTo(p, addr)
+				}
+			}
+			if err != nil {
+				if gateErr := cur.gateErr(); gateErr != nil {
+					return gateErr
+				}
+			}
+			return err
+		}
+		cur = next
+	}
+}
+
+func (f *FaultPacketConn) preflightWrite(b []byte) error {
+	for cur := f; ; {
+		if err := cur.checkDir(false); err != nil {
+			return err
+		}
+		next, ok := cur.pc.(*FaultPacketConn)
+		if !ok {
+			var err error
+			switch base := cur.pc.(type) {
+			case *PacketEndpoint:
+				if !base.connected {
+					_, err = base.Write(b)
+				}
+			case *net.UDPConn:
+				if base.RemoteAddr() == nil {
+					_, err = base.Write(b)
+				}
+			default:
+				if _, ok := base.(net.Conn); !ok {
+					netName := "udp"
+					var src net.Addr
+					if la := cur.pc.LocalAddr(); la != nil {
+						src = la
+						if la.Network() != "" {
+							netName = la.Network()
+						}
+					}
+					err = &net.OpError{Op: "write", Net: netName, Source: src, Err: errors.ErrUnsupported}
+				}
+			}
+			if err != nil {
+				if gateErr := cur.gateErr(); gateErr != nil {
+					return gateErr
+				}
+			}
+			return err
+		}
+		cur = next
+	}
+}
+
+// WriteTo writes a datagram with outbound faults applied. Concurrent WriteTo
+// calls are serialized without guaranteeing strict FIFO order.
+func (f *FaultPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	return f.writePacket(p, func() error {
+		return f.preflightWriteTo(p, addr)
+	}, func(payload []byte) (int, error) {
+		return f.pc.WriteTo(payload, addr)
+	})
+}
+
+// Write writes a datagram with outbound faults applied when the underlying
+// [net.PacketConn] also implements [net.Conn], such as a connected
+// [PacketEndpoint] or [PacketConn]. Otherwise Write returns a [*net.OpError]
+// wrapping [errors.ErrUnsupported].
+func (f *FaultPacketConn) Write(b []byte) (int, error) {
+	return f.writePacket(b, func() error {
+		return f.preflightWrite(b)
+	}, func(payload []byte) (int, error) {
+		return f.pc.(net.Conn).Write(payload)
+	})
 }
 
 // Close closes the underlying [net.PacketConn] at most once and unblocks
@@ -729,11 +844,20 @@ func (f *FaultPacketConn) Close() error {
 
 func (f *FaultPacketConn) LocalAddr() net.Addr { return f.pc.LocalAddr() }
 
+// RemoteAddr forwards to the underlying connection's RemoteAddr when it
+// implements [net.Conn], or returns nil otherwise.
+func (f *FaultPacketConn) RemoteAddr() net.Addr {
+	if conn, ok := f.pc.(net.Conn); ok {
+		return conn.RemoteAddr()
+	}
+	return nil
+}
+
 // DialContext forwards to the underlying [net.PacketConn]'s DialContext method
-// if it implements one, such as [PacketEndpoint]. The returned client-side
-// connection is unwrapped; faults apply to the server-side [FaultPacketConn].
-// If the underlying connection does not implement DialContext, DialContext
-// returns an error wrapping [errors.ErrUnsupported].
+// if it implements one, such as [PacketEndpoint] or [PacketConn]. The returned
+// client-side connection is unwrapped; faults apply to the server-side
+// [FaultPacketConn]. If the underlying connection does not implement
+// DialContext, DialContext returns an error wrapping [errors.ErrUnsupported].
 func (f *FaultPacketConn) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	d, ok := f.pc.(contextDialer)
 	if !ok {

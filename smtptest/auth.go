@@ -8,7 +8,6 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
-	"math/rand/v2"
 	"slices"
 	"strings"
 	"time"
@@ -51,7 +50,7 @@ type saslMechanism interface {
 	next(resp []byte) saslResult
 }
 
-func newMechanism(name, hostname string, lookup lookupFunc) saslMechanism {
+func newMechanism(name, hostname string, lookup lookupFunc, nextSeq func() uint64) saslMechanism {
 	if !slices.Contains(offeredMechanisms(fips140.Enforced()), name) {
 		return nil
 	}
@@ -61,7 +60,7 @@ func newMechanism(name, hostname string, lookup lookupFunc) saslMechanism {
 	case "LOGIN":
 		return &loginMech{lookup: lookup}
 	case "CRAM-MD5":
-		return &cramMD5Mech{lookup: lookup, hostname: hostname}
+		return &cramMD5Mech{lookup: lookup, hostname: hostname, nextSeq: nextSeq}
 	}
 	return nil
 }
@@ -128,6 +127,7 @@ func (m *loginMech) next(resp []byte) saslResult {
 type cramMD5Mech struct {
 	lookup    lookupFunc
 	hostname  string
+	nextSeq   func() uint64
 	challenge string
 }
 
@@ -135,7 +135,11 @@ func (m *cramMD5Mech) start(_ []byte, hasIR bool) saslResult {
 	if hasIR {
 		return saslResult{status: saslMalformed}
 	}
-	m.challenge = fmt.Sprintf("<%d.%d@%s>", rand.Uint64(), time.Now().UnixNano(), m.hostname)
+	var seq uint64
+	if m.nextSeq != nil {
+		seq = m.nextSeq()
+	}
+	m.challenge = fmt.Sprintf("<%016x.%d@%s>", seq, time.Now().UTC().UnixNano(), m.hostname)
 	return challenge(m.challenge)
 }
 
