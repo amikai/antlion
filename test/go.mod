@@ -33,6 +33,7 @@ require (
 	github.com/emersion/go-milter v0.5.0
 	github.com/emersion/go-sasl v0.0.0-20241020182733-b788ff22d5a6
 	github.com/emersion/go-smtp v0.26.0
+	github.com/emiago/sipgo v1.7.6
 	github.com/facebook/time v0.0.0-20261223104048-fc3696acc7e5
 	github.com/facebookincubator/tacquito v0.0.0-20261222151048-580a1b9e9b48
 	github.com/fluent/fluent-logger-golang v1.10.2
@@ -99,6 +100,7 @@ require (
 	github.com/twmb/franz-go v1.22.5
 	github.com/twmb/franz-go/pkg/kfake v0.0.0-20261223045904-d440928ec96b
 	github.com/txthinking/socks5 v0.0.0-20260601051520-339b044ab0eb
+	github.com/wind-c/comqtt/v2 v2.6.8
 	github.com/wneessen/go-mail v0.8.3-0.20261224121044-d81a168d63ab
 	github.com/wxccs/radius v1.1.0
 	github.com/xhit/go-simple-mail/v2 v2.17.0
@@ -178,6 +180,8 @@ require (
 	github.com/go-test/deep v1.1.2 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
 	github.com/goburrow/serial v0.1.0 // indirect
+	github.com/gobwas/httphead v0.1.0 // indirect
+	github.com/gobwas/ws v1.6.1 // indirect
 	github.com/golang-jwt/jwt/v5 v5.3.1 // indirect
 	github.com/golang/protobuf v1.5.4 // indirect
 	github.com/golang/snappy v1.0.0 // indirect
@@ -202,6 +206,7 @@ require (
 	github.com/hashicorp/golang-lru v1.0.2 // indirect
 	github.com/hashicorp/serf v0.11.0 // indirect
 	github.com/huin/goupnp v1.3.1 // indirect
+	github.com/icholy/digest v1.2.0 // indirect
 	github.com/ipfs/go-cid v0.6.2 // indirect
 	github.com/itchyny/timefmt-go v0.1.9 // indirect
 	github.com/jackpal/go-nat-pmp v1.1.0 // indirect
