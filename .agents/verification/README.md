@@ -36,9 +36,10 @@ configuration with one TLC worker. Only the mutated copies run without strict di
 - `SURVIVED` means the checker accepted the mutant. Stale edit sites, build errors,
   unexpected traces and tool failures also fail the suite.
 - `AST REJECTED` separately verifies that removing a wake channel from
-  `waitDeadline`, the closed-endpoint guard from `deliverLocked`, or hold rule
-  removal from `Release` or `ReleaseAll` stops extraction before TLC. These
-  checks do not count as detections.
+  `waitDeadline`, the closed-endpoint guard from `deliverLocked`, hold rule
+  removal from `Release` or `ReleaseAll`, `FaultConn` live-control guards, or
+  post-`SetOnPacket` close and partition re-checks stops extraction before TLC.
+  These checks do not count as detections.
 - `MBT MISMATCH` verifies that Go `-overlay` mutations of `wiretest/net.go` fail
   `fizzbee-mbt-runner` trace validation against the unmodified FizzBee model.
 - `MODEL VIOLATION` verifies that removing dial unblock from `HealAll` in
@@ -158,7 +159,7 @@ See [wiretest bounds](../skills/wiretest-synchronization/SKILL.md). Paths are re
 | NoMissedTimerPreemption | net.go PacketEndpoint.writeTo, Net.scheduleReleasedLocked, Net.runScheduler, packet.go notifyChan | SchedulerWakesOnEmptyOrEarlierHead, ReleaseWakesOnEmptyOrEarlierHead, NotifyChanClosesBeforeReplace | timer-wake, release-timer-wake | TestNetEarlierPacketPreemptsSchedulerTimer |
 | NoStrandedPacketOrReader | net.go Net.deliverLocked, PacketEndpoint.ReadFrom, packet.go notifyChan | DeliverNotifiesReadable, NotifyChanClosesBeforeReplace, PacketReadFromSnapshotsUnderMuAndFlushesDue | reader-wake, notify-close, notify-order | TestNetPacketQueueOverflowAndShortenedDeadline |
 | QueueBoundAndDeliveryAccounting | net.go Net.deliverLocked, PacketEndpoint.writeTo, Net.Release, Net.ReleaseAll, Net.scheduleReleasedLocked | DeliverEnforcesQueueCap, HoldReleaseConservesAccounting, ReleaseForwardsHeldPackets, ReleaseDrainsHeldPackets | queue-cap, release-partition-drop, release-empty, release-all-empty, release-all-retained, release-retained, release-untrimmed | TestNetReleaseRemovesOnlyCoveredHolds, TestNetPacketQueueOverflowAndShortenedDeadline, TestNetQueueCapAtDelivery, TestNetHoldReleaseMicroburstAndStall |
-| OnPacketHookOutsideNetMu | net.go Net.SetOnPacket, Net.Close, PacketEndpoint.writeTo | OnPacketHookCalledOutsideNetMu | on-packet-under-lock, on-packet-no-recheck-partition, on-packet-no-recheck-close | TestNetOnPacketReentrancyAndMutationIsolation, TestNetOnPacketHoldAndPrecedence |
+| OnPacketHookOutsideNetMu | net.go Net.SetOnPacket, Net.Close, PacketEndpoint.writeTo | OnPacketHookCalledOutsideNetMu | on-packet-under-lock | TestNetOnPacketReentrancyAndMutationIsolation, TestNetOnPacketHoldAndPrecedence |
 
 ## WiretestFaultTeardown
 

@@ -131,7 +131,10 @@ type PacketStats struct {
 }
 
 // PacketInfo describes a non-partitioned outbound UDP datagram passed to a
-// [Net.SetOnPacket] hook. Data is a detached copy of the caller's send buffer.
+// [Net.SetOnPacket] hook. Seq is 1-based and increments independently per
+// directed (From, To) link (even when no hook is installed or DropRate drops a
+// datagram; only datagrams dropped by an active partition before the hook do
+// not advance Seq). Data is a detached copy of the caller's send buffer.
 type PacketInfo struct {
 	From netip.AddrPort
 	To   netip.AddrPort
@@ -2089,7 +2092,7 @@ func (n *Net) InFlightPackets() int {
 }
 
 // HeldPackets returns the number of UDP datagrams currently buffered by active
-// [Net.Hold] rules on n.
+// [Net.Hold] rules or [PacketAction.Hold] decisions on n.
 func (n *Net) HeldPackets() int {
 	n.mu.Lock()
 	defer n.mu.Unlock()
