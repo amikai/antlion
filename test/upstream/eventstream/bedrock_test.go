@@ -17,10 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// notReported stands in for the link of a bug that has no upstream issue yet.
-const notReported = "not reported yet"
-
-// skipUpstreamBug takes the link of the upstream issue, or notReported.
+// skipUpstreamBug takes the link of the upstream issue.
 func skipUpstreamBug(t *testing.T, issue, symptom string) {
 	t.Helper()
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
@@ -48,7 +45,7 @@ func writeEvent(t *testing.T, w http.ResponseWriter, name, payload string) {
 // looks like a whole one. The same code reads the event streams of each other
 // service, for example SubscribeToShard of Kinesis.
 func TestAWSEventStreamHidesBrokenConnection(t *testing.T) {
-	skipUpstreamBug(t, notReported, "an event stream that is cut by a broken connection ends without an error")
+	skipUpstreamBug(t, "https://github.com/aws/aws-sdk-go-v2/issues/3727", "an event stream that is cut by a broken connection ends without an error")
 	synctest.Test(t, func(t *testing.T) {
 		vnet := wiretest.NewNet(1)
 		defer vnet.Close()
