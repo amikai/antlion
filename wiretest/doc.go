@@ -15,7 +15,11 @@
 // Fault wrappers wrap any [net.PacketConn], [net.Conn], or [net.Listener] to
 // inject deterministic delay, jitter, packet drops, truncation, stream
 // segmentation, and mid-connection disconnects. See [FaultPacketConn],
-// [FaultConn], and [FaultListener]. Delay waits block synchronously on
+// [FaultConn], and [FaultListener]. On established virtual ([PipeConn]) and
+// real ([*net.TCPConn]) connections, [FaultConn.Fail], [FaultConn.Stall], and
+// [FaultConn.DropNext] inject directional errors, stalls, and one-shot reply
+// drops on demand, and [FaultConn.Reset] sends a TCP RST via Reset() or
+// SetLinger(0)+Close(). Delay waits block synchronously on
 // bubble-local timers without reordering traffic. Random faults draw from
 // independent inbound and outbound [math/rand/v2] PCG streams seeded by Seed,
 // and [FaultListener] derives distinct streams per accepted connection.

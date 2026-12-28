@@ -73,7 +73,7 @@ defer ln.Close()
 | Directed partitions, drops, and gray failures | `SetPartition`, `Isolate`, `Rejoin`, partial `Heal`, `HealAll`, `CloseConnections`, `ResetConnections`, `RefuseDials`, `AllowDials`, `SetLinkPacketConfig`, `SetLinkStreamConfig` |
 | Microbursts and stalled links | `Hold`, `Release`, `ReleaseAll`, `HeldPackets` |
 | Seeded packet and stream faults | `Delay`, `Jitter`, `TailRate`, `TailDelay`, `DropRate`, `DupRate`, `TruncateRate`, `CorruptRate`, `MaxSegment`, `DisconnectAfterBytes`, `ResetRate` |
-| Point-to-point wrappers | `NewPacketPair`, `NewPipeListener`, `WrapPacketConn`, `WrapConn`, `WrapListener` |
+| Point-to-point wrappers | `NewPacketPair`, `NewPipeListener`, `WrapPacketConn`, `WrapConn` (`Fail`, `Stall`, `DropNext`, `Reset` via `Reset`/`SetLinger(0)`), `WrapListener` |
 
 `SetLinkPacketConfig` and `SetLinkStreamConfig` override switch-wide settings on one directed path. `Hold` stalls traffic until `Release` or `ReleaseAll`, and each released UDP packet starts its full flight delay at release time. `Heal` and `HealAll` clear partitions and isolations while leaving holds in place.
 
