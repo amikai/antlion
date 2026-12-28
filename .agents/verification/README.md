@@ -4,7 +4,7 @@ The three TLA+ checkers extract facts from Go syntax and run TLC on bounded mode
 The FizzBee checker verifies a bounded `wiretest.Net` TCP dial model and runs model-based tests against real `wiretest.Net` instances inside `testing/synctest` bubbles.
 A digest tracks source changes. An AST fact describes a specific code pattern.
 A counterexample shows how the model can fail when that fact changes.
-The checks cover 36 TLA+ state invariants, eight FizzBee assertions, eight conditional liveness properties, one action property, and
+The checks cover 37 TLA+ state invariants, 10 FizzBee assertions, eight conditional liveness properties, one action property, and
 a bounded comparison of NETCONF executions. They do not cover every Go execution.
 
 ## Running the checks
@@ -185,6 +185,7 @@ See [wiretest bounds](../skills/wiretest-synchronization/SKILL.md). Paths are re
 | MultiDialBlockedTimeoutAccounting | net.go Net.unregisterListenerLocked, dialFailure, recordTCPBlockedTimeoutLocked | UnregisterClearsBlockedDialListenerAndRetainsRefused, BlockedTimeoutAttributesNetAndListener | unregister-keeps-blocked-ln, blocked-timeout-no-record, blocked-timeout-swap-held, blocked-timeout-no-listener-stats | TestNetHoldReleaseMicroburstAndStall, TestNetBlockedOperationsCloseNoLeak |
 | ResolveCancellationAndNoLeak | net.go Net.resolveDialTargets, Close | ResolveCancelsOnNetCloseAndDrainsAfterFunc | resolve-no-drain-done, resolve-no-post-close-check, net-close-no-cancel | TestNetDialResolveWakesOnNetClose, TestNetDialHostNameWithReentrantContext |
 | RefusedUnblockedDialNeverSucceeds | net.go Net.dialTCP, Net.syncActiveStreamsLocked, Net.refusePendingDialsLocked, Net.refuseMatchingDialsLocked, Net.RefuseDials, Net.AllowDials, Net.Close | RefuseClearsUnblockedDialsUnderLock | refuse-skips-blocked-dials, refuse-split-lock | TestNetRefuseAndAllowDials, TestNetRefuseInteractionWithBlockers |
+| HandshakeRespectsTimerAndBlockers | net.go Net.Listen, Net.dialTCP, Net.waitHandshakeDelayLocked, Net.unregisterListenerLocked | HandshakeWaitsOutsideNetMuAndRespectsBlockers, HandshakeBlockedIgnoresClosedListener | handshake-skip-delay, handshake-watch-closed-ln-while-blocked | TestNetHandshakeDelayBasicAndEntrypoints, TestNetHandshakeDelayCancellationAndCloses, TestNetHandshakeDelayBlockersAndStats |
 
 ## Dial queue liveness
 
@@ -215,7 +216,7 @@ See [WaitFor notification bounds](../skills/waitfor-notification/SKILL.md). Cove
 ## WiretestNetDial
 
 See [wiretest FizzBee bounds](../skills/wiretest-fizzbee-mbt/SKILL.md). Paths are relative to `wiretest/`.
-[WiretestNetDial.fizz](../skills/wiretest-fizzbee-mbt/model/WiretestNetDial.fizz) explores 12,682 unique states for one `NetSwitch` role over fixed client and server addresses, directional partitions, client isolation, directional holds, dial refusal and immediate unblock-then-allow, listener lifecycle, and up to two dials.
+[WiretestNetDial.fizz](../skills/wiretest-fizzbee-mbt/model/WiretestNetDial.fizz) explores 29,104 unique states for one `NetSwitch` role over fixed client and server addresses, directional partitions, client isolation, directional holds, dial refusal and immediate unblock-then-allow, optional `StreamConfig.HandshakeDelay`, listener lifecycle, and up to two dials.
 The Go adapter drives `wiretest.Net` inside `testing/synctest` bubbles and compares state snapshots after every action.
 `TestFizzBeeMBTDetectsMutations` mutates `wiretest/net.go` through a Go build overlay, including `cancel-port-leak` to check client port release on blocked-dial cancellation.
 `TestFizzBeeModelDetectsInvariantViolation` removes `maybe_unblock_dial` from `HealAll` in a temporary copy of the model.
@@ -230,10 +231,12 @@ The Go adapter drives `wiretest.Net` inside `testing/synctest` bubbles and compa
 | NoAcceptWaitingWhenAwaitAcceptOrClosed | net.go Net.dialTCP, StreamListener.Accept, StreamListener.Close | - | TestNetBlockedOperationsCloseNoLeak, TestNetAddressErrorsRebindAndIPv6 |
 | OpenConnRequiresAccepted | net.go Net.dialTCP, StreamListener.acceptFromNet, StreamListener.Accept | - | TestNetMultiClientUDPRoutingAndDial, TestNetPendingDialKeepsStreamConfig |
 | NoAwaitAcceptWhenRefused | net.go Net.dialTCP, Net.syncActiveStreamsLocked, Net.refusePendingDialsLocked, Net.refuseMatchingDialsLocked, Net.RefuseDials, Net.AllowDials | - | TestNetRefuseAndAllowDials, TestNetRefuseInteractionWithBlockers |
+| NoHandshakingWithoutListener | net.go Net.dialTCP, Net.waitHandshakeDelayLocked, StreamListener.Close | - | TestNetHandshakeDelayCancellationAndCloses, TestNetHandshakeDelayBlockersAndStats |
+| NoHandshakingWhenRefused | net.go Net.dialTCP, Net.waitHandshakeDelayLocked, Net.syncActiveStreamsLocked, Net.RefuseDials, Net.AllowDials | - | TestNetHandshakeDelayCancellationAndCloses, TestNetHandshakeDelayBlockersAndStats |
 
 ## WiretestNetDial MBT
 
-Trace-level contracts checked by `fizzbee-mbt-runner` action sequences beyond the eight `always assertion` state invariants.
+Trace-level contracts checked by `fizzbee-mbt-runner` action sequences beyond the 10 `always assertion` state invariants.
 
 | Property | Go implementation | Mutations | Related Go tests |
 |---|---|---|---|

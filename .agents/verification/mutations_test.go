@@ -66,7 +66,7 @@ var wire = []mutation{
 	{"reset-unsupported-closes-gate", "fault.go", []edit{{"closed, err := f.teardownUnderlying(true, false)\n\tif !closed {\n\t\treturn err\n\t}", "_, err := f.teardownUnderlying(true, false)"}}, "ResetUnsupportedLeavesFaultConnOpen", "TeardownResultMonotonicAndExact"},
 	{"reset-unsupported-fallback-close", "fault.go", []edit{{"if !allowFallback {\n\t\t\treturn false, err\n\t\t}", ""}}, "ResetUnsupportedLeavesFaultConnOpen", "TeardownResultMonotonicAndExact"},
 	{"accept-reverse-order", "net.go", []edit{{"for i, pd := range l.pending {", "for i := len(l.pending) - 1; i >= 0; i-- {\n\t\t\tpd := l.pending[i]"}}, "AcceptIteratesPendingInFIFOOrder", "PendingFIFOAndNoHOLBlocking"},
-	{"unregister-keeps-blocked-ln", "net.go", []edit{{"for _, bd := range n.blockedDials {\n\t\tif bd.ln == ln && !bd.ended() {\n\t\t\tbd.ln = n.openTCPListenerLocked(bd.srvAP)\n\t\t}\n\t}", ""}}, "UnregisterClearsBlockedDialListenerAndRetainsRefused", "MultiDialBlockedTimeoutAccounting"},
+	{"unregister-keeps-blocked-ln", "net.go", []edit{{"if bd.handshaking {\n\t\t\t\tif !bd.blocked {\n\t\t\t\t\tbd.closeErr = syscall.ECONNREFUSED\n\t\t\t\t}\n\t\t\t\tbd.ln = nil\n\t\t\t} else {\n\t\t\t\tbd.ln = n.openTCPListenerLocked(bd.srvAP)\n\t\t\t}", "if bd.handshaking {\n\t\t\t\tif !bd.blocked {\n\t\t\t\t\tbd.closeErr = syscall.ECONNREFUSED\n\t\t\t\t}\n\t\t\t}"}}, "UnregisterClearsBlockedDialListenerAndRetainsRefused", "MultiDialBlockedTimeoutAccounting"},
 	{"blocked-timeout-no-record", "net.go", []edit{{"n.recordTCPBlockedTimeoutLocked(pd.ln, pd.blockedByPart)", ""}}, "BlockedTimeoutAttributesNetAndListener", "MultiDialBlockedTimeoutAccounting"},
 	{"blocked-timeout-swap-held", "net.go", []edit{{"n.streamStats.Held++", "n.streamStats.Partitioned++"}}, "BlockedTimeoutAttributesNetAndListener", "MultiDialBlockedTimeoutAccounting"},
 	{"blocked-timeout-no-listener-stats", "net.go", []edit{{"if ln != nil {\n\t\tln.mu.Lock()\n\t\tif partitioned {\n\t\t\tln.stats.Partitioned++\n\t\t} else {\n\t\t\tln.stats.Held++\n\t\t}\n\t\tln.mu.Unlock()\n\t}", ""}}, "BlockedTimeoutAttributesNetAndListener", "MultiDialBlockedTimeoutAccounting"},
@@ -75,6 +75,8 @@ var wire = []mutation{
 	{"net-close-no-cancel", "net.go", []edit{{"n.mu.Unlock()\n\tn.closeCancel()", "n.mu.Unlock()"}}, "ResolveCancelsOnNetCloseAndDrainsAfterFunc", "ResolveCancellationAndNoLeak"},
 	{"refuse-skips-blocked-dials", "net.go", []edit{{"n.refuseMatchingDialsLocked(n.blockedDials)", ""}}, "RefuseClearsUnblockedDialsUnderLock", "RefusedUnblockedDialNeverSucceeds"},
 	{"refuse-split-lock", "net.go", []edit{{"for _, sel := range sels {\n\t\tn.refused[sel] = true\n\t}\n\tn.syncActiveStreamsLocked()", "for _, sel := range sels {\n\t\tn.refused[sel] = true\n\t}\n\tn.mu.Unlock()\n\tn.mu.Lock()\n\tn.syncActiveStreamsLocked()"}}, "RefuseClearsUnblockedDialsUnderLock", "RefusedUnblockedDialNeverSucceeds"},
+	{"handshake-skip-delay", "net.go", []edit{{"if cfg.HandshakeDelay > 0 {", "if false && cfg.HandshakeDelay > 0 {"}}, "HandshakeWaitsOutsideNetMuAndRespectsBlockers", "HandshakeRespectsTimerAndBlockers"},
+	{"handshake-watch-closed-ln-while-blocked", "net.go", []edit{{"if pd.blocked {\n\t\t\tlnClosed = nil\n\t\t}", "if false {\n\t\t\tlnClosed = nil\n\t\t}"}}, "HandshakeBlockedIgnoresClosedListener", "HandshakeRespectsTimerAndBlockers"},
 }
 
 const ctxGuard = "if se.ctx.Err() != nil {\n\t\ts.mu.Unlock()\n\t\treturn sessionAborted\n\t}\n\trep, effect"

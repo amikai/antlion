@@ -45,6 +45,9 @@ VARIABLES
     expectedLnHeld,
     fifoViolation,
     claimedInvalid,
+    hsDelayDone,
+    hsShareExpired,
+    hsBlockedLnSpin,
     resPC,
     resAfterFuncRegistered,
     resAfterFuncRunning,
@@ -63,7 +66,8 @@ dialVars == <<
 statVars == <<
     netPart, netHeld, lnPart, lnHeld,
     expectedNetPart, expectedNetHeld, expectedLnPart, expectedLnHeld,
-    fifoViolation, claimedInvalid
+    fifoViolation, claimedInvalid,
+    hsDelayDone, hsShareExpired, hsBlockedLnSpin
 >>
 resVars == <<
     resPC, resAfterFuncRegistered, resAfterFuncRunning, resDoneClosed,
@@ -79,6 +83,7 @@ vars == <<
     netPart, netHeld, lnPart, lnHeld,
     expectedNetPart, expectedNetHeld, expectedLnPart, expectedLnHeld,
     fifoViolation, claimedInvalid,
+    hsDelayDone, hsShareExpired, hsBlockedLnSpin,
     resPC, resAfterFuncRegistered, resAfterFuncRunning, resDoneClosed,
     resLookupCancelled, resSawCloseBeforePostCheck, resErr
 >>
@@ -107,6 +112,9 @@ IsBlocked(d) == IsBlockedWith(part, isolated, hold, d)
 Ended(d) == closeErr[d] # "none" \/ ctxState[d] # "active"
 
 Eligible(d) == ~Ended(d) /\ ~IsBlocked(d)
+
+IsDialScenario == scenario \in {"dial_queue", "handshake"}
+InScenarioDials(d) == IF scenario = "handshake" THEN d = "d1" ELSE TRUE
 
 Init ==
     /\ scenario \in Scenarios
@@ -143,6 +151,9 @@ Init ==
     /\ expectedLnHeld = 0
     /\ fifoViolation = FALSE
     /\ claimedInvalid = FALSE
+    /\ hsDelayDone = FALSE
+    /\ hsShareExpired = FALSE
+    /\ hsBlockedLnSpin = FALSE
     /\ resPC = "idle"
     /\ resAfterFuncRegistered = FALSE
     /\ resAfterFuncRunning = FALSE
@@ -182,7 +193,8 @@ SyncFaults(newPart, newIso, newHold, newRefused) ==
 \* ---- Fault rules (SetPartition, Isolate, Rejoin, Hold, Release, Heal, RefuseDials, AllowDials) ----
 
 NetSetPartition(d, val) ==
-    /\ scenario = "dial_queue"
+    /\ IsDialScenario
+    /\ InScenarioDials(d)
     /\ "partition" \in FaultKinds
     /\ ~netClosed
     /\ faultOps < MaxFaultOps
@@ -196,7 +208,8 @@ NetSetPartition(d, val) ==
        >>
 
 NetIsolate(d) ==
-    /\ scenario = "dial_queue"
+    /\ IsDialScenario
+    /\ InScenarioDials(d)
     /\ "isolate" \in FaultKinds
     /\ ~netClosed
     /\ faultOps < MaxFaultOps
@@ -210,7 +223,8 @@ NetIsolate(d) ==
        >>
 
 NetRejoin(d) ==
-    /\ scenario = "dial_queue"
+    /\ IsDialScenario
+    /\ InScenarioDials(d)
     /\ "isolate" \in FaultKinds
     /\ ~netClosed
     /\ faultOps < MaxFaultOps
@@ -224,7 +238,8 @@ NetRejoin(d) ==
        >>
 
 NetHold(d) ==
-    /\ scenario = "dial_queue"
+    /\ IsDialScenario
+    /\ InScenarioDials(d)
     /\ "hold" \in FaultKinds
     /\ ~netClosed
     /\ faultOps < MaxFaultOps
@@ -238,7 +253,8 @@ NetHold(d) ==
        >>
 
 NetRelease(d) ==
-    /\ scenario = "dial_queue"
+    /\ IsDialScenario
+    /\ InScenarioDials(d)
     /\ "hold" \in FaultKinds
     /\ ~netClosed
     /\ faultOps < MaxFaultOps
@@ -252,7 +268,8 @@ NetRelease(d) ==
        >>
 
 NetHeal(d) ==
-    /\ scenario = "dial_queue"
+    /\ IsDialScenario
+    /\ InScenarioDials(d)
     /\ ("partition" \in FaultKinds \/ "isolate" \in FaultKinds)
     /\ ~netClosed
     /\ faultOps < MaxFaultOps
@@ -266,7 +283,7 @@ NetHeal(d) ==
        >>
 
 NetRefuse ==
-    /\ scenario = "dial_queue"
+    /\ IsDialScenario
     /\ "refuse" \in FaultKinds
     /\ ~netClosed
     /\ ~refused
@@ -278,7 +295,7 @@ NetRefuse ==
        >>
 
 NetAllow ==
-    /\ scenario = "dial_queue"
+    /\ IsDialScenario
     /\ "refuse" \in FaultKinds
     /\ ~netClosed
     /\ refused
@@ -291,7 +308,8 @@ NetAllow ==
 \* ---- Multi-dial TCP lifecycle ----
 
 DialStart(d) ==
-    /\ scenario = "dial_queue"
+    /\ IsDialScenario
+    /\ InScenarioDials(d)
     /\ ~netClosed
     /\ dialPC[d] = "idle"
     /\ IF IsBlocked(d)
@@ -306,13 +324,21 @@ DialStart(d) ==
             THEN /\ dialPC' = [dialPC EXCEPT ![d] = "done"]
                  /\ closeErr' = [closeErr EXCEPT ![d] = "refused"]
                  /\ UNCHANGED <<lnPending, blockedDials, lnRef, blocked, blockedByPart, reachedPending, enteredBlockedWithLn>>
-            ELSE /\ dialPC' = [dialPC EXCEPT ![d] = "queued"]
-                 /\ lnRef' = [lnRef EXCEPT ![d] = "ln"]
-                 /\ blocked' = [blocked EXCEPT ![d] = FALSE]
-                 /\ blockedByPart' = [blockedByPart EXCEPT ![d] = FALSE]
-                 /\ reachedPending' = [reachedPending EXCEPT ![d] = TRUE]
-                 /\ lnPending' = Append(lnPending, d)
-                 /\ UNCHANGED <<blockedDials, closeErr, enteredBlockedWithLn>>
+            ELSE IF scenario = "handshake" /\ HandshakeWaitsOutsideNetMuAndRespectsBlockers
+                 THEN /\ dialPC' = [dialPC EXCEPT ![d] = "handshake_wait"]
+                      /\ lnRef' = [lnRef EXCEPT ![d] = "ln"]
+                      /\ blocked' = [blocked EXCEPT ![d] = FALSE]
+                      /\ blockedByPart' = [blockedByPart EXCEPT ![d] = FALSE]
+                      /\ enteredBlockedWithLn' = [enteredBlockedWithLn EXCEPT ![d] = TRUE]
+                      /\ blockedDials' = blockedDials \cup {d}
+                      /\ UNCHANGED <<lnPending, closeErr, reachedPending>>
+                 ELSE /\ dialPC' = [dialPC EXCEPT ![d] = "queued"]
+                      /\ lnRef' = [lnRef EXCEPT ![d] = "ln"]
+                      /\ blocked' = [blocked EXCEPT ![d] = FALSE]
+                      /\ blockedByPart' = [blockedByPart EXCEPT ![d] = FALSE]
+                      /\ reachedPending' = [reachedPending EXCEPT ![d] = TRUE]
+                      /\ lnPending' = Append(lnPending, d)
+                      /\ UNCHANGED <<blockedDials, closeErr, enteredBlockedWithLn>>
     /\ UNCHANGED <<
             netVars, lnOpen, refusedDials, refused, faultOps,
             ctxState, claimed, part, isolated, hold, expectedLnTimeout, sawRefusedOnUnblock,
@@ -321,32 +347,42 @@ DialStart(d) ==
 
 \* Blocked dial wakes on heal/release when path is open and dial has not ended.
 DialBlockedResume(d) ==
-    /\ scenario = "dial_queue"
+    /\ IsDialScenario
+    /\ InScenarioDials(d)
     /\ dialPC[d] = "blocked_wait"
     /\ ~Ended(d)
     /\ ~IsBlocked(d)
-    /\ blockedDials' = blockedDials \ {d}
     /\ IF ~lnOpen \/ refused
-       THEN /\ dialPC' = [dialPC EXCEPT ![d] = "done"]
+       THEN /\ blockedDials' = blockedDials \ {d}
+            /\ dialPC' = [dialPC EXCEPT ![d] = "done"]
             /\ closeErr' = [closeErr EXCEPT ![d] = "refused"]
-            /\ UNCHANGED <<lnPending, lnRef, blocked, blockedByPart, reachedPending>>
-       ELSE /\ dialPC' = [dialPC EXCEPT ![d] = "queued"]
-            /\ lnRef' = [lnRef EXCEPT ![d] = "ln"]
-            /\ blocked' = [blocked EXCEPT ![d] = FALSE]
-            /\ blockedByPart' = [blockedByPart EXCEPT ![d] = FALSE]
-            /\ reachedPending' = [reachedPending EXCEPT ![d] = TRUE]
-            /\ lnPending' = Append(lnPending, d)
-            /\ UNCHANGED closeErr
+            /\ UNCHANGED <<lnPending, lnRef, blocked, blockedByPart, reachedPending, enteredBlockedWithLn>>
+       ELSE IF scenario = "handshake" /\ HandshakeWaitsOutsideNetMuAndRespectsBlockers
+            THEN /\ dialPC' = [dialPC EXCEPT ![d] = "handshake_wait"]
+                 /\ lnRef' = [lnRef EXCEPT ![d] = "ln"]
+                 /\ blocked' = [blocked EXCEPT ![d] = FALSE]
+                 /\ blockedByPart' = [blockedByPart EXCEPT ![d] = FALSE]
+                 /\ enteredBlockedWithLn' = [enteredBlockedWithLn EXCEPT ![d] = TRUE]
+                 /\ UNCHANGED <<blockedDials, lnPending, closeErr, reachedPending>>
+            ELSE /\ blockedDials' = blockedDials \ {d}
+                 /\ dialPC' = [dialPC EXCEPT ![d] = "queued"]
+                 /\ lnRef' = [lnRef EXCEPT ![d] = "ln"]
+                 /\ blocked' = [blocked EXCEPT ![d] = FALSE]
+                 /\ blockedByPart' = [blockedByPart EXCEPT ![d] = FALSE]
+                 /\ reachedPending' = [reachedPending EXCEPT ![d] = TRUE]
+                 /\ lnPending' = Append(lnPending, d)
+                 /\ UNCHANGED <<closeErr, enteredBlockedWithLn>>
     /\ UNCHANGED <<
             netVars, lnOpen, refusedDials, refused, faultOps,
-            ctxState, claimed, part, isolated, hold, enteredBlockedWithLn, expectedLnTimeout, sawRefusedOnUnblock,
+            ctxState, claimed, part, isolated, hold, expectedLnTimeout, sawRefusedOnUnblock,
             statVars, resVars
        >>
 
-\* Blocked dial exits its wait loop after ctx end or Net.Close.
+\* Blocked or handshaking dial exits its wait loop after ctx end or Net.Close.
 DialBlockedExit(d) ==
-    /\ scenario = "dial_queue"
-    /\ dialPC[d] = "blocked_wait"
+    /\ IsDialScenario
+    /\ InScenarioDials(d)
+    /\ dialPC[d] \in {"blocked_wait", "handshake_wait"}
     /\ Ended(d)
     /\ blockedDials' = blockedDials \ {d}
     /\ dialPC' = [dialPC EXCEPT ![d] = "failing"]
@@ -357,9 +393,89 @@ DialBlockedExit(d) ==
             statVars, resVars
        >>
 
+\* Handshake timer fires inside waitHandshakeDelayLocked without pausing while blocked.
+HandshakeTimerFire ==
+    /\ scenario = "handshake"
+    /\ dialPC["d1"] = "handshake_wait"
+    /\ ~hsDelayDone
+    /\ ~Ended("d1")
+    /\ hsDelayDone' = TRUE
+    /\ UNCHANGED <<
+            netVars, queueVars, dialVars,
+            netPart, netHeld, lnPart, lnHeld,
+            expectedNetPart, expectedNetHeld, expectedLnPart, expectedLnHeld,
+            fifoViolation, claimedInvalid, hsShareExpired, hsBlockedLnSpin,
+            resVars
+       >>
+
+\* Open handshake finishes, refuses on listener close or RefuseDials, or queues on ln.pending.
+HandshakeResume ==
+    /\ scenario = "handshake"
+    /\ dialPC["d1"] = "handshake_wait"
+    /\ ~Ended("d1")
+    /\ ~blocked["d1"]
+    /\ (~lnOpen \/ refused \/ hsDelayDone)
+    /\ blockedDials' = blockedDials \ {"d1"}
+    /\ IF ~lnOpen \/ refused
+       THEN /\ dialPC' = [dialPC EXCEPT !["d1"] = "done"]
+            /\ closeErr' = [closeErr EXCEPT !["d1"] = "refused"]
+            /\ UNCHANGED <<lnPending, lnRef, reachedPending>>
+       ELSE /\ dialPC' = [dialPC EXCEPT !["d1"] = "queued"]
+            /\ lnRef' = [lnRef EXCEPT !["d1"] = "ln"]
+            /\ reachedPending' = [reachedPending EXCEPT !["d1"] = TRUE]
+            /\ lnPending' = Append(lnPending, "d1")
+            /\ UNCHANGED closeErr
+    /\ UNCHANGED <<
+            netVars, lnOpen, refusedDials, refused, faultOps,
+            blocked, blockedByPart, ctxState, claimed, part, isolated, hold,
+            enteredBlockedWithLn, expectedLnTimeout, sawRefusedOnUnblock,
+            netPart, netHeld, lnPart, lnHeld,
+            expectedNetPart, expectedNetHeld, expectedLnPart, expectedLnHeld,
+            fifoViolation, claimedInvalid, hsDelayDone, hsShareExpired, hsBlockedLnSpin,
+            resVars
+       >>
+
+\* Watching lnClosed while blocked on a closed listener causes a synctest busy-spin.
+HandshakeObserveClosedLnWhileBlocked ==
+    /\ scenario = "handshake"
+    /\ dialPC["d1"] = "handshake_wait"
+    /\ ~Ended("d1")
+    /\ blocked["d1"]
+    /\ ~lnOpen
+    /\ ~HandshakeBlockedIgnoresClosedListener
+    /\ hsBlockedLnSpin' = TRUE
+    /\ UNCHANGED <<
+            netVars, queueVars, dialVars,
+            netPart, netHeld, lnPart, lnHeld,
+            expectedNetPart, expectedNetHeld, expectedLnPart, expectedLnHeld,
+            fifoViolation, claimedInvalid, hsDelayDone, hsShareExpired,
+            resVars
+       >>
+
+\* Partial deadline (blockedCtx.Done) expires while the handshake path is open.
+HandshakeShareTimeout ==
+    /\ scenario = "handshake"
+    /\ dialPC["d1"] = "handshake_wait"
+    /\ ~Ended("d1")
+    /\ ~blocked["d1"]
+    /\ blockedDials' = blockedDials \ {"d1"}
+    /\ dialPC' = [dialPC EXCEPT !["d1"] = "failing"]
+    /\ hsShareExpired' = TRUE
+    /\ expectedLnTimeout' = [expectedLnTimeout EXCEPT !["d1"] = FALSE]
+    /\ UNCHANGED <<
+            netVars, lnOpen, lnPending, refusedDials, refused, faultOps,
+            lnRef, blocked, blockedByPart, closeErr, ctxState, claimed,
+            part, isolated, hold, reachedPending, enteredBlockedWithLn, sawRefusedOnUnblock,
+            netPart, netHeld, lnPart, lnHeld,
+            expectedNetPart, expectedNetHeld, expectedLnPart, expectedLnHeld,
+            fifoViolation, claimedInvalid, hsDelayDone, hsBlockedLnSpin,
+            resVars
+       >>
+
 \* Queued dial exits its offer loop after ctx end, refusal, or Net.Close.
 DialQueuedExit(d) ==
-    /\ scenario = "dial_queue"
+    /\ IsDialScenario
+    /\ InScenarioDials(d)
     /\ dialPC[d] = "queued"
     /\ ~claimed[d]
     /\ Ended(d)
@@ -373,10 +489,11 @@ DialQueuedExit(d) ==
             statVars, resVars
        >>
 
-\* Context deadline expires for a dial waiting in blocked_wait or queued.
+\* Context deadline expires for a dial waiting in blocked_wait, handshake_wait, or queued.
 DialTimeout(d) ==
-    /\ scenario = "dial_queue"
-    /\ dialPC[d] \in {"blocked_wait", "queued"}
+    /\ IsDialScenario
+    /\ InScenarioDials(d)
+    /\ dialPC[d] \in {"blocked_wait", "handshake_wait", "queued"}
     /\ ~Ended(d)
     /\ ~claimed[d]
     /\ ctxState' = [ctxState EXCEPT ![d] = "timeout"]
@@ -391,11 +508,12 @@ DialTimeout(d) ==
             statVars, resVars
        >>
 
-\* Context cancels for a dial waiting in blocked_wait or queued (does NOT count as timeout).
+\* Context cancels for a dial waiting in blocked_wait, handshake_wait, or queued (does NOT count as timeout).
 DialCancel(d) ==
-    /\ scenario = "dial_queue"
+    /\ IsDialScenario
+    /\ InScenarioDials(d)
     /\ AllowCancel
-    /\ dialPC[d] \in {"blocked_wait", "queued"}
+    /\ dialPC[d] \in {"blocked_wait", "handshake_wait", "queued"}
     /\ ~Ended(d)
     /\ ~claimed[d]
     /\ ctxState' = [ctxState EXCEPT ![d] = "cancel"]
@@ -408,7 +526,8 @@ DialCancel(d) ==
 
 \* (*Net).dialFailure records blocked timeouts in n.streamStats and ln.stats.
 DialFinishFailure(d) ==
-    /\ scenario = "dial_queue"
+    /\ IsDialScenario
+    /\ InScenarioDials(d)
     /\ dialPC[d] = "failing"
     /\ dialPC' = [dialPC EXCEPT ![d] = "done"]
     /\ IF closeErr[d] = "none" /\ ctxState[d] = "timeout" /\ blocked[d]
@@ -438,14 +557,14 @@ DialFinishFailure(d) ==
             netVars, queueVars,
             lnRef, blocked, blockedByPart, closeErr, ctxState, claimed,
             part, isolated, hold, reachedPending, enteredBlockedWithLn, expectedLnTimeout, sawRefusedOnUnblock,
-            fifoViolation, claimedInvalid, resVars
+            fifoViolation, claimedInvalid, hsDelayDone, hsShareExpired, hsBlockedLnSpin, resVars
        >>
 
 \* (*StreamListener).acceptFromNet scans l.pending in FIFO order, skipping
 \* ended and blocked dials so earlier blocked/ended dials do not head-of-line
 \* block later eligible dials.
 AcceptClaim ==
-    /\ scenario = "dial_queue"
+    /\ IsDialScenario
     /\ ~netClosed
     /\ lnOpen
     /\ Len(lnPending) > 0
@@ -471,6 +590,7 @@ AcceptClaim ==
             part, isolated, hold, reachedPending, enteredBlockedWithLn, expectedLnTimeout, sawRefusedOnUnblock,
             netPart, netHeld, lnPart, lnHeld,
             expectedNetPart, expectedNetHeld, expectedLnPart, expectedLnHeld,
+            hsDelayDone, hsShareExpired, hsBlockedLnSpin,
             resVars
        >>
 
@@ -478,14 +598,15 @@ AcceptClaim ==
 \* queued dials to n.refusedDials, clears ln.pending, and clears bd.ln for live
 \* blockedDials targeting ln.
 ListenerClose ==
-    /\ scenario = "dial_queue"
+    /\ IsDialScenario
     /\ AllowListenerClose
     /\ ~netClosed
     /\ lnOpen
     /\ lnOpen' = FALSE
     /\ LET pendingDials == PendingSet
        IN /\ closeErr' = [d \in Dials |->
-                IF d \in pendingDials /\ ~Ended(d) /\ ~blocked[d]
+                IF (d \in pendingDials /\ ~Ended(d) /\ ~blocked[d])
+                   \/ (scenario = "handshake" /\ d \in blockedDials /\ dialPC[d] = "handshake_wait" /\ ~Ended(d) /\ ~blocked[d])
                 THEN "refused"
                 ELSE closeErr[d]]
           /\ refusedDials' = IF UnregisterClearsBlockedDialListenerAndRetainsRefused
@@ -629,6 +750,11 @@ AllQuiescent ==
             /\ Len(lnPending) = 0
             /\ blockedDials = {}
             /\ refusedDials = {})
+    /\ (scenario = "handshake" =>
+            /\ (dialPC["d1"] \in {"accepted", "done"} \/ (netClosed /\ dialPC["d1"] = "idle"))
+            /\ Len(lnPending) = 0
+            /\ blockedDials = {}
+            /\ refusedDials = {})
     /\ (scenario = "resolve" =>
             /\ (resPC = "done" \/ (netClosed /\ resPC = "idle"))
             /\ ~resAfterFuncRunning)
@@ -664,6 +790,10 @@ Next ==
     \/ StepDialStart
     \/ StepDialBlockedResume
     \/ StepDialBlockedExit
+    \/ HandshakeTimerFire
+    \/ HandshakeResume
+    \/ HandshakeObserveClosedLnWhileBlocked
+    \/ HandshakeShareTimeout
     \/ StepDialQueuedExit
     \/ StepDialTimeout
     \/ StepDialCancel
@@ -713,6 +843,12 @@ RefusedUnblockedDialNeverSucceeds ==
     \A d \in Dials :
         /\ (sawRefusedOnUnblock[d] => (dialPC[d] # "accepted" /\ closeErr[d] = "refused"))
         /\ ((refused /\ d \in PendingSet /\ ~Ended(d)) => blocked[d])
+
+HandshakeRespectsTimerAndBlockers ==
+    scenario = "handshake" =>
+        /\ (dialPC["d1"] \in {"queued", "accepted"} => hsDelayDone)
+        /\ ~hsBlockedLnSpin
+        /\ (hsShareExpired => (dialPC["d1"] \in {"failing", "done"} /\ ~blocked["d1"] /\ closeErr["d1"] = "none" /\ ~expectedLnTimeout["d1"]))
 
 ResolveEventuallyExitsOnClose ==
     (resPC \in {"after_func", "lookup", "drain_done"} /\ netClosed) ~> (resPC = "done")

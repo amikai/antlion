@@ -183,11 +183,39 @@ type StreamConfig struct {
 	// This differs from [PipeListener.SetReadBufferSize], where zero blocks
 	// writes.
 	ReadBufferSize int
+
+	// HandshakeDelay delays each [Net] TCP dial (via [Net.Dial],
+	// [Net.DialContext], [Net.DialFromContext], [Net.Dialer], or a [Net]-bound
+	// [StreamListener.DialContext]) by a fixed duration on a bubble-local timer
+	// before the dial appears to [StreamListener.Accept]. Zero disables the
+	// delay, and negative values panic in [Net.SetStreamConfig],
+	// [Net.SetLinkStreamConfig], [StreamListener.SetConfig], and
+	// [NewStreamListener].
+	//
+	// During the delay, the dial keeps its client port reserved and remains
+	// subject to ctx, multi-target partial deadlines, [Net.Close],
+	// [StreamListener.Close], [Net.RefuseDials], [Net.SetPartition],
+	// [Net.Isolate], and [Net.Hold] (including [StreamStats.Partitioned] and
+	// [StreamStats.Held] timeout accounting). A blocker active at dial start
+	// clears before the timer starts. A blocker applied mid-handshake keeps the
+	// dial from completing until cleared without pausing or extending the
+	// remaining timer duration.
+	//
+	// The delay is snapshotted alongside the rest of [StreamConfig] (from
+	// [Net.SetLinkStreamConfig] or [StreamListener.Config]), so mid-handshake
+	// config changes do not affect an in-progress handshake. Standalone
+	// [NewStreamListener] listeners ignore HandshakeDelay, and it does not
+	// increment [StreamStats.DelayedConns] (which counts [StreamFault] delays
+	// drawn at Accept).
+	HandshakeDelay time.Duration
 }
 
 func validateStreamConfig(cfg StreamConfig) {
 	if cfg.MinDelay < 0 || cfg.MaxDelay < 0 {
 		panic("wiretest: negative stream Delay")
+	}
+	if cfg.HandshakeDelay < 0 {
+		panic("wiretest: negative stream HandshakeDelay")
 	}
 	if cfg.MaxDelay > 0 && cfg.MaxDelay < cfg.MinDelay {
 		panic("wiretest: stream MaxDelay < MinDelay")
@@ -309,8 +337,9 @@ type pendingTCPDial struct {
 	cliAP         netip.AddrPort
 	srvAP         netip.AddrPort
 	ctxDone       <-chan struct{}
-	blockedDone   <-chan struct{} // Ends the dial only while blocked is set.
+	blockedDone   <-chan struct{} // Ends the dial while blocked is set; also bounds open HandshakeDelay waits without recording blocked-timeout stats.
 	ln            *StreamListener
+	handshaking   bool
 	blocked       bool
 	blockedByPart bool
 	blockWake     chan struct{} // Closed when blocked becomes true.
@@ -651,7 +680,7 @@ func (n *Net) Listen(network, address string) (*StreamListener, error) {
 	ln := newStreamListener(subSeed, n.streamCfg, n, ap, tcpAddr)
 	n.tcpListeners[ap] = ln
 	for _, bd := range n.blockedDials {
-		if bd.srvAP == ap && (bd.ln == nil || bd.ln.isClosed()) && !bd.ended() {
+		if !bd.handshaking && bd.srvAP == ap && (bd.ln == nil || bd.ln.isClosed()) && !bd.ended() {
 			bd.ln = ln
 		}
 	}
@@ -951,8 +980,10 @@ func (n *Net) dialUDP(ctx context.Context, fam addrFamily, localAddr, remoteAddr
 }
 
 // dialTCP bounds waits on a partitioned or held path by blockedCtx, which is ctx
-// or a child of it. A dial that only waits for Accept keeps the whole of ctx:
-// real TCP would already have connected through the listen backlog.
+// or a child of it. blockedCtx also bounds open HandshakeDelay waits without
+// recording Partitioned or Held stats. A dial that only waits for Accept keeps
+// the whole of ctx: real TCP would already have connected through the listen
+// backlog.
 func (n *Net) dialTCP(ctx, blockedCtx context.Context, fam addrFamily, localAddr, remoteAddr string) (net.Conn, error) {
 	locIP, locPort, remoteAP, err := resolveDialEndpoints("tcp", fam, localAddr, remoteAddr, func(ap netip.AddrPort) net.Addr {
 		return tcpAddrFromAddrPort(ap)
@@ -1060,6 +1091,29 @@ func (n *Net) dialTCP(ctx, blockedCtx context.Context, fam addrFamily, localAddr
 	if !overridden {
 		cfg = ln.Config()
 	}
+	if cfg.HandshakeDelay > 0 {
+		ok, shareExpired := n.waitHandshakeDelayLocked(ln, pd, cfg.HandshakeDelay)
+		if !ok {
+			delete(n.tcpClientPorts, localAP)
+			n.mu.Unlock()
+			var dialErr error
+			if shareExpired {
+				dialErr = blockedCtx.Err()
+				if dialErr == nil {
+					dialErr = ctx.Err()
+				}
+			} else {
+				dialErr = n.dialFailure(ctx, blockedCtx, pd)
+			}
+			return nil, &net.OpError{
+				Op:     "dial",
+				Net:    "tcp",
+				Source: cloneTCPAddr(localTCP),
+				Addr:   cloneTCPAddr(remoteTCP),
+				Err:    dialErr,
+			}
+		}
+	}
 	bufSize := cfg.ReadBufferSize
 	if bufSize == 0 {
 		bufSize = DefaultPipeBufferSize
@@ -1131,6 +1185,75 @@ func (n *Net) dialTCP(ctx, blockedCtx context.Context, fam addrFamily, localAddr
 		Addr:   cloneTCPAddr(remoteTCP),
 		Err:    n.dialFailure(ctx, blockedCtx, pd),
 	}
+}
+
+// waitHandshakeDelayLocked waits for delay on a bubble-local timer before
+// queueing pd on ln. The caller holds n.mu with pd unblocked, live, and not
+// refused, and waitHandshakeDelayLocked returns with n.mu held. If ok is true,
+// the dial may queue immediately without releasing n.mu.
+func (n *Net) waitHandshakeDelayLocked(ln *StreamListener, pd *pendingTCPDial, delay time.Duration) (ok, shareExpired bool) {
+	pd.ln = ln
+	pd.handshaking = true
+	pd.blocked = false
+	pd.blockedByPart = false
+	n.blockedDials = append(n.blockedDials, pd)
+	n.mu.Unlock()
+
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	timerC := timer.C
+	delayDone := false
+
+	n.mu.Lock()
+	for !pd.ended() {
+		if !pd.blocked && ln.isClosed() {
+			pd.closeErr = syscall.ECONNREFUSED
+			break
+		}
+		if !pd.blocked && chanClosed(pd.blockedDone) {
+			break
+		}
+		if delayDone && !pd.blocked {
+			break
+		}
+		lnClosed := ln.pipe.closed
+		if pd.blocked {
+			lnClosed = nil
+		}
+		var waitTimer <-chan time.Time
+		if !delayDone {
+			waitTimer = timerC
+		}
+		blockWake, partWake := pd.blockWake, n.partWake
+		n.mu.Unlock()
+		select {
+		case <-waitTimer:
+			delayDone = true
+			timerC = nil
+		case <-blockWake:
+		case <-partWake:
+		case <-lnClosed:
+		case <-n.closedCh:
+		case <-pd.ctxDone:
+		case <-pd.blockedDone:
+		}
+		n.mu.Lock()
+	}
+	n.blockedDials.removeLocked(pd)
+	pd.handshaking = false
+	if pd.ended() {
+		return false, false
+	}
+	if !pd.blocked && chanClosed(pd.blockedDone) {
+		return false, true
+	}
+	if !delayDone || pd.blocked || ln.isClosed() || n.isRefusedLocked(pd.cliAP, pd.srvAP) {
+		if ln.isClosed() || n.isRefusedLocked(pd.cliAP, pd.srvAP) {
+			pd.closeErr = syscall.ECONNREFUSED
+		}
+		return false, false
+	}
+	return true, false
 }
 
 // Once removed from its queue, pd belongs to the dialer. Read Err outside
@@ -1259,7 +1382,14 @@ func (n *Net) unregisterListenerLocked(ln *StreamListener) {
 	ln.pending = nil
 	for _, bd := range n.blockedDials {
 		if bd.ln == ln && !bd.ended() {
-			bd.ln = n.openTCPListenerLocked(bd.srvAP)
+			if bd.handshaking {
+				if !bd.blocked {
+					bd.closeErr = syscall.ECONNREFUSED
+				}
+				bd.ln = nil
+			} else {
+				bd.ln = n.openTCPListenerLocked(bd.srvAP)
+			}
 		}
 	}
 }

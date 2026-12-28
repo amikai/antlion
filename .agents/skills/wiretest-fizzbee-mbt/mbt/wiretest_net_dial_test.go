@@ -59,8 +59,14 @@ var actionRegistry = map[string]map[string]mbt.ActionFunc{
 		"UnblockThenAllowSrv": func(inst any, args []mbt.Arg) (any, error) {
 			return inst.(NetSwitchRole).ActionUnblockThenAllowSrv(args)
 		},
+		"ToggleHandshakeDelay": func(inst any, args []mbt.Arg) (any, error) {
+			return inst.(NetSwitchRole).ActionToggleHandshakeDelay(args)
+		},
 		"StartDial": func(inst any, args []mbt.Arg) (any, error) {
 			return inst.(NetSwitchRole).ActionStartDial(args)
+		},
+		"AdvanceHandshake": func(inst any, args []mbt.Arg) (any, error) {
+			return inst.(NetSwitchRole).ActionAdvanceHandshake(args)
 		},
 		"ProbeDuplicatePort": func(inst any, args []mbt.Arg) (any, error) {
 			return inst.(NetSwitchRole).ActionProbeDuplicatePort(args)
