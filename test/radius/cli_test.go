@@ -39,9 +39,10 @@ type radClient struct {
 func (c radClient) run(t *testing.T, addr, mode, attrs string, extraFlags ...string) clitest.ExecResult {
 	t.Helper()
 	secretFile := clitest.WriteFile(t, "secret", []byte(testSecret))
-	// radclient counts its timeout in whole clock seconds, so -t 1 can expire
-	// right after sending. -t 2 waits for at least one second.
-	args := []string{"-x", "-r", "1", "-t", "2", "-S", secretFile}
+	// radclient computes wake = timestamp + timeout*(retries-tries) in whole
+	// seconds, so -r 1 makes wake == timestamp and can exit 0 before reading a
+	// reply when the clock ticks. -r 2 -t 2 keeps attempt 1 alive past a tick.
+	args := []string{"-x", "-r", "2", "-t", "2", "-S", secretFile}
 	if isIPv6Addr(addr) {
 		args = append(args, "-6")
 	}
@@ -243,7 +244,7 @@ func TestRadclientInterop(t *testing.T) {
 		})
 		attrs := papAttrs + "Message-Authenticator = 0x00\n"
 		res := rc.run(t, srv.Addr, "auth", attrs, "-b")
-		// radclient 3.2.5 intermittently exits 0 when discarding a reply before the retry timer elapses.
+		// radclient can exit 0 on the final attempt when wake < now fires before stats.lost++.
 		assert.Contains(t, res.Output, "discarding packet due to Blast RADIUS checks", res.Output)
 		assert.NotContains(t, res.Output, "Received Access-Accept", res.Output)
 	})
@@ -265,8 +266,10 @@ func TestRadclientInterop(t *testing.T) {
 			ex.Drop()
 		})
 		res := rc.run(t, srv.Addr, "auth", papAttrs)
-		assert.NotEqual(t, 0, res.ExitCode, res.Output)
-		assert.GreaterOrEqual(t, res.Elapsed, 900*time.Millisecond)
+		// radclient can exit 0 on the final attempt when wake < now fires before stats.lost++.
+		assert.Equal(t, 2, strings.Count(res.Output, "Sent Access-Request"), res.Output)
+		assert.NotContains(t, res.Output, "Received", res.Output)
+		assert.GreaterOrEqual(t, res.Elapsed, 1900*time.Millisecond)
 		assert.GreaterOrEqual(t, srv.RequestCount(), 1)
 	})
 
