@@ -1721,11 +1721,16 @@ func (n *Net) refusePendingDialsLocked() {
 	if len(n.refused) == 0 {
 		return
 	}
+	n.refuseMatchingDialsLocked(n.blockedDials)
 	for _, ln := range n.tcpListeners {
-		for _, pd := range ln.pending {
-			if !pd.ended() && !pd.blocked && n.isRefusedLocked(pd.cliAP, pd.srvAP) {
-				pd.closeErr = syscall.ECONNREFUSED
-			}
+		n.refuseMatchingDialsLocked(ln.pending)
+	}
+}
+
+func (n *Net) refuseMatchingDialsLocked(dials tcpDialQueue) {
+	for _, pd := range dials {
+		if !pd.ended() && !pd.blocked && n.isRefusedLocked(pd.cliAP, pd.srvAP) {
+			pd.closeErr = syscall.ECONNREFUSED
 		}
 	}
 }

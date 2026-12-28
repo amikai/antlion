@@ -114,6 +114,7 @@ type bubbleState struct {
 	isolatedCli bool
 	holdC2S     bool
 	holdS2C     bool
+	refusedSrv  bool
 
 	listenerOpen bool
 	dialsStarted int64
@@ -264,6 +265,7 @@ func (s *bubbleState) snapshot() (map[string]any, error) {
 		"isolated_cli":    s.isolatedCli,
 		"hold_c2s":        s.holdC2S,
 		"hold_s2c":        s.holdS2C,
+		"refused_srv":     s.refusedSrv,
 		"listener_open":   s.listenerOpen,
 		"accept_waiting":  s.acceptInFlight,
 		"dial_state":      dialState,
@@ -500,6 +502,43 @@ func (a *NetSwitchRoleAdapter) ActionReleaseAll(_ []mbt.Arg) (any, error) {
 		s.vnet.ReleaseAll()
 		s.holdC2S = false
 		s.holdS2C = false
+	})
+}
+
+func (a *NetSwitchRoleAdapter) ActionRefuseSrv(_ []mbt.Arg) (any, error) {
+	return a.apply(func(s *bubbleState) {
+		if s.refusedSrv {
+			return
+		}
+		s.vnet.RefuseDials(serverTCPAddr)
+		s.refusedSrv = true
+	})
+}
+
+func (a *NetSwitchRoleAdapter) ActionAllowSrv(_ []mbt.Arg) (any, error) {
+	return a.apply(func(s *bubbleState) {
+		if !s.refusedSrv {
+			return
+		}
+		s.vnet.AllowDials(serverTCPAddr)
+		s.refusedSrv = false
+	})
+}
+
+func (a *NetSwitchRoleAdapter) ActionUnblockThenAllowSrv(_ []mbt.Arg) (any, error) {
+	return a.apply(func(s *bubbleState) {
+		if !s.refusedSrv || !s.isBlocked() {
+			return
+		}
+		s.vnet.HealAll()
+		s.vnet.ReleaseAll()
+		s.vnet.AllowDials(serverTCPAddr)
+		s.partC2S = false
+		s.partS2C = false
+		s.isolatedCli = false
+		s.holdC2S = false
+		s.holdS2C = false
+		s.refusedSrv = false
 	})
 }
 

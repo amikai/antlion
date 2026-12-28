@@ -19,6 +19,7 @@ VARIABLES
     lnPending,
     blockedDials,
     refusedDials,
+    refused,
     faultOps,
     dialPC,
     lnRef,
@@ -33,6 +34,7 @@ VARIABLES
     reachedPending,
     enteredBlockedWithLn,
     expectedLnTimeout,
+    sawRefusedOnUnblock,
     netPart,
     netHeld,
     lnPart,
@@ -52,10 +54,11 @@ VARIABLES
     resErr
 
 netVars == <<scenario, netMu, netClosed, closeCancelCalled>>
-queueVars == <<lnOpen, lnPending, blockedDials, refusedDials, faultOps>>
+queueVars == <<lnOpen, lnPending, blockedDials, refusedDials, refused, faultOps>>
 dialVars == <<
     dialPC, lnRef, blocked, blockedByPart, closeErr, ctxState, claimed,
-    part, isolated, hold, reachedPending, enteredBlockedWithLn, expectedLnTimeout
+    part, isolated, hold, reachedPending, enteredBlockedWithLn, expectedLnTimeout,
+    sawRefusedOnUnblock
 >>
 statVars == <<
     netPart, netHeld, lnPart, lnHeld,
@@ -69,9 +72,10 @@ resVars == <<
 
 vars == <<
     scenario, netMu, netClosed, closeCancelCalled,
-    lnOpen, lnPending, blockedDials, refusedDials, faultOps,
+    lnOpen, lnPending, blockedDials, refusedDials, refused, faultOps,
     dialPC, lnRef, blocked, blockedByPart, closeErr, ctxState, claimed,
     part, isolated, hold, reachedPending, enteredBlockedWithLn, expectedLnTimeout,
+    sawRefusedOnUnblock,
     netPart, netHeld, lnPart, lnHeld,
     expectedNetPart, expectedNetHeld, expectedLnPart, expectedLnHeld,
     fifoViolation, claimedInvalid,
@@ -113,6 +117,7 @@ Init ==
     /\ lnPending = << >>
     /\ blockedDials = {}
     /\ refusedDials = {}
+    /\ refused = FALSE
     /\ faultOps = 0
     /\ dialPC = [d \in Dials |-> "idle"]
     /\ lnRef = [d \in Dials |-> "none"]
@@ -127,6 +132,7 @@ Init ==
     /\ reachedPending = [d \in Dials |-> FALSE]
     /\ enteredBlockedWithLn = [d \in Dials |-> FALSE]
     /\ expectedLnTimeout = [d \in Dials |-> FALSE]
+    /\ sawRefusedOnUnblock = [d \in Dials |-> FALSE]
     /\ netPart = 0
     /\ netHeld = 0
     /\ lnPart = 0
@@ -145,9 +151,9 @@ Init ==
     /\ resSawCloseBeforePostCheck = FALSE
     /\ resErr = "none"
 
-\* Apply syncActiveStreamsLocked + syncPendingDialsLocked + refusedDials.refuseLocked
-\* after changing part/isolated/hold for dial target.
-SyncFaults(newPart, newIso, newHold) ==
+\* Apply syncActiveStreamsLocked + syncPendingDialsLocked + refusePendingDialsLocked
+\* + refusedDials.refuseLocked after changing part/isolated/hold/refused.
+SyncFaults(newPart, newIso, newHold, newRefused) ==
     LET tracked == blockedDials \cup PendingSet \cup refusedDials
         newBlocked == [d \in Dials |->
             IF d \in tracked /\ ~Ended(d)
@@ -160,15 +166,20 @@ SyncFaults(newPart, newIso, newHold) ==
     IN /\ part' = newPart
        /\ isolated' = newIso
        /\ hold' = newHold
+       /\ refused' = newRefused
        /\ blocked' = newBlocked
        /\ blockedByPart' = newBlockedByPart
+       /\ sawRefusedOnUnblock' = [d \in Dials |->
+            sawRefusedOnUnblock[d] \/ (d \in (blockedDials \cup PendingSet) /\ ~Ended(d) /\ ~newBlocked[d] /\ newRefused)]
        /\ closeErr' = [d \in Dials |->
-            IF d \in refusedDials /\ ~Ended(d) /\ ~newBlocked[d]
+            IF (d \in refusedDials /\ ~Ended(d) /\ ~newBlocked[d])
+               \/ (d \in PendingSet /\ newRefused /\ ~Ended(d) /\ ~newBlocked[d])
+               \/ (RefuseClearsUnblockedDialsUnderLock /\ d \in blockedDials /\ newRefused /\ ~Ended(d) /\ ~newBlocked[d])
             THEN "refused"
             ELSE closeErr[d]]
        /\ refusedDials' = {d \in refusedDials : ~Ended(d) /\ newBlocked[d]}
 
-\* ---- Fault rules (SetPartition, Isolate, Rejoin, Hold, Release, Heal) ----
+\* ---- Fault rules (SetPartition, Isolate, Rejoin, Hold, Release, Heal, RefuseDials, AllowDials) ----
 
 NetSetPartition(d, val) ==
     /\ scenario = "dial_queue"
@@ -177,7 +188,7 @@ NetSetPartition(d, val) ==
     /\ faultOps < MaxFaultOps
     /\ part[d] # val
     /\ faultOps' = faultOps + 1
-    /\ SyncFaults([part EXCEPT ![d] = val], isolated, hold)
+    /\ SyncFaults([part EXCEPT ![d] = val], isolated, hold, refused)
     /\ UNCHANGED <<
             netVars, lnOpen, lnPending, blockedDials,
             dialPC, lnRef, ctxState, claimed, reachedPending, enteredBlockedWithLn, expectedLnTimeout,
@@ -191,7 +202,7 @@ NetIsolate(d) ==
     /\ faultOps < MaxFaultOps
     /\ ~isolated[d]
     /\ faultOps' = faultOps + 1
-    /\ SyncFaults(part, [isolated EXCEPT ![d] = TRUE], hold)
+    /\ SyncFaults(part, [isolated EXCEPT ![d] = TRUE], hold, refused)
     /\ UNCHANGED <<
             netVars, lnOpen, lnPending, blockedDials,
             dialPC, lnRef, ctxState, claimed, reachedPending, enteredBlockedWithLn, expectedLnTimeout,
@@ -205,7 +216,7 @@ NetRejoin(d) ==
     /\ faultOps < MaxFaultOps
     /\ isolated[d]
     /\ faultOps' = faultOps + 1
-    /\ SyncFaults(part, [isolated EXCEPT ![d] = FALSE], hold)
+    /\ SyncFaults(part, [isolated EXCEPT ![d] = FALSE], hold, refused)
     /\ UNCHANGED <<
             netVars, lnOpen, lnPending, blockedDials,
             dialPC, lnRef, ctxState, claimed, reachedPending, enteredBlockedWithLn, expectedLnTimeout,
@@ -219,7 +230,7 @@ NetHold(d) ==
     /\ faultOps < MaxFaultOps
     /\ ~hold[d]
     /\ faultOps' = faultOps + 1
-    /\ SyncFaults(part, isolated, [hold EXCEPT ![d] = TRUE])
+    /\ SyncFaults(part, isolated, [hold EXCEPT ![d] = TRUE], refused)
     /\ UNCHANGED <<
             netVars, lnOpen, lnPending, blockedDials,
             dialPC, lnRef, ctxState, claimed, reachedPending, enteredBlockedWithLn, expectedLnTimeout,
@@ -233,7 +244,7 @@ NetRelease(d) ==
     /\ faultOps < MaxFaultOps
     /\ hold[d]
     /\ faultOps' = faultOps + 1
-    /\ SyncFaults(part, isolated, [hold EXCEPT ![d] = FALSE])
+    /\ SyncFaults(part, isolated, [hold EXCEPT ![d] = FALSE], refused)
     /\ UNCHANGED <<
             netVars, lnOpen, lnPending, blockedDials,
             dialPC, lnRef, ctxState, claimed, reachedPending, enteredBlockedWithLn, expectedLnTimeout,
@@ -247,11 +258,34 @@ NetHeal(d) ==
     /\ faultOps < MaxFaultOps
     /\ (part[d] \/ isolated[d])
     /\ faultOps' = faultOps + 1
-    /\ SyncFaults([part EXCEPT ![d] = FALSE], [isolated EXCEPT ![d] = FALSE], hold)
+    /\ SyncFaults([part EXCEPT ![d] = FALSE], [isolated EXCEPT ![d] = FALSE], hold, refused)
     /\ UNCHANGED <<
             netVars, lnOpen, lnPending, blockedDials,
             dialPC, lnRef, ctxState, claimed, reachedPending, enteredBlockedWithLn, expectedLnTimeout,
             statVars, resVars
+       >>
+
+NetRefuse ==
+    /\ scenario = "dial_queue"
+    /\ "refuse" \in FaultKinds
+    /\ ~netClosed
+    /\ ~refused
+    /\ SyncFaults(part, isolated, hold, TRUE)
+    /\ UNCHANGED <<
+            netVars, lnOpen, lnPending, blockedDials, faultOps,
+            dialPC, lnRef, ctxState, claimed, reachedPending, enteredBlockedWithLn, expectedLnTimeout,
+            statVars, resVars
+       >>
+
+NetAllow ==
+    /\ scenario = "dial_queue"
+    /\ "refuse" \in FaultKinds
+    /\ ~netClosed
+    /\ refused
+    /\ refused' = FALSE
+    /\ UNCHANGED <<
+            netVars, lnOpen, lnPending, blockedDials, refusedDials, faultOps,
+            dialVars, statVars, resVars
        >>
 
 \* ---- Multi-dial TCP lifecycle ----
@@ -268,7 +302,7 @@ DialStart(d) ==
             /\ enteredBlockedWithLn' = [enteredBlockedWithLn EXCEPT ![d] = lnOpen]
             /\ blockedDials' = blockedDials \cup {d}
             /\ UNCHANGED <<lnPending, closeErr, reachedPending>>
-       ELSE IF ~lnOpen
+       ELSE IF ~lnOpen \/ refused
             THEN /\ dialPC' = [dialPC EXCEPT ![d] = "done"]
                  /\ closeErr' = [closeErr EXCEPT ![d] = "refused"]
                  /\ UNCHANGED <<lnPending, blockedDials, lnRef, blocked, blockedByPart, reachedPending, enteredBlockedWithLn>>
@@ -280,8 +314,8 @@ DialStart(d) ==
                  /\ lnPending' = Append(lnPending, d)
                  /\ UNCHANGED <<blockedDials, closeErr, enteredBlockedWithLn>>
     /\ UNCHANGED <<
-            netVars, lnOpen, refusedDials, faultOps,
-            ctxState, claimed, part, isolated, hold, expectedLnTimeout,
+            netVars, lnOpen, refusedDials, refused, faultOps,
+            ctxState, claimed, part, isolated, hold, expectedLnTimeout, sawRefusedOnUnblock,
             statVars, resVars
        >>
 
@@ -292,7 +326,7 @@ DialBlockedResume(d) ==
     /\ ~Ended(d)
     /\ ~IsBlocked(d)
     /\ blockedDials' = blockedDials \ {d}
-    /\ IF ~lnOpen
+    /\ IF ~lnOpen \/ refused
        THEN /\ dialPC' = [dialPC EXCEPT ![d] = "done"]
             /\ closeErr' = [closeErr EXCEPT ![d] = "refused"]
             /\ UNCHANGED <<lnPending, lnRef, blocked, blockedByPart, reachedPending>>
@@ -304,8 +338,8 @@ DialBlockedResume(d) ==
             /\ lnPending' = Append(lnPending, d)
             /\ UNCHANGED closeErr
     /\ UNCHANGED <<
-            netVars, lnOpen, refusedDials, faultOps,
-            ctxState, claimed, part, isolated, hold, enteredBlockedWithLn, expectedLnTimeout,
+            netVars, lnOpen, refusedDials, refused, faultOps,
+            ctxState, claimed, part, isolated, hold, enteredBlockedWithLn, expectedLnTimeout, sawRefusedOnUnblock,
             statVars, resVars
        >>
 
@@ -317,9 +351,9 @@ DialBlockedExit(d) ==
     /\ blockedDials' = blockedDials \ {d}
     /\ dialPC' = [dialPC EXCEPT ![d] = "failing"]
     /\ UNCHANGED <<
-            netVars, lnOpen, lnPending, refusedDials, faultOps,
+            netVars, lnOpen, lnPending, refusedDials, refused, faultOps,
             lnRef, blocked, blockedByPart, closeErr, ctxState, claimed,
-            part, isolated, hold, reachedPending, enteredBlockedWithLn, expectedLnTimeout,
+            part, isolated, hold, reachedPending, enteredBlockedWithLn, expectedLnTimeout, sawRefusedOnUnblock,
             statVars, resVars
        >>
 
@@ -333,9 +367,9 @@ DialQueuedExit(d) ==
     /\ refusedDials' = refusedDials \ {d}
     /\ dialPC' = [dialPC EXCEPT ![d] = "failing"]
     /\ UNCHANGED <<
-            netVars, lnOpen, blockedDials, faultOps,
+            netVars, lnOpen, blockedDials, refused, faultOps,
             lnRef, blocked, blockedByPart, closeErr, ctxState, claimed,
-            part, isolated, hold, reachedPending, enteredBlockedWithLn, expectedLnTimeout,
+            part, isolated, hold, reachedPending, enteredBlockedWithLn, expectedLnTimeout, sawRefusedOnUnblock,
             statVars, resVars
        >>
 
@@ -353,7 +387,7 @@ DialTimeout(d) ==
     /\ UNCHANGED <<
             netVars, queueVars,
             dialPC, lnRef, blocked, blockedByPart, closeErr, claimed,
-            part, isolated, hold, reachedPending, enteredBlockedWithLn,
+            part, isolated, hold, reachedPending, enteredBlockedWithLn, sawRefusedOnUnblock,
             statVars, resVars
        >>
 
@@ -368,7 +402,7 @@ DialCancel(d) ==
     /\ UNCHANGED <<
             netVars, queueVars,
             dialPC, lnRef, blocked, blockedByPart, closeErr, claimed,
-            part, isolated, hold, reachedPending, enteredBlockedWithLn, expectedLnTimeout,
+            part, isolated, hold, reachedPending, enteredBlockedWithLn, expectedLnTimeout, sawRefusedOnUnblock,
             statVars, resVars
        >>
 
@@ -403,7 +437,7 @@ DialFinishFailure(d) ==
     /\ UNCHANGED <<
             netVars, queueVars,
             lnRef, blocked, blockedByPart, closeErr, ctxState, claimed,
-            part, isolated, hold, reachedPending, enteredBlockedWithLn, expectedLnTimeout,
+            part, isolated, hold, reachedPending, enteredBlockedWithLn, expectedLnTimeout, sawRefusedOnUnblock,
             fifoViolation, claimedInvalid, resVars
        >>
 
@@ -432,9 +466,9 @@ AcceptClaim ==
                    /\ fifoViolation' = (fifoViolation \/ \E j \in 1..(i - 1) : Eligible(lnPending[j]))
                    /\ claimedInvalid' = (claimedInvalid \/ ~Eligible(d))
     /\ UNCHANGED <<
-            netVars, lnOpen, blockedDials, refusedDials, faultOps,
+            netVars, lnOpen, blockedDials, refusedDials, refused, faultOps,
             lnRef, blocked, blockedByPart, closeErr, ctxState,
-            part, isolated, hold, reachedPending, enteredBlockedWithLn, expectedLnTimeout,
+            part, isolated, hold, reachedPending, enteredBlockedWithLn, expectedLnTimeout, sawRefusedOnUnblock,
             netPart, netHeld, lnPart, lnHeld,
             expectedNetPart, expectedNetHeld, expectedLnPart, expectedLnHeld,
             resVars
@@ -463,9 +497,9 @@ ListenerClose ==
                 THEN "none"
                 ELSE lnRef[d]]
     /\ UNCHANGED <<
-            netVars, blockedDials, faultOps,
+            netVars, blockedDials, refused, faultOps,
             dialPC, blocked, blockedByPart, ctxState, claimed,
-            part, isolated, hold, reachedPending, enteredBlockedWithLn, expectedLnTimeout,
+            part, isolated, hold, reachedPending, enteredBlockedWithLn, expectedLnTimeout, sawRefusedOnUnblock,
             statVars, resVars
        >>
 
@@ -567,10 +601,11 @@ NetCloseBegin ==
     /\ lnPending' = << >>
     /\ blockedDials' = {}
     /\ refusedDials' = {}
+    /\ refused' = FALSE
     /\ UNCHANGED <<
             scenario, netMu, closeCancelCalled, faultOps,
             dialPC, lnRef, blocked, blockedByPart, ctxState, claimed,
-            part, isolated, hold, reachedPending, enteredBlockedWithLn, expectedLnTimeout,
+            part, isolated, hold, reachedPending, enteredBlockedWithLn, expectedLnTimeout, sawRefusedOnUnblock,
             statVars, resVars
        >>
 
@@ -624,6 +659,8 @@ Next ==
     \/ StepHold
     \/ StepRelease
     \/ StepHeal
+    \/ NetRefuse
+    \/ NetAllow
     \/ StepDialStart
     \/ StepDialBlockedResume
     \/ StepDialBlockedExit
@@ -671,6 +708,11 @@ ResolveCancellationAndNoLeak ==
     /\ (resPC = "lookup" => netMu = "free")
     /\ ((resPC \in {"drain_done", "done"} /\ resSawCloseBeforePostCheck) => resErr # "ok")
     /\ (resPC = "done" => ~resAfterFuncRunning)
+
+RefusedUnblockedDialNeverSucceeds ==
+    \A d \in Dials :
+        /\ (sawRefusedOnUnblock[d] => (dialPC[d] # "accepted" /\ closeErr[d] = "refused"))
+        /\ ((refused /\ d \in PendingSet /\ ~Ended(d)) => blocked[d])
 
 ResolveEventuallyExitsOnClose ==
     (resPC \in {"after_func", "lookup", "drain_done"} /\ netClosed) ~> (resPC = "done")

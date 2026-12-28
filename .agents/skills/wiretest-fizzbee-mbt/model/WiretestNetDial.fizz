@@ -12,6 +12,7 @@ role NetSwitch:
         self.isolated_cli = False
         self.hold_c2s = False
         self.hold_s2c = False
+        self.refused_srv = False
 
         self.listener_open = True
         self.accept_waiting = False
@@ -38,7 +39,7 @@ role NetSwitch:
         return part or held
 
     atomic func complete_unblocked_dial():
-        if not self.listener_open:
+        if not self.listener_open or self.refused_srv:
             self.dial_state = "idle"
             self.last_err = "refused"
         elif self.accept_waiting:
@@ -143,6 +144,33 @@ role NetSwitch:
             self.hold_c2s = False
             self.hold_s2c = False
             self.maybe_unblock_dial()
+        else:
+            pass
+
+    atomic action RefuseSrv:
+        if not self.refused_srv:
+            self.refused_srv = True
+            if self.dial_state == "await_accept":
+                self.dial_state = "idle"
+                self.last_err = "refused"
+        else:
+            pass
+
+    atomic action AllowSrv:
+        if self.refused_srv:
+            self.refused_srv = False
+        else:
+            pass
+
+    atomic action UnblockThenAllowSrv:
+        if self.refused_srv and (self.part_c2s or self.part_s2c or self.isolated_cli or self.hold_c2s or self.hold_s2c):
+            self.part_c2s = False
+            self.part_s2c = False
+            self.isolated_cli = False
+            self.hold_c2s = False
+            self.hold_s2c = False
+            self.maybe_unblock_dial()
+            self.refused_srv = False
         else:
             pass
 
@@ -251,3 +279,6 @@ always assertion NoAcceptWaitingWhenAwaitAcceptOrClosed:
 
 always assertion OpenConnRequiresAccepted:
     return net.dial_state != "open" or net.accepted > 0
+
+always assertion NoAwaitAcceptWhenRefused:
+    return not net.refused_srv or net.dial_state != "await_accept"

@@ -50,6 +50,15 @@ var actionRegistry = map[string]map[string]mbt.ActionFunc{
 		"ReleaseAll": func(inst any, args []mbt.Arg) (any, error) {
 			return inst.(NetSwitchRole).ActionReleaseAll(args)
 		},
+		"RefuseSrv": func(inst any, args []mbt.Arg) (any, error) {
+			return inst.(NetSwitchRole).ActionRefuseSrv(args)
+		},
+		"AllowSrv": func(inst any, args []mbt.Arg) (any, error) {
+			return inst.(NetSwitchRole).ActionAllowSrv(args)
+		},
+		"UnblockThenAllowSrv": func(inst any, args []mbt.Arg) (any, error) {
+			return inst.(NetSwitchRole).ActionUnblockThenAllowSrv(args)
+		},
 		"StartDial": func(inst any, args []mbt.Arg) (any, error) {
 			return inst.(NetSwitchRole).ActionStartDial(args)
 		},

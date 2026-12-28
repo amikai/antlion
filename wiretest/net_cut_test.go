@@ -492,15 +492,48 @@ func TestNetRefuseAndAllowDials(t *testing.T) {
 			vnet := wiretest.NewNet(1)
 			defer vnet.Close()
 			addrs := resolveDualHost(t, vnet)
+			firstAddr := net.JoinHostPort(addrs[0].String(), "8080")
 			wantAddr := net.JoinHostPort(addrs[1].String(), "8080")
-			ln := vnet.MustListen("tcp", wantAddr)
+			ln0 := vnet.MustListen("tcp", firstAddr)
+			ln1 := vnet.MustListen("tcp", wantAddr)
+
+			firstAccepted := make(chan net.Conn, 1)
+			secondAccepted := make(chan net.Conn, 1)
+			go func() {
+				if c, err := ln0.Accept(); err == nil {
+					firstAccepted <- c
+				}
+			}()
+			go func() {
+				if c, err := ln1.Accept(); err == nil {
+					secondAccepted <- c
+				}
+			}()
+			synctest.Wait()
+
 			vnet.RefuseDials(ipAddr(addrs[0].String()))
 
-			srv, cli := acceptDialPair(t, vnet, ln, "", dualHost+":8080")
-			defer srv.Close()
+			cli, err := vnet.DialContext(t.Context(), "tcp", dualHost+":8080")
+			if err != nil {
+				t.Fatalf("DialContext(%q): %v", dualHost+":8080", err)
+			}
 			defer cli.Close()
+			select {
+			case srv := <-secondAccepted:
+				defer srv.Close()
+			case c := <-firstAccepted:
+				_ = c.Close()
+				t.Fatalf("first listener %v unexpectedly accepted refused dial", firstAddr)
+			}
 			if cli.RemoteAddr().String() != wantAddr {
 				t.Fatalf("RemoteAddr = %v, want %v", cli.RemoteAddr(), wantAddr)
+			}
+			synctest.Wait()
+			select {
+			case c := <-firstAccepted:
+				_ = c.Close()
+				t.Fatalf("first listener %v unexpectedly accepted refused dial", firstAddr)
+			default:
 			}
 		})
 	})
@@ -677,6 +710,85 @@ func TestNetRefuseInteractionWithBlockers(t *testing.T) {
 			})
 		})
 	}
+
+	t.Run("Rejoin immediately followed by AllowDials still refuses queued and blocked dials", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(1)
+			defer vnet.Close()
+			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
+
+			// Queue d1 in ln.pending before isolating and refusing.
+			d1Err := make(chan error, 1)
+			go func() {
+				c, err := vnet.DialFromContext(t.Context(), "tcp", "10.0.0.1:41001", "10.0.1.1:8080")
+				if c != nil {
+					_ = c.Close()
+				}
+				d1Err <- err
+			}()
+			synctest.Wait()
+
+			vnet.Isolate(ipAddr("10.0.1.1"))
+			vnet.RefuseDials(ipAddr("10.0.1.1"))
+
+			// Start d2 while isolated so it parks in n.blockedDials.
+			d2Err := make(chan error, 1)
+			go func() {
+				c, err := vnet.DialFromContext(t.Context(), "tcp", "10.0.0.1:41002", "10.0.1.1:8080")
+				if c != nil {
+					_ = c.Close()
+				}
+				d2Err <- err
+			}()
+			synctest.Wait()
+
+			// Unblock and immediately allow without yielding between them.
+			vnet.Rejoin(ipAddr("10.0.1.1"))
+			vnet.AllowDials(ipAddr("10.0.1.1"))
+
+			acceptCh := make(chan net.Conn, 1)
+			acceptErrCh := make(chan error, 1)
+			go func() {
+				c, err := ln.Accept()
+				if err != nil {
+					acceptErrCh <- err
+					return
+				}
+				acceptCh <- c
+			}()
+
+			if err := <-d1Err; !errors.Is(err, syscall.ECONNREFUSED) {
+				t.Fatalf("d1 err = %v, want ECONNREFUSED", err)
+			}
+			if err := <-d2Err; !errors.Is(err, syscall.ECONNREFUSED) {
+				t.Fatalf("d2 err = %v, want ECONNREFUSED", err)
+			}
+			select {
+			case c := <-acceptCh:
+				_ = c.Close()
+				t.Fatal("Accept unexpectedly returned a refused dial")
+			case err := <-acceptErrCh:
+				t.Fatalf("Accept failed unexpectedly: %v", err)
+			default:
+			}
+
+			// A third dial after AllowDials succeeds cleanly.
+			cli3, err := vnet.DialFromContext(t.Context(), "tcp", "10.0.0.1:41003", "10.0.1.1:8080")
+			if err != nil {
+				t.Fatalf("third Dial after AllowDials: %v", err)
+			}
+			defer cli3.Close()
+			select {
+			case srv3 := <-acceptCh:
+				defer srv3.Close()
+				if srv3.RemoteAddr().String() != "10.0.0.1:41003" {
+					t.Fatalf("accepted RemoteAddr = %v, want 10.0.0.1:41003", srv3.RemoteAddr())
+				}
+			case err := <-acceptErrCh:
+				t.Fatalf("Accept for third dial: %v", err)
+			}
+		})
+	})
 }
 
 func TestNetCutPreservesPartitionBlackholeIsolation(t *testing.T) {
@@ -758,6 +870,9 @@ func TestNetCutEdgeCasesAndConcurrency(t *testing.T) {
 			mustPanic(t, "RefuseDials(valid, nil)", func() {
 				vnet.RefuseDials(ipAddr("10.0.1.1"), nil)
 			})
+			srv2, cli2 := acceptDialPair(t, vnet, ln, "10.0.0.1:41002", "10.0.1.1:8080")
+			srv2.Close()
+			cli2.Close()
 			vnet.RefuseDials(ipAddr("10.0.1.1"))
 			mustPanic(t, "AllowDials(valid, invalid port)", func() {
 				vnet.AllowDials(ipAddr("10.0.1.1"), &net.TCPAddr{IP: net.IPv4(10, 0, 1, 1), Port: -1})
