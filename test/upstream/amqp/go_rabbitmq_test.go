@@ -25,7 +25,7 @@ import (
 // sending anything until the publisher is replaced.
 func TestGoRabbitMQPublishAfterBlockedConnectionDrops(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in wagslane/go-rabbitmq v0.16.1, not reported yet: a publisher that was blocked when its connection dropped returns ErrPublishBlocked forever")
+		t.Skip("upstream bug in wagslane/go-rabbitmq v0.16.1, https://github.com/wagslane/go-rabbitmq/issues/251: a publisher that was blocked when its connection dropped returns ErrPublishBlocked forever")
 	}
 	synctest.Test(t, func(t *testing.T) {
 		broker, conn := newRabbitMQ(t)
@@ -54,7 +54,7 @@ func TestGoRabbitMQPublishAfterBlockedConnectionDrops(t *testing.T) {
 // synctest bubble would panic instead of reporting the failure.
 func TestGoRabbitMQFailedPublisherClosesChannel(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in wagslane/go-rabbitmq v0.16.1, not reported yet: each failed NewPublisher leaves a channel open")
+		t.Skip("upstream bug in wagslane/go-rabbitmq v0.16.1, https://github.com/wagslane/go-rabbitmq/issues/252: each failed NewPublisher leaves a channel open")
 	}
 	broker, conn := newRabbitMQ(t)
 	broker.refuseExchange.Store(true)
@@ -161,7 +161,7 @@ func TestGoRabbitMQConfirmationReconnectionCount(t *testing.T) {
 // waits on a mutex, and that stops the clock of a synctest bubble.
 func TestGoRabbitMQCloseWaitsForHandler(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in wagslane/go-rabbitmq v0.16.1, not reported yet: Consumer.Close sometimes returns while a handler is running")
+		t.Skip("upstream bug in wagslane/go-rabbitmq v0.16.1, https://github.com/wagslane/go-rabbitmq/issues/253: Consumer.Close sometimes returns while a handler is running")
 	}
 	_, conn := newRabbitMQ(t)
 	for attempt := range 1000 {

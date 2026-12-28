@@ -27,7 +27,7 @@ const reqURL = "http://10.0.1.1:80/file"
 // installs such a middleware, so it has the same effect.
 func TestReqRetryWithAfterResponse(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in imroc/req v3.61.0, not reported yet: OnAfterResponse on a request disables its retries after a network error")
+		t.Skip("upstream bug in imroc/req v3.61.0, https://github.com/imroc/req/issues/560: OnAfterResponse on a request disables its retries after a network error")
 	}
 	synctest.Test(t, func(t *testing.T) {
 		var requests atomic.Int64
@@ -88,7 +88,7 @@ func TestReqRetryClosesPreviousResponse(t *testing.T) {
 // fails in another way: the first attempt closes it, so no retry can succeed.)
 func TestReqRetryDownloadToWriter(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in imroc/req v3.61.0, not reported yet: a retried download to SetOutput keeps the bytes of the failed attempt and returns no error")
+		t.Skip("upstream bug in imroc/req v3.61.0, https://github.com/imroc/req/issues/558: a retried download to SetOutput keeps the bytes of the failed attempt and returns no error")
 	}
 	synctest.Test(t, func(t *testing.T) {
 		const body = "0123456789"
@@ -166,7 +166,7 @@ func TestReqAutoDecodeSplitBody(t *testing.T) {
 // synctest bubble would panic instead of reporting the failure.
 func TestReqParallelDownloadContext(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in imroc/req v3.61.0, not reported yet: ParallelDownload.Do hangs when its context ends before all segments are handed out")
+		t.Skip("upstream bug in imroc/req v3.61.0, https://github.com/imroc/req/issues/559: ParallelDownload.Do hangs when its context ends before all segments are handed out")
 	}
 	content := strings.NewReader("0123456789")
 	client, _, _ := newReqClient(t, func(w http.ResponseWriter, r *http.Request) {
