@@ -3,6 +3,7 @@ package dst_test
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -545,6 +546,23 @@ func runSSHDST(t *testing.T, seed uint64, steps int) sshSimResult {
 	return res
 }
 
+// commandsBySession drops server-wide Seq and stably groups commands by
+// SessionID. Concurrent SSH connections can coalesce back-to-back writes on a
+// PipeConn (for example SSH_MSG_NEWKEYS + SSH_MSG_SERVICE_REQUEST), shifting
+// FaultConn's per-Read jitter draws across runs and swapping arrival order
+// between sessions unblocked by HealAll/Rejoin without changing per-session
+// behavior.
+func commandsBySession(cmds []sshtest.Command) []sshtest.Command {
+	out := slices.Clone(cmds)
+	for i := range out {
+		out[i].Seq = 0
+	}
+	slices.SortStableFunc(out, func(a, b sshtest.Command) int {
+		return cmp.Compare(a.SessionID, b.SessionID)
+	})
+	return out
+}
+
 func checkSSHChaosSeed(t *testing.T, seed uint64, steps int) {
 	t.Helper()
 	r1 := runSSHDST(t, seed, steps)
@@ -553,9 +571,11 @@ func checkSSHChaosSeed(t *testing.T, seed uint64, steps int) {
 		t.Fatalf("seed %d SSH StreamStats diverged:\nrun1=(net=%+v, ln=%+v)\nrun2=(net=%+v, ln=%+v)",
 			seed, r1.netStats, r1.lnStats, r2.netStats, r2.lnStats)
 	}
-	if !slices.Equal(r1.commands, r2.commands) {
+	c1 := commandsBySession(r1.commands)
+	c2 := commandsBySession(r2.commands)
+	if !slices.Equal(c1, c2) {
 		t.Fatalf("seed %d SSH Commands() diverged (len %d vs %d):\nrun1=%+v\nrun2=%+v",
-			seed, len(r1.commands), len(r2.commands), r1.commands, r2.commands)
+			seed, len(c1), len(c2), c1, c2)
 	}
 	if !slices.Equal(r1.trace, r2.trace) {
 		t.Fatalf("seed %d SSH trace diverged:\nrun1=%v\nrun2=%v", seed, r1.trace, r2.trace)
@@ -693,6 +713,9 @@ func FuzzDSTSSHChaos(f *testing.F) {
 	f.Add(uint64(3563), uint8(10))
 	f.Add(uint64(20261227), uint8(8))
 	f.Add(uint64(0x55229911), uint8(10))
+	f.Add(uint64(1428330728), uint8(3))
+	f.Add(uint64(36917945986), uint8(4))
+	f.Add(uint64(536600742459), uint8(4))
 	f.Fuzz(func(t *testing.T, seed uint64, rawSteps uint8) {
 		silenceStdLog(t)
 		steps := 6 + int(rawSteps%7)
