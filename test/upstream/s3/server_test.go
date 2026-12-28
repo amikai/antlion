@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +28,8 @@ type server struct {
 
 	// before runs ahead of each request, without the lock held.
 	before func(w http.ResponseWriter, r *http.Request)
+	// refuse, when set, picks the requests that get AccessDenied.
+	refuse func(r *http.Request) bool
 	// after runs once a request was carried out, before the reply is sent.
 	after func(r *http.Request)
 
@@ -76,7 +80,11 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rec := &recorder{header: w.Header(), status: http.StatusOK}
-	s.handle(rec, r, body)
+	if s.refuse != nil && s.refuse(r) {
+		fail(rec, http.StatusForbidden, "AccessDenied")
+	} else {
+		s.handle(rec, r, body)
+	}
 	if s.after != nil {
 		s.after(r)
 	}
@@ -121,6 +129,13 @@ func (s *server) handle(w http.ResponseWriter, r *http.Request, body []byte) {
 	case r.Method == http.MethodPut:
 		s.objects[name] = object{body, etag(body)}
 		w.Header().Set("ETag", etag(body))
+	case r.Method == http.MethodGet && query.Get("list-type") == "2":
+		fmt.Fprint(w, "<ListBucketResult>")
+		for _, name := range slices.Sorted(maps.Keys(s.objects)) {
+			_, key, _ := strings.Cut(name[1:], "/")
+			fmt.Fprintf(w, "<Contents><Key>%s</Key></Contents>", key)
+		}
+		fmt.Fprint(w, "</ListBucketResult>")
 	default:
 		obj, ok := s.objects[name]
 		if !ok {
@@ -135,9 +150,14 @@ func (s *server) handle(w http.ResponseWriter, r *http.Request, body []byte) {
 		w.Header().Set("ETag", obj.etag)
 		w.Header().Set("Last-Modified", time.Now().UTC().Format(http.TimeFormat))
 		if from, ok := strings.CutPrefix(r.Header.Get("Range"), "bytes="); ok {
-			start, _ := strconv.Atoi(strings.TrimSuffix(from, "-"))
-			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(data)-1, len(data)))
-			data = data[start:]
+			first, last, _ := strings.Cut(from, "-")
+			start, _ := strconv.Atoi(first)
+			end := len(data) - 1
+			if n, err := strconv.Atoi(last); err == nil {
+				end = min(n, end)
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+			data = data[start : end+1]
 			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 			w.WriteHeader(http.StatusPartialContent)
 		}
