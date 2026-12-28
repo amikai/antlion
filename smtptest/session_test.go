@@ -1011,6 +1011,12 @@ func TestQuotedLocalPartSpaces(t *testing.T) {
 	// RFC 5321 §4.1.2 permits spaces only inside a Quoted-string local part.
 	for _, addr := range []string{
 		`"a@b c`,
+		`"a@b"`,
+		`"a"b@example.com`,
+		`a"b"@example.com`,
+		`a@"bc"`,
+		`a\b@example.com`,
+		`@[2001:db8::1]:a@example.com`,
 		`"a b"`,
 		`"a @ b"`,
 		`a b@example.com`,

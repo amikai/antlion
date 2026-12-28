@@ -227,8 +227,36 @@ func collectServerSANs(addrs ...net.Addr) ([]string, []net.IP) {
 		net.IPv4(127, 0, 0, 1),
 		net.IPv6loopback,
 	}
+	addIP := func(rawIP net.IP) {
+		if len(rawIP) == 0 {
+			return
+		}
+		ip, ok := netip.AddrFromSlice(rawIP)
+		if !ok {
+			return
+		}
+		ip = ip.Unmap()
+		if !ip.IsValid() || ip.IsUnspecified() {
+			return
+		}
+		candidate := net.IP(ip.AsSlice())
+		if !slices.ContainsFunc(ipAddrs, func(existing net.IP) bool { return existing.Equal(candidate) }) {
+			ipAddrs = append(ipAddrs, candidate)
+		}
+	}
 	for _, a := range addrs {
 		if isNilAddr(a) || strings.HasPrefix(a.Network(), "unix") {
+			continue
+		}
+		switch ta := a.(type) {
+		case *net.TCPAddr:
+			addIP(ta.IP)
+			continue
+		case *net.UDPAddr:
+			addIP(ta.IP)
+			continue
+		case *net.IPAddr:
+			addIP(ta.IP)
 			continue
 		}
 		raw := strings.TrimSpace(a.String())
@@ -242,21 +270,47 @@ func collectServerSANs(addrs ...net.Addr) ([]string, []net.IP) {
 		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 			host = host[1 : len(host)-1]
 		}
-		if ip, err := netip.ParseAddr(host); err == nil {
-			if !ip.IsUnspecified() {
-				candidate := net.IP(ip.Unmap().AsSlice())
-				if !slices.ContainsFunc(ipAddrs, func(existing net.IP) bool { return existing.Equal(candidate) }) {
-					ipAddrs = append(ipAddrs, candidate)
-				}
-			}
+		hostNoZone, _, hasZone := strings.Cut(host, "%")
+		if ip, err := netip.ParseAddr(hostNoZone); err == nil {
+			addIP(net.IP(ip.Unmap().AsSlice()))
 			continue
 		}
-		if host != "" && !strings.ContainsAny(host, "/\\") && isIA5ASCII(host) &&
+		if hasZone {
+			continue
+		}
+		if validSANHostname(host) &&
 			!slices.ContainsFunc(dnsNames, func(existing string) bool { return strings.EqualFold(existing, host) }) {
 			dnsNames = append(dnsNames, host)
 		}
 	}
 	return dnsNames, ipAddrs
+}
+
+func validSANHostname(host string) bool {
+	host = strings.TrimSuffix(host, ".")
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	lastAllDigits := true
+	for label := range strings.SplitSeq(host, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		allDigits := true
+		for i := range len(label) {
+			c := label[i]
+			isDigit := c >= '0' && c <= '9'
+			isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+			if !isDigit {
+				allDigits = false
+			}
+			if !isDigit && !isAlpha && c != '-' {
+				return false
+			}
+		}
+		lastAllDigits = allDigits
+	}
+	return !lastAllDigits
 }
 
 func isNilAddr(a net.Addr) bool {
@@ -274,15 +328,6 @@ func isNilAddr(a net.Addr) bool {
 		return v == nil
 	}
 	return false
-}
-
-func isIA5ASCII(s string) bool {
-	for i := range len(s) {
-		if s[i] == 0 || s[i] > 0x7f {
-			return false
-		}
-	}
-	return true
 }
 
 func generateClientCA(pkg string) (*x509.Certificate, *ecdsa.PrivateKey, error) {

@@ -128,14 +128,17 @@ func joinHeader(h http.Header, name string) string {
 	if len(h) == 0 {
 		return ""
 	}
-	if vals := h.Values(name); len(vals) > 0 {
-		return strings.Join(vals, ", ")
-	}
-	var all []string
-	for k, vals := range h {
-		if strings.EqualFold(k, name) {
-			all = append(all, vals...)
+	canon := http.CanonicalHeaderKey(name)
+	all := slices.Clone(h[canon])
+	var extraKeys []string
+	for k := range h {
+		if k != canon && strings.EqualFold(k, canon) {
+			extraKeys = append(extraKeys, k)
 		}
+	}
+	slices.Sort(extraKeys)
+	for _, k := range extraKeys {
+		all = append(all, h[k]...)
 	}
 	return strings.Join(all, ", ")
 }

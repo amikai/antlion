@@ -424,7 +424,10 @@ func TestSetupServerWithAddrsVerifiesCustomIPAndDNSSANs(t *testing.T) {
 		&net.TCPAddr{IP: net.IPv4zero, Port: 8443},
 		&net.TCPAddr{IP: net.IPv6unspecified, Port: 8443},
 		&net.TCPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 8443},
+		&net.TCPAddr{IP: net.IPv4(10, 0, 0, 1), Zone: "eth0", Port: 8443},
 		customSANAddr("[::ffff:10.0.0.1]:9443"),
+		customSANAddr("10.0.0.1%eth0:9443"),
+		customSANAddr("pipe::not-a-hostname"),
 		customSANAddr("virtual.test:8443"),
 		customSANAddr("VIRTUAL.TEST:9443"),
 		customSANAddr("LOCALHOST:8443"),
@@ -572,8 +575,13 @@ func TestCloneConnectionStateFieldInventory(t *testing.T) {
 		if sv.IsZero() || cv.IsZero() {
 			t.Fatalf("field tls.ConnectionState.%s was zero in CloneConnectionState check", f.Name)
 		}
-		if sv.Pointer() == cv.Pointer() {
-			t.Fatalf("CloneConnectionState aliased backing storage for tls.ConnectionState.%s", f.Name)
+		switch sv.Kind() {
+		case reflect.Slice, reflect.Map, reflect.Pointer, reflect.Chan, reflect.UnsafePointer:
+			if sv.Pointer() == cv.Pointer() {
+				t.Fatalf("CloneConnectionState aliased backing storage for tls.ConnectionState.%s", f.Name)
+			}
+		default:
+			t.Fatalf("add aliasing check for reference kind %v on tls.ConnectionState.%s", sv.Kind(), f.Name)
 		}
 	}
 }

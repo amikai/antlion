@@ -87,7 +87,7 @@ func validSourceRoute(adl string) bool {
 			return false
 		}
 		dom := hop[1:]
-		if !printableToken(dom) || strings.ContainsAny(dom, "@<>") {
+		if !printableToken(dom) || strings.ContainsAny(dom, "@<>:[]\"\\") {
 			return false
 		}
 		for label := range strings.SplitSeq(dom, ".") {
@@ -109,6 +109,9 @@ func looksLikeUTF8Mailbox(s string) (ok, hasNonASCII bool) {
 		return false, false
 	}
 	quoted := quotedLocalPart(s)
+	if s[0] == '"' && quoted == 0 {
+		return false, false
+	}
 	var domain string
 	if quoted > 0 {
 		domain = s[quoted+1:]
@@ -116,11 +119,11 @@ func looksLikeUTF8Mailbox(s string) (ok, hasNonASCII bool) {
 		var local string
 		var found bool
 		local, domain, found = strings.Cut(s, "@")
-		if !found || local == "" {
+		if !found || local == "" || strings.ContainsAny(local, "\"\\<>") {
 			return false, false
 		}
 	}
-	if domain == "" || strings.Contains(domain, "@") {
+	if domain == "" || strings.ContainsAny(domain, "@\"\\<>") {
 		return false, false
 	}
 	for i, r := range s {

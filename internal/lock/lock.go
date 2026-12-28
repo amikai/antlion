@@ -20,10 +20,16 @@ func NewChanMutex() ChanMutex {
 }
 
 func (m ChanMutex) Lock() {
+	if m == nil {
+		panic("lock: Lock of uninitialized ChanMutex")
+	}
 	m <- struct{}{}
 }
 
 func (m ChanMutex) LockContext(ctx context.Context) error {
+	if m == nil {
+		panic("lock: LockContext of uninitialized ChanMutex")
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -40,5 +46,8 @@ func (m ChanMutex) LockContext(ctx context.Context) error {
 }
 
 func (m ChanMutex) Unlock() {
+	if m == nil {
+		panic("lock: Unlock of uninitialized ChanMutex")
+	}
 	<-m
 }

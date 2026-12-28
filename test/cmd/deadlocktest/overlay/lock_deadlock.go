@@ -41,6 +41,9 @@ func NewChanMutex() ChanMutex {
 }
 
 func (m ChanMutex) Lock() {
+	if m.state == nil {
+		panic("lock: Lock of uninitialized ChanMutex")
+	}
 	gid := currentGoroutineID()
 	if gid != 0 && m.state.owner.Load() == gid {
 		m.state.orderMu.Lock()
@@ -51,6 +54,9 @@ func (m ChanMutex) Lock() {
 }
 
 func (m ChanMutex) LockContext(ctx context.Context) error {
+	if m.state == nil {
+		panic("lock: LockContext of uninitialized ChanMutex")
+	}
 	gid := currentGoroutineID()
 	if gid != 0 && m.state.owner.Load() == gid {
 		m.state.orderMu.Lock()
@@ -73,13 +79,16 @@ func (m ChanMutex) LockContext(ctx context.Context) error {
 }
 
 func (m ChanMutex) Unlock() {
+	if m.state == nil {
+		panic("lock: Unlock of uninitialized ChanMutex")
+	}
 	m.state.owner.Store(0)
 	m.state.orderMu.Unlock()
 	<-m.state.ch
 }
 
 func currentGoroutineID() int64 {
-	var buf [64]byte
+	var buf [128]byte
 	b := buf[:runtime.Stack(buf[:], false)]
 	const prefix = "goroutine "
 	if len(b) <= len(prefix) || string(b[:len(prefix)]) != prefix {
