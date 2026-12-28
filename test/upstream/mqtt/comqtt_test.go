@@ -29,7 +29,7 @@ import (
 // messages pending transmission to the Client".
 func TestComqttQueuedMessageSurvivesRestart(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in wind-c/comqtt v2.6.8, not reported yet: messages queued for an offline subscriber are lost when a broker with the Redis hook restarts")
+		t.Skip("upstream bug in wind-c/comqtt v2.6.8, https://github.com/wind-c/comqtt/issues/243: messages queued for an offline subscriber are lost when a broker with the Redis hook restarts")
 	}
 	store := miniredis.RunT(t)
 	start := func() (*comqtt.Server, func() net.Conn) {
@@ -136,7 +136,7 @@ func TestComqttExpiryBehindReceiveMaximum(t *testing.T) {
 // a duplicate. Nobody ever gets the message.
 func TestComqttQoS2AfterBrokenConnection(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in wind-c/comqtt v2.6.8, not reported yet: a QoS 2 message is confirmed but never delivered when the publisher's connection breaks before the PUBREC")
+		t.Skip("upstream bug in wind-c/comqtt v2.6.8, https://github.com/wind-c/comqtt/issues/246: a QoS 2 message is confirmed but never delivered when the publisher's connection breaks before the PUBREC")
 	}
 	synctest.Test(t, func(t *testing.T) {
 		dial := comqttOnVirtualNetwork(t)
@@ -170,7 +170,7 @@ func TestComqttQoS2AfterBrokenConnection(t *testing.T) {
 // subscriber gets no more messages, although it has confirmed all of them.
 func TestComqttReceiveMaximumStall(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in wind-c/comqtt v2.6.8, not reported yet: a subscriber with Receive Maximum 1 stops getting messages under load, although it confirms each one")
+		t.Skip("upstream bug in wind-c/comqtt v2.6.8, https://github.com/wind-c/comqtt/issues/247: a subscriber with Receive Maximum 1 stops getting messages under load, although it confirms each one")
 	}
 	dial := comqttOnLoopback(t)
 	receiveMaximum := uint16(1)
@@ -193,7 +193,7 @@ func TestComqttReceiveMaximumStall(t *testing.T) {
 // and all waiting messages.
 func TestComqttSessionAfterBrokenReconnect(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in wind-c/comqtt v2.6.8, not reported yet: a session with its subscriptions and messages is gone after one reconnect that breaks before the CONNACK")
+		t.Skip("upstream bug in wind-c/comqtt v2.6.8, https://github.com/wind-c/comqtt/issues/244: a session with its subscriptions and messages is gone after one reconnect that breaks before the CONNACK")
 	}
 	synctest.Test(t, func(t *testing.T) {
 		dial := comqttOnVirtualNetwork(t)
@@ -219,7 +219,7 @@ func TestComqttSessionAfterBrokenReconnect(t *testing.T) {
 // then, although the publisher gets a PUBACK.
 func TestComqttMessagesDuringReconnect(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in wind-c/comqtt v2.6.8, not reported yet: QoS 1 messages published while the subscriber reconnects to its session are lost")
+		t.Skip("upstream bug in wind-c/comqtt v2.6.8, https://github.com/wind-c/comqtt/issues/245: QoS 1 messages published while the subscriber reconnects to its session are lost")
 	}
 	dial := comqttOnLoopback(t)
 	connect := v5.Connect{KeepAlive: 60, Properties: keepSession()}

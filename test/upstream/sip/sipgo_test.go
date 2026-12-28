@@ -66,7 +66,7 @@ func TestSipgoByeAfterTrying(t *testing.T) {
 // seconds late.
 func TestSipgoAnswerRetransmissions(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in emiago/sipgo v1.7.6, not reported yet: a lost 200 OK for an INVITE is sent again after 0.5 s and then only every 4 s")
+		t.Skip("upstream bug in emiago/sipgo v1.7.6, https://github.com/emiago/sipgo/issues/426: a lost 200 OK for an INVITE is sent again after 0.5 s and then only every 4 s")
 	}
 	synctest.Test(t, func(t *testing.T) {
 		vnet := wiretest.NewNet(1)
