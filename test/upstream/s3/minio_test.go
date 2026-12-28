@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -50,9 +49,7 @@ func runRealTime(t *testing.T, opts minio.Options, f func(t *testing.T, srv *ser
 	defer srv.http.Close()
 
 	transport := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return vnet.DialFromContext(ctx, network, "10.0.0.1:0", addr)
-		},
+		DialContext:        vnet.Dialer("10.0.0.1").DialContext,
 		DisableCompression: true,
 	}
 	defer transport.CloseIdleConnections()

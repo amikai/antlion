@@ -373,6 +373,7 @@ type host struct {
 
 func newHost(t *testing.T, vnet *wiretest.Net, ip string) *host {
 	h := &host{ip: ip}
+	d := vnet.Dialer(ip)
 	client, err := clientv3.New(clientv3.Config{
 		Endpoints: []string{serverAddr},
 		Logger:    zap.NewNop(),
@@ -383,7 +384,7 @@ func newHost(t *testing.T, vnet *wiretest.Net, ip string) *host {
 			if down {
 				return nil, net.ErrClosed
 			}
-			conn, err := vnet.DialFromContext(ctx, "tcp", ip+":0", addr)
+			conn, err := d.DialContext(ctx, "tcp", addr)
 			if err != nil {
 				return nil, err
 			}

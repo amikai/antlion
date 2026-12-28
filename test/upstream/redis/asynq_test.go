@@ -74,9 +74,7 @@ func asynqRedisClient(t *testing.T, vnet *wiretest.Net, host net.Addr) *redis.Cl
 		Addr:            asynqRedisHost.String() + ":6379",
 		Protocol:        2,
 		DisableIdentity: true,
-		Dialer: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return vnet.DialFromContext(ctx, network, host.String()+":0", addr)
-		},
+		Dialer:          vnet.Dialer(host.String()).DialContext,
 	})
 	t.Cleanup(func() { _ = client.Close() })
 	return client

@@ -26,14 +26,13 @@ const (
 // streamLayer connects a NetworkTransport to a virtual network.
 type streamLayer struct {
 	net.Listener
-	vnet *wiretest.Net
-	ip   string
+	dialer *wiretest.Dialer
 }
 
 func (s streamLayer) Dial(addr raft.ServerAddress, timeout time.Duration) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	return s.vnet.DialFromContext(ctx, "tcp", s.ip+":0", string(addr))
+	return s.dialer.DialContext(ctx, "tcp", string(addr))
 }
 
 // fsm has no state. Its snapshot is snapshotSize bytes long.
@@ -96,7 +95,7 @@ func startServer(t *testing.T, vnet *wiretest.Net, i int, onWrite func(n int)) *
 	self := cluster.Servers[i-1]
 	logger := hclog.NewNullLogger()
 	trans := raft.NewNetworkTransportWithConfig(&raft.NetworkTransportConfig{
-		Stream:  streamLayer{vnet.MustListen("tcp", string(self.Address)), vnet, host(i).String()},
+		Stream:  streamLayer{vnet.MustListen("tcp", string(self.Address)), vnet.Dialer(host(i).String())},
 		MaxPool: 3,
 		Timeout: 10 * time.Second,
 		Logger:  logger,

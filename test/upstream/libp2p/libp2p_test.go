@@ -67,21 +67,12 @@ func (v *virtualTCP) Listen(addr ma.Multiaddr) (transport.Listener, error) {
 	return v.upgrader.UpgradeListener(v, mln), nil
 }
 
-// dialerFrom dials on the virtual network from one IP address.
-type dialerFrom struct {
-	vnet *wiretest.Net
-	ip   string
-}
-
-func (d dialerFrom) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	return d.vnet.DialFromContext(ctx, network, d.ip+":0", address)
-}
-
 // node is a libp2p host with the stock swarm, noise, yamux and relay client.
 type node struct {
 	*basichost.BasicHost
-	ip  string
-	bus event.Bus
+	ip   string
+	addr net.Addr
+	bus  event.Bus
 }
 
 func newNode(t *testing.T, vnet *wiretest.Net, ip string) *node {
@@ -103,8 +94,9 @@ func newNode(t *testing.T, vnet *wiretest.Net, ip string) *node {
 	require.NoError(t, err)
 	up, err := upgrader.New([]sec.SecureTransport{secure}, muxers, nil, nil, nil)
 	require.NoError(t, err)
+	d := vnet.Dialer(ip)
 	stock, err := tcp.NewTCPTransport(up, nil, nil, tcp.WithDialerForAddr(func(ma.Multiaddr) (tcp.ContextDialer, error) {
-		return dialerFrom{vnet, ip}, nil
+		return d, nil
 	}))
 	require.NoError(t, err)
 	require.NoError(t, sw.AddTransport(&virtualTCP{TcpTransport: stock, vnet: vnet, upgrader: up}))
@@ -114,7 +106,7 @@ func newNode(t *testing.T, vnet *wiretest.Net, ip string) *node {
 	require.NoError(t, err)
 	require.NoError(t, client.AddTransport(h, up))
 	h.Start()
-	return &node{BasicHost: h, ip: ip, bus: bus}
+	return &node{BasicHost: h, ip: ip, addr: d.Addr(), bus: bus}
 }
 
 func (n *node) info() peer.AddrInfo {
@@ -152,7 +144,7 @@ func TestHungRelayBlocksDialThroughOtherRelay(t *testing.T) {
 	}{
 		{"first relay closes", func(_ *wiretest.Net, _, relay *node) { relay.Close() }},
 		{"first relay hangs", func(vnet *wiretest.Net, dialer, relay *node) {
-			vnet.Hold(&net.IPAddr{IP: net.ParseIP(relay.ip)}, &net.IPAddr{IP: net.ParseIP(dialer.ip)})
+			vnet.Hold(relay.addr, dialer.addr)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

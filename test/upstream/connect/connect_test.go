@@ -46,9 +46,7 @@ func serve(t *testing.T, vnet *wiretest.Net, method connect.Method) {
 
 func newClient(t *testing.T, vnet *wiretest.Net, addr string, opts ...connecthttp.Option) *connect.Client {
 	transport := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return vnet.DialFromContext(ctx, network, "10.0.0.1:0", addr)
-		},
+		DialContext: vnet.Dialer("10.0.0.1").DialContext,
 	}
 	t.Cleanup(transport.CloseIdleConnections)
 	return connect.NewClient(connecthttp.NewTransport(&http.Client{Transport: transport}, "http://"+addr, opts...))

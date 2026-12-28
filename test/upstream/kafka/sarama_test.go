@@ -24,25 +24,27 @@ const saramaTimeout = 3 * time.Second
 
 // saramaDialer implements the proxy.Dialer that sarama.Config accepts. Sarama
 // does not pass Net.DialTimeout on to it.
-type saramaDialer struct{ vnet *wiretest.Net }
+type saramaDialer struct{ dialer *wiretest.Dialer }
 
 func (d saramaDialer) Dial(network, addr string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), saramaTimeout)
 	defer cancel()
-	return d.vnet.DialFromContext(ctx, network, saramaClientIP+":0", addr)
+	return d.dialer.DialContext(ctx, network, addr)
 }
 
 // saramaCluster runs three mock brokers with the IDs 1 to 3.
 type saramaCluster struct {
 	t       *testing.T
 	vnet    *wiretest.Net
+	client  *wiretest.Dialer
 	brokers [3]*sarama.MockBroker
 }
 
 func saramaBrokerIP(id int32) string { return fmt.Sprintf("10.0.1.%d", id) }
 
 func newSaramaCluster(t *testing.T) *saramaCluster {
-	c := &saramaCluster{t: t, vnet: wiretest.NewNet(1)}
+	vnet := wiretest.NewNet(1)
+	c := &saramaCluster{t: t, vnet: vnet, client: vnet.Dialer(saramaClientIP)}
 	t.Cleanup(func() { c.vnet.Close() })
 	for id := int32(1); id <= 3; id++ {
 		c.start(id)
@@ -76,7 +78,7 @@ func (c *saramaCluster) config() *sarama.Config {
 	cfg.ApiVersionsRequest = false // MockBroker advertises only two APIs
 	cfg.Net.ReadTimeout = saramaTimeout
 	cfg.Net.Proxy.Enable = true
-	cfg.Net.Proxy.Dialer = saramaDialer{c.vnet}
+	cfg.Net.Proxy.Dialer = saramaDialer{c.client}
 	return cfg
 }
 
@@ -149,7 +151,7 @@ func testSaramaSendDuringFetch(t *testing.T, silent bool) {
 
 	if silent {
 		from := &net.TCPAddr{IP: net.ParseIP(saramaBrokerIP(3))}
-		to := &net.TCPAddr{IP: net.ParseIP(saramaClientIP)}
+		to := c.client.Addr()
 		c.vnet.Hold(from, to)
 		defer c.vnet.Release(from, to)
 	}

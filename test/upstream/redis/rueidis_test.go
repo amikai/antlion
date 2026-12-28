@@ -64,9 +64,9 @@ func serveRueidis(ln net.Listener, handle func(conn net.Conn, id int, cmd []stri
 	}
 }
 
-// rueidisOption returns options for a client on host with one connection for
-// pipelined commands.
-func rueidisOption(vnet *wiretest.Net, host string) rueidis.ClientOption {
+// rueidisOption returns options for a client dialing with dialer with one
+// connection for pipelined commands.
+func rueidisOption(dialer *wiretest.Dialer) rueidis.ClientOption {
 	return rueidis.ClientOption{
 		InitAddress:       []string{rueidisAddr},
 		ForceSingleClient: true,
@@ -74,7 +74,7 @@ func rueidisOption(vnet *wiretest.Net, host string) rueidis.ClientOption {
 		DialCtxFn: func(ctx context.Context, addr string, d *net.Dialer, _ *tls.Config) (net.Conn, error) {
 			ctx, cancel := context.WithTimeout(ctx, d.Timeout)
 			defer cancel()
-			return vnet.DialFromContext(ctx, "tcp", host+":0", addr)
+			return dialer.DialContext(ctx, "tcp", addr)
 		},
 	}
 }
@@ -95,7 +95,7 @@ func testRueidisLifetime(t *testing.T, serverTime time.Duration) {
 			return fmt.Sprintf(":%d\r\n", n)
 		})
 
-		opt := rueidisOption(vnet, "10.0.0.1")
+		opt := rueidisOption(vnet.Dialer("10.0.0.1"))
 		opt.ConnLifetime = 10 * time.Second
 		opt.DisableRetry = true
 		client, err := rueidis.NewClient(opt)
@@ -151,7 +151,7 @@ func testRueidisReceive(t *testing.T, resp2 bool) {
 			return reply + push + "3\r\n+message\r\n+news\r\n+hello\r\n"
 		})
 
-		opt := rueidisOption(vnet, "10.0.0.1")
+		opt := rueidisOption(vnet.Dialer("10.0.0.1"))
 		opt.AlwaysRESP2 = resp2
 		opt.DisableCache = true
 		client, err := rueidis.NewClient(opt)
@@ -251,7 +251,8 @@ func TestRueidisLockOneHolder(t *testing.T) {
 
 		// Without client-side caching a waiting locker polls, so the server
 		// does not have to send invalidations.
-		opt1, opt2 := rueidisOption(vnet, "10.0.0.1"), rueidisOption(vnet, "10.0.0.2")
+		d1 := vnet.Dialer("10.0.0.1")
+		opt1, opt2 := rueidisOption(d1), rueidisOption(vnet.Dialer("10.0.0.2"))
 		opt1.DisableCache, opt2.DisableCache = true, true
 		locker1, locker2 := newRueidisLocker(t, opt1), newRueidisLocker(t, opt2)
 		defer locker1.Close()
@@ -261,7 +262,7 @@ func TestRueidisLockOneHolder(t *testing.T) {
 		require.NoError(t, err)
 		defer release1()
 		time.Sleep(time.Second)
-		vnet.Isolate(&net.IPAddr{IP: net.IPv4(10, 0, 0, 1)})
+		vnet.Isolate(d1.Addr())
 
 		_, release2, err := locker2.WithContext(t.Context(), "job")
 		require.NoError(t, err)
@@ -288,7 +289,7 @@ func testRueidisLockWait(t *testing.T, outage time.Duration) {
 		}
 		ln := vnet.MustListen("tcp", rueidisAddr)
 		go serveRueidis(ln, handle)
-		locker := newRueidisLocker(t, rueidisOption(vnet, "10.0.0.1"))
+		locker := newRueidisLocker(t, rueidisOption(vnet.Dialer("10.0.0.1")))
 		defer locker.Close()
 
 		_, release, err := locker.WithContext(t.Context(), "warmup")
