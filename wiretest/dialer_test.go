@@ -18,6 +18,21 @@ import (
 	"github.com/amikai/testkit/wiretest"
 )
 
+func serveDialerTCP(wg *sync.WaitGroup, ln *wiretest.StreamListener, reply func(net.Conn) string) {
+	wg.Go(func() {
+		for {
+			sc, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			wg.Go(func() {
+				defer sc.Close()
+				_, _ = io.WriteString(sc, reply(sc))
+			})
+		}
+	})
+}
+
 func TestDialerTCPAndUDP(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -56,17 +71,8 @@ func TestDialerTCPAndUDP(t *testing.T) {
 
 				ln := vnet.MustListen(tc.tcpNet, tc.tcpListen)
 				var wg sync.WaitGroup
-				wg.Go(func() {
-					for {
-						sc, err := ln.Accept()
-						if err != nil {
-							return
-						}
-						wg.Go(func() {
-							defer sc.Close()
-							_, _ = io.WriteString(sc, sc.RemoteAddr().String())
-						})
-					}
+				serveDialerTCP(&wg, ln, func(sc net.Conn) string {
+					return sc.RemoteAddr().String()
 				})
 
 				c1, err := d.Dial(tc.tcpNet, ln.Addr().String())
@@ -264,22 +270,8 @@ func TestDialerHostControls(t *testing.T) {
 		udpSrv := vnet.MustListenPacket("udp", "10.0.1.1:5353")
 
 		var wg sync.WaitGroup
-		serveTCP := func(ln *wiretest.StreamListener, body string) {
-			wg.Go(func() {
-				for {
-					sc, err := ln.Accept()
-					if err != nil {
-						return
-					}
-					wg.Go(func() {
-						defer sc.Close()
-						_, _ = io.WriteString(sc, body)
-					})
-				}
-			})
-		}
-		serveTCP(tcpPrimary, "primary-payload")
-		serveTCP(tcpSecondary, "secondary-payload")
+		serveDialerTCP(&wg, tcpPrimary, func(net.Conn) string { return "primary-payload" })
+		serveDialerTCP(&wg, tcpSecondary, func(net.Conn) string { return "secondary-payload" })
 
 		vnet.Isolate(dA.Addr())
 		isoCtx, cancelIso := context.WithTimeout(t.Context(), 50*time.Millisecond)
@@ -654,24 +646,10 @@ func TestDialerDNSResolution(t *testing.T) {
 			},
 		})
 
-		serveIdent := func(ln *wiretest.StreamListener, tag string) {
-			wg.Go(func() {
-				for {
-					sc, err := ln.Accept()
-					if err != nil {
-						return
-					}
-					wg.Go(func() {
-						defer sc.Close()
-						_, _ = io.WriteString(sc, tag+"|"+sc.RemoteAddr().String())
-					})
-				}
-			})
-		}
 		ln4 := vnet.MustListen("tcp4", "10.0.0.10:8080")
 		ln6 := vnet.MustListen("tcp6", "[2001:db8::10]:8080")
-		serveIdent(ln4, "v4")
-		serveIdent(ln6, "v6")
+		serveDialerTCP(&wg, ln4, func(sc net.Conn) string { return "v4|" + sc.RemoteAddr().String() })
+		serveDialerTCP(&wg, ln6, func(sc net.Conn) string { return "v6|" + sc.RemoteAddr().String() })
 
 		d4 := vnet.Dialer("10.0.0.1")
 		d6 := vnet.Dialer("2001:db8::1")
@@ -696,11 +674,19 @@ func TestDialerDNSResolution(t *testing.T) {
 			t.Fatalf("IPv6 dialer DNS echo = (%q, %v), want prefix v6|[2001:db8::1]:", got6, err)
 		}
 
-		if _, err := d4.DialContext(t.Context(), "tcp", "v6only.internal.test.:8080"); err == nil {
-			t.Fatal("IPv4 dialer dialing v6only hostname succeeded, want error")
-		}
-		if _, err := d6.DialContext(t.Context(), "tcp", "v4only.internal.test.:8080"); err == nil {
-			t.Fatal("IPv6 dialer dialing v4only hostname succeeded, want error")
+		for _, tc := range []struct {
+			name string
+			d    *wiretest.Dialer
+			addr string
+		}{
+			{"IPv4 dialer dialing v6only hostname", d4, "v6only.internal.test.:8080"},
+			{"IPv6 dialer dialing v4only hostname", d6, "v4only.internal.test.:8080"},
+		} {
+			_, err := tc.d.DialContext(t.Context(), "tcp", tc.addr)
+			var dnsErr *net.DNSError
+			if !errors.As(err, &dnsErr) || !dnsErr.IsNotFound {
+				t.Fatalf("%s err = %v, want *net.DNSError with IsNotFound", tc.name, err)
+			}
 		}
 
 		_ = ln4.Close()
@@ -711,24 +697,9 @@ func TestDialerDNSResolution(t *testing.T) {
 }
 
 func TestDialerPanics(t *testing.T) {
-	assertWiretestPanic := func(t *testing.T, fn func()) {
-		t.Helper()
-		defer func() {
-			r := recover()
-			if r == nil {
-				t.Fatal("expected panic, got none")
-			}
-			msg := fmt.Sprint(r)
-			if !strings.HasPrefix(msg, "wiretest: ") {
-				t.Fatalf("panic message = %q, want wiretest: prefix", msg)
-			}
-		}()
-		fn()
-	}
-
 	t.Run("nil Net", func(t *testing.T) {
 		var nilNet *wiretest.Net
-		assertWiretestPanic(t, func() {
+		expectWiretestPanic(t, func() {
 			nilNet.Dialer("10.0.0.1")
 		})
 	})
@@ -750,7 +721,7 @@ func TestDialerPanics(t *testing.T) {
 	}
 	for _, host := range badHosts {
 		t.Run(fmt.Sprintf("host=%q", host), func(t *testing.T) {
-			assertWiretestPanic(t, func() {
+			expectWiretestPanic(t, func() {
 				vnet.Dialer(host)
 			})
 		})
