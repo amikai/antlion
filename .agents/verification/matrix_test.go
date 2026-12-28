@@ -74,8 +74,11 @@ func TestVerificationMatrix(t *testing.T) {
 	}{
 		{"WiretestSync", "WiretestThorough", "wiretest-synchronization", wire},
 		{"WiretestScheduler", "WiretestSchedulerThorough", "wiretest-synchronization", wire},
+		{"WiretestFaultTeardown", "WiretestFaultTeardownThorough", "wiretest-synchronization", wire},
+		{"WiretestDialQueue", "WiretestDialQueueThorough", "wiretest-synchronization", wire},
 		{"NetconfSessionProtocol", "NetconfThorough", "netconftest-session-protocol", netconf},
 		{"NetconfTimeout", "", "netconftest-session-protocol", netconf},
+		{"WaitForNotification", "WaitForNotificationThorough", "waitfor-notification", waitfor},
 	} {
 		dir := filepath.Join("..", "skills", model.skill, "model")
 		pkg, _, _ := strings.Cut(model.skill, "-")
@@ -95,30 +98,31 @@ func TestVerificationMatrix(t *testing.T) {
 			}
 			declaredFacts[model.skill] = facts
 		}
-		tests := loadTests(pkg)
 		checkTests := func(name, list string) {
 			t.Helper()
 			for _, test := range strings.Split(list, ", ") {
-				if !tests[test] {
+				testPkg := pkg
+				testName := test
+				if p, tn, ok := strings.Cut(test, "."); ok {
+					testPkg, testName = p, tn
+				}
+				if !loadTests(testPkg)[testName] {
 					t.Errorf("%s.%s refers to unknown test %s", model.name, name, test)
 				}
 			}
 		}
-		rows := matrixRows(t, doc, model.name, 5)
-		var want []string
-		kind := "INVARIANT "
-		switch model.name {
-		case "WiretestScheduler":
-			want = append(want, "SPECIFICATION SchedulerSpec")
-			progress := matrixRows(t, doc, "Scheduler liveness", 4)
-			if len(progress) != len(schedulerControls) {
-				t.Errorf("Scheduler liveness has %d rows for %d controls", len(progress), len(schedulerControls))
+		checkProgress := func(heading string, controls []fairnessControl) []string {
+			t.Helper()
+			var props []string
+			progress := matrixRows(t, doc, heading, 4)
+			if len(progress) != len(controls) {
+				t.Errorf("%s has %d rows for %d controls", heading, len(progress), len(controls))
 			}
-			for _, control := range schedulerControls {
-				want = append(want, "PROPERTY "+control.property)
+			for _, control := range controls {
+				props = append(props, "PROPERTY "+control.property)
 				row := progress[control.property]
 				if row == nil {
-					t.Errorf("Scheduler liveness missing %s", control.property)
+					t.Errorf("%s missing %s", heading, control.property)
 					continue
 				}
 				if row[2] != control.name {
@@ -126,10 +130,28 @@ func TestVerificationMatrix(t *testing.T) {
 				}
 				checkTests(control.property, row[3])
 			}
+			return props
+		}
+		rows := matrixRows(t, doc, model.name, 5)
+		var want []string
+		kind := "INVARIANT "
+		switch model.name {
+		case "WiretestScheduler":
+			want = append(want, "SPECIFICATION SchedulerSpec")
+			want = append(want, checkProgress("Scheduler liveness", schedulerControls)...)
+		case "WiretestFaultTeardown":
+			want = append(want, "SPECIFICATION FaultTeardownSpec")
+			want = append(want, checkProgress("Fault teardown liveness", faultTeardownControls)...)
+		case "WiretestDialQueue":
+			want = append(want, "SPECIFICATION DialQueueSpec")
+			want = append(want, checkProgress("Dial queue liveness", dialQueueControls)...)
 		case "NetconfTimeout":
 			// These two invariants share the session model's documented rows.
 			want = append(want, "SPECIFICATION TimeoutSpec", "INVARIANT ConfirmedCommitSafety", "INVARIANT RunningLockExcludesForeignConfirmedCommit", "INVARIANT CandidateLockAndRollbackSafety")
 			kind = "PROPERTY "
+		case "WaitForNotification":
+			want = append(want, "SPECIFICATION WaitForSpec")
+			want = append(want, checkProgress("WaitFor liveness", waitforControls)...)
 		}
 		for name := range rows {
 			want = append(want, kind+name)
@@ -146,21 +168,26 @@ func TestVerificationMatrix(t *testing.T) {
 			}
 		}
 		for name, cells := range rows {
-			rowFacts := strings.Split(cells[2], ", ")
-			for _, fact := range rowFacts {
-				if !declaredFacts[model.skill][fact] {
-					t.Errorf("%s.%s refers to unknown AST fact %s", model.name, name, fact)
+			var rowFacts []string
+			if cells[2] != "-" {
+				rowFacts = strings.Split(cells[2], ", ")
+				for _, fact := range rowFacts {
+					if !declaredFacts[model.skill][fact] {
+						t.Errorf("%s.%s refers to unknown AST fact %s", model.name, name, fact)
+					}
+					documentedFacts[model.skill+"/"+fact] = true
 				}
-				documentedFacts[model.skill+"/"+fact] = true
 			}
 			checkTests(name, cells[4])
-			for _, id := range strings.Split(cells[3], ", ") {
-				documented[pkg+"/"+id] = true
-				found := slices.ContainsFunc(model.cases, func(m mutation) bool {
-					return m.name == id && m.property == name && slices.Contains(rowFacts, m.fact)
-				})
-				if !found {
-					t.Errorf("%s.%s has no matching mutant and fact for %q", model.name, name, id)
+			if cells[3] != "-" {
+				for _, id := range strings.Split(cells[3], ", ") {
+					documented[pkg+"/"+id] = true
+					found := slices.ContainsFunc(model.cases, func(m mutation) bool {
+						return m.name == id && m.property == name && slices.Contains(rowFacts, m.fact)
+					})
+					if !found {
+						t.Errorf("%s.%s has no matching mutant and fact for %q", model.name, name, id)
+					}
 				}
 			}
 		}
@@ -178,6 +205,7 @@ func TestVerificationMatrix(t *testing.T) {
 	}{
 		{"wiretest", wire},
 		{"netconftest", netconf},
+		{"waitfor", waitfor},
 	} {
 		for _, m := range suite.cases {
 			if !documented[suite.pkg+"/"+m.name] {

@@ -1,10 +1,10 @@
 # Go, TLA+, and FizzBee verification
 
-The two TLA+ checkers extract facts from Go syntax and run TLC on bounded models.
+The three TLA+ checkers extract facts from Go syntax and run TLC on bounded models.
 The FizzBee checker verifies a bounded `wiretest.Net` TCP dial model and runs model-based tests against real `wiretest.Net` instances inside `testing/synctest` bubbles.
 A digest tracks source changes. An AST fact describes a specific code pattern.
 A counterexample shows how the model can fail when that fact changes.
-The checks cover 23 TLA+ state invariants, seven FizzBee assertions, four conditional liveness properties, one action property, and
+The checks cover 35 TLA+ state invariants, seven FizzBee assertions, eight conditional liveness properties, one action property, and
 a bounded comparison of NETCONF executions. They do not cover every Go execution.
 
 ## Running the checks
@@ -19,6 +19,7 @@ archives from `FIZZBEE_ARCHIVE` and `FIZZBEE_MBT_ARCHIVE`.
 go run ./.agents/skills/wiretest-synchronization/scripts/check.go --thorough --strict-drift
 go run ./.agents/skills/wiretest-fizzbee-mbt/scripts/check.go --thorough --strict-drift --check-scaffold
 go run ./.agents/skills/netconftest-session-protocol/scripts/check.go --thorough --strict-drift
+go run ./.agents/skills/waitfor-notification/scripts/check.go --thorough --strict-drift
 go test -count=1 -race -vet=all ./wiretest ./netconftest
 go test -tags=tlareplay -race -vet=all -count=1 -v -run '^TestTLAReplay$' ./netconftest
 go test -count=1 -v -timeout=15m ./.agents/verification
@@ -157,6 +158,58 @@ See [wiretest bounds](../skills/wiretest-synchronization/SKILL.md). Paths are re
 | NoMissedTimerPreemption | net.go PacketEndpoint.writeTo, Net.scheduleReleasedLocked, Net.runScheduler, packet.go notifyChan | SchedulerWakesOnEmptyOrEarlierHead, ReleaseWakesOnEmptyOrEarlierHead, NotifyChanClosesBeforeReplace | timer-wake, release-timer-wake | TestNetEarlierPacketPreemptsSchedulerTimer |
 | NoStrandedPacketOrReader | net.go Net.deliverLocked, PacketEndpoint.ReadFrom, packet.go notifyChan | DeliverNotifiesReadable, NotifyChanClosesBeforeReplace, PacketReadFromSnapshotsUnderMuAndFlushesDue | reader-wake, notify-close, notify-order | TestNetPacketQueueOverflowAndShortenedDeadline |
 | QueueBoundAndDeliveryAccounting | net.go Net.deliverLocked, PacketEndpoint.writeTo, Net.Release, Net.ReleaseAll, Net.scheduleReleasedLocked | DeliverEnforcesQueueCap, HoldReleaseConservesAccounting, ReleaseForwardsHeldPackets, ReleaseDrainsHeldPackets | queue-cap, release-partition-drop, release-empty, release-all-empty, release-all-retained, release-retained, release-untrimmed | TestNetReleaseRemovesOnlyCoveredHolds, TestNetPacketQueueOverflowAndShortenedDeadline, TestNetQueueCapAtDelivery, TestNetHoldReleaseMicroburstAndStall |
+
+## WiretestFaultTeardown
+
+See [wiretest bounds](../skills/wiretest-synchronization/SKILL.md). Paths are relative to `wiretest/`.
+
+| Invariant | Go implementation | AST facts | Mutations | Related Go tests |
+|---|---|---|---|---|
+| NoDoubleUnderlyingTeardown | fault.go FaultConn.teardownUnderlying, Close, recordTransferred | TeardownSerializesInFlightAndCachesResult | teardown-no-inflight-wait, teardown-no-cache | TestFaultWrappersCloseIdempotentUnderlyingCall, TestStreamDisconnectAfterBytes |
+| NoStrandedTeardownWaiter | fault.go closeOnce.do, FaultConn.runTeardown | CloseOnceClosesDoneAndCachesErr, RunTeardownDefersClearAndCloseInFlight | close-once-no-close, close-once-no-cache, run-teardown-no-close-inflight, run-teardown-cache-unconditional | TestFaultConcurrentCloseSynctestProgress, TestCloseWakesBlockedDelay |
+| TeardownResultMonotonicAndExact | fault.go FaultConn.teardownUnderlying, runTeardown, Reset | ResetUnsupportedLeavesFaultConnOpen | reset-unsupported-closes-gate, reset-unsupported-fallback-close | TestFaultWrappersCloseIdempotentUnderlyingCall, TestSetFaultDynamicHealingAndReset |
+
+## Fault teardown liveness
+
+| Property | When progress is required | Fairness control | Related Go test |
+|---|---|---|---|
+| FaultTeardownEventuallyCompletes | Every started teardownUnderlying or closeOnce.do call must complete | teardown-fairness | TestFaultConcurrentCloseSynctestProgress |
+
+## WiretestDialQueue
+
+See [wiretest bounds](../skills/wiretest-synchronization/SKILL.md). Paths are relative to `wiretest/`.
+
+| Invariant | Go implementation | AST facts | Mutations | Related Go tests |
+|---|---|---|---|---|
+| PendingFIFOAndNoHOLBlocking | net.go StreamListener.acceptFromNet | AcceptIteratesPendingInFIFOOrder | accept-reverse-order | TestNetMultiClientUDPRoutingAndDial, TestNetDialTriesNextAddressWhenFirstIsBlocked |
+| MultiDialBlockedTimeoutAccounting | net.go Net.unregisterListenerLocked, dialFailure, recordTCPBlockedTimeoutLocked | UnregisterClearsBlockedDialListenerAndRetainsRefused, BlockedTimeoutAttributesNetAndListener | unregister-keeps-blocked-ln, blocked-timeout-no-record, blocked-timeout-swap-held, blocked-timeout-no-listener-stats | TestNetHoldReleaseMicroburstAndStall, TestNetBlockedOperationsCloseNoLeak |
+| ResolveCancellationAndNoLeak | net.go Net.resolveDialTargets, Close | ResolveCancelsOnNetCloseAndDrainsAfterFunc | resolve-no-drain-done, resolve-no-post-close-check, net-close-no-cancel | TestNetDialResolveWakesOnNetClose, TestNetDialHostNameWithReentrantContext |
+
+## Dial queue liveness
+
+| Property | When progress is required | Fairness control | Related Go test |
+|---|---|---|---|
+| ResolveEventuallyExitsOnClose | A resolveDialTargets call blocked during Net.Close must cancel and exit | resolve-close-fairness | TestNetDialResolveWakesOnNetClose |
+
+## WaitForNotification
+
+See [WaitFor notification bounds](../skills/waitfor-notification/SKILL.md). Covers all 12 servers across 11 protocol packages.
+
+| Invariant | Go implementation | AST facts | Mutations | Related Go tests |
+|---|---|---|---|---|
+| TypeOK | All 12 WaitFor* servers | - | - | dnstest.TestConstructorsZoneMutationsAndWaitForQuery |
+| NoLostWakeup | All 12 servers broadcastLocked, waitChanLocked, record*, Close, failServe, WaitFor* | BroadcastClosesBeforeReplace, RecordBroadcastsUnderMu, CloseAndFailServeBroadcast, WaitForSnapshotsChanUnderMu | broadcast-no-close, broadcast-replace-before-close, record-no-broadcast-restconf, record-no-broadcast-modbus, record-no-broadcast-netconf, close-no-broadcast-ntp, failserve-no-broadcast-radius, serve-inline-no-broadcast-ssh, chan-snapshot-outside-mu-syslog | dnstest.TestExternalTransportCloseWakesWaitForQuery, modbustest.TestExternalListenerCloseWakesWaitForRequestInSynctest, netconftest.TestWaitForRPCWakesOnExternalListenerCloseAndAcceptError, sshtest.TestWaitForCommandWakesOnExternalListenerCloseAndAcceptError |
+| RecordWinsOverCancellation | All 12 servers WaitFor* select/rescan loop | WaitForRescansAfterCtxDone | ctx-direct-return-tacacs, ctx-read-after-unlock-snmp-agent, ctx-direct-return-snmp-trap | tacacstest.TestWaitForRequestPrefersRecordOverCancellation, smtptest.TestWaitForPrefersMessageOverCancellation, snmptest.TestSynctestAgentWaitForRequestTimeout, dnstest.TestWaitForQueryReturnsStoredMatchWhenContextIsDone |
+| ResetAllowsPostResetMatch | All 12 servers Reset* and WaitFor* generation checks | ResetIncrementsGenAndBroadcasts, WaitForResetsCursorOnGenChange | reset-no-gen-smtp, reset-no-broadcast-syslog, gen-no-cursor-reset-netconf, gen-no-cursor-reset-ssh | netconftest.TestResetRPCsWakesWaitForRPCAndPreservesMonotonicSeq, restconftest.TestResetRequestsWakesWaitForRequestAndPreservesMonotonicSeq, smtptest.TestWaitAndWaitForEdgeCases, syslogtest.TestWaitWaitForResetAndOnMessage |
+| OutOfOrderRecordNotSkipped | Out-of-order Seq servers (dnstest, modbustest, ntptest, radiustest, tacacstest) and append-only servers | OutOfOrderServersTrackSeenSeq | ooo-slice-cursor-dns, append-only-uses-insert-restconf | dnstest.TestWaitForQuerySeesQueryInsertedBeforeExaminedOnes, modbustest.TestRequestsAndWaitForRequestArrivalOrderWithOutOfOrderHooks, ntptest.TestRequestsResetAndWaitForRequest, radiustest.TestRequestsResetAndWaitForRequest |
+| ValidTerminationResult | All 12 servers WaitFor* termination guards | - | - | tacacstest.TestServerWaitForRequestCanceledOnClose, snmptest.TestAgentWaitForRequestAndReset, snmptest.TestTrapReceiverMalformedResetWaitForAndPanic |
+
+## WaitFor liveness
+
+| Property | When progress is required | Fairness control | Related Go test |
+|---|---|---|---|
+| WaiterEventuallyReturnsOnMatch | A stored matching record must eventually wake and satisfy the waiter | match-fairness | netconftest.TestWaitForRPC, sshtest.TestWaitForCommand |
+| WaiterEventuallyReturnsOnAbort | Close, failServe, or ctx cancellation must eventually terminate the waiter | abort-fairness | tacacstest.TestServerWaitForRequestCanceledOnClose, dnstest.TestExternalTransportCloseWakesWaitForQuery |
 
 ## WiretestNetDial
 

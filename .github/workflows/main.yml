@@ -129,6 +129,10 @@ jobs:
         run: |
           go run ./.agents/skills/wiretest-synchronization/scripts/check.go --thorough --strict-drift
 
+      - name: Verify WaitFor* TLA+ notification model
+        run: |
+          go run ./.agents/skills/waitfor-notification/scripts/check.go --thorough --strict-drift
+
       - name: Verify wiretest FizzBee model and Go MBT
         run: |
           go run ./.agents/skills/wiretest-fizzbee-mbt/scripts/check.go --thorough --strict-drift --check-scaffold
