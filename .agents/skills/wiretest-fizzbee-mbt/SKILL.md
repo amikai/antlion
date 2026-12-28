@@ -9,11 +9,11 @@ This skill checks the TCP dial, link fault, listener accept, teardown, port reus
 
 ## Coverage and sync record
 
-The last confirmed sync is the `StreamConfig.HandshakeDelay` commit based on `d4af865`. Advance the sync commit and pinned digest only after `model/WiretestNetDial.fizz` and `mbt/wiretest_net_dial_adapters.go` match the updated Go code and pass `--thorough --strict-drift --check-scaffold`.
+The last confirmed sync is the wiretest `Net.SetOnPacket` change based on `ce324a0`. Advance the sync commit and pinned digest only after `model/WiretestNetDial.fizz` and `mbt/wiretest_net_dial_adapters.go` match the updated Go code and pass `--thorough --strict-drift --check-scaffold`.
 
 The runner checks the LF-normalized SHA-256 digest of the covered file with `--strict-drift`:
 
-- `wiretest/net.go` has digest `9dc92db83480968b11734a1b03893df8f7342ccff81293791985c78e16d4450a`. Covered paths are `(*Net).Listen`, `(*Net).DialFromContext`, `(*Net).dialTCP`, `(*Net).waitHandshakeDelayLocked`, `(*Net).dialFailure`, `(*Net).syncPendingDialsLocked`, `(*Net).refusePendingDialsLocked`, `(*Net).refuseMatchingDialsLocked`, `(*Net).isRefusedLocked`, `(tcpDialQueue).refuseLocked`, `(*Net).removeStream`, `(*Net).recordTCPBlockedTimeoutLocked`, `(*Net).unregisterListenerLocked`, `(*Net).SetPartition`, `(*Net).Isolate`, `(*Net).Rejoin`, `(*Net).HealAll`, `(*Net).RefuseDials`, `(*Net).AllowDials`, `(*Net).Hold`, `(*Net).Release`, `(*Net).ReleaseAll`, `(*Net).SetLinkStreamConfig`, `(*Net).ClearLinkStreamConfig`, `(*Net).StreamStats`, `(*StreamListener).Accept`, `(*StreamListener).acceptFromNet`, `(*StreamListener).Close`, and `(*StreamListener).Stats`.
+- `wiretest/net.go` has digest `b63b8c80682236af038c7c26af1a0c06e1ca6a5ed8262a9fb152af637c1f3917`. Covered paths are `(*Net).Listen`, `(*Net).DialFromContext`, `(*Net).dialTCP`, `(*Net).waitHandshakeDelayLocked`, `(*Net).dialFailure`, `(*Net).syncPendingDialsLocked`, `(*Net).refusePendingDialsLocked`, `(*Net).refuseMatchingDialsLocked`, `(*Net).isRefusedLocked`, `(tcpDialQueue).refuseLocked`, `(*Net).removeStream`, `(*Net).recordTCPBlockedTimeoutLocked`, `(*Net).unregisterListenerLocked`, `(*Net).SetPartition`, `(*Net).Isolate`, `(*Net).Rejoin`, `(*Net).HealAll`, `(*Net).RefuseDials`, `(*Net).AllowDials`, `(*Net).Hold`, `(*Net).Release`, `(*Net).ReleaseAll`, `(*Net).SetLinkStreamConfig`, `(*Net).ClearLinkStreamConfig`, `(*Net).StreamStats`, `(*StreamListener).Accept`, `(*StreamListener).acceptFromNet`, `(*StreamListener).Close`, and `(*StreamListener).Stats`.
 
 Pinned tool versions and archive SHA-256 digests live in `scripts/check.go`:
 

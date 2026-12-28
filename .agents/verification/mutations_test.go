@@ -79,6 +79,9 @@ var wire = []mutation{
 	{"refuse-split-lock", "net.go", []edit{{"for _, sel := range sels {\n\t\tn.refused[sel] = true\n\t}\n\tn.syncActiveStreamsLocked()", "for _, sel := range sels {\n\t\tn.refused[sel] = true\n\t}\n\tn.mu.Unlock()\n\tn.mu.Lock()\n\tn.syncActiveStreamsLocked()"}}, "RefuseClearsUnblockedDialsUnderLock", "RefusedUnblockedDialNeverSucceeds"},
 	{"handshake-skip-delay", "net.go", []edit{{"if cfg.HandshakeDelay > 0 {", "if false && cfg.HandshakeDelay > 0 {"}}, "HandshakeWaitsOutsideNetMuAndRespectsBlockers", "HandshakeRespectsTimerAndBlockers"},
 	{"handshake-watch-closed-ln-while-blocked", "net.go", []edit{{"if pd.blocked {\n\t\t\tlnClosed = nil\n\t\t}", "if false {\n\t\t\tlnClosed = nil\n\t\t}"}}, "HandshakeBlockedIgnoresClosedListener", "HandshakeRespectsTimerAndBlockers"},
+	{"on-packet-under-lock", "net.go", []edit{{"vn.mu.Unlock()\n\t\taction = hook(info)\n\t\tvn.mu.Lock()", "action = hook(info)"}}, "OnPacketHookCalledOutsideNetMu", "OnPacketHookOutsideNetMu"},
+	{"on-packet-no-recheck-partition", "net.go", []edit{{"\t\tif vn.isPartitionedLocked(e.ap, dstAP) {\n\t\t\tvn.pktStats.Sent++\n\t\t\tvn.pktStats.Partitioned++\n\t\t\tvn.mu.Unlock()\n\t\t\treturn len(p), nil\n\t\t}\n", ""}}, "OnPacketHookCalledOutsideNetMu", "OnPacketHookOutsideNetMu"},
+	{"on-packet-no-recheck-close", "net.go", []edit{{"\t\tif e.closed || vn.closed {\n\t\t\tvn.mu.Unlock()\n\t\t\treturn 0, &net.OpError{\n\t\t\t\tOp:     \"write\",\n\t\t\t\tNet:    \"udp\",\n\t\t\t\tSource: cloneUDPAddr(e.localAddr),\n\t\t\t\tErr:    net.ErrClosed,\n\t\t\t}\n\t\t}\n", ""}}, "OnPacketHookCalledOutsideNetMu", "OnPacketHookOutsideNetMu"},
 }
 
 const ctxGuard = "if se.ctx.Err() != nil {\n\t\ts.mu.Unlock()\n\t\treturn sessionAborted\n\t}\n\trep, effect"
