@@ -5,19 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"time"
-
-	"github.com/amikai/testkit/internal/nettest"
 )
 
 const (
 	udpReadBufferSize = 65535
 	tcpReadWindow     = 4096
 )
-
-func responseDelay(serverDelay, exDelay time.Duration) time.Duration {
-	return nettest.ResponseDelay(serverDelay, exDelay)
-}
 
 func readTCPFrame(r io.Reader) ([]byte, error) {
 	var lenBuf [2]byte

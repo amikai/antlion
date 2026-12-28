@@ -833,39 +833,92 @@ func checkForeignLockGuard(file *ast.File) bool {
 }
 
 func checkWritableGuards(file *ast.File) bool {
-	// 1. writableLocked must enforce notLockedByOtherLocked(ds) before returning ds.
+	// 1. writableLocked must check se.notLockedByOtherLocked(ds) != nil and return
+	// before returning ds.
 	hasForeignCheck := false
+	returnedDS := false
 	for _, stmt := range body(file, "session", "writableLocked") {
-		ifs, ok := stmt.(*ast.IfStmt)
-		if !ok || !blockHasReturn(ifs.Body) {
+		if ifChecksCallErrAndReturns(stmt, "se.notLockedByOtherLocked(ds)") {
+			hasForeignCheck = true
 			continue
 		}
-		checkNode := ast.Node(ifs.Cond)
-		if ifs.Init != nil {
-			checkNode = ifs
-		}
-		if nodeCallsWithIdentArg(checkNode, "notLockedByOtherLocked", "ds") {
-			hasForeignCheck = true
+		if rs, ok := stmt.(*ast.ReturnStmt); ok && len(rs.Results) > 0 && syntax(rs.Results[0]) == "ds" {
+			if !hasForeignCheck {
+				return false
+			}
+			returnedDS = true
 		}
 	}
-	if !hasForeignCheck {
+	if !hasForeignCheck || !returnedDS {
 		return false
 	}
 
 	// 2. editConfigLocked and builtinLocked ("copy-config", "delete-config") must
-	// call writableLocked and check its error before any setConfigLocked call.
+	// assign <ds>, <err> := se.writableLocked(...) at top level, check <err> != nil
+	// with a returning branch, and pass only guarded <ds> to setConfigLocked.
 	guardsWrites := func(stmts []ast.Stmt) bool {
-		checkedWritable := false
+		pendingTarget, pendingErr := "", ""
+		guardedTargets := map[string]bool{}
 		sawWrite := false
 		for _, stmt := range stmts {
-			if stmtCallsMethod(stmt, "writableLocked") {
-				checkedWritable = true
+			for _, field := range []string{"running", "candidate", "startup"} {
+				if stmtMutatesField(stmt, field) {
+					return false
+				}
 			}
-			if stmtCallsMethod(stmt, "setConfigLocked") {
-				if !checkedWritable {
+			invalidWrite := false
+			ast.Inspect(stmt, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "setConfigLocked" {
+					return true
+				}
+				if len(call.Args) != 2 {
+					invalidWrite = true
+					return false
+				}
+				argID, ok := call.Args[0].(*ast.Ident)
+				if !ok || !guardedTargets[argID.Name] {
+					invalidWrite = true
 					return false
 				}
 				sawWrite = true
+				return true
+			})
+			if invalidWrite {
+				return false
+			}
+
+			if as, ok := stmt.(*ast.AssignStmt); ok {
+				for _, lhs := range as.Lhs {
+					if id, ok := lhs.(*ast.Ident); ok {
+						delete(guardedTargets, id.Name)
+						if id.Name == pendingTarget || id.Name == pendingErr {
+							pendingTarget, pendingErr = "", ""
+						}
+					}
+				}
+				if len(as.Lhs) == 2 && len(as.Rhs) == 1 {
+					dsID, ok1 := as.Lhs[0].(*ast.Ident)
+					errID, ok2 := as.Lhs[1].(*ast.Ident)
+					call, ok3 := as.Rhs[0].(*ast.CallExpr)
+					if ok1 && ok2 && ok3 && dsID.Name != "_" && errID.Name != "_" &&
+						dsID.Name != errID.Name && isSelectorCall(call, "se", "writableLocked") {
+						pendingTarget, pendingErr = dsID.Name, errID.Name
+					}
+				}
+				continue
+			}
+
+			if ifs, ok := stmt.(*ast.IfStmt); ok && pendingErr != "" {
+				if ifs.Init == nil && ifs.Else == nil &&
+					syntax(ifs.Cond) == pendingErr+" != nil" && blockHasReturn(ifs.Body) {
+					guardedTargets[pendingTarget] = true
+					pendingTarget, pendingErr = "", ""
+				}
 			}
 		}
 		return sawWrite
@@ -874,7 +927,28 @@ func checkWritableGuards(file *ast.File) bool {
 		return false
 	}
 
-	var copyGuarded, deleteGuarded bool
+	checkDiscardCase := func(stmts []ast.Stmt) bool {
+		checkedCandidate := false
+		sawReset := false
+		for _, stmt := range stmts {
+			if stmtMutatesField(stmt, "running") || stmtMutatesField(stmt, "startup") || stmtCallsMethod(stmt, "setConfigLocked") {
+				return false
+			}
+			if stmtMutatesField(stmt, "candidate") {
+				if !checkedCandidate {
+					return false
+				}
+				sawReset = true
+				continue
+			}
+			if ifChecksCallErrAndReturns(stmt, "se.notLockedByOtherLocked(Candidate)") {
+				checkedCandidate = true
+			}
+		}
+		return sawReset
+	}
+
+	var copyGuarded, deleteGuarded, discardGuarded bool
 	if fn := findMethod(file, "session", "builtinLocked"); fn != nil && fn.Body != nil {
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			cc, ok := n.(*ast.CaseClause)
@@ -891,12 +965,14 @@ func checkWritableGuards(file *ast.File) bool {
 					copyGuarded = guardsWrites(cc.Body)
 				case `"delete-config"`:
 					deleteGuarded = guardsWrites(cc.Body)
+				case `"discard-changes"`:
+					discardGuarded = checkDiscardCase(cc.Body)
 				}
 			}
 			return true
 		})
 	}
-	return copyGuarded && deleteGuarded
+	return copyGuarded && deleteGuarded && discardGuarded
 }
 
 func checkBuiltinOps(file *ast.File) (lockRejectsDirty, lockRejectsForeignConfirm, commitChecksBoth, cancelChecksBoth bool) {
@@ -966,25 +1042,33 @@ func exprComparesOwnerNotSelf(e ast.Expr) bool {
 func checkCommitCase(stmts []ast.Stmt) bool {
 	var checkedRunning, checkedCandidate bool
 	for _, stmt := range stmts {
-		if stmtMutatesField(stmt, "running") {
+		if stmtMutatesField(stmt, "running") || stmtCallsMethod(stmt, "commitLocked") || stmtCallsMethod(stmt, "cancelCommitLocked") {
 			break
 		}
-		ifs, ok := stmt.(*ast.IfStmt)
-		if !ok || !blockHasReturn(ifs.Body) {
-			continue
-		}
-		checkNode := ast.Node(ifs.Cond)
-		if ifs.Init != nil {
-			checkNode = ifs
-		}
-		if nodeCallsWithIdentArg(checkNode, "notLockedByOtherLocked", "Running") {
+		if ifChecksCallErrAndReturns(stmt, "se.notLockedByOtherLocked(Running)") {
 			checkedRunning = true
 		}
-		if nodeCallsWithIdentArg(checkNode, "notLockedByOtherLocked", "Candidate") {
+		if ifChecksCallErrAndReturns(stmt, "se.notLockedByOtherLocked(Candidate)") {
 			checkedCandidate = true
 		}
 	}
 	return checkedRunning && checkedCandidate
+}
+
+func ifChecksCallErrAndReturns(stmt ast.Stmt, wantCall string) bool {
+	ifs, ok := stmt.(*ast.IfStmt)
+	if !ok || ifs.Init == nil || ifs.Else != nil || !blockHasReturn(ifs.Body) {
+		return false
+	}
+	as, ok := ifs.Init.(*ast.AssignStmt)
+	if !ok || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
+		return false
+	}
+	errID, ok := as.Lhs[0].(*ast.Ident)
+	if !ok || errID.Name == "_" {
+		return false
+	}
+	return syntax(as.Rhs[0]) == wantCall && syntax(ifs.Cond) == errID.Name+" != nil"
 }
 
 func findMethod(file *ast.File, recvName, methodName string) *ast.FuncDecl {
@@ -1180,28 +1264,6 @@ func stmtMutatesField(stmt ast.Stmt, field string) bool {
 		}
 		for _, lhs := range as.Lhs {
 			if sel, ok := lhs.(*ast.SelectorExpr); ok && sel.Sel.Name == field {
-				found = true
-				return false
-			}
-		}
-		return true
-	})
-	return found
-}
-
-func nodeCallsWithIdentArg(node ast.Node, method, argIdent string) bool {
-	found := false
-	ast.Inspect(node, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || sel.Sel.Name != method {
-			return true
-		}
-		for _, arg := range call.Args {
-			if id, ok := arg.(*ast.Ident); ok && id.Name == argIdent {
 				found = true
 				return false
 			}

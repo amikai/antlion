@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/internal/tlstest"
 )
 
@@ -345,7 +346,7 @@ func (c *serverCore) stepAt(now time.Time, remoteAP netip.AddrPort, network stri
 		return radiusStepResult{seq: seq, exchange: ex}
 	}
 
-	delay := radiusResponseDelay(ex, snap.delay)
+	delay := nettest.ResponseDelay(snap.delay, ex.Delay)
 	wire, err := encodeRadiusExchange(parsed.req.Authenticator, ex)
 	c.recordRequest(finishRecordedRadiusRequest(orig, ex, err))
 	return radiusStepResult{

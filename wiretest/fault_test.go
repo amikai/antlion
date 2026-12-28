@@ -2750,6 +2750,13 @@ func TestFaultPacketConnNetConnSupport(t *testing.T) {
 			}
 
 			start := time.Now()
+			if _, err := fpc.WriteTo([]byte("wrong"), srv.LocalAddr()); !errors.Is(err, net.ErrWriteToConnected) {
+				t.Fatalf("WriteTo on connected PacketEndpoint = %v, want net.ErrWriteToConnected", err)
+			}
+			if elapsed := time.Since(start); elapsed != 0 {
+				t.Fatalf("WriteTo on connected PacketEndpoint elapsed = %v, want 0", elapsed)
+			}
+
 			if n, err := conn.Write([]byte("dropped")); err != nil || n != len("dropped") {
 				t.Fatalf("dropped Write = (%d, %v), want (%d, nil)", n, err, len("dropped"))
 			}
@@ -2759,10 +2766,6 @@ func TestFaultPacketConnNetConnSupport(t *testing.T) {
 			var buf [16]byte
 			if _, _, ok := srv.TryReadFrom(buf[:]); ok {
 				t.Fatal("dropped packet unexpectedly reached server")
-			}
-
-			if _, err := fpc.WriteTo([]byte("wrong"), srv.LocalAddr()); !errors.Is(err, net.ErrWriteToConnected) {
-				t.Fatalf("WriteTo on connected PacketEndpoint = %v, want net.ErrWriteToConnected", err)
 			}
 
 			writeStart := time.Now()
@@ -2843,6 +2846,68 @@ func TestFaultPacketConnNetConnSupport(t *testing.T) {
 				t.Fatalf("Read = (%q, %v), want (\"inbound\", nil)", buf[:rn], err)
 			}
 		})
+	})
+
+	t.Run("unconnected PacketEndpoint and UDPConn reject mismatched Write and WriteTo before drops or delay", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(92)
+			defer vnet.Close()
+
+			srv := vnet.MustListenPacket("udp", "127.0.0.1:9200")
+			unconn := vnet.MustListenPacket("udp", "127.0.0.1:9201")
+			fpc := wiretest.WrapPacketConn(unconn, wiretest.PacketFault{
+				Delay:     30 * time.Millisecond,
+				DropFirst: 1,
+				Direction: wiretest.DirOutbound,
+			})
+			defer fpc.Close()
+
+			start := time.Now()
+			if _, err := fpc.Write([]byte("no-dest")); !errors.Is(err, syscall.EDESTADDRREQ) {
+				t.Fatalf("Write on unconnected PacketEndpoint = %v, want syscall.EDESTADDRREQ", err)
+			}
+			if elapsed := time.Since(start); elapsed != 0 {
+				t.Fatalf("Write on unconnected PacketEndpoint elapsed = %v, want 0", elapsed)
+			}
+			// DropFirst must still apply to the first valid WriteTo.
+			if n, err := fpc.WriteTo([]byte("first-dropped"), srv.LocalAddr()); err != nil || n != len("first-dropped") {
+				t.Fatalf("first WriteTo = (%d, %v), want (%d, nil)", n, err, len("first-dropped"))
+			}
+			var buf [32]byte
+			if _, _, ok := srv.TryReadFrom(buf[:]); ok {
+				t.Fatal("DropFirst was consumed by failed Write on unconnected PacketEndpoint")
+			}
+		})
+
+		rawSrv, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("net.ListenPacket: %v", err)
+		}
+		defer rawSrv.Close()
+
+		fUnconn := wiretest.WrapPacketConn(rawSrv, wiretest.PacketFault{
+			Delay:     50 * time.Millisecond,
+			DropFirst: 1,
+			Direction: wiretest.DirOutbound,
+		})
+		if _, err := fUnconn.Write([]byte("unconnected-udp")); !errors.Is(err, syscall.EDESTADDRREQ) {
+			t.Fatalf("Write on unconnected *net.UDPConn = %v, want syscall.EDESTADDRREQ", err)
+		}
+
+		rawCli, err := net.DialUDP("udp", nil, rawSrv.LocalAddr().(*net.UDPAddr))
+		if err != nil {
+			t.Fatalf("net.DialUDP: %v", err)
+		}
+		defer rawCli.Close()
+
+		fConn := wiretest.WrapPacketConn(rawCli, wiretest.PacketFault{
+			Delay:     50 * time.Millisecond,
+			DropFirst: 1,
+			Direction: wiretest.DirOutbound,
+		})
+		if _, err := fConn.WriteTo([]byte("connected-udp"), rawSrv.LocalAddr()); !errors.Is(err, net.ErrWriteToConnected) {
+			t.Fatalf("WriteTo on connected *net.UDPConn = %v, want net.ErrWriteToConnected", err)
+		}
 	})
 }
 

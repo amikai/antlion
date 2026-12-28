@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/netip"
 	"time"
+
+	"github.com/amikai/testkit/internal/nettest"
 )
 
 type agentCore struct {
@@ -517,7 +519,7 @@ func (c *agentCore) step(now time.Time, remoteAP netip.AddrPort, raw []byte) age
 	if hooked && shouldCommitAgentSet(ev, ex) {
 		c.commitSet(ev.req, ex)
 	}
-	delay := responseDelay(snap.delay, ex.Delay)
+	delay := nettest.ResponseDelay(snap.delay, ex.Delay)
 	wire, err := encodeAgentExchange(snap.usm, ex, ev.respUser)
 	return agentStepResult{
 		callbackErr: ev.callbackErr,

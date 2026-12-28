@@ -21,6 +21,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/wiretest"
 )
 
@@ -976,12 +977,12 @@ func TestAddrBoundariesConcurrentCloseAndTransportErrors(t *testing.T) {
 
 	var typedNilUDP *net.UDPAddr
 	for _, bad := range []net.Addr{nil, typedNilUDP, &net.UDPAddr{}, customRadiusAddr("invalid-addr")} {
-		if ap, ok := addrToAddrPort(bad); ok || ap.IsValid() {
-			t.Fatalf("addrToAddrPort(%#v) = (%v, %v), want invalid", bad, ap, ok)
+		if ap, ok := nettest.AddrToAddrPort(bad); ok || ap.IsValid() {
+			t.Fatalf("AddrToAddrPort(%#v) = (%v, %v), want invalid", bad, ap, ok)
 		}
 	}
-	if ap, ok := addrToAddrPort(customRadiusAddr("127.0.0.1:1812")); !ok || ap.Port() != 1812 {
-		t.Fatalf("addrToAddrPort(custom 127.0.0.1:1812) = (%v, %v)", ap, ok)
+	if ap, ok := nettest.AddrToAddrPort(customRadiusAddr("127.0.0.1:1812")); !ok || ap.Port() != 1812 {
+		t.Fatalf("AddrToAddrPort(custom 127.0.0.1:1812) = (%v, %v)", ap, ok)
 	}
 
 	enter := make(chan struct{})
@@ -1249,8 +1250,8 @@ func TestRequestsResetAndWaitForRequest(t *testing.T) {
 		srv := NewUnstartedServer(t)
 		srv.Secret = secret
 		srv.t = recTB
-		srv.Conn = listenLoopbackUDP()
-		srv.Listener = listenLoopbackTCP()
+		srv.Conn = nettest.ListenLoopbackUDP("radiustest")
+		srv.Listener = nettest.ListenLoopbackTCP("radiustest")
 		srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12}
 		srv.SetUser("alice", "pw")
 		srv.Start()

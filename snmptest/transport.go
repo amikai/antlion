@@ -1,16 +1,11 @@
 package snmptest
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"net"
-	"net/netip"
 	"strconv"
-	"time"
-
-	"github.com/amikai/testkit/internal/nettest"
 )
 
 const readBufferSize = 65536
@@ -26,22 +21,6 @@ func newUSMProcessor() *usmProcessor {
 		return newUSMProcessorWithSeed(binary.BigEndian.Uint64(seed[:]))
 	}
 	return newUSMProcessorWithSeed(1)
-}
-
-func listenLoopbackUDP() net.PacketConn {
-	return nettest.ListenLoopbackUDP("snmptest")
-}
-
-func allowMaxDatagram(conn net.PacketConn) net.PacketConn {
-	return nettest.AllowMaxDatagram(conn)
-}
-
-func dialableAddr(addr net.Addr) string {
-	return nettest.DialableAddr(addr)
-}
-
-func addrToAddrPort(addr net.Addr) (netip.AddrPort, bool) {
-	return nettest.AddrToAddrPort(addr)
 }
 
 func splitHost(addr string) string {
@@ -62,12 +41,4 @@ func splitPort(addr string) uint16 {
 		return 0
 	}
 	return uint16(p)
-}
-
-func sleepContext(ctx context.Context, d time.Duration) bool {
-	return nettest.SleepContext(ctx, d)
-}
-
-func responseDelay(base, extra time.Duration) time.Duration {
-	return nettest.ResponseDelay(base, extra)
 }

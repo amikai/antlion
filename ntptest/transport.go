@@ -1,12 +1,6 @@
 package ntptest
 
-import (
-	"net"
-	"net/netip"
-	"time"
-
-	"github.com/amikai/testkit/internal/nettest"
-)
+import "time"
 
 const readBufferSize = 65536
 
@@ -22,8 +16,4 @@ func (ts Timestamp) Time(pivot time.Time) time.Time {
 		pivot = time.Now()
 	}
 	return ts.timeAt(pivot)
-}
-
-func addrToAddrPort(addr net.Addr) (netip.AddrPort, bool) {
-	return nettest.AddrToAddrPort(addr)
 }

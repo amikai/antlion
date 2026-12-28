@@ -726,9 +726,29 @@ func (f *FaultPacketConn) writePacket(p []byte, send func([]byte) (int, error)) 
 	return n, nil
 }
 
+func unwrapBasePacketConn(pc net.PacketConn) net.PacketConn {
+	for {
+		f, ok := pc.(*FaultPacketConn)
+		if !ok {
+			return pc
+		}
+		pc = f.pc
+	}
+}
+
 // WriteTo writes a datagram with outbound faults applied. Concurrent WriteTo
 // calls are serialized without guaranteeing strict FIFO order.
 func (f *FaultPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	switch base := unwrapBasePacketConn(f.pc).(type) {
+	case *PacketEndpoint:
+		if base.connected {
+			return base.WriteTo(p, addr)
+		}
+	case *net.UDPConn:
+		if base.RemoteAddr() != nil {
+			return base.WriteTo(p, addr)
+		}
+	}
 	return f.writePacket(p, func(payload []byte) (int, error) {
 		return f.pc.WriteTo(payload, addr)
 	})
@@ -739,18 +759,29 @@ func (f *FaultPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 // [PacketEndpoint] or [PacketConn]. Otherwise Write returns a [*net.OpError]
 // wrapping [errors.ErrUnsupported].
 func (f *FaultPacketConn) Write(b []byte) (int, error) {
-	conn, ok := f.pc.(net.Conn)
-	if !ok {
-		netName := "udp"
-		var src net.Addr
-		if la := f.pc.LocalAddr(); la != nil {
-			src = la
-			if la.Network() != "" {
-				netName = la.Network()
-			}
+	switch base := unwrapBasePacketConn(f.pc).(type) {
+	case *PacketEndpoint:
+		if !base.connected {
+			return base.Write(b)
 		}
-		return 0, &net.OpError{Op: "write", Net: netName, Source: src, Err: errors.ErrUnsupported}
+	case *net.UDPConn:
+		if base.RemoteAddr() == nil {
+			return base.Write(b)
+		}
+	default:
+		if _, ok := base.(net.Conn); !ok {
+			netName := "udp"
+			var src net.Addr
+			if la := f.pc.LocalAddr(); la != nil {
+				src = la
+				if la.Network() != "" {
+					netName = la.Network()
+				}
+			}
+			return 0, &net.OpError{Op: "write", Net: netName, Source: src, Err: errors.ErrUnsupported}
+		}
 	}
+	conn := f.pc.(net.Conn)
 	return f.writePacket(b, conn.Write)
 }
 

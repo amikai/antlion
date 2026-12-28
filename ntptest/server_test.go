@@ -17,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/wiretest"
 )
 
@@ -911,12 +912,12 @@ func TestVersion1AddrBoundariesAndTransportErrors(t *testing.T) {
 
 	var typedNilUDP *net.UDPAddr
 	for _, badAddr := range []net.Addr{nil, typedNilUDP, &net.UDPAddr{}, customStringAddr("not-an-addrport")} {
-		if ap, ok := addrToAddrPort(badAddr); ok || ap.IsValid() {
-			t.Fatalf("addrToAddrPort(%#v) = (%v, %v), want invalid", badAddr, ap, ok)
+		if ap, ok := nettest.AddrToAddrPort(badAddr); ok || ap.IsValid() {
+			t.Fatalf("AddrToAddrPort(%#v) = (%v, %v), want invalid", badAddr, ap, ok)
 		}
 	}
-	if ap, ok := addrToAddrPort(customStringAddr("127.0.0.1:9123")); !ok || ap.Port() != 9123 {
-		t.Fatalf("addrToAddrPort(custom 127.0.0.1:9123) = (%v, %v)", ap, ok)
+	if ap, ok := nettest.AddrToAddrPort(customStringAddr("127.0.0.1:9123")); !ok || ap.Port() != 9123 {
+		t.Fatalf("AddrToAddrPort(custom 127.0.0.1:9123) = (%v, %v)", ap, ok)
 	}
 
 	enter := make(chan struct{})

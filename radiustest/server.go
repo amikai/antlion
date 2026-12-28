@@ -20,6 +20,8 @@ import (
 	"github.com/amikai/testkit/internal/tlstest"
 )
 
+const readBufferSize = 65536
+
 type exchangeAction uint8
 
 const (
@@ -334,9 +336,9 @@ func (s *Server) Start() {
 
 	if s.Conn == nil && s.Listener == nil {
 		if s.TLS != nil || s.useTCP {
-			s.Listener = listenLoopbackTCP()
+			s.Listener = nettest.ListenLoopbackTCP("radiustest")
 		} else {
-			s.Conn = listenLoopbackUDP()
+			s.Conn = nettest.ListenLoopbackUDP("radiustest")
 		}
 	} else if s.Conn != nil {
 		s.Conn = nettest.AllowMaxDatagram(s.Conn)
@@ -382,7 +384,7 @@ func (s *Server) Start() {
 		s.streamLn = streamLn
 	}
 
-	s.Addr = dialableAddr(primaryAddr)
+	s.Addr = nettest.DialableAddr(primaryAddr)
 
 	secret := s.Secret
 	s.core.secret = secret
@@ -702,7 +704,7 @@ func (s *Server) dispatch(ctx context.Context, conn net.PacketConn, secret strin
 		return
 	}
 
-	remoteAP, _ := addrToAddrPort(addr)
+	remoteAP, _ := nettest.AddrToAddrPort(addr)
 	in := packetInput{
 		radiusInput: radiusInput{
 			seq:      seq,
@@ -763,7 +765,7 @@ func (s *Server) handlePacket(ctx context.Context, in packetInput) {
 	}
 	wire, encErr := encodeRadiusExchange(in.parsed.req.Authenticator, ex)
 	s.recordRequest(finishRecordedRadiusRequest(orig, ex, encErr))
-	if !sleepContext(ctx, radiusResponseDelay(ex, in.snap.delay)) {
+	if !nettest.SleepContext(ctx, nettest.ResponseDelay(in.snap.delay, ex.Delay)) {
 		return
 	}
 	if encErr != nil {

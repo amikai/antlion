@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/amikai/testkit/internal/nettest"
 )
 
 func TestSansIOCoreHasNoIOOrClockDependencies(t *testing.T) {
@@ -234,8 +236,8 @@ func TestServerCoreSansIO(t *testing.T) {
 		}
 
 		// Delay saturation guard.
-		if got := responseDelay(time.Duration(math.MaxInt64), time.Second); got != time.Duration(math.MaxInt64) {
-			t.Fatalf("responseDelay overflow = %v, want MaxInt64", got)
+		if got := nettest.ResponseDelay(time.Duration(math.MaxInt64), time.Second); got != time.Duration(math.MaxInt64) {
+			t.Fatalf("ResponseDelay overflow = %v, want MaxInt64", got)
 		}
 	})
 

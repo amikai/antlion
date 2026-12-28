@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/internal/tlstest"
 )
 
@@ -70,7 +71,7 @@ func (s *Server) Dial(ctx context.Context) (net.Conn, error) {
 	}
 	udpAddr := addr
 	if conn != nil && conn.LocalAddr() != nil {
-		udpAddr = dialableAddr(conn.LocalAddr())
+		udpAddr = nettest.DialableAddr(conn.LocalAddr())
 	}
 	if dialer, ok := conn.(contextDialer); ok {
 		c, err := dialer.DialContext(ctx, "udp", udpAddr)
@@ -125,7 +126,7 @@ func (s *Server) DialTLS(ctx context.Context) (net.Conn, error) {
 func dialStreamEndpoint(ctx context.Context, ln net.Listener, fallbackAddr string) (net.Conn, error) {
 	streamAddr := fallbackAddr
 	if lnAddr := ln.Addr(); lnAddr != nil {
-		streamAddr = dialableAddr(lnAddr)
+		streamAddr = nettest.DialableAddr(lnAddr)
 	}
 	if dialer, ok := ln.(contextDialer); ok {
 		conn, err := dialer.DialContext(ctx, "tcp", streamAddr)
@@ -254,7 +255,7 @@ func (s *Server) serveStreamConn(ctx context.Context, conn net.Conn, secret, net
 
 	writer := newChanWriter(conn, connCancel)
 	remoteAddr := conn.RemoteAddr()
-	remoteAP, _ := addrToAddrPort(remoteAddr)
+	remoteAP, _ := nettest.AddrToAddrPort(remoteAddr)
 
 	for {
 		raw, err := ReadPacketStream(conn)
@@ -364,7 +365,7 @@ func (s *Server) handleStreamPacket(ctx context.Context, in streamPacketInput) {
 	}
 	wire, encErr := encodeRadiusExchange(in.parsed.req.Authenticator, ex)
 	s.recordRequest(finishRecordedRadiusRequest(orig, ex, encErr))
-	if !sleepContext(ctx, radiusResponseDelay(ex, in.snap.delay)) {
+	if !nettest.SleepContext(ctx, nettest.ResponseDelay(in.snap.delay, ex.Delay)) {
 		return
 	}
 	if encErr != nil {

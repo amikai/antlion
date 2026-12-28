@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/internal/tlstest"
 )
 
@@ -382,7 +383,7 @@ func encodeDNSReply(prep preparedDNS) (coreReply, error) {
 	if ex.dropConn {
 		return coreReply{Drop: true}, nil
 	}
-	delay := responseDelay(prep.serverDelay, ex.Delay)
+	delay := nettest.ResponseDelay(prep.serverDelay, ex.Delay)
 	if ex.rawSet {
 		// HTTP can carry an oversized body, so DoH sends it as the hook asked.
 		if ex.Network == "tcp" || ex.Network == "tls" {

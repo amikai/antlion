@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/wiretest"
 )
 
@@ -286,9 +287,9 @@ func TestServerCoreSansIOStep(t *testing.T) {
 	})
 
 	t.Run("delay_saturates_on_overflow", func(t *testing.T) {
-		got := radiusResponseDelay(&Exchange{Delay: 10 * time.Millisecond}, time.Duration(math.MaxInt64))
+		got := nettest.ResponseDelay(time.Duration(math.MaxInt64), 10*time.Millisecond)
 		if got != time.Duration(math.MaxInt64) {
-			t.Fatalf("radiusResponseDelay overflow = %v, want MaxInt64", got)
+			t.Fatalf("ResponseDelay overflow = %v, want MaxInt64", got)
 		}
 	})
 
