@@ -45,10 +45,11 @@
 // UDP datagrams and TCP writes in bursts, while [Net.SetPartition],
 // [Net.Isolate], [Net.Rejoin], [Net.Heal], and [Net.HealAll] apply and
 // selectively or globally clear blackhole partitions across UDP packets,
-// pending TCP dials, and established TCP streams. [Net.CloseConnections],
-// [Net.ResetConnections], [Net.RefuseDials], and [Net.AllowDials] close or
-// reset accepted TCP connections and refuse or re-allow TCP dials for selected
-// hosts or endpoints independently of holds and partitions.
+// pending TCP dials, and established TCP streams. [Net.ActiveConnections],
+// [Net.CloseConnections], [Net.ResetConnections], [Net.RefuseDials], and
+// [Net.AllowDials] count, close, or reset accepted TCP connections and refuse
+// or re-allow TCP dials for selected hosts or endpoints independently of holds
+// and partitions.
 //
 // # Bubble creation rules
 //
