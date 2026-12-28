@@ -14,7 +14,7 @@ The last confirmed sync commit is `9fec407`.
 - **Pinned covered-file SHA-256 digests (LF-normalized, enforced in CI via `--strict-drift`):**
   - `netconftest/server.go`: `d820abb9973b9eb229a765b47adb806517fdbd2d35c5bb18db34d7c084c7563b` (`(*Server).Close`, `(*Server).SetConfig`, `(*Server).Config`, `(*Server).stopConfirmedLocked`, `(*Server).rollbackConfirmedLocked`, `(*Server).startConfirmTimerLocked`, `(*Server).Notify`, `(*Server).RPCs`, `(*Server).ResetRPCs`, `(*Server).WaitForRPC`)
   - `netconftest/session.go`: `e69df866b5bfcfd8869a3be8bdf19db8aa01f15c1f462f612de105ecaf50d97a` (`type session`, `(*Server).runSession`, `(*Server).endSession`, `(*session).teardownLocked`, `(*Server).releaseLocksLocked`, `(*Server).unlockLocked`, `(*session).handleMessage`, `(*session).handleParseError`, `(*session).respond`, `(*Server).recordLocked`, `(*session).abortWith`, `(*session).queueNotificationLocked`, `(*session).deliverNotifications`, `(*session).sleep`)
-  - `netconftest/ops.go`: `f54473276f302e7510cedd9988ec328b9837be5bf5c3670f709618e12cefb30d` (`(*session).builtinLocked`, `(*session).editConfigLocked`, `(*Server).parseCommitParamsLocked`, `(*session).commitLocked`, `(*session).cancelCommitLocked`, `(*session).killSessionLocked`, `(*session).writableLocked`, `(*session).notLockedByOtherLocked`)
+  - `netconftest/ops.go`: `62fe9c95da45d97149152a27e98776687068d01f575a871ca985390beca0a9de` (`(*session).builtinLocked`, `(*session).editConfigLocked`, `(*Server).parseCommitParamsLocked`, `(*session).commitLocked`, `(*session).cancelCommitLocked`, `(*session).killSessionLocked`, `(*session).writableLocked`, `(*session).notLockedByOtherLocked`)
 
 Check whether covered files drifted from the pinned model digests (CI runs `--thorough --strict-drift`):
 

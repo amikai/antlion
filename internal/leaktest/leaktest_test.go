@@ -100,5 +100,13 @@ func TestPanicsInsideSynctestBubble(t *testing.T) {
 		}
 		assertPanics("Snapshot", func() { _ = Snapshot() })
 		assertPanics("Check", func() { _ = Check(base) })
+
+		childDone := make(chan struct{})
+		go func() {
+			defer close(childDone)
+			assertPanics("child Snapshot", func() { _ = Snapshot() })
+			assertPanics("child Check", func() { _ = Check(base) })
+		}()
+		<-childDone
 	})
 }

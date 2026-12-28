@@ -1155,9 +1155,17 @@ func TestEditConfigOptionsAndReplace(t *testing.T) {
 		fc.rpc(`<validate><source><url><bad/></url></source></validate>`).err(t, "invalid-value")
 		fc.rpc(`<copy-config><target><url>https://example.com/backup.xml</url></target><source><running/></source></copy-config>`).ok(t)
 		fc.rpc(`<copy-config><target><candidate/></target><source><url>https://example.com/src.xml</url></source></copy-config>`).err(t, "operation-not-supported")
+		fc.rpc(`<get-config><source><url>   </url></source></get-config>`).err(t, "invalid-value")
+		fc.rpc(`<get-config><source><url><bad/></url></source></get-config>`).err(t, "invalid-value")
+		if e := fc.rpc(`<get-config><source><url>https://example.com/src.xml</url></source></get-config>`).err(t, "operation-not-supported"); !strings.Contains(e.Message, "requires SetOnRPC") {
+			t.Fatalf("get-config url with CapURL message = %q, want SetOnRPC hint", e.Message)
+		}
 
 		mc.rpc(`<delete-config><target><url>https://example.com/old.xml</url></target></delete-config>`).err(t, "operation-not-supported")
 		mc.rpc(`<copy-config><target><url>https://example.com/backup.xml</url></target><source><running/></source></copy-config>`).err(t, "operation-not-supported")
+		if e := mc.rpc(`<get-config><source><url>https://example.com/src.xml</url></source></get-config>`).err(t, "operation-not-supported"); !strings.Contains(e.Message, ":url capability is not supported") {
+			t.Fatalf("get-config url without CapURL message = %q, want :url capability error", e.Message)
+		}
 	})
 }
 

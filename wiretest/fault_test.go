@@ -2798,6 +2798,9 @@ func TestFaultPacketConnNetConnSupport(t *testing.T) {
 			if _, err := conn.Write([]byte("after")); !errors.Is(err, wiretest.ErrDisconnected) {
 				t.Fatalf("Write after DisconnectAfter = %v, want ErrDisconnected", err)
 			}
+			if _, err := fpc.WriteTo([]byte("after-to"), srv.LocalAddr()); !errors.Is(err, wiretest.ErrDisconnected) {
+				t.Fatalf("WriteTo after DisconnectAfter = %v, want ErrDisconnected", err)
+			}
 			if _, err := conn.Read(buf[:]); !errors.Is(err, wiretest.ErrDisconnected) {
 				t.Fatalf("Read after DisconnectAfter = %v, want ErrDisconnected", err)
 			}
@@ -2844,6 +2847,12 @@ func TestFaultPacketConnNetConnSupport(t *testing.T) {
 			rn, err := fpc.Read(buf[:])
 			if err != nil || string(buf[:rn]) != "inbound" {
 				t.Fatalf("Read = (%q, %v), want (\"inbound\", nil)", buf[:rn], err)
+			}
+			if err := fpc.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			if _, err := fpc.Write([]byte("after-close")); !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("Write after Close = %v, want net.ErrClosed", err)
 			}
 		})
 	})
@@ -2906,6 +2915,29 @@ func TestFaultPacketConnNetConnSupport(t *testing.T) {
 		})
 		if _, err := fConn.WriteTo([]byte("connected-udp"), rawSrv.LocalAddr()); !errors.Is(err, net.ErrWriteToConnected) {
 			t.Fatalf("WriteTo on connected *net.UDPConn = %v, want net.ErrWriteToConnected", err)
+		}
+
+		discUDP, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("net.ListenPacket: %v", err)
+		}
+		defer discUDP.Close()
+		innerDisc := wiretest.WrapPacketConn(discUDP, wiretest.PacketFault{
+			DisconnectAfter: 1,
+			Direction:       wiretest.DirOutbound,
+		})
+		outerDisc := wiretest.WrapPacketConn(innerDisc, wiretest.PacketFault{
+			DropFirst: 1,
+			Direction: wiretest.DirOutbound,
+		})
+		if _, err := innerDisc.WriteTo([]byte("one"), rawSrv.LocalAddr()); err != nil {
+			t.Fatalf("innerDisc.WriteTo: %v", err)
+		}
+		if _, err := innerDisc.Write([]byte("after-disc")); !errors.Is(err, wiretest.ErrDisconnected) {
+			t.Fatalf("Write on disconnected unconnected *net.UDPConn = %v, want ErrDisconnected", err)
+		}
+		if _, err := outerDisc.Write([]byte("nested-after-disc")); !errors.Is(err, wiretest.ErrDisconnected) {
+			t.Fatalf("outer Write over disconnected inner = %v, want ErrDisconnected", err)
 		}
 	})
 }

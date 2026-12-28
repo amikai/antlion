@@ -673,11 +673,20 @@ func (f *FaultPacketConn) Read(b []byte) (int, error) {
 	return n, err
 }
 
-func (f *FaultPacketConn) writePacket(p []byte, send func([]byte) (int, error)) (int, error) {
+func (f *FaultPacketConn) writePacket(p []byte, preflight func() error, send func([]byte) (int, error)) (int, error) {
 	if err := f.acquireDir(false); err != nil {
 		return 0, err
 	}
 	defer f.releaseDir(false)
+
+	if preflight != nil {
+		if err := preflight(); err != nil {
+			if gateErr := f.gateErr(); gateErr != nil {
+				return 0, gateErr
+			}
+			return 0, err
+		}
+	}
 
 	f.mu.Lock()
 	if err := f.checkLocked(false); err != nil {
@@ -726,30 +735,82 @@ func (f *FaultPacketConn) writePacket(p []byte, send func([]byte) (int, error)) 
 	return n, nil
 }
 
-func unwrapBasePacketConn(pc net.PacketConn) net.PacketConn {
-	for {
-		f, ok := pc.(*FaultPacketConn)
-		if !ok {
-			return pc
+func (f *FaultPacketConn) preflightWriteTo(p []byte, addr net.Addr) error {
+	for cur := f; ; {
+		if err := cur.checkDir(false); err != nil {
+			return err
 		}
-		pc = f.pc
+		next, ok := cur.pc.(*FaultPacketConn)
+		if !ok {
+			var err error
+			switch base := cur.pc.(type) {
+			case *PacketEndpoint:
+				if base.connected {
+					_, err = base.WriteTo(p, addr)
+				}
+			case *net.UDPConn:
+				if base.RemoteAddr() != nil {
+					_, err = base.WriteTo(p, addr)
+				}
+			}
+			if err != nil {
+				if gateErr := cur.gateErr(); gateErr != nil {
+					return gateErr
+				}
+			}
+			return err
+		}
+		cur = next
+	}
+}
+
+func (f *FaultPacketConn) preflightWrite(b []byte) error {
+	for cur := f; ; {
+		if err := cur.checkDir(false); err != nil {
+			return err
+		}
+		next, ok := cur.pc.(*FaultPacketConn)
+		if !ok {
+			var err error
+			switch base := cur.pc.(type) {
+			case *PacketEndpoint:
+				if !base.connected {
+					_, err = base.Write(b)
+				}
+			case *net.UDPConn:
+				if base.RemoteAddr() == nil {
+					_, err = base.Write(b)
+				}
+			default:
+				if _, ok := base.(net.Conn); !ok {
+					netName := "udp"
+					var src net.Addr
+					if la := cur.pc.LocalAddr(); la != nil {
+						src = la
+						if la.Network() != "" {
+							netName = la.Network()
+						}
+					}
+					err = &net.OpError{Op: "write", Net: netName, Source: src, Err: errors.ErrUnsupported}
+				}
+			}
+			if err != nil {
+				if gateErr := cur.gateErr(); gateErr != nil {
+					return gateErr
+				}
+			}
+			return err
+		}
+		cur = next
 	}
 }
 
 // WriteTo writes a datagram with outbound faults applied. Concurrent WriteTo
 // calls are serialized without guaranteeing strict FIFO order.
 func (f *FaultPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
-	switch base := unwrapBasePacketConn(f.pc).(type) {
-	case *PacketEndpoint:
-		if base.connected {
-			return base.WriteTo(p, addr)
-		}
-	case *net.UDPConn:
-		if base.RemoteAddr() != nil {
-			return base.WriteTo(p, addr)
-		}
-	}
-	return f.writePacket(p, func(payload []byte) (int, error) {
+	return f.writePacket(p, func() error {
+		return f.preflightWriteTo(p, addr)
+	}, func(payload []byte) (int, error) {
 		return f.pc.WriteTo(payload, addr)
 	})
 }
@@ -759,30 +820,11 @@ func (f *FaultPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 // [PacketEndpoint] or [PacketConn]. Otherwise Write returns a [*net.OpError]
 // wrapping [errors.ErrUnsupported].
 func (f *FaultPacketConn) Write(b []byte) (int, error) {
-	switch base := unwrapBasePacketConn(f.pc).(type) {
-	case *PacketEndpoint:
-		if !base.connected {
-			return base.Write(b)
-		}
-	case *net.UDPConn:
-		if base.RemoteAddr() == nil {
-			return base.Write(b)
-		}
-	default:
-		if _, ok := base.(net.Conn); !ok {
-			netName := "udp"
-			var src net.Addr
-			if la := f.pc.LocalAddr(); la != nil {
-				src = la
-				if la.Network() != "" {
-					netName = la.Network()
-				}
-			}
-			return 0, &net.OpError{Op: "write", Net: netName, Source: src, Err: errors.ErrUnsupported}
-		}
-	}
-	conn := f.pc.(net.Conn)
-	return f.writePacket(b, conn.Write)
+	return f.writePacket(b, func() error {
+		return f.preflightWrite(b)
+	}, func(payload []byte) (int, error) {
+		return f.pc.(net.Conn).Write(payload)
+	})
 }
 
 // Close closes the underlying [net.PacketConn] at most once and unblocks

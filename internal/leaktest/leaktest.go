@@ -58,9 +58,10 @@ func CheckWithTimeout(baseline map[uint64]bool, timeout time.Duration) string {
 }
 
 func assertNotInSynctest(op string) {
-	var buf [4096]byte
+	var buf [256]byte
 	n := runtime.Stack(buf[:], false)
-	if strings.Contains(string(buf[:n]), "testing/synctest.") {
+	header, _, _ := strings.Cut(string(buf[:n]), "\n")
+	if strings.Contains(header, ", synctest bubble ") {
 		panic("leaktest: " + op + " must run outside testing/synctest bubbles")
 	}
 }

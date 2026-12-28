@@ -37,7 +37,7 @@ type coveredFile struct {
 var coveredFiles = []coveredFile{
 	{path: "netconftest/server.go", sha256: "d820abb9973b9eb229a765b47adb806517fdbd2d35c5bb18db34d7c084c7563b"},
 	{path: "netconftest/session.go", sha256: "e69df866b5bfcfd8869a3be8bdf19db8aa01f15c1f462f612de105ecaf50d97a"},
-	{path: "netconftest/ops.go", sha256: "f54473276f302e7510cedd9988ec328b9837be5bf5c3670f709618e12cefb30d"},
+	{path: "netconftest/ops.go", sha256: "62fe9c95da45d97149152a27e98776687068d01f575a871ca985390beca0a9de"},
 }
 
 type extractedFacts struct {

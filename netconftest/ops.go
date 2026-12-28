@@ -43,8 +43,14 @@ func (se *session) builtinLocked(p *parsedRPC) (reply, builtinEffect) {
 		if rerr != nil {
 			return errorReply(*rerr), effectNone
 		}
-		if name, _, _ := srcRef.name(); name == "url" {
-			return errorReply(urlNotSupported()), effectNone
+		if name, inner, _ := srcRef.name(); name == "url" {
+			if rerr := s.checkURLInnerLocked(inner); rerr != nil {
+				return errorReply(*rerr), effectNone
+			}
+			return errorReply(RPCError{
+				Type: ErrorTypeProtocol, Tag: ErrorTagOperationNotSupported,
+				Message: "get-config from url source requires SetOnRPC",
+			}), effectNone
 		}
 		ds, rerr := s.readableLocked(srcRef, "source")
 		if rerr != nil {
@@ -890,17 +896,12 @@ func isDatastoreName(name string) bool {
 	return false
 }
 
-func urlNotSupported() RPCError {
-	return RPCError{
-		Type: ErrorTypeProtocol, Tag: ErrorTagOperationNotSupported,
-		Message: "the :url capability is not supported",
-	}
-}
-
 func (s *Server) checkURLInnerLocked(inner []byte) *RPCError {
 	if !hasCap(s.caps, CapURL) {
-		uerr := urlNotSupported()
-		return &uerr
+		return &RPCError{
+			Type: ErrorTypeProtocol, Tag: ErrorTagOperationNotSupported,
+			Message: "the :url capability is not supported",
+		}
 	}
 	d := xml.NewDecoder(bytes.NewReader(inner))
 	var sb strings.Builder
