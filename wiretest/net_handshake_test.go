@@ -626,6 +626,144 @@ func TestNetHandshakeDelayBlockersAndStats(t *testing.T) {
 			})
 		})
 	}
+
+	t.Run("port rebind during blocked handshake does not pollute replacement listener stats", func(t *testing.T) {
+		t.Run("timeout path", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				vnet := wiretest.NewNet(1)
+				defer vnet.Close()
+				ln1 := vnet.MustListen("tcp", srvAddr.String())
+				ln1.SetConfig(wiretest.StreamConfig{HandshakeDelay: 100 * time.Millisecond})
+
+				ctx, cancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
+				defer cancel()
+				errCh := make(chan error, 1)
+				go func() {
+					c, err := vnet.DialFromContext(ctx, "tcp", cliAddr.String(), srvAddr.String())
+					if c != nil {
+						_ = c.Close()
+					}
+					errCh <- err
+				}()
+
+				time.Sleep(20 * time.Millisecond)
+				synctest.Wait()
+				vnet.Isolate(srvAddr)
+				_ = ln1.Close()
+				ln2 := vnet.MustListen("tcp", srvAddr.String())
+
+				err := <-errCh
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("err = %v, want DeadlineExceeded", err)
+				}
+				if got := vnet.StreamStats(); got.Partitioned != 1 || got.Held != 0 {
+					t.Fatalf("Net.StreamStats = %+v, want Partitioned=1 Held=0", got)
+				}
+				if got := ln1.Stats(); got != (wiretest.StreamStats{}) {
+					t.Fatalf("ln1.Stats = %+v, want zero", got)
+				}
+				if got := ln2.Stats(); got != (wiretest.StreamStats{}) {
+					t.Fatalf("ln2.Stats = %+v, want zero", got)
+				}
+			})
+		})
+
+		t.Run("heal path", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				vnet := wiretest.NewNet(1)
+				defer vnet.Close()
+				ln1 := vnet.MustListen("tcp", srvAddr.String())
+				ln1.SetConfig(wiretest.StreamConfig{HandshakeDelay: 100 * time.Millisecond})
+
+				errCh := make(chan error, 1)
+				go func() {
+					c, err := vnet.DialFromContext(t.Context(), "tcp", cliAddr.String(), srvAddr.String())
+					if c != nil {
+						_ = c.Close()
+					}
+					errCh <- err
+				}()
+
+				time.Sleep(20 * time.Millisecond)
+				synctest.Wait()
+				vnet.Isolate(srvAddr)
+				_ = ln1.Close()
+				ln2 := vnet.MustListen("tcp", srvAddr.String())
+				accepted := make(chan net.Conn, 1)
+				go func() {
+					if c, err := ln2.Accept(); err == nil {
+						accepted <- c
+					}
+				}()
+				synctest.Wait()
+
+				vnet.Rejoin(srvAddr)
+				err := <-errCh
+				if !errors.Is(err, syscall.ECONNREFUSED) {
+					t.Fatalf("err = %v, want ECONNREFUSED", err)
+				}
+				select {
+				case c := <-accepted:
+					_ = c.Close()
+					t.Fatal("replacement listener accepted dial from closed listener")
+				default:
+				}
+				if got := ln2.Stats(); got != (wiretest.StreamStats{}) {
+					t.Fatalf("ln2.Stats = %+v, want zero", got)
+				}
+			})
+		})
+	})
+
+	t.Run("listener close immediately followed by blocker refuses open handshake", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			apply func(v *wiretest.Net)
+		}{
+			{name: "Isolate", apply: func(v *wiretest.Net) { v.Isolate(srvAddr) }},
+			{name: "Hold", apply: func(v *wiretest.Net) { v.Hold(cliAddr, srvAddr) }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					vnet := wiretest.NewNet(1)
+					defer vnet.Close()
+					ln := vnet.MustListen("tcp", srvAddr.String())
+					ln.SetConfig(wiretest.StreamConfig{HandshakeDelay: 100 * time.Millisecond})
+
+					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+					defer cancel()
+					start := time.Now()
+					errCh := make(chan error, 1)
+					go func() {
+						c, err := vnet.DialFromContext(ctx, "tcp", cliAddr.String(), srvAddr.String())
+						if c != nil {
+							_ = c.Close()
+						}
+						errCh <- err
+					}()
+
+					time.Sleep(20 * time.Millisecond)
+					synctest.Wait()
+					_ = ln.Close()
+					tc.apply(vnet)
+
+					err := <-errCh
+					if !errors.Is(err, syscall.ECONNREFUSED) {
+						t.Fatalf("err = %v, want ECONNREFUSED", err)
+					}
+					if got := time.Since(start); got != 20*time.Millisecond {
+						t.Fatalf("elapsed = %v, want 20ms", got)
+					}
+					if got := vnet.StreamStats(); got.Partitioned != 0 || got.Held != 0 {
+						t.Fatalf("Net.StreamStats = %+v, want Partitioned=0 Held=0", got)
+					}
+					if got := ln.Stats(); got.Partitioned != 0 || got.Held != 0 {
+						t.Fatalf("StreamListener.Stats = %+v, want Partitioned=0 Held=0", got)
+					}
+				})
+			})
+		}
+	})
 }
 
 func TestNetHandshakeDelayStandaloneAndMaxDuration(t *testing.T) {
