@@ -38,7 +38,7 @@ type coveredFile struct {
 var coveredFiles = []coveredFile{
 	{path: "wiretest/packet.go", sha256: "ab3bb1d8e43688f2f39d4a6e188be1754a23e003f24542f42297d2aea248869c"},
 	{path: "wiretest/pipe.go", sha256: "7af450e9a2eba077f9a956c0b73771659f0c433844110b5ed428073af86e6119"},
-	{path: "wiretest/fault.go", sha256: "48e5b98530cffff593b4231bfff339266ab7a582c8cc06491585f592ec3f562f"},
+	{path: "wiretest/fault.go", sha256: "5ffa93c08aaf38459e4e6cfd4aa97d3d6dd67cc127c675f552d3e811042702eb"},
 	{path: "wiretest/net.go", sha256: "9dc92db83480968b11734a1b03893df8f7342ccff81293791985c78e16d4450a"},
 }
 
@@ -580,6 +580,9 @@ func extractCodeFacts(repoRoot string) (extractedFacts, error) {
 	// Reject code that cannot establish this premise, even for an empty queue.
 	if !release.clearsRules || !releaseAll.clearsRules {
 		return extractedFacts{}, fmt.Errorf("Release and ReleaseAll must remove covered hold rules before collecting packets")
+	}
+	if err := checkFaultLiveControls(faultFile); err != nil {
+		return extractedFacts{}, err
 	}
 	schedule := findMethod(netFile, "Net", "scheduleReleasedLocked")
 	return extractedFacts{
@@ -3537,7 +3540,7 @@ func checkTeardownSerializesInFlight(faultFile *ast.File) bool {
 		"inFlight := make(chan struct{})",
 		"f.closeInFlight = inFlight",
 		"f.closeMu.Unlock()",
-		"return f.runTeardown(inFlight, useReset, allowFallback, rc, hasReset)",
+		"return f.runTeardown(inFlight, useReset, allowFallback, resetFn, hasReset)",
 	) {
 		return false
 	}
@@ -3550,7 +3553,112 @@ func checkTeardownSerializesInFlight(faultFile *ast.File) bool {
 		"f.mu.Lock()",
 		"f.mu.Unlock()",
 		"if needClose {\n\t_, _ = f.teardownUnderlying(useReset, true)\n}",
+	) && methodHasStmts(faultFile, "FaultConn", "teardownDropUnlock",
+		"needClose, useReset := f.disconnectDropLocked(action)",
+		"f.mu.Unlock()",
+		"if needClose {\n\t_, _ = f.teardownUnderlying(useReset, true)\n}",
+	) && methodHasStmts(faultFile, "FaultConn", "finishDropUnlock",
+		"f.teardownDropUnlock(action)",
+	) && checkWriteDropTeardown(faultFile)
+}
+
+func checkWriteDropTeardown(faultFile *ast.File) bool {
+	loop := findFirstForLoop(findMethod(faultFile, "FaultConn", "Write"))
+	if loop == nil || loop.Body == nil {
+		return false
+	}
+	var dropBlock *ast.BlockStmt
+	for _, stmt := range loop.Body.List {
+		ifStmt, ok := stmt.(*ast.IfStmt)
+		if ok && matchesNode(ifStmt.Cond, "f.writeFault.drop != DropNone && remaining > 0") {
+			dropBlock = ifStmt.Body
+			break
+		}
+	}
+	return hasStmts(dropBlock,
+		"action := f.writeFault.drop",
+		"f.writeFault.drop = DropNone",
+		"f.teardownDropUnlock(action)",
 	)
+}
+
+func checkFaultLiveControls(faultFile *ast.File) error {
+	if !methodHasStmts(faultFile, "FaultConn", "waitStallUnlock",
+		"dl, wake := f.deadlineLocked(isRead)",
+		"closedCh := f.closedCh",
+		"dirClosedCh := f.dirClosedChLocked(isRead)",
+		"f.mu.Unlock()",
+		"waitDeadline(dl, closedCh, dirClosedCh, wake, nil)",
+	) {
+		return fmt.Errorf("waitStallUnlock must snapshot deadline and close channels under f.mu before waitDeadline")
+	}
+	for _, name := range []string{"Fail", "Stall"} {
+		fn := findMethod(faultFile, "FaultConn", name)
+		region := lockedFaultMuRegion(fn)
+		if region == nil ||
+			!callsNotifyChanOnField(region, "readWake") ||
+			!callsNotifyChanOnField(region, "writeWake") {
+			return fmt.Errorf("FaultConn.%s must notify readWake and writeWake under f.mu", name)
+		}
+	}
+	if !methodHasStmts(faultFile, "FaultConn", "disconnectDropLocked",
+		"needClose = f.disconnectLocked()",
+		"if needClose && action == DropReset {\n\tf.disconnectReset = true\n\tuseReset = true\n}",
+	) {
+		return fmt.Errorf("disconnectDropLocked must call disconnectLocked and set disconnectReset/useReset for DropReset")
+	}
+	return nil
+}
+
+func lockedFaultMuRegion(fn *ast.FuncDecl) *ast.BlockStmt {
+	if fn == nil || fn.Body == nil || blockHasDeferUnlock(fn.Body) {
+		return nil
+	}
+	lockIdx, unlockIdx := -1, -1
+	for i, stmt := range fn.Body.List {
+		switch {
+		case matchesNode(stmt, "f.mu.Lock()"):
+			if lockIdx != -1 {
+				return nil
+			}
+			lockIdx = i
+		case matchesNode(stmt, "f.mu.Unlock()"):
+			if lockIdx == -1 || unlockIdx != -1 {
+				return nil
+			}
+			unlockIdx = i
+		}
+	}
+	if lockIdx == -1 || unlockIdx <= lockIdx+1 {
+		return nil
+	}
+	region := &ast.BlockStmt{List: fn.Body.List[lockIdx+1 : unlockIdx]}
+	hasNestedMu := false
+	ast.Inspect(region, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok &&
+			(matchesNode(call, "f.mu.Lock()") || matchesNode(call, "f.mu.Unlock()")) {
+			hasNestedMu = true
+			return false
+		}
+		return !hasNestedMu
+	})
+	if hasNestedMu {
+		return nil
+	}
+	return region
+}
+
+func callsNotifyChanOnField(body *ast.BlockStmt, field string) bool {
+	want := "notifyChan(&f." + field + ")"
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok && matchesNode(call, want) {
+			found = true
+			return false
+		}
+		return !found
+	})
+	return found
 }
 
 func checkRunTeardownDefer(faultFile *ast.File) bool {
@@ -3579,18 +3687,21 @@ func checkRunTeardownDefer(faultFile *ast.File) bool {
 }
 
 func checkResetUnsupportedLeavesOpen(faultFile *ast.File) bool {
+	if !checkResetUnderlyingConn(faultFile) {
+		return false
+	}
 	loop := findFirstForLoop(findMethod(faultFile, "FaultConn", "teardownUnderlying"))
 	if loop == nil || loop.Body == nil {
 		return false
 	}
 	if !hasStmts(loop.Body,
-		"rc, hasReset := f.c.(resetterConn)",
+		"resetFn, hasReset := resetUnderlyingConn(f.c)",
 		"if useReset && !hasReset && !allowFallback {\n\tf.closeMu.Unlock()\n\treturn false, fmt.Errorf(\"wiretest: underlying conn does not support Reset: %w\", errors.ErrUnsupported)\n}",
 	) {
 		return false
 	}
 	if !methodHasStmts(faultFile, "FaultConn", "runTeardown",
-		"if useReset && hasReset {\n\terr = rc.Reset()\n\tif !errors.Is(err, errors.ErrUnsupported) {\n\t\treturn true, err\n\t}\n\tif !allowFallback {\n\t\treturn false, err\n\t}\n}",
+		"if useReset && hasReset {\n\tvar unsupported bool\n\tunsupported, err = resetFn()\n\tif !unsupported {\n\t\treturn true, err\n\t}\n\tif !allowFallback {\n\t\treturn false, err\n\t}\n}",
 		"return true, f.c.Close()",
 	) {
 		return false
@@ -3602,6 +3713,20 @@ func checkResetUnsupportedLeavesOpen(faultFile *ast.File) bool {
 		"f.closeLocked()",
 		"f.mu.Unlock()",
 	)
+}
+
+func checkResetUnderlyingConn(faultFile *ast.File) bool {
+	fn := findFunc(faultFile, "resetUnderlyingConn")
+	if fn == nil || fn.Body == nil || len(fn.Body.List) != 3 {
+		return false
+	}
+	if !matchesNode(fn.Body.List[0], "if rc, ok := c.(resetterConn); ok {\n\treturn func() (bool, error) {\n\t\terr := rc.Reset()\n\t\treturn errors.Is(err, errors.ErrUnsupported), err\n\t}, true\n}") {
+		return false
+	}
+	if !matchesNode(fn.Body.List[1], "if lc, ok := c.(lingerConn); ok {\n\treturn func() (bool, error) {\n\t\tif err := lc.SetLinger(0); err != nil {\n\t\t\tif errors.Is(err, errors.ErrUnsupported) {\n\t\t\t\treturn true, err\n\t\t\t}\n\t\t\treturn false, errors.Join(err, c.Close())\n\t\t}\n\t\treturn false, c.Close()\n\t}, true\n}") {
+		return false
+	}
+	return matchesNode(fn.Body.List[2], "return nil, false")
 }
 
 func checkAcceptIteratesPendingFIFO(netFile *ast.File) bool {

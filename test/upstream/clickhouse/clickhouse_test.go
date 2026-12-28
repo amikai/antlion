@@ -146,7 +146,7 @@ func TestClickHouseDeadlineIgnoredDuringWrite(t *testing.T) {
 				}
 				require.NoError(t, client.Ping(ctx))
 
-				srv.stalled.Store(true)
+				srv.setStalled(true)
 				done := make(chan error, 1)
 				go func() { done <- call(ctx, client, batch) }()
 				select {

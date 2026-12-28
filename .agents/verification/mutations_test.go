@@ -65,6 +65,8 @@ var wire = []mutation{
 	{"run-teardown-cache-unconditional", "fault.go", []edit{{"if closed {\n\t\t\tf.closedUnderlying = true\n\t\t\tf.closeErr = err\n\t\t}", "f.closedUnderlying = true\n\t\tf.closeErr = err"}}, "RunTeardownDefersClearAndCloseInFlight", "NoStrandedTeardownWaiter"},
 	{"reset-unsupported-closes-gate", "fault.go", []edit{{"closed, err := f.teardownUnderlying(true, false)\n\tif !closed {\n\t\treturn err\n\t}", "_, err := f.teardownUnderlying(true, false)"}}, "ResetUnsupportedLeavesFaultConnOpen", "TeardownResultMonotonicAndExact"},
 	{"reset-unsupported-fallback-close", "fault.go", []edit{{"if !allowFallback {\n\t\t\treturn false, err\n\t\t}", ""}}, "ResetUnsupportedLeavesFaultConnOpen", "TeardownResultMonotonicAndExact"},
+	{"reset-linger-unsupported-closes", "fault.go", []edit{{"if errors.Is(err, errors.ErrUnsupported) {\n\t\t\t\t\treturn true, err\n\t\t\t\t}", ""}}, "ResetUnsupportedLeavesFaultConnOpen", "TeardownResultMonotonicAndExact"},
+	{"reset-close-unsupported-conflated", "fault.go", []edit{{"return false, c.Close()", "return true, c.Close()"}}, "ResetUnsupportedLeavesFaultConnOpen", "TeardownResultMonotonicAndExact"},
 	{"accept-reverse-order", "net.go", []edit{{"for i, pd := range l.pending {", "for i := len(l.pending) - 1; i >= 0; i-- {\n\t\t\tpd := l.pending[i]"}}, "AcceptIteratesPendingInFIFOOrder", "PendingFIFOAndNoHOLBlocking"},
 	{"unregister-keeps-blocked-ln", "net.go", []edit{{"if bd.handshaking {\n\t\t\t\tif !bd.blocked {\n\t\t\t\t\tbd.closeErr = syscall.ECONNREFUSED\n\t\t\t\t}\n\t\t\t\tbd.ln = nil\n\t\t\t} else {\n\t\t\t\tbd.ln = n.openTCPListenerLocked(bd.srvAP)\n\t\t\t}", "if bd.handshaking {\n\t\t\t\tif !bd.blocked {\n\t\t\t\t\tbd.closeErr = syscall.ECONNREFUSED\n\t\t\t\t}\n\t\t\t}"}}, "UnregisterClearsBlockedDialListenerAndRetainsRefused", "MultiDialBlockedTimeoutAccounting"},
 	{"blocked-timeout-no-record", "net.go", []edit{{"n.recordTCPBlockedTimeoutLocked(pd.ln, pd.blockedByPart)", ""}}, "BlockedTimeoutAttributesNetAndListener", "MultiDialBlockedTimeoutAccounting"},
@@ -478,6 +480,13 @@ func sweep(t *testing.T, pkg, skill string, cases []mutation) {
 			{"release-rule", "net.go", []edit{{"delete(n.holds, k)", ""}}, "Release and ReleaseAll must remove covered hold rules"},
 			{"release-all-rules", "net.go", []edit{{"clear(n.holds)\n\treleasing := n.held", "releasing := n.held"}}, "Release and ReleaseAll must remove covered hold rules"},
 			{"deliver-closed", "net.go", []edit{{"if !ok || dst.closed {", "if !ok {"}}, "extract Go AST facts: deliverLocked must reject missing or closed endpoints"},
+			{"stall-no-closed-snapshot", "fault.go", []edit{{"closedCh := f.closedCh", "closedCh := (chan struct{})(nil)"}}, "extract Go AST facts: waitStallUnlock must snapshot deadline and close channels"},
+			{"fail-no-wake", "fault.go", []edit{{"df.err = err\n\t\t\tif isRead {\n\t\t\t\tnotifyChan(&f.readWake)\n\t\t\t} else {\n\t\t\t\tnotifyChan(&f.writeWake)\n\t\t\t}", "df.err = err"}}, "extract Go AST facts: FaultConn.Fail must notify readWake and writeWake"},
+			{"fail-wake-after-unlock", "fault.go", []edit{
+				{"df.err = err\n\t\t\tif isRead {\n\t\t\t\tnotifyChan(&f.readWake)\n\t\t\t} else {\n\t\t\t\tnotifyChan(&f.writeWake)\n\t\t\t}", "df.err = err"},
+				{"\t\t\tdf.err = err\n\t\t}\n\t}\n\tf.mu.Unlock()", "\t\t\tdf.err = err\n\t\t}\n\t}\n\tf.mu.Unlock()\n\tnotifyChan(&f.readWake)\n\tnotifyChan(&f.writeWake)"},
+			}, "extract Go AST facts: FaultConn.Fail must notify readWake and writeWake"},
+			{"drop-reset-flag-missing", "fault.go", []edit{{"f.disconnectReset = true\n\t\tuseReset = true", "useReset = true"}}, "extract Go AST facts: disconnectDropLocked must call disconnectLocked"},
 		} {
 			t.Run(reject.name, func(t *testing.T) {
 				path := filepath.Join(tmp, pkg, reject.file)

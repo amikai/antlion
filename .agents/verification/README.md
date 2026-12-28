@@ -165,9 +165,9 @@ See [wiretest bounds](../skills/wiretest-synchronization/SKILL.md). Paths are re
 
 | Invariant | Go implementation | AST facts | Mutations | Related Go tests |
 |---|---|---|---|---|
-| NoDoubleUnderlyingTeardown | fault.go FaultConn.teardownUnderlying, Close, recordTransferred | TeardownSerializesInFlightAndCachesResult | teardown-no-inflight-wait, teardown-no-cache | TestFaultWrappersCloseIdempotentUnderlyingCall, TestStreamDisconnectAfterBytes |
+| NoDoubleUnderlyingTeardown | fault.go FaultConn.teardownUnderlying, Close, recordTransferred, teardownDropUnlock, finishDropUnlock, Write | TeardownSerializesInFlightAndCachesResult | teardown-no-inflight-wait, teardown-no-cache | TestFaultWrappersCloseIdempotentUnderlyingCall, TestStreamDisconnectAfterBytes, TestFaultConnDropNextVirtual |
 | NoStrandedTeardownWaiter | fault.go closeOnce.do, FaultConn.runTeardown | CloseOnceClosesDoneAndCachesErr, RunTeardownDefersClearAndCloseInFlight | close-once-no-close, close-once-no-cache, run-teardown-no-close-inflight, run-teardown-cache-unconditional | TestFaultConcurrentCloseSynctestProgress, TestCloseWakesBlockedDelay |
-| TeardownResultMonotonicAndExact | fault.go FaultConn.teardownUnderlying, runTeardown, Reset | ResetUnsupportedLeavesFaultConnOpen | reset-unsupported-closes-gate, reset-unsupported-fallback-close | TestFaultWrappersCloseIdempotentUnderlyingCall, TestSetFaultDynamicHealingAndReset |
+| TeardownResultMonotonicAndExact | fault.go resetUnderlyingConn, FaultConn.teardownUnderlying, runTeardown, Reset | ResetUnsupportedLeavesFaultConnOpen | reset-unsupported-closes-gate, reset-unsupported-fallback-close, reset-linger-unsupported-closes, reset-close-unsupported-conflated | TestFaultWrappersCloseIdempotentUnderlyingCall, TestSetFaultDynamicHealingAndReset, TestFaultConnResetViaSetLinger, TestFaultConnRealTCPReset |
 
 ## Fault teardown liveness
 

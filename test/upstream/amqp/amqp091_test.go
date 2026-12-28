@@ -6,7 +6,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -130,9 +129,7 @@ func TestAMQP091FlushWriteErrorClosesConnection(t *testing.T) {
 		t.Skip("upstream bug in rabbitmq/amqp091-go v1.17.0, not reported yet: flush write failure during Publish leaves Connection open and silent on NotifyClose")
 	}
 	serverConn, rawClient := wiretest.NewPipePair()
-
-	var failWrites atomic.Bool
-	clientConn := &faultWriteConn{Conn: rawClient, failWrites: &failWrites}
+	clientConn := wiretest.WrapConn(rawClient, wiretest.StreamFault{})
 
 	go serveAMQPHandshake(serverConn, 0)
 	conn, err := amqp.Open(clientConn, amqp.Config{
@@ -149,7 +146,7 @@ func TestAMQP091FlushWriteErrorClosesConnection(t *testing.T) {
 	closeCh := conn.NotifyClose(make(chan *amqp.Error, 1))
 
 	// Break writes while reads stay open; Publish's small payload hits Write only inside flush().
-	failWrites.Store(true)
+	clientConn.Fail(wiretest.DirOutbound, errors.New("injected write error"))
 	err = ch.Publish("", "q", false, false, amqp.Publishing{Body: []byte("small")})
 	require.Error(t, err)
 
@@ -158,18 +155,6 @@ func TestAMQP091FlushWriteErrorClosesConnection(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 		t.Errorf("connection stayed open (IsClosed=%v) and NotifyClose never fired after flush write error", conn.IsClosed())
 	}
-}
-
-type faultWriteConn struct {
-	net.Conn
-	failWrites *atomic.Bool
-}
-
-func (c *faultWriteConn) Write(p []byte) (int, error) {
-	if c.failWrites.Load() {
-		return 0, errors.New("injected write error")
-	}
-	return c.Conn.Write(p)
 }
 
 func dialAMQP(t *testing.T, heartbeat uint16) (*amqp.Connection, net.Conn) {

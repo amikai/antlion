@@ -7,7 +7,6 @@ import (
 	"net"
 	"os"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,7 +28,7 @@ func TestNatsGoFlusherTimeoutDesyncsPongs(t *testing.T) {
 	ln := wiretest.NewPipeListener()
 	defer ln.Close()
 
-	var failWrite atomic.Bool
+	var clientConn *wiretest.FaultConn
 
 	go func() {
 		c, err := ln.Accept()
@@ -52,7 +51,8 @@ func TestNatsGoFlusherTimeoutDesyncsPongs(t *testing.T) {
 
 	nc, err := nats.Connect("nats://192.0.2.1:4222",
 		nats.SetCustomDialer(&pipeDialer{ln: ln, wrap: func(c net.Conn) net.Conn {
-			return &timeoutWriteConn{Conn: c, failWrite: &failWrite}
+			clientConn = wiretest.WrapConn(c, wiretest.StreamFault{})
+			return clientConn
 		}}),
 		nats.FlusherTimeout(30*time.Millisecond),
 		nats.PingInterval(-1),
@@ -62,13 +62,13 @@ func TestNatsGoFlusherTimeoutDesyncsPongs(t *testing.T) {
 	defer nc.Close()
 
 	// Make the next PING write hit FlusherTimeout with 0 bytes written.
-	failWrite.Store(true)
+	clientConn.Fail(wiretest.DirOutbound, os.ErrDeadlineExceeded)
 	err = nc.FlushTimeout(100 * time.Millisecond)
 	require.Error(t, err)
 	require.True(t, nc.IsConnected(), "connection must still be open after 0-byte FlusherTimeout")
 
 	// Restore normal writes; the connection is now completely healthy.
-	failWrite.Store(false)
+	clientConn.Fail(wiretest.DirOutbound, nil)
 
 	// Subsequent Flush calls must succeed promptly now that the server answers PING with PONG.
 	assert.NoError(t, nc.FlushTimeout(300*time.Millisecond), "Flush timed out on a healthy connection after an earlier FlusherTimeout")
@@ -138,16 +138,4 @@ func (d *pipeDialer) Dial(network, address string) (net.Conn, error) {
 		return d.wrap(c), nil
 	}
 	return c, err
-}
-
-type timeoutWriteConn struct {
-	net.Conn
-	failWrite *atomic.Bool
-}
-
-func (c *timeoutWriteConn) Write(p []byte) (int, error) {
-	if c.failWrite.Load() {
-		return 0, os.ErrDeadlineExceeded
-	}
-	return c.Conn.Write(p)
 }

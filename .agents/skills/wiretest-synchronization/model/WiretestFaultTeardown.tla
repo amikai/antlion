@@ -207,7 +207,10 @@ TeardownWakeFromWait(c) ==
             coVars
        >>
 
-\* (*FaultConn).runTeardown body running rc.Reset() or f.c.Close() outside f.closeMu.
+\* (*FaultConn).runTeardown body running resetFn() (which returns (unsupported, err)
+\* for rc.Reset() or SetLinger(0)+Close(), so a Close() returning ErrUnsupported
+\* after SetLinger(0) succeeded never takes the unsupported branch) or f.c.Close()
+\* outside f.closeMu.
 TeardownRunUnderlying(c) ==
     /\ subsystem = "faultconn"
     /\ tdPC[c] = "run"

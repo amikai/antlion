@@ -58,8 +58,9 @@ func startServer(vnet *wiretest.Net, ln net.Listener) *mongod {
 				return
 			}
 			go func() {
-				defer conn.Close()
-				for m.serveOne(conn) == nil {
+				fc := wiretest.WrapConn(conn, wiretest.StreamFault{})
+				defer fc.Close()
+				for m.serveOne(fc) == nil {
 				}
 			}()
 		}
@@ -90,7 +91,7 @@ func (m *mongod) docs(ns string) []bson.Raw {
 	return append([]bson.Raw(nil), m.colls[ns]...)
 }
 
-func (m *mongod) serveOne(conn net.Conn) error {
+func (m *mongod) serveOne(conn *wiretest.FaultConn) error {
 	var header [16]byte
 	if _, err := io.ReadFull(conn, header[:]); err != nil {
 		return err
@@ -115,9 +116,13 @@ func (m *mongod) serveOne(conn net.Conn) error {
 		}
 	}
 	reply := m.runOnce(name, cmd, seqs)
+	dropReply := false
 	if m.after != nil {
 		if err := m.after(name, cmd); err != nil {
-			return err
+			if !errors.Is(err, errDropReply) {
+				return err
+			}
+			dropReply = true
 		}
 	}
 	doc, err := bson.Marshal(reply)
@@ -136,6 +141,9 @@ func (m *mongod) serveOne(conn net.Conn) error {
 	msg = append(msg, header[4:8]...) // the request that this answers
 	msg = binary.LittleEndian.AppendUint32(msg, replyOp)
 	msg = append(append(msg, prefix...), doc...)
+	if dropReply {
+		conn.DropNext(wiretest.DirOutbound, wiretest.DropClose)
+	}
 	_, err = conn.Write(msg)
 	return err
 }
