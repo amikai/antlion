@@ -12,7 +12,8 @@ import (
 //
 // Pass [Dialer.Dial] or [Dialer.DialContext] to standard library or third-party
 // clients, and pass [Dialer.Addr] to host-level controls such as [Net.Isolate],
-// [Net.Hold], [Net.SetPartition], [Net.SetLinkStreamConfig], and
+// [Net.Hold], [Net.SetPartition], [Net.PartitionHalves], [Net.PartitionBridge],
+// [Net.PartitionMajoritiesRing], [Net.SetLinkStreamConfig], and
 // [Net.SetLinkPacketConfig].
 type Dialer struct {
 	net       *Net
@@ -49,6 +50,7 @@ func (n *Net) Dialer(host string) *Dialer {
 // Addr returns the dialer's bound host IP as a fresh [*net.IPAddr]. The
 // returned address can be passed directly to host-level [Net] controls such as
 // [Net.Isolate], [Net.Rejoin], [Net.Hold], [Net.Release], [Net.SetPartition],
+// [Net.PartitionHalves], [Net.PartitionBridge], [Net.PartitionMajoritiesRing],
 // [Net.SetLinkStreamConfig], and [Net.SetLinkPacketConfig].
 func (d *Dialer) Addr() net.Addr {
 	return &net.IPAddr{IP: netIPFromAddr(d.ip)}

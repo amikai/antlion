@@ -10,7 +10,11 @@ import (
 // UDP and TCP traffic between every address in a and every address in b,
 // leaving traffic within each group allowed. Pass a [*net.UDPAddr],
 // [*net.TCPAddr], or host:port [net.Addr] to match one ip:port, or port 0 or
-// [*net.IPAddr] to match all ports on that virtual IP.
+// [*net.IPAddr] to match all ports on that virtual IP. Because rules apply
+// pairwise to both source and destination selectors, TCP peers that dial from
+// ephemeral ports (for example via [Net.Dialer]) should pass host-wide
+// selectors such as [Dialer.Addr], [*net.IPAddr], or port 0 rather than
+// listener ip:port addresses.
 //
 // Rules are additive: unrelated partitions, [Net.Hold] rules, and
 // [Net.RefuseDials] rules remain active. Rules are cleared by [Net.Heal] and
@@ -36,7 +40,11 @@ func (n *Net) PartitionHalves(a, b []net.Addr) {
 // UDP and TCP traffic between every address in a and every address in b while
 // leaving bridge able to communicate with both groups. Pass a [*net.UDPAddr],
 // [*net.TCPAddr], or host:port [net.Addr] to match one ip:port, or port 0 or
-// [*net.IPAddr] to match all ports on that virtual IP.
+// [*net.IPAddr] to match all ports on that virtual IP. Because rules apply
+// pairwise to both source and destination selectors, TCP peers that dial from
+// ephemeral ports (for example via [Net.Dialer]) should pass host-wide
+// selectors such as [Dialer.Addr], [*net.IPAddr], or port 0 rather than
+// listener ip:port addresses.
 //
 // Rules are additive: unrelated partitions, [Net.Hold] rules, and
 // [Net.RefuseDials] rules remain active. Rules are cleared by [Net.Heal] and
@@ -70,7 +78,10 @@ func (n *Net) PartitionBridge(bridge net.Addr, a, b []net.Addr) {
 // majority (n/2 + 1, including itself) and every node sees a distinct reachable
 // set. Pass a [*net.UDPAddr], [*net.TCPAddr], or host:port [net.Addr] to match
 // one ip:port, or port 0 or [*net.IPAddr] to match all ports on that virtual
-// IP.
+// IP. Because rules apply pairwise to both source and destination selectors,
+// TCP peers that dial from ephemeral ports (for example via [Net.Dialer])
+// should pass host-wide selectors such as [Dialer.Addr], [*net.IPAddr], or
+// port 0 rather than listener ip:port addresses.
 //
 // For n % 4 == 3 (including n = 3), the handshaking lemma forbids an
 // (n/2)-regular graph on n vertices, so nodes[n/2] reaches n/2 + 2 nodes
