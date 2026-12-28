@@ -43,35 +43,43 @@ var coveredFiles = []coveredFile{
 }
 
 type extractedFacts struct {
-	NotifyChanClosesBeforeReplace               bool
-	DeliverNotifiesReadable                     bool
-	LockHalvesOrdersByHalfOrder                 bool
-	CloseTrackerFiresOutsideHalfMu              bool
-	BlockedWaitOmitsPeerCloseAndReadable        bool
-	UnblockNotifiesReadAndWriteWake             bool
-	HalfClosePreservesAndResetDiscards          bool
-	ResetAfterCloseIsNoOp                       bool
-	FaultCloseClosesGateChannels                bool
-	PartitionGatesPeerObservations              bool
-	ObservedPeerSignalsStick                    bool
-	ResetCarriedToOtherHalf                     bool
-	BlockWakesPendingDial                       bool
-	QueuedDialWakesAccept                       bool
-	AcceptSkipsEndedDials                       bool
-	RulesReachOrphanedDials                     bool
-	ContextsCalledOutsideNetMu                  bool
-	StreamTeardownUnregistersFromNet            bool
-	SchedulerFlushesBeforeLazyStart             bool
-	SchedulerWakesOnEmptyOrEarlierHead          bool
-	DeliverEnforcesQueueCap                     bool
-	HoldReleaseConservesAccounting              bool
-	ReleaseForwardsHeldPackets                  bool
-	ReleaseDrainsHeldPackets                    bool
-	ReleaseFlushesBeforeLazyStart               bool
-	ReleaseWakesOnEmptyOrEarlierHead            bool
-	SchedulerSelectsWithoutDefaultSpin          bool
-	NetCloseAndSchedulerExitCleanly             bool
-	PacketReadFromSnapshotsUnderMuAndFlushesDue bool
+	NotifyChanClosesBeforeReplace                        bool
+	DeliverNotifiesReadable                              bool
+	LockHalvesOrdersByHalfOrder                          bool
+	CloseTrackerFiresOutsideHalfMu                       bool
+	BlockedWaitOmitsPeerCloseAndReadable                 bool
+	UnblockNotifiesReadAndWriteWake                      bool
+	HalfClosePreservesAndResetDiscards                   bool
+	ResetAfterCloseIsNoOp                                bool
+	FaultCloseClosesGateChannels                         bool
+	PartitionGatesPeerObservations                       bool
+	ObservedPeerSignalsStick                             bool
+	ResetCarriedToOtherHalf                              bool
+	BlockWakesPendingDial                                bool
+	QueuedDialWakesAccept                                bool
+	AcceptSkipsEndedDials                                bool
+	RulesReachOrphanedDials                              bool
+	ContextsCalledOutsideNetMu                           bool
+	StreamTeardownUnregistersFromNet                     bool
+	SchedulerFlushesBeforeLazyStart                      bool
+	SchedulerWakesOnEmptyOrEarlierHead                   bool
+	DeliverEnforcesQueueCap                              bool
+	HoldReleaseConservesAccounting                       bool
+	ReleaseForwardsHeldPackets                           bool
+	ReleaseDrainsHeldPackets                             bool
+	ReleaseFlushesBeforeLazyStart                        bool
+	ReleaseWakesOnEmptyOrEarlierHead                     bool
+	SchedulerSelectsWithoutDefaultSpin                   bool
+	NetCloseAndSchedulerExitCleanly                      bool
+	PacketReadFromSnapshotsUnderMuAndFlushesDue          bool
+	CloseOnceClosesDoneAndCachesErr                      bool
+	TeardownSerializesInFlightAndCachesResult            bool
+	RunTeardownDefersClearAndCloseInFlight               bool
+	ResetUnsupportedLeavesFaultConnOpen                  bool
+	AcceptIteratesPendingInFIFOOrder                     bool
+	UnregisterClearsBlockedDialListenerAndRetainsRefused bool
+	BlockedTimeoutAttributesNetAndListener               bool
+	ResolveCancelsOnNetCloseAndDrainsAfterFunc           bool
 }
 
 func (f extractedFacts) renderTLA() string {
@@ -111,6 +119,14 @@ ReleaseWakesOnEmptyOrEarlierHead == %s
 SchedulerSelectsWithoutDefaultSpin == %s
 NetCloseAndSchedulerExitCleanly == %s
 PacketReadFromSnapshotsUnderMuAndFlushesDue == %s
+CloseOnceClosesDoneAndCachesErr == %s
+TeardownSerializesInFlightAndCachesResult == %s
+RunTeardownDefersClearAndCloseInFlight == %s
+ResetUnsupportedLeavesFaultConnOpen == %s
+AcceptIteratesPendingInFIFOOrder == %s
+UnregisterClearsBlockedDialListenerAndRetainsRefused == %s
+BlockedTimeoutAttributesNetAndListener == %s
+ResolveCancelsOnNetCloseAndDrainsAfterFunc == %s
 ====
 `,
 		b(f.NotifyChanClosesBeforeReplace),
@@ -142,6 +158,14 @@ PacketReadFromSnapshotsUnderMuAndFlushesDue == %s
 		b(f.SchedulerSelectsWithoutDefaultSpin),
 		b(f.NetCloseAndSchedulerExitCleanly),
 		b(f.PacketReadFromSnapshotsUnderMuAndFlushesDue),
+		b(f.CloseOnceClosesDoneAndCachesErr),
+		b(f.TeardownSerializesInFlightAndCachesResult),
+		b(f.RunTeardownDefersClearAndCloseInFlight),
+		b(f.ResetUnsupportedLeavesFaultConnOpen),
+		b(f.AcceptIteratesPendingInFIFOOrder),
+		b(f.UnregisterClearsBlockedDialListenerAndRetainsRefused),
+		b(f.BlockedTimeoutAttributesNetAndListener),
+		b(f.ResolveCancelsOnNetCloseAndDrainsAfterFunc),
 	)
 }
 
@@ -200,6 +224,14 @@ func run() int {
 	fmt.Printf("  SchedulerSelectsWithoutDefaultSpin            = %v\n", facts.SchedulerSelectsWithoutDefaultSpin)
 	fmt.Printf("  NetCloseAndSchedulerExitCleanly               = %v\n", facts.NetCloseAndSchedulerExitCleanly)
 	fmt.Printf("  PacketReadFromSnapshotsUnderMuAndFlushesDue   = %v\n", facts.PacketReadFromSnapshotsUnderMuAndFlushesDue)
+	fmt.Printf("  CloseOnceClosesDoneAndCachesErr               = %v\n", facts.CloseOnceClosesDoneAndCachesErr)
+	fmt.Printf("  TeardownSerializesInFlightAndCachesResult     = %v\n", facts.TeardownSerializesInFlightAndCachesResult)
+	fmt.Printf("  RunTeardownDefersClearAndCloseInFlight        = %v\n", facts.RunTeardownDefersClearAndCloseInFlight)
+	fmt.Printf("  ResetUnsupportedLeavesFaultConnOpen           = %v\n", facts.ResetUnsupportedLeavesFaultConnOpen)
+	fmt.Printf("  AcceptIteratesPendingInFIFOOrder              = %v\n", facts.AcceptIteratesPendingInFIFOOrder)
+	fmt.Printf("  UnregisterClearsBlockedDialListenerAndRetainsRefused = %v\n", facts.UnregisterClearsBlockedDialListenerAndRetainsRefused)
+	fmt.Printf("  BlockedTimeoutAttributesNetAndListener        = %v\n", facts.BlockedTimeoutAttributesNetAndListener)
+	fmt.Printf("  ResolveCancelsOnNetCloseAndDrainsAfterFunc    = %v\n", facts.ResolveCancelsOnNetCloseAndDrainsAfterFunc)
 
 	stageDir := *exportDir
 	cleanup := func() {}
@@ -238,6 +270,16 @@ func run() int {
 		"WiretestSchedulerThorough.cfg",
 		"WiretestSchedulerChart.cfg",
 		"WiretestSchedulerView.mjs",
+		"WiretestFaultTeardown.tla",
+		"WiretestFaultTeardown.cfg",
+		"WiretestFaultTeardownThorough.cfg",
+		"WiretestFaultTeardownChart.cfg",
+		"WiretestFaultTeardownView.mjs",
+		"WiretestDialQueue.tla",
+		"WiretestDialQueue.cfg",
+		"WiretestDialQueueThorough.cfg",
+		"WiretestDialQueueChart.cfg",
+		"WiretestDialQueueView.mjs",
 	} {
 		src := filepath.Join(modelDir, name)
 		data, err := os.ReadFile(src)
@@ -263,14 +305,20 @@ func run() int {
 
 	syncCfg := "WiretestSync.cfg"
 	schedCfg := "WiretestScheduler.cfg"
+	faultCfg := "WiretestFaultTeardown.cfg"
+	dialCfg := "WiretestDialQueue.cfg"
 	if *thorough {
 		syncCfg = "WiretestThorough.cfg"
 		schedCfg = "WiretestSchedulerThorough.cfg"
+		faultCfg = "WiretestFaultTeardownThorough.cfg"
+		dialCfg = "WiretestDialQueueThorough.cfg"
 	}
 
 	syncOK := runTLCSpec(jarPath, stageDir, *workers, "WiretestSync.tla", syncCfg)
 	schedOK := runTLCSpec(jarPath, stageDir, *workers, "WiretestScheduler.tla", schedCfg)
-	if !syncOK || !schedOK {
+	faultOK := runTLCSpec(jarPath, stageDir, *workers, "WiretestFaultTeardown.tla", faultCfg)
+	dialOK := runTLCSpec(jarPath, stageDir, *workers, "WiretestDialQueue.tla", dialCfg)
+	if !syncOK || !schedOK || !faultOK || !dialOK {
 		return 1
 	}
 	if *strictDrift && driftReport != "" {
@@ -335,7 +383,7 @@ func checkCoveredDigests(repoRoot, skillDir string, strict bool) (string, error)
 	if len(skillMissing) > 0 {
 		fmt.Fprintf(&b, "  SKILL.md missing pinned SHA-256 digest for: %s\n", strings.Join(skillMissing, ", "))
 	}
-	fmt.Fprintf(&b, "  Confirm WiretestSync.tla and WiretestScheduler.tla describe every modified path, rerun --thorough,\n")
+	fmt.Fprintf(&b, "  Confirm WiretestSync.tla, WiretestScheduler.tla, WiretestFaultTeardown.tla, and WiretestDialQueue.tla describe every modified path, rerun --thorough,\n")
 	fmt.Fprintf(&b, "  and update the pinned digests in both scripts/check.go and SKILL.md:\n")
 	for _, cf := range current {
 		fmt.Fprintf(&b, "    %s: %s\n", cf.path, cf.sha256)
@@ -523,35 +571,43 @@ func extractCodeFacts(repoRoot string) (extractedFacts, error) {
 	}
 	schedule := findMethod(netFile, "Net", "scheduleReleasedLocked")
 	return extractedFacts{
-		LockHalvesOrdersByHalfOrder:                 checkLockHalvesOrder(pipeFile),
-		CloseTrackerFiresOutsideHalfMu:              checkCloseTrackerOutsideHalfMu(pipeFile, netFile),
-		BlockedWaitOmitsPeerCloseAndReadable:        checkBlockedWaitOmitsPeerChans(pipeFile),
-		UnblockNotifiesReadAndWriteWake:             checkUnblockNotifiesWakes(pipeFile, netFile),
-		HalfClosePreservesAndResetDiscards:          checkHalfCloseAndReset(pipeFile),
-		ResetAfterCloseIsNoOp:                       checkResetAfterCloseIsNoOp(pipeFile),
-		FaultCloseClosesGateChannels:                checkFaultCloseGateChans(faultFile),
-		PartitionGatesPeerObservations:              checkPartitionGatesPeerObs(pipeFile, netFile),
-		ObservedPeerSignalsStick:                    checkObservedSignalsStick(pipeFile),
-		ResetCarriedToOtherHalf:                     checkResetCarriedToOtherHalf(pipeFile),
-		BlockWakesPendingDial:                       checkBlockWakesPendingDial(netFile),
-		QueuedDialWakesAccept:                       checkQueuedDialWakesAccept(netFile),
-		AcceptSkipsEndedDials:                       checkAcceptSkipsEndedDials(netFile),
-		RulesReachOrphanedDials:                     checkRulesReachOrphanedDials(netFile),
-		ContextsCalledOutsideNetMu:                  checkContextsOutsideNetMu(netFile),
-		StreamTeardownUnregistersFromNet:            checkStreamTeardownRegistry(pipeFile, netFile),
-		SchedulerFlushesBeforeLazyStart:             checkSchedulerFlushesBeforeLazyStart(netFile),
-		SchedulerWakesOnEmptyOrEarlierHead:          checkSchedulerWakesOnEmptyOrEarlierHead(netFile),
-		DeliverEnforcesQueueCap:                     queueCap,
-		HoldReleaseConservesAccounting:              checkHoldReleaseAccounting(netFile),
-		ReleaseForwardsHeldPackets:                  release.forwards && releaseAll.forwards,
-		ReleaseDrainsHeldPackets:                    release.drains && releaseAll.drains,
-		ReleaseFlushesBeforeLazyStart:               checkReleasedFlushBeforeLazyStart(schedule),
-		ReleaseWakesOnEmptyOrEarlierHead:            checkReleasedWakesOnEmptyOrEarlierHead(schedule),
-		DeliverNotifiesReadable:                     readable,
-		NotifyChanClosesBeforeReplace:               checkNotifyChan(packetFile),
-		SchedulerSelectsWithoutDefaultSpin:          checkSchedulerSelectsWithoutDefaultSpin(netFile),
-		NetCloseAndSchedulerExitCleanly:             checkNetCloseAndSchedulerExitCleanly(netFile),
-		PacketReadFromSnapshotsUnderMuAndFlushesDue: checkPacketReadFromSnapshotsAndFlushes(netFile),
+		LockHalvesOrdersByHalfOrder:                          checkLockHalvesOrder(pipeFile),
+		CloseTrackerFiresOutsideHalfMu:                       checkCloseTrackerOutsideHalfMu(pipeFile, netFile),
+		BlockedWaitOmitsPeerCloseAndReadable:                 checkBlockedWaitOmitsPeerChans(pipeFile),
+		UnblockNotifiesReadAndWriteWake:                      checkUnblockNotifiesWakes(pipeFile, netFile),
+		HalfClosePreservesAndResetDiscards:                   checkHalfCloseAndReset(pipeFile),
+		ResetAfterCloseIsNoOp:                                checkResetAfterCloseIsNoOp(pipeFile),
+		FaultCloseClosesGateChannels:                         checkFaultCloseGateChans(faultFile),
+		PartitionGatesPeerObservations:                       checkPartitionGatesPeerObs(pipeFile, netFile),
+		ObservedPeerSignalsStick:                             checkObservedSignalsStick(pipeFile),
+		ResetCarriedToOtherHalf:                              checkResetCarriedToOtherHalf(pipeFile),
+		BlockWakesPendingDial:                                checkBlockWakesPendingDial(netFile),
+		QueuedDialWakesAccept:                                checkQueuedDialWakesAccept(netFile),
+		AcceptSkipsEndedDials:                                checkAcceptSkipsEndedDials(netFile),
+		RulesReachOrphanedDials:                              checkRulesReachOrphanedDials(netFile),
+		ContextsCalledOutsideNetMu:                           checkContextsOutsideNetMu(netFile),
+		StreamTeardownUnregistersFromNet:                     checkStreamTeardownRegistry(pipeFile, netFile),
+		SchedulerFlushesBeforeLazyStart:                      checkSchedulerFlushesBeforeLazyStart(netFile),
+		SchedulerWakesOnEmptyOrEarlierHead:                   checkSchedulerWakesOnEmptyOrEarlierHead(netFile),
+		DeliverEnforcesQueueCap:                              queueCap,
+		HoldReleaseConservesAccounting:                       checkHoldReleaseAccounting(netFile),
+		ReleaseForwardsHeldPackets:                           release.forwards && releaseAll.forwards,
+		ReleaseDrainsHeldPackets:                             release.drains && releaseAll.drains,
+		ReleaseFlushesBeforeLazyStart:                        checkReleasedFlushBeforeLazyStart(schedule),
+		ReleaseWakesOnEmptyOrEarlierHead:                     checkReleasedWakesOnEmptyOrEarlierHead(schedule),
+		DeliverNotifiesReadable:                              readable,
+		NotifyChanClosesBeforeReplace:                        checkNotifyChan(packetFile),
+		SchedulerSelectsWithoutDefaultSpin:                   checkSchedulerSelectsWithoutDefaultSpin(netFile),
+		NetCloseAndSchedulerExitCleanly:                      checkNetCloseAndSchedulerExitCleanly(netFile),
+		PacketReadFromSnapshotsUnderMuAndFlushesDue:          checkPacketReadFromSnapshotsAndFlushes(netFile),
+		CloseOnceClosesDoneAndCachesErr:                      checkCloseOnce(faultFile),
+		TeardownSerializesInFlightAndCachesResult:            checkTeardownSerializesInFlight(faultFile),
+		RunTeardownDefersClearAndCloseInFlight:               checkRunTeardownDefer(faultFile),
+		ResetUnsupportedLeavesFaultConnOpen:                  checkResetUnsupportedLeavesOpen(faultFile),
+		AcceptIteratesPendingInFIFOOrder:                     checkAcceptIteratesPendingFIFO(netFile),
+		UnregisterClearsBlockedDialListenerAndRetainsRefused: checkUnregisterClearsBlockedDialListener(netFile),
+		BlockedTimeoutAttributesNetAndListener:               checkBlockedTimeoutAttribution(netFile),
+		ResolveCancelsOnNetCloseAndDrainsAfterFunc:           checkResolveCancelsOnNetClose(netFile),
 	}, nil
 }
 
@@ -3434,6 +3490,226 @@ func blockHasDirectTopLevelIncFieldAndContinue(b *ast.BlockStmt, field string) b
 		}
 	}
 	return incIdx >= 0 && contIdx > incIdx
+}
+
+func checkCloseOnce(faultFile *ast.File) bool {
+	fn := findMethod(faultFile, "closeOnce", "do")
+	if fn == nil || fn.Body == nil || blockHasDeferUnlock(fn.Body) {
+		return false
+	}
+	return hasStmts(fn.Body,
+		"c.mu.Lock()",
+		"if c.done != nil {\n\tdone := c.done\n\tc.mu.Unlock()\n\t<-done\n\treturn c.err\n}",
+		"done := make(chan struct{})",
+		"c.done = done",
+		"c.mu.Unlock()",
+		"defer close(done)",
+		"c.err = fn()",
+		"return c.err",
+	)
+}
+
+func checkTeardownSerializesInFlight(faultFile *ast.File) bool {
+	fn := findMethod(faultFile, "FaultConn", "teardownUnderlying")
+	loop := findFirstForLoop(fn)
+	if loop == nil || loop.Body == nil || blockHasDeferUnlock(loop.Body) {
+		return false
+	}
+	if !hasStmts(loop.Body,
+		"f.closeMu.Lock()",
+		"if f.closedUnderlying {\n\terr := f.closeErr\n\tf.closeMu.Unlock()\n\treturn true, err\n}",
+		"if wait := f.closeInFlight; wait != nil {\n\tf.closeMu.Unlock()\n\t<-wait\n\tcontinue\n}",
+		"inFlight := make(chan struct{})",
+		"f.closeInFlight = inFlight",
+		"f.closeMu.Unlock()",
+		"return f.runTeardown(inFlight, useReset, allowFallback, rc, hasReset)",
+	) {
+		return false
+	}
+	return methodHasStmts(faultFile, "FaultConn", "Close",
+		"f.mu.Lock()",
+		"f.closeLocked()",
+		"f.mu.Unlock()",
+		"_, err := f.teardownUnderlying(useReset, true)",
+	) && methodHasStmts(faultFile, "FaultConn", "recordTransferred",
+		"f.mu.Lock()",
+		"f.mu.Unlock()",
+		"if needClose {\n\t_, _ = f.teardownUnderlying(useReset, true)\n}",
+	)
+}
+
+func checkRunTeardownDefer(faultFile *ast.File) bool {
+	fn := findMethod(faultFile, "FaultConn", "runTeardown")
+	if fn == nil || fn.Body == nil {
+		return false
+	}
+	for _, stmt := range fn.Body.List {
+		ds, ok := stmt.(*ast.DeferStmt)
+		if !ok {
+			continue
+		}
+		lit, ok := ds.Call.Fun.(*ast.FuncLit)
+		if !ok || lit.Body == nil {
+			continue
+		}
+		return hasStmts(lit.Body,
+			"f.closeMu.Lock()",
+			"if closed {\n\tf.closedUnderlying = true\n\tf.closeErr = err\n}",
+			"f.closeInFlight = nil",
+			"close(inFlight)",
+			"f.closeMu.Unlock()",
+		)
+	}
+	return false
+}
+
+func checkResetUnsupportedLeavesOpen(faultFile *ast.File) bool {
+	loop := findFirstForLoop(findMethod(faultFile, "FaultConn", "teardownUnderlying"))
+	if loop == nil || loop.Body == nil {
+		return false
+	}
+	if !hasStmts(loop.Body,
+		"rc, hasReset := f.c.(resetterConn)",
+		"if useReset && !hasReset && !allowFallback {\n\tf.closeMu.Unlock()\n\treturn false, fmt.Errorf(\"wiretest: underlying conn does not support Reset: %w\", errors.ErrUnsupported)\n}",
+	) {
+		return false
+	}
+	if !methodHasStmts(faultFile, "FaultConn", "runTeardown",
+		"if useReset && hasReset {\n\terr = rc.Reset()\n\tif !errors.Is(err, errors.ErrUnsupported) {\n\t\treturn true, err\n\t}\n\tif !allowFallback {\n\t\treturn false, err\n\t}\n}",
+		"return true, f.c.Close()",
+	) {
+		return false
+	}
+	return methodHasStmts(faultFile, "FaultConn", "Reset",
+		"closed, err := f.teardownUnderlying(true, false)",
+		"if !closed {\n\treturn err\n}",
+		"f.mu.Lock()",
+		"f.closeLocked()",
+		"f.mu.Unlock()",
+	)
+}
+
+func checkAcceptIteratesPendingFIFO(netFile *ast.File) bool {
+	loop := acceptLoop(netFile)
+	if loop == nil {
+		return false
+	}
+	var pendingLoop *ast.RangeStmt
+	for _, stmt := range loop.List {
+		if rs, ok := stmt.(*ast.RangeStmt); ok && isRecvFieldExpr(rs.X, "l", "pending") {
+			pendingLoop = rs
+			break
+		}
+	}
+	if pendingLoop == nil || pendingLoop.Body == nil || len(pendingLoop.Body.List) < 2 {
+		return false
+	}
+	if !matchesNode(pendingLoop.Key, "i") || !matchesNode(pendingLoop.Value, "pd") {
+		return false
+	}
+	if !matchesNode(pendingLoop.Body.List[0], "if pd.ended() {\n\tcontinue\n}") {
+		return false
+	}
+	claim := acceptClaimBlock(netFile)
+	return claim != nil && hasStmts(claim,
+		"l.pending = slices.Delete(l.pending, i, i+1)",
+		"pd.claimed = true",
+		"close(pd.accepted)",
+		"n.mu.Unlock()",
+		"return conn, nil",
+	)
+}
+
+func checkUnregisterClearsBlockedDialListener(netFile *ast.File) bool {
+	return methodHasStmts(netFile, "Net", "unregisterListenerLocked",
+		"n.refusedDials = append(n.refusedDials, ln.pending.refuseLocked()...)",
+		"ln.pending = nil",
+		"for _, bd := range n.blockedDials {\n\tif bd.ln == ln && !bd.ended() {\n\t\tbd.ln = n.openTCPListenerLocked(bd.srvAP)\n\t}\n}",
+	)
+}
+
+func checkBlockedTimeoutAttribution(netFile *ast.File) bool {
+	dialFn := findMethod(netFile, "Net", "dialTCP")
+	if dialFn == nil {
+		return false
+	}
+	if !hasStmts(dialBlockedLoop(dialFn),
+		"if !waiting {\n\tpd.ln = n.openTCPListenerLocked(remoteAP)\n\tpd.blocked = true\n\tpd.blockedByPart = n.isPartitionedLocked(localAP, remoteAP) || n.isPartitionedLocked(remoteAP, localAP)\n\tn.blockedDials = append(n.blockedDials, pd)\n\twaiting = true\n}",
+	) {
+		return false
+	}
+	if !hasStmts(dialSyncLoop(netFile),
+		"if pd.ended() {\n\tcontinue\n}",
+		"pd.blocked = part || held",
+		"pd.blockedByPart = part",
+	) {
+		return false
+	}
+	if !methodHasStmts(netFile, "Net", "dialFailure",
+		"if pd.closeErr != nil {\n\treturn pd.closeErr\n}",
+		"if err == context.DeadlineExceeded && pd.blocked {\n\tn.mu.Lock()\n\tn.recordTCPBlockedTimeoutLocked(pd.ln, pd.blockedByPart)\n\tn.mu.Unlock()\n}",
+	) {
+		return false
+	}
+	return methodHasStmts(netFile, "Net", "recordTCPBlockedTimeoutLocked",
+		"if partitioned {\n\tn.streamStats.Partitioned++\n} else {\n\tn.streamStats.Held++\n}",
+		"if ln != nil {\n\tln.mu.Lock()\n\tif partitioned {\n\t\tln.stats.Partitioned++\n\t} else {\n\t\tln.stats.Held++\n\t}\n\tln.mu.Unlock()\n}",
+	)
+}
+
+func checkResolveCancelsOnNetClose(netFile *ast.File) bool {
+	fn := findMethod(netFile, "Net", "resolveDialTargets")
+	if fn == nil || fn.Body == nil || blockHasDeferUnlock(fn.Body) {
+		return false
+	}
+	if !hasStmts(fn.Body,
+		"n.mu.Lock()",
+		"n.mu.Unlock()",
+		"lookupCtx, cancelLookup := context.WithCancel(ctx)",
+		"done := make(chan struct{})",
+		"stop := context.AfterFunc(n.closeCtx, func() {\n\tdefer close(done)\n\tcancelLookup()\n})",
+		"defer func() {\n\tif !stop() {\n\t\t<-done\n\t}\n}()",
+		"ips, err := res.LookupNetIP(lookupCtx, lookupNet, host)",
+		"if err != nil {\n\tif ctx.Err() == nil && n.closeCtx.Err() != nil {\n\t\treturn nil, false, &net.OpError{Op: \"dial\", Net: proto, Err: net.ErrClosed}\n\t}\n\treturn nil, false, &net.OpError{Op: \"dial\", Net: proto, Err: err}\n}",
+		"if n.closeCtx.Err() != nil {\n\treturn nil, false, &net.OpError{Op: \"dial\", Net: proto, Err: net.ErrClosed}\n}",
+	) {
+		return false
+	}
+	// Ensure n.mu is never held during LookupNetIP.
+	locked := false
+	for _, stmt := range fn.Body.List {
+		if isTopLevelSelectorCall(stmt, "mu", "Lock") {
+			locked = true
+			continue
+		}
+		if isTopLevelSelectorCall(stmt, "mu", "Unlock") {
+			locked = false
+			continue
+		}
+		if locked && nodeCallsMethod(stmt, "LookupNetIP") {
+			return false
+		}
+	}
+	if locked {
+		return false
+	}
+
+	closeFn := findMethod(netFile, "Net", "Close")
+	lockedRegion, _, unlockIdx := netCloseLockedRegion(closeFn)
+	if lockedRegion == nil {
+		return false
+	}
+	for i := 0; i <= unlockIdx; i++ {
+		if nodeCallsSelector(closeFn.Body.List[i], "n", "closeCancel") {
+			return false
+		}
+	}
+	for i := unlockIdx + 1; i < len(closeFn.Body.List); i++ {
+		if matchesNode(closeFn.Body.List[i], "n.closeCancel()") {
+			return true
+		}
+	}
+	return false
 }
 
 func failf(format string, args ...any) int {
