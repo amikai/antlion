@@ -619,7 +619,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now()
-	errFmt := negotiateAccept(joinHeader(r.Header, "Accept"))
+	errFmt := negotiateErrorAccept(joinHeader(r.Header, "Accept"))
 
 	s.mu.Lock()
 	s.seq++

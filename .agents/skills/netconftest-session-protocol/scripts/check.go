@@ -35,7 +35,7 @@ type coveredFile struct {
 }
 
 var coveredFiles = []coveredFile{
-	{path: "netconftest/server.go", sha256: "615229e39bc1fe91c85756dd581b9ad92c07ee5d3fb76f0a216cf7c67267d17d"},
+	{path: "netconftest/server.go", sha256: "d820abb9973b9eb229a765b47adb806517fdbd2d35c5bb18db34d7c084c7563b"},
 	{path: "netconftest/session.go", sha256: "e69df866b5bfcfd8869a3be8bdf19db8aa01f15c1f462f612de105ecaf50d97a"},
 	{path: "netconftest/ops.go", sha256: "f54473276f302e7510cedd9988ec328b9837be5bf5c3670f709618e12cefb30d"},
 }
@@ -833,119 +833,11 @@ func checkForeignLockGuard(file *ast.File) bool {
 }
 
 func checkWritableGuards(file *ast.File) bool {
-	// 1. writableLocked must check se.notLockedByOtherLocked(ds) != nil and return
-	// before returning ds.
-	hasForeignCheck := false
-	returnedDS := false
-	for _, stmt := range body(file, "session", "writableLocked") {
-		if ifChecksCallErrAndReturns(stmt, "se.notLockedByOtherLocked(ds)") {
-			hasForeignCheck = true
-			continue
-		}
-		if rs, ok := stmt.(*ast.ReturnStmt); ok && len(rs.Results) > 0 && syntax(rs.Results[0]) == "ds" {
-			if !hasForeignCheck {
-				return false
-			}
-			returnedDS = true
-		}
-	}
-	if !hasForeignCheck || !returnedDS {
+	if !writableLockedChecksForeignLock(file) {
 		return false
 	}
-
-	// 2. editConfigLocked and builtinLocked ("copy-config", "delete-config") must
-	// assign <ds>, <err> := se.writableLocked(...) at top level, check <err> != nil
-	// with a returning branch, and pass only guarded <ds> to setConfigLocked.
-	guardsWrites := func(stmts []ast.Stmt) bool {
-		pendingTarget, pendingErr := "", ""
-		guardedTargets := map[string]bool{}
-		sawWrite := false
-		for _, stmt := range stmts {
-			for _, field := range []string{"running", "candidate", "startup"} {
-				if stmtMutatesField(stmt, field) {
-					return false
-				}
-			}
-			invalidWrite := false
-			ast.Inspect(stmt, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				sel, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok || sel.Sel.Name != "setConfigLocked" {
-					return true
-				}
-				if len(call.Args) != 2 {
-					invalidWrite = true
-					return false
-				}
-				argID, ok := call.Args[0].(*ast.Ident)
-				if !ok || !guardedTargets[argID.Name] {
-					invalidWrite = true
-					return false
-				}
-				sawWrite = true
-				return true
-			})
-			if invalidWrite {
-				return false
-			}
-
-			if as, ok := stmt.(*ast.AssignStmt); ok {
-				for _, lhs := range as.Lhs {
-					if id, ok := lhs.(*ast.Ident); ok {
-						delete(guardedTargets, id.Name)
-						if id.Name == pendingTarget || id.Name == pendingErr {
-							pendingTarget, pendingErr = "", ""
-						}
-					}
-				}
-				if len(as.Lhs) == 2 && len(as.Rhs) == 1 {
-					dsID, ok1 := as.Lhs[0].(*ast.Ident)
-					errID, ok2 := as.Lhs[1].(*ast.Ident)
-					call, ok3 := as.Rhs[0].(*ast.CallExpr)
-					if ok1 && ok2 && ok3 && dsID.Name != "_" && errID.Name != "_" &&
-						dsID.Name != errID.Name && isSelectorCall(call, "se", "writableLocked") {
-						pendingTarget, pendingErr = dsID.Name, errID.Name
-					}
-				}
-				continue
-			}
-
-			if ifs, ok := stmt.(*ast.IfStmt); ok && pendingErr != "" {
-				if ifs.Init == nil && ifs.Else == nil &&
-					syntax(ifs.Cond) == pendingErr+" != nil" && blockHasReturn(ifs.Body) {
-					guardedTargets[pendingTarget] = true
-					pendingTarget, pendingErr = "", ""
-				}
-			}
-		}
-		return sawWrite
-	}
-	if !guardsWrites(body(file, "session", "editConfigLocked")) {
+	if !datastoreWritersGuardTargets(body(file, "session", "editConfigLocked")) {
 		return false
-	}
-
-	checkDiscardCase := func(stmts []ast.Stmt) bool {
-		checkedCandidate := false
-		sawReset := false
-		for _, stmt := range stmts {
-			if stmtMutatesField(stmt, "running") || stmtMutatesField(stmt, "startup") || stmtCallsMethod(stmt, "setConfigLocked") {
-				return false
-			}
-			if stmtMutatesField(stmt, "candidate") {
-				if !checkedCandidate {
-					return false
-				}
-				sawReset = true
-				continue
-			}
-			if ifChecksCallErrAndReturns(stmt, "se.notLockedByOtherLocked(Candidate)") {
-				checkedCandidate = true
-			}
-		}
-		return sawReset
 	}
 
 	var copyGuarded, deleteGuarded, discardGuarded bool
@@ -962,17 +854,124 @@ func checkWritableGuards(file *ast.File) bool {
 				}
 				switch lit.Value {
 				case `"copy-config"`:
-					copyGuarded = guardsWrites(cc.Body)
+					copyGuarded = datastoreWritersGuardTargets(cc.Body)
 				case `"delete-config"`:
-					deleteGuarded = guardsWrites(cc.Body)
+					deleteGuarded = datastoreWritersGuardTargets(cc.Body)
 				case `"discard-changes"`:
-					discardGuarded = checkDiscardCase(cc.Body)
+					discardGuarded = discardChangesChecksCandidateLock(cc.Body)
 				}
 			}
 			return true
 		})
 	}
 	return copyGuarded && deleteGuarded && discardGuarded
+}
+
+func writableLockedChecksForeignLock(file *ast.File) bool {
+	hasForeignCheck := false
+	returnedDS := false
+	for _, stmt := range body(file, "session", "writableLocked") {
+		if ifChecksCallErrAndReturns(stmt, "se.notLockedByOtherLocked(ds)") {
+			hasForeignCheck = true
+			continue
+		}
+		if rs, ok := stmt.(*ast.ReturnStmt); ok && len(rs.Results) > 0 && syntax(rs.Results[0]) == "ds" {
+			if !hasForeignCheck {
+				return false
+			}
+			returnedDS = true
+		}
+	}
+	return hasForeignCheck && returnedDS
+}
+
+func datastoreWritersGuardTargets(stmts []ast.Stmt) bool {
+	pendingTarget, pendingErr := "", ""
+	guardedTargets := map[string]bool{}
+	sawWrite := false
+	for _, stmt := range stmts {
+		for _, field := range []string{"running", "candidate", "startup"} {
+			if stmtMutatesField(stmt, field) {
+				return false
+			}
+		}
+		invalidWrite := false
+		ast.Inspect(stmt, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "setConfigLocked" {
+				return true
+			}
+			if len(call.Args) != 2 {
+				invalidWrite = true
+				return false
+			}
+			argID, ok := call.Args[0].(*ast.Ident)
+			if !ok || !guardedTargets[argID.Name] {
+				invalidWrite = true
+				return false
+			}
+			sawWrite = true
+			return true
+		})
+		if invalidWrite {
+			return false
+		}
+
+		if as, ok := stmt.(*ast.AssignStmt); ok {
+			for _, lhs := range as.Lhs {
+				if id, ok := lhs.(*ast.Ident); ok {
+					delete(guardedTargets, id.Name)
+					if id.Name == pendingTarget || id.Name == pendingErr {
+						pendingTarget, pendingErr = "", ""
+					}
+				}
+			}
+			if len(as.Lhs) == 2 && len(as.Rhs) == 1 {
+				dsID, ok1 := as.Lhs[0].(*ast.Ident)
+				errID, ok2 := as.Lhs[1].(*ast.Ident)
+				call, ok3 := as.Rhs[0].(*ast.CallExpr)
+				if ok1 && ok2 && ok3 && dsID.Name != "_" && errID.Name != "_" &&
+					dsID.Name != errID.Name && isSelectorCall(call, "se", "writableLocked") {
+					pendingTarget, pendingErr = dsID.Name, errID.Name
+				}
+			}
+			continue
+		}
+
+		if ifs, ok := stmt.(*ast.IfStmt); ok && pendingErr != "" {
+			if ifs.Init == nil && ifs.Else == nil &&
+				syntax(ifs.Cond) == pendingErr+" != nil" && blockHasReturn(ifs.Body) {
+				guardedTargets[pendingTarget] = true
+				pendingTarget, pendingErr = "", ""
+			}
+		}
+	}
+	return sawWrite
+}
+
+func discardChangesChecksCandidateLock(stmts []ast.Stmt) bool {
+	checkedCandidate := false
+	sawReset := false
+	for _, stmt := range stmts {
+		if stmtMutatesField(stmt, "running") || stmtMutatesField(stmt, "startup") || stmtCallsMethod(stmt, "setConfigLocked") {
+			return false
+		}
+		if stmtMutatesField(stmt, "candidate") {
+			if !checkedCandidate {
+				return false
+			}
+			sawReset = true
+			continue
+		}
+		if ifChecksCallErrAndReturns(stmt, "se.notLockedByOtherLocked(Candidate)") {
+			checkedCandidate = true
+		}
+	}
+	return sawReset
 }
 
 func checkBuiltinOps(file *ast.File) (lockRejectsDirty, lockRejectsForeignConfirm, commitChecksBoth, cancelChecksBoth bool) {

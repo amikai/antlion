@@ -2869,7 +2869,6 @@ func TestFaultPacketConnNetConnSupport(t *testing.T) {
 			if elapsed := time.Since(start); elapsed != 0 {
 				t.Fatalf("Write on unconnected PacketEndpoint elapsed = %v, want 0", elapsed)
 			}
-			// DropFirst must still apply to the first valid WriteTo.
 			if n, err := fpc.WriteTo([]byte("first-dropped"), srv.LocalAddr()); err != nil || n != len("first-dropped") {
 				t.Fatalf("first WriteTo = (%d, %v), want (%d, nil)", n, err, len("first-dropped"))
 			}

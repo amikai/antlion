@@ -398,8 +398,6 @@ func TestReadPacketFrameLimitsAndErrors(t *testing.T) {
 		t.Fatalf("mid-window truncated ReadPacketFrame err = %v, want ErrTruncatedPacket", err)
 	}
 
-	// Bad major version and bad packet type reject immediately after the 12-byte
-	// header without reading hdr.Length body bytes from the stream.
 	for _, tc := range []struct {
 		name string
 		hdr  []byte
@@ -433,8 +431,6 @@ func TestReadPacketFrameLimitsAndErrors(t *testing.T) {
 			want: ErrBadPacketType,
 		},
 	} {
-		// blockAfterReader blocks forever if a second Read is attempted after the
-		// initial 12-byte header.
 		r := &headerOnlyReader{hdr: tc.hdr}
 		if _, _, err := ReadPacketFrame(r, MaxBodyLength); !errors.Is(err, tc.want) {
 			t.Fatalf("%s: ReadPacketFrame err = %v, want %v", tc.name, err, tc.want)
@@ -444,8 +440,6 @@ func TestReadPacketFrameLimitsAndErrors(t *testing.T) {
 		}
 	}
 
-	// Non-EOF read errors: returned unwrapped before byte 0, wrapped with
-	// ErrTruncatedPacket after >=1 byte of header or body.
 	errTransport := errors.New("simulated ECONNRESET")
 	if _, _, err := ReadPacketFrame(&failAtReader{err: errTransport}, 64); !errors.Is(err, errTransport) || errors.Is(err, ErrTruncatedPacket) {
 		t.Fatalf("0-byte transport error = %v, want unwrapped %v", err, errTransport)

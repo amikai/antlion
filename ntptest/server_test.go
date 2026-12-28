@@ -1467,11 +1467,9 @@ func TestEncodeFailureRecordsDroppedBeforeDelay(t *testing.T) {
 		srv.SetOnPacket(func(ex *Exchange) {
 			switch ex.Seq {
 			case 1:
-				// Unknown ResponseKeyID fails encodeNTPExchange.
 				ex.ResponseKeyID = 999
 				ex.Delay = 200 * time.Millisecond
 			case 2:
-				// Valid reply with delay still wakes WaitForRequest before sleeping.
 				ex.Delay = 500 * time.Millisecond
 			}
 		})
@@ -1487,7 +1485,6 @@ func TestEncodeFailureRecordsDroppedBeforeDelay(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// WaitForRequest returns immediately (at t=0, before the 200ms delay) with Dropped=true.
 		got1, err := srv.WaitForRequest(t.Context(), func(r RecordedRequest) bool { return r.Seq == 1 })
 		if err != nil {
 			t.Fatalf("WaitForRequest(Seq 1): %v", err)

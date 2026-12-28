@@ -666,7 +666,6 @@ func (c *finalDatagramPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 
 func TestExternalTransportCloseWakesWaitForQuery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		// 1. External PacketConn.Close() wakes WaitForQuery immediately without t.Errorf.
 		recUDP := &recordingDNSTB{TB: t}
 		srvUDP, cliUDP := wiretest.NewPacketPair(53070, 53071)
 		defer cliUDP.Close()
@@ -703,7 +702,6 @@ func TestExternalTransportCloseWakesWaitForQuery(t *testing.T) {
 		}
 		recUDP.mu.Unlock()
 
-		// 2. External Listener.Close() wakes WaitForQuery immediately without t.Errorf.
 		recTCP := &recordingDNSTB{TB: t}
 		ln := wiretest.NewPipeListener()
 
@@ -739,7 +737,6 @@ func TestExternalTransportCloseWakesWaitForQuery(t *testing.T) {
 		}
 		recTCP.mu.Unlock()
 
-		// 3. ReadFrom returning n > 0 with net.ErrClosed still processes the final datagram.
 		baseUDP, peerUDP := wiretest.NewPacketPair(53072, 53073)
 		defer baseUDP.Close()
 		defer peerUDP.Close()
@@ -817,7 +814,6 @@ func TestDoHHTTPClientIgnoresAmbientProxyAndVirtualIPCertPool(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer rawConn.Close()
-		// Verify solely via CertPool() against the non-loopback IP 10.0.0.53 (no localhost ServerName override).
 		tlsConn := tls.Client(rawConn, &tls.Config{
 			RootCAs:    dotSrv.CertPool(),
 			ServerName: "10.0.0.53",

@@ -31,9 +31,8 @@ var midTestIgnoredStackSubstrings = append(
 )
 
 // Snapshot captures the set of active goroutine IDs at the time of the call.
-// Use Snapshot and Check only in non-parallel outer tests running outside
-// testing/synctest bubbles.
 func Snapshot() map[uint64]bool {
+	assertNotInSynctest("Snapshot")
 	stacks := allStacks()
 	ids := make(map[uint64]bool)
 	for block := range strings.SplitSeq(stacks, "\n\n") {
@@ -46,8 +45,6 @@ func Snapshot() map[uint64]bool {
 
 // Check polls up to 500ms for unexpected goroutines not present in baseline to
 // exit and returns "" if none remain, or the formatted leaked goroutine stacks.
-// Use Check only in non-parallel outer tests running outside testing/synctest
-// bubbles.
 func Check(baseline map[uint64]bool) string {
 	return CheckWithTimeout(baseline, defaultTimeout)
 }
@@ -56,11 +53,18 @@ func Check(baseline map[uint64]bool) string {
 // baseline to exit and returns "" if none remain, or the formatted leaked
 // goroutine stacks.
 func CheckWithTimeout(baseline map[uint64]bool, timeout time.Duration) string {
+	assertNotInSynctest("Check")
 	return checkWithIgnored(baseline, timeout, midTestIgnoredStackSubstrings)
 }
 
-// VerifyMain runs m and exits non-zero if any unexpected goroutines remain
-// alive after a passing test run.
+func assertNotInSynctest(op string) {
+	var buf [4096]byte
+	n := runtime.Stack(buf[:], false)
+	if strings.Contains(string(buf[:n]), "testing/synctest.") {
+		panic("leaktest: " + op + " must run outside testing/synctest bubbles")
+	}
+}
+
 func VerifyMain(m *testing.M) {
 	base := Snapshot()
 	code := m.Run()

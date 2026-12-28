@@ -468,7 +468,6 @@ func runSSHDST(t *testing.T, seed uint64, steps int) sshSimResult {
 			synctest.Wait()
 		}
 
-		// Heal the network and verify deterministic multi-client shell + exec convergence.
 		for _, c := range clients {
 			c.reset()
 		}

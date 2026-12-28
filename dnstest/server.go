@@ -694,8 +694,7 @@ func (s *Server) serveUDP(ctx context.Context, pc net.PacketConn) {
 			if peer != nil {
 				remote = peer.String()
 			}
-			// Assign Seq here, not in the goroutine, so that it follows arrival order.
-			prep := s.beginQuery(coreQuery{
+			prep := s.admitQueryInOrder(coreQuery{
 				Wire:       buf[:n],
 				RemoteAddr: remote,
 				Network:    "udp",
@@ -811,10 +810,10 @@ func (s *Server) processQuery(ctx context.Context, req coreQuery) (coreReply, bo
 	if shouldIgnoreWire(req.Wire) {
 		return coreReply{Drop: true}, ctx.Err() == nil
 	}
-	return s.finishQuery(ctx, s.beginQuery(req))
+	return s.finishQuery(ctx, s.admitQueryInOrder(req))
 }
 
-func (s *Server) beginQuery(req coreQuery) preparedDNS {
+func (s *Server) admitQueryInOrder(req coreQuery) preparedDNS {
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()

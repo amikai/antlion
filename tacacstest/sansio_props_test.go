@@ -443,7 +443,6 @@ func TestTACACSCoreDefensiveCloneAndBoundaries(t *testing.T) {
 		t.Fatalf("AuthorPassRepl hook precedence/clone failed: %+v", resp)
 	}
 
-	// 3. ResponseDelay overflow saturation and negative clamping.
 	if got := nettest.ResponseDelay(time.Duration(math.MaxInt64), time.Second); got != time.Duration(math.MaxInt64) {
 		t.Fatalf("ResponseDelay overflow = %v, want MaxInt64", got)
 	}

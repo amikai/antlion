@@ -1757,7 +1757,6 @@ func TestEncodeFailureRecordsDroppedAndRadSecVirtualIPCertPool(t *testing.T) {
 		srv.SetUser("alice", "pw")
 		srv.SetOnPacket(func(ex *Exchange) {
 			if ex.Request.Identifier == 1 {
-				// 20B hdr + 15*255B + 245B = 4090B (<= 4096B), plus 18B Message-Authenticator = 4108B > 4096B.
 				ex.Response.Attributes = nil
 				for range 15 {
 					ex.Response.Add(Attribute{Type: AttrReplyMessage, Value: make([]byte, 253)})
@@ -1770,7 +1769,6 @@ func TestEncodeFailureRecordsDroppedAndRadSecVirtualIPCertPool(t *testing.T) {
 		srv.Start()
 		defer srv.Close()
 
-		// 1. UDP packet exceeding 4096B after SignMessageAuth records Dropped=true before SleepContext.
 		udpCli, err := vnet.DialContext(t.Context(), "udp", "10.0.0.20:1812")
 		if err != nil {
 			t.Fatal(err)
@@ -1795,7 +1793,6 @@ func TestEncodeFailureRecordsDroppedAndRadSecVirtualIPCertPool(t *testing.T) {
 			t.Fatalf("UDP encode failure RecordedRequest = %+v, want Dropped=true and ResponseCode=0", gotUDP)
 		}
 
-		// 2. RadSec TLS over non-loopback wiretest.Net IP 10.0.0.20 using CertPool() (no localhost override).
 		rawTCP, err := vnet.DialContext(t.Context(), "tcp", "10.0.0.20:2083")
 		if err != nil {
 			t.Fatal(err)
@@ -1812,7 +1809,6 @@ func TestEncodeFailureRecordsDroppedAndRadSecVirtualIPCertPool(t *testing.T) {
 		}
 		defer tlsCli.Close()
 
-		// Stream encode failure on Identifier=1 records Dropped=true.
 		if _, err := tlsCli.Write(req1); err != nil {
 			t.Fatal(err)
 		}
@@ -1823,7 +1819,6 @@ func TestEncodeFailureRecordsDroppedAndRadSecVirtualIPCertPool(t *testing.T) {
 			t.Fatalf("RadSec encode failure RecordedRequest = (%+v, %v), want Dropped=true", gotTLSFail, err)
 		}
 
-		// Valid request on Identifier=2 succeeds over the same RadSec connection.
 		req2 := buildPAPWire(t, 2, [16]byte{5, 6, 7, 8}, secret, "alice", "pw")
 		if _, err := tlsCli.Write(req2); err != nil {
 			t.Fatal(err)

@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -82,4 +83,22 @@ func TestPostMainFilterCatchesTestingTRunStack(t *testing.T) {
 	if len(post) != 1 || !strings.Contains(post[0], "testing.(*T).Run") {
 		t.Fatalf("post-m.Run filter = %v; want leaked testing.(*T).Run stack", post)
 	}
+}
+
+func TestPanicsInsideSynctestBubble(t *testing.T) {
+	base := Snapshot()
+	synctest.Test(t, func(t *testing.T) {
+		assertPanics := func(name string, fn func()) {
+			t.Helper()
+			defer func() {
+				r := recover()
+				if r == nil || !strings.Contains(r.(string), "outside testing/synctest bubbles") {
+					t.Fatalf("%s panic = %v; want synctest bubble guard panic", name, r)
+				}
+			}()
+			fn()
+		}
+		assertPanics("Snapshot", func() { _ = Snapshot() })
+		assertPanics("Check", func() { _ = Check(base) })
+	})
 }

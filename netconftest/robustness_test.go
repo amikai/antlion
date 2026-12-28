@@ -1079,7 +1079,6 @@ func TestNonEmptyDatastoreElementsAreRejected(t *testing.T) {
 		})
 	}
 
-	// Whitespace-only inner content in datastore element remains valid XML empty content.
 	if got := c.rpc("<get-config><source><running> \t\r\n </running></source></get-config>").data(t); got != runningCfg {
 		t.Fatalf("whitespace-only <running> returned %q, want %q", got, runningCfg)
 	}
@@ -1100,7 +1099,6 @@ func TestEditConfigOptionsAndReplace(t *testing.T) {
 			t.Fatalf("default-operation=none mutated candidate to %q", got)
 		}
 
-		// test-only with default-operation=replace must not mutate candidate or mark it dirty.
 		c.rpc(`<edit-config><target><candidate/></target><default-operation>replace</default-operation><test-option>test-only</test-option><config>` + otherCfg + `</config></edit-config>`).ok(t)
 		if got := srv.Config(netconftest.Candidate); got != runningCfg {
 			t.Fatalf("test-only replace mutated candidate to %q", got)
@@ -1108,7 +1106,6 @@ func TestEditConfigOptionsAndReplace(t *testing.T) {
 		c.rpc(`<lock><target><candidate/></target></lock>`).ok(t)
 		c.rpc(`<unlock><target><candidate/></target></unlock>`).ok(t)
 
-		// Prefixed <nc:rpc> with ancestor xmlns:app lifts namespace into candidate and marks it dirty.
 		c.send(`<nc:rpc xmlns:nc="` + baseNS + `" xmlns:app="urn:example:lifted" message-id="rep-1">` +
 			`<nc:edit-config><nc:target><nc:candidate/></nc:target>` +
 			`<nc:default-operation>replace</nc:default-operation>` +
@@ -1116,7 +1113,6 @@ func TestEditConfigOptionsAndReplace(t *testing.T) {
 			`</nc:edit-config></nc:rpc>`)
 		parseReply(t, c.recv()).ok(t)
 
-		// Dirty candidate cannot be locked until committed or discarded.
 		c.rpc(`<lock><target><candidate/></target></lock>`).err(t, "lock-denied")
 		c.rpc(`<commit/>`).ok(t)
 		gotRun := c.rpc(`<get-config><source><running/></source></get-config>`).data(t)
@@ -1124,7 +1120,6 @@ func TestEditConfigOptionsAndReplace(t *testing.T) {
 			t.Fatalf("running after replace+commit = %q", gotRun)
 		}
 
-		// Direct replace on running mutates running immediately.
 		c.rpc(`<edit-config><target><running/></target><default-operation>replace</default-operation><config>` + otherCfg + `</config></edit-config>`).ok(t)
 		if got := srv.Config(netconftest.Running); got != otherCfg {
 			t.Fatalf("running after direct replace = %q, want %q", got, otherCfg)
@@ -1132,7 +1127,6 @@ func TestEditConfigOptionsAndReplace(t *testing.T) {
 	})
 
 	t.Run("capability_gating_url_validate_and_rollback_on_error", func(t *testing.T) {
-		// Minimal caps without CapValidate, CapURL, or CapRollbackOnError.
 		minSrv := netconftest.NewUnstartedServer(t)
 		minSrv.Capabilities = []string{netconftest.CapBase11, netconftest.CapCandidate, netconftest.CapWritableRunning}
 		minSrv.Start()
@@ -1140,7 +1134,6 @@ func TestEditConfigOptionsAndReplace(t *testing.T) {
 		mc.rpc(`<edit-config><target><candidate/></target><test-option>set</test-option><config/></edit-config>`).err(t, "operation-not-supported")
 		mc.rpc(`<edit-config><target><candidate/></target><url>https://example.com/cfg.xml</url></edit-config>`).err(t, "operation-not-supported")
 
-		// validate:1.0 allows set/test-then-set but rejects test-only.
 		v10Srv := netconftest.NewUnstartedServer(t)
 		v10Srv.Capabilities = []string{netconftest.CapBase11, netconftest.CapCandidate, "urn:ietf:params:netconf:capability:validate:1.0"}
 		v10Srv.Start()
@@ -1148,7 +1141,6 @@ func TestEditConfigOptionsAndReplace(t *testing.T) {
 		vc.rpc(`<edit-config><target><candidate/></target><test-option>set</test-option><config/></edit-config>`).ok(t)
 		vc.rpc(`<edit-config><target><candidate/></target><test-option>test-only</test-option><config/></edit-config>`).err(t, "operation-not-supported")
 
-		// CapURL + CapRollbackOnError enables <url> (XOR <config>) and rollback-on-error.
 		fullSrv := netconftest.NewUnstartedServer(t)
 		fullSrv.Capabilities = append(netconftest.DefaultCapabilities(), netconftest.CapURL, netconftest.CapRollbackOnError)
 		fullSrv.Start()
@@ -1173,7 +1165,6 @@ func TestXMLNamespace10Declarations(t *testing.T) {
 	srv := netconftest.NewServer(t)
 	c := open(t, srv)
 
-	// Legal XML Namespaces 1.0 declarations: explicit xmlns:xml and default xmlns="".
 	c.rpc(`<get xmlns:xml="http://www.w3.org/XML/1998/namespace"><filter type="subtree"><x xmlns=""/></filter></get>`).data(t)
 
 	for _, tc := range []struct {

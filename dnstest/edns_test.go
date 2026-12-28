@@ -265,7 +265,6 @@ func TestBadVersToNoErrorClearsExtendedRCodeBits(t *testing.T) {
 			reparsed.Header.RCode, reparsed.Additionals[0].TTL)
 	}
 
-	// Exchange.SetRCode(RCodeNoError) also clears upper OPT TTL bits on a BADVERS response.
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	core := newServerCore()
 	core.onQuery = func(ex *Exchange) {
@@ -376,7 +375,6 @@ func TestOversizedOPTDataStrippedOnTruncation(t *testing.T) {
 		t.Fatalf("truncated OPT record = %+v, want stripped Data with preserved OPT header", resp.Additionals)
 	}
 
-	// Small OPT.Data that already fits within maxBytes after dropping Answers is preserved.
 	core.onQuery = func(ex *Exchange) {
 		for i := range ex.Response.Additionals {
 			if ex.Response.Additionals[i].Type == TypeOPT {

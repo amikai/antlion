@@ -49,9 +49,7 @@ func parseAcceptPart(part string) (media string, q float64, ok bool) {
 	return strings.ToLower(media), q, true
 }
 
-// negotiateAccept selects JSON or XML from an HTTP Accept header value.
-// Empty or unmatched Accept defaults to JSON per RFC 8040 §5.2.
-func negotiateAccept(accept string) wireFormat {
+func negotiateErrorAccept(accept string) wireFormat {
 	accept = strings.TrimSpace(accept)
 	if accept == "" {
 		return formatJSON

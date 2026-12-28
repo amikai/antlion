@@ -36,7 +36,7 @@ func WriteError(w http.ResponseWriter, r *http.Request, status int, errs ...Erro
 		accept = joinHeader(r.Header, "Accept")
 		method = r.Method
 	}
-	format := negotiateAccept(accept)
+	format := negotiateErrorAccept(accept)
 	w.Header().Set("Content-Type", format.mediaType())
 	w.WriteHeader(status)
 	if method != http.MethodHead {

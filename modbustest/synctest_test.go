@@ -440,9 +440,6 @@ func TestSynctestTLSCloseWithFullOutboundBufferZeroVirtualTime(t *testing.T) {
 			return raw, tc
 		}
 
-		// Connection 1: pipeline enough 125-register reads (~280 encrypted reply
-		// bytes each) without reading so the 64 KiB outbound pipe buffer fills
-		// and the server blocks inside (*tls.Conn).Write.
 		raw1, tc1 := dialTLS()
 		defer raw1.Close()
 		reqWire, err := (Frame{
@@ -461,8 +458,6 @@ func TestSynctestTLSCloseWithFullOutboundBufferZeroVirtualTime(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Connection 2: shrink client read buffer to 0 while server is idle in
-		// ReadFrame so any close_notify write on shutdown would stall 5s.
 		pipeLn := wiretest.NewPipeListener()
 		defer pipeLn.Close()
 		srv2 := NewUnstartedServer(t)
@@ -489,8 +484,6 @@ func TestSynctestTLSCloseWithFullOutboundBufferZeroVirtualTime(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Connection 3: server-initiated CloseConn teardown when client's
-		// outbound buffer is full (0 free bytes) must also complete in 0 time.
 		raw3, err := pipeLn.DialContext(t.Context(), "tcp", srv2.Addr)
 		if err != nil {
 			t.Fatal(err)

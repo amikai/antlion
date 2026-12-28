@@ -29,8 +29,6 @@ func AllowMaxDatagram(pc net.PacketConn) net.PacketConn {
 	return pc
 }
 
-// ListenLoopbackUDP binds an ephemeral UDP PacketConn on IPv4 loopback, falling
-// back to IPv6 loopback, and configures socket buffers via AllowMaxDatagram.
 func ListenLoopbackUDP(pkg string) net.PacketConn {
 	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err == nil {
@@ -43,8 +41,6 @@ func ListenLoopbackUDP(pkg string) net.PacketConn {
 	panic(fmt.Sprintf("%s: failed to listen on loopback UDP: %v; %v", pkg, err, err6))
 }
 
-// ListenLoopbackTCP binds an ephemeral TCP Listener on IPv4 loopback, falling
-// back to IPv6 loopback.
 func ListenLoopbackTCP(pkg string) net.Listener {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err == nil {
@@ -57,8 +53,6 @@ func ListenLoopbackTCP(pkg string) net.Listener {
 	panic(fmt.Sprintf("%s: failed to listen on loopback TCP: %v; %v", pkg, err, err6))
 }
 
-// ListenLoopbackDual binds a TCP Listener and a UDP PacketConn on the same
-// loopback host:port across up to 16 attempts.
 func ListenLoopbackDual(pkg string) (net.PacketConn, net.Listener) {
 	var lastErr error
 	for range 16 {
@@ -78,8 +72,6 @@ func ListenLoopbackDual(pkg string) (net.PacketConn, net.Listener) {
 	panic(fmt.Sprintf("%s: failed to bind dual UDP+TCP loopback port: %v", pkg, lastErr))
 }
 
-// DialableAddr rewrites unspecified bind addresses (0.0.0.0 or ::) to the
-// matching loopback address (127.0.0.1 or ::1) and returns "" for nil.
 func DialableAddr(addr net.Addr) string {
 	if addr == nil {
 		return ""
@@ -104,7 +96,6 @@ func DialableAddr(addr net.Addr) string {
 	return addr.String()
 }
 
-// AddrToAddrPort converts addr into an unmapped netip.AddrPort when valid.
 func AddrToAddrPort(addr net.Addr) (netip.AddrPort, bool) {
 	if addr == nil {
 		return netip.AddrPort{}, false
@@ -132,8 +123,6 @@ func AddrToAddrPort(addr net.Addr) (netip.AddrPort, bool) {
 	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), true
 }
 
-// SleepContext blocks for d or until ctx is done, returning true when d elapses
-// while ctx remains active.
 func SleepContext(ctx context.Context, d time.Duration) bool {
 	if ctx.Err() != nil {
 		return false
@@ -151,8 +140,6 @@ func SleepContext(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// ResponseDelay sums base and extra after clamping negative values to 0,
-// saturating at math.MaxInt64 on overflow.
 func ResponseDelay(base, extra time.Duration) time.Duration {
 	a := max(base, 0)
 	b := max(extra, 0)
@@ -162,10 +149,6 @@ func ResponseDelay(base, extra time.Duration) time.Duration {
 	return a + b
 }
 
-// NewHTTPTransport returns a cloned *http.Transport with ambient proxy lookup
-// disabled, optional TLS configuration and HTTP/2 negotiation enabled, and
-// virtual listener DialContext support with net.Dialer fallback on
-// errors.ErrUnsupported.
 func NewHTTPTransport(ln net.Listener, tlsCfg *tls.Config, forceHTTP2 bool) *http.Transport {
 	var tr *http.Transport
 	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {

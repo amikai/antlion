@@ -25,7 +25,6 @@ func FuzzNegotiateAcceptAndAuth(f *testing.F) {
 			return
 		}
 
-		// 1. Multi-header Accept equivalence and WriteError GET vs HEAD contract.
 		joined := accept1
 		if accept2 != "" {
 			if joined != "" {
@@ -34,7 +33,7 @@ func FuzzNegotiateAcceptAndAuth(f *testing.F) {
 				joined = accept2
 			}
 		}
-		wantFmt := negotiateAccept(joined)
+		wantFmt := negotiateErrorAccept(joined)
 
 		errEntry := Error{
 			ErrorType:    "protocol",
@@ -78,7 +77,6 @@ func FuzzNegotiateAcceptAndAuth(f *testing.F) {
 			t.Fatalf("WriteError HEAD = (%d, %q, len=%d)", headRec.Code, headRec.Header().Get("Content-Type"), headRec.Body.Len())
 		}
 
-		// 2. Authentication state machine (Basic, Bearer, DeleteToken, mTLS CN).
 		srv := NewUnstartedServer(nil, nil)
 		hasBasic := flags&1 != 0
 		hasBearer := flags&2 != 0

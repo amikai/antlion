@@ -611,8 +611,6 @@ func (s *Server) serve(ln net.Listener) {
 	}
 }
 
-// sshConfig returns callbacks that read the users when the client logs in, so a
-// [Server.SetUser] during the handshake already counts.
 func (s *Server) sshConfig() *ssh.ServerConfig {
 	cfg := &ssh.ServerConfig{
 		NoClientAuth: true,

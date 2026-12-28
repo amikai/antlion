@@ -805,7 +805,6 @@ func TestErrorValueImplementsErrorAndWriteError(t *testing.T) {
 	}))
 	cli := srv.Client()
 
-	// Default Accept -> JSON with multiple Error entries.
 	resp, err := cli.Get(srv.URL + "/restconf/data/example:system")
 	if err != nil {
 		t.Fatal(err)
@@ -819,7 +818,6 @@ func TestErrorValueImplementsErrorAndWriteError(t *testing.T) {
 		t.Fatalf("WriteError JSON = (%d, %q, %q)", resp.StatusCode, resp.Header.Get("Content-Type"), body)
 	}
 
-	// Multi-header Accept where the winning media type is in the second header line.
 	multiReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/restconf/data/example:system", nil)
 	multiReq.Header.Add("Accept", "application/json;q=0.2")
 	multiReq.Header.Add("Accept", MediaTypeXML+";q=0.9")
@@ -836,7 +834,6 @@ func TestErrorValueImplementsErrorAndWriteError(t *testing.T) {
 		t.Fatalf("WriteError multi-header XML = (%d, %q, %q)", resp.StatusCode, resp.Header.Get("Content-Type"), body)
 	}
 
-	// HEAD suppresses body while preserving status and negotiated Content-Type.
 	headReq, _ := http.NewRequest(http.MethodHead, srv.URL+"/restconf/data/example:system", nil)
 	headReq.Header.Add("Accept", "text/plain;q=0.1")
 	headReq.Header.Add("Accept", MediaTypeXML+";q=0.8")
@@ -850,7 +847,6 @@ func TestErrorValueImplementsErrorAndWriteError(t *testing.T) {
 		t.Fatalf("WriteError HEAD = (%d, %q, len=%d)", resp.StatusCode, resp.Header.Get("Content-Type"), len(body))
 	}
 
-	// Built-in 401 and 501 responses also inspect multi-header Accept values.
 	unauthSrv := NewServer(t, nil)
 	unauthSrv.SetToken("secret")
 	unauthReq, _ := http.NewRequest(http.MethodGet, unauthSrv.URL+"/restconf/data", nil)
@@ -881,7 +877,6 @@ func TestErrorValueImplementsErrorAndWriteError(t *testing.T) {
 		t.Fatalf("multi-header 501 = (%d, %q, %q)", resp.StatusCode, resp.Header.Get("Content-Type"), body)
 	}
 
-	// Direct WriteError with nil *http.Request defaults cleanly to JSON.
 	rec := httptest.NewRecorder()
 	WriteError(rec, nil, http.StatusConflict, shortErr)
 	if rec.Code != http.StatusConflict || rec.Header().Get("Content-Type") != MediaTypeJSON || !strings.Contains(rec.Body.String(), `"in-use"`) {
@@ -980,7 +975,6 @@ func TestNonLoopbackWiretestNetTLSSANs(t *testing.T) {
 			t.Fatalf("Certificate().IPAddresses = %v, missing %v", cert.IPAddresses, wantIP)
 		}
 
-		// Verify strict X.509 IP SAN validation without ServerName="localhost".
 		strictCli := &http.Client{
 			Transport: &http.Transport{
 				DialContext: vnet.DialContext,

@@ -355,8 +355,6 @@ ApplyBuiltin(s, op) ==
                  /\ candVal' = IF UnlockCandidateClearsDirty THEN running ELSE candVal
                  /\ pendingReply' = [pendingReply EXCEPT ![s] = "ok"]
                  /\ UNCHANGED <<running, candDirtyUnowned, ccMode, ccOwner, ccRollback, subscribed, ctxDone, notifQ, live, lockViolation, pendingClose>>
-      \* Inline datastore write unique to the caller (copy-config or
-      \* edit-config with default-operation=replace).
       [] op = "copy_inline_cand" ->
             IF locks["candidate"] # "none" /\ locks["candidate"] # s
             THEN /\ candDirty' = candDirty

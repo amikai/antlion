@@ -432,7 +432,6 @@ func TestSynctestWiretestNonLoopbackTLSSAN(t *testing.T) {
 		vnet := wiretest.NewNet(7)
 		defer vnet.Close()
 
-		// 1. STARTTLS on non-loopback virtual IP 10.0.0.1:587.
 		stSrv := smtptest.NewUnstartedServer(t)
 		stSrv.Listener = vnet.MustListen("tcp", "10.0.0.1:587")
 		stSrv.TLS = &tls.Config{}
@@ -464,7 +463,6 @@ func TestSynctestWiretestNonLoopbackTLSSAN(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// 2. Implicit TLS on non-loopback virtual IP 10.0.0.1:465, plus unlisted IP rejection.
 		impSrv := smtptest.NewUnstartedServer(t)
 		impSrv.Listener = vnet.MustListen("tcp", "10.0.0.1:465")
 		impSrv.StartTLS()

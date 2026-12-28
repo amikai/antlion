@@ -926,8 +926,6 @@ func TestUSMDecodeDoesNotCacheForgedEngineIDsAndCapsCache(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Clear kulCache from encodeV3Message and verify forged MAC packets with
-	// distinct EngineIDs do not populate kulCache.
 	proc.mu.Lock()
 	clear(proc.kulCache)
 	proc.mu.Unlock()

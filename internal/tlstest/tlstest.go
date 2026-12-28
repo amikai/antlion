@@ -59,9 +59,6 @@ func SetupServer(pkg string, cfg *tls.Config) (*PKI, error) {
 	return SetupServerWithAddrs(pkg, cfg)
 }
 
-// SetupServerWithAddrs behaves like SetupServer and includes any non-unspecified
-// IP addresses or DNS hostnames from addrs in the generated server certificate's
-// Subject Alternative Names alongside localhost, 127.0.0.1, and ::1.
 func SetupServerWithAddrs(pkg string, cfg *tls.Config, addrs ...net.Addr) (*PKI, error) {
 	if cfg == nil {
 		return nil, nil
