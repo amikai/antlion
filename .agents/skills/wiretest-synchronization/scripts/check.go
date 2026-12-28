@@ -39,7 +39,7 @@ var coveredFiles = []coveredFile{
 	{path: "wiretest/packet.go", sha256: "ab3bb1d8e43688f2f39d4a6e188be1754a23e003f24542f42297d2aea248869c"},
 	{path: "wiretest/pipe.go", sha256: "7af450e9a2eba077f9a956c0b73771659f0c433844110b5ed428073af86e6119"},
 	{path: "wiretest/fault.go", sha256: "3bfbd6c552cd97c78dac59502acbb364979bb8719d985e977942acf29fae328a"},
-	{path: "wiretest/net.go", sha256: "630de1dec2dd33badee06fd37b3b05f6120de74b3e72551254429a2f2f897553"},
+	{path: "wiretest/net.go", sha256: "97c6579ebbc9d972253f707901bc4a37f92392b4ae233860394fdd134b363303"},
 }
 
 type extractedFacts struct {
@@ -1064,7 +1064,7 @@ func checkStreamDirections(file *ast.File) bool {
 	}
 	for _, stmt := range sync.Body.List {
 		loop, ok := stmt.(*ast.RangeStmt)
-		if !ok || !isRecvFieldExpr(loop.X, "n", "streams") || loop.Value == nil || !matchesNode(loop.Value, "st") {
+		if !ok || !matchesNode(loop.X, "n.sortedStreamsLocked()") || loop.Value == nil || !matchesNode(loop.Value, "st") {
 			continue
 		}
 		var forward, reverse bool
@@ -1467,7 +1467,7 @@ func checkBlockWakesPendingDial(netFile *ast.File) bool {
 	dial := findMethod(netFile, "Net", "dialTCP")
 	return dial != nil &&
 		methodHasStmts(netFile, "Net", "syncActiveStreamsLocked",
-			"for _, ln := range n.tcpListeners {\n\tn.syncPendingDialsLocked(ln.pending)\n}") &&
+			"for _, ln := range sortedValues(n.tcpListeners) {\n\tn.syncPendingDialsLocked(ln.pending)\n}") &&
 		hasStmts(dialSyncLoop(netFile),
 			"part := n.isPartitionedLocked(pd.cliAP, pd.srvAP) || n.isPartitionedLocked(pd.srvAP, pd.cliAP)",
 			"held := n.isHeldLocked(pd.cliAP, pd.srvAP) || n.isHeldLocked(pd.srvAP, pd.cliAP)",
@@ -3897,7 +3897,7 @@ func checkRefuseClearsUnblockedDialsUnderLock(netFile *ast.File) bool {
 	}
 	if !methodHasStmts(netFile, "Net", "syncActiveStreamsLocked",
 		"n.syncPendingDialsLocked(n.blockedDials)",
-		"for _, ln := range n.tcpListeners {\n\tn.syncPendingDialsLocked(ln.pending)\n}",
+		"for _, ln := range sortedValues(n.tcpListeners) {\n\tn.syncPendingDialsLocked(ln.pending)\n}",
 		"n.refusePendingDialsLocked()",
 	) {
 		return false
