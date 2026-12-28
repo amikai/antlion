@@ -39,7 +39,7 @@ var coveredFiles = []coveredFile{
 	{path: "wiretest/packet.go", sha256: "ab3bb1d8e43688f2f39d4a6e188be1754a23e003f24542f42297d2aea248869c"},
 	{path: "wiretest/pipe.go", sha256: "7af450e9a2eba077f9a956c0b73771659f0c433844110b5ed428073af86e6119"},
 	{path: "wiretest/fault.go", sha256: "48e5b98530cffff593b4231bfff339266ab7a582c8cc06491585f592ec3f562f"},
-	{path: "wiretest/net.go", sha256: "aae5a3810a1dfab72e9feab870365a61995837705d84402941d6bec2b34ce433"},
+	{path: "wiretest/net.go", sha256: "9dc92db83480968b11734a1b03893df8f7342ccff81293791985c78e16d4450a"},
 }
 
 type extractedFacts struct {
@@ -82,6 +82,7 @@ type extractedFacts struct {
 	ResolveCancelsOnNetCloseAndDrainsAfterFunc           bool
 	RefuseClearsUnblockedDialsUnderLock                  bool
 	HandshakeWaitsOutsideNetMuAndRespectsBlockers        bool
+	HandshakeBlockedIgnoresClosedListener                bool
 }
 
 func (f extractedFacts) renderTLA() string {
@@ -131,6 +132,7 @@ BlockedTimeoutAttributesNetAndListener == %s
 ResolveCancelsOnNetCloseAndDrainsAfterFunc == %s
 RefuseClearsUnblockedDialsUnderLock == %s
 HandshakeWaitsOutsideNetMuAndRespectsBlockers == %s
+HandshakeBlockedIgnoresClosedListener == %s
 ====
 `,
 		b(f.NotifyChanClosesBeforeReplace),
@@ -172,6 +174,7 @@ HandshakeWaitsOutsideNetMuAndRespectsBlockers == %s
 		b(f.ResolveCancelsOnNetCloseAndDrainsAfterFunc),
 		b(f.RefuseClearsUnblockedDialsUnderLock),
 		b(f.HandshakeWaitsOutsideNetMuAndRespectsBlockers),
+		b(f.HandshakeBlockedIgnoresClosedListener),
 	)
 }
 
@@ -240,6 +243,7 @@ func run() int {
 	fmt.Printf("  ResolveCancelsOnNetCloseAndDrainsAfterFunc    = %v\n", facts.ResolveCancelsOnNetCloseAndDrainsAfterFunc)
 	fmt.Printf("  RefuseClearsUnblockedDialsUnderLock           = %v\n", facts.RefuseClearsUnblockedDialsUnderLock)
 	fmt.Printf("  HandshakeWaitsOutsideNetMuAndRespectsBlockers = %v\n", facts.HandshakeWaitsOutsideNetMuAndRespectsBlockers)
+	fmt.Printf("  HandshakeBlockedIgnoresClosedListener         = %v\n", facts.HandshakeBlockedIgnoresClosedListener)
 
 	stageDir := *exportDir
 	cleanup := func() {}
@@ -618,6 +622,7 @@ func extractCodeFacts(repoRoot string) (extractedFacts, error) {
 		ResolveCancelsOnNetCloseAndDrainsAfterFunc:           checkResolveCancelsOnNetClose(netFile),
 		RefuseClearsUnblockedDialsUnderLock:                  checkRefuseClearsUnblockedDialsUnderLock(netFile),
 		HandshakeWaitsOutsideNetMuAndRespectsBlockers:        checkHandshakeWaitsOutsideNetMuAndRespectsBlockers(netFile),
+		HandshakeBlockedIgnoresClosedListener:                checkHandshakeBlockedIgnoresClosedListener(netFile),
 	}, nil
 }
 
@@ -3634,7 +3639,7 @@ func checkUnregisterClearsBlockedDialListener(netFile *ast.File) bool {
 	return methodHasStmts(netFile, "Net", "unregisterListenerLocked",
 		"n.refusedDials = append(n.refusedDials, ln.pending.refuseLocked()...)",
 		"ln.pending = nil",
-		"for _, bd := range n.blockedDials {\n\tif bd.ln == ln && !bd.ended() {\n\t\tbd.ln = n.openTCPListenerLocked(bd.srvAP)\n\t}\n}",
+		"for _, bd := range n.blockedDials {\n\tif bd.ln == ln && !bd.ended() {\n\t\tif bd.handshaking {\n\t\t\tif !bd.blocked {\n\t\t\t\tbd.closeErr = syscall.ECONNREFUSED\n\t\t\t}\n\t\t\tbd.ln = nil\n\t\t} else {\n\t\t\tbd.ln = n.openTCPListenerLocked(bd.srvAP)\n\t\t}\n\t}\n}",
 	)
 }
 
@@ -3781,6 +3786,41 @@ func checkRefuseClearsUnblockedDialsUnderLock(netFile *ast.File) bool {
 }
 
 func checkHandshakeWaitsOutsideNetMuAndRespectsBlockers(netFile *ast.File) bool {
+	if !methodHasStmts(netFile, "Net", "Listen",
+		"for _, bd := range n.blockedDials {\n\tif !bd.handshaking && bd.srvAP == ap && (bd.ln == nil || bd.ln.isClosed()) && !bd.ended() {\n\t\tbd.ln = ln\n\t}\n}",
+	) {
+		return false
+	}
+	unregFn := findMethod(netFile, "Net", "unregisterListenerLocked")
+	if unregFn == nil || unregFn.Body == nil {
+		return false
+	}
+	unregRefusesOpenHandshake := false
+	for _, stmt := range unregFn.Body.List {
+		rs, ok := stmt.(*ast.RangeStmt)
+		if !ok || !isRecvFieldExpr(rs.X, "n", "blockedDials") || rs.Body == nil {
+			continue
+		}
+		for _, ls := range rs.Body.List {
+			ifs, ok := ls.(*ast.IfStmt)
+			if !ok || !matchesNode(ifs.Cond, "bd.ln == ln && !bd.ended()") || ifs.Body == nil {
+				continue
+			}
+			for _, bs := range ifs.Body.List {
+				hIf, ok := bs.(*ast.IfStmt)
+				if !ok || !matchesNode(hIf.Cond, "bd.handshaking") || hIf.Body == nil {
+					continue
+				}
+				if hasStmts(hIf.Body, "if !bd.blocked {\n\tbd.closeErr = syscall.ECONNREFUSED\n}") {
+					unregRefusesOpenHandshake = true
+				}
+			}
+		}
+	}
+	if !unregRefusesOpenHandshake {
+		return false
+	}
+
 	dialFn := findMethod(netFile, "Net", "dialTCP")
 	if dialFn == nil || dialFn.Body == nil {
 		return false
@@ -3812,6 +3852,7 @@ func checkHandshakeWaitsOutsideNetMuAndRespectsBlockers(netFile *ast.File) bool 
 	}
 	if !hasStmts(fn.Body,
 		"pd.ln = ln",
+		"pd.handshaking = true",
 		"pd.blocked = false",
 		"pd.blockedByPart = false",
 		"n.blockedDials = append(n.blockedDials, pd)",
@@ -3820,6 +3861,7 @@ func checkHandshakeWaitsOutsideNetMuAndRespectsBlockers(netFile *ast.File) bool 
 		"defer timer.Stop()",
 		"n.mu.Lock()",
 		"n.blockedDials.removeLocked(pd)",
+		"pd.handshaking = false",
 		"if pd.ended() {\n\treturn false, false\n}",
 		"if !pd.blocked && chanClosed(pd.blockedDone) {\n\treturn false, true\n}",
 	) {
@@ -3846,7 +3888,6 @@ func checkHandshakeWaitsOutsideNetMuAndRespectsBlockers(netFile *ast.File) bool 
 		"if !pd.blocked && chanClosed(pd.blockedDone) {\n\tbreak\n}",
 		"if delayDone && !pd.blocked {\n\tbreak\n}",
 		"lnClosed := ln.pipe.closed",
-		"if pd.blocked {\n\tlnClosed = nil\n}",
 		"var waitTimer <-chan time.Time",
 		"if !delayDone {\n\twaitTimer = timerC\n}",
 		"blockWake, partWake := pd.blockWake, n.partWake",
@@ -3891,6 +3932,24 @@ func checkHandshakeWaitsOutsideNetMuAndRespectsBlockers(netFile *ast.File) bool 
 			}
 		}
 		return true
+	}
+	return false
+}
+
+func checkHandshakeBlockedIgnoresClosedListener(netFile *ast.File) bool {
+	fn := findMethod(netFile, "Net", "waitHandshakeDelayLocked")
+	if fn == nil || fn.Body == nil {
+		return false
+	}
+	for _, stmt := range fn.Body.List {
+		fs, ok := stmt.(*ast.ForStmt)
+		if !ok || fs.Cond == nil || !matchesNode(fs.Cond, "!pd.ended()") || fs.Body == nil {
+			continue
+		}
+		return hasStmts(fs.Body,
+			"lnClosed := ln.pipe.closed",
+			"if pd.blocked {\n\tlnClosed = nil\n}",
+		)
 	}
 	return false
 }

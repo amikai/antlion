@@ -47,7 +47,7 @@ VARIABLES
     claimedInvalid,
     hsDelayDone,
     hsShareExpired,
-    hsQueuedWhileBlocked,
+    hsBlockedLnSpin,
     resPC,
     resAfterFuncRegistered,
     resAfterFuncRunning,
@@ -67,7 +67,7 @@ statVars == <<
     netPart, netHeld, lnPart, lnHeld,
     expectedNetPart, expectedNetHeld, expectedLnPart, expectedLnHeld,
     fifoViolation, claimedInvalid,
-    hsDelayDone, hsShareExpired, hsQueuedWhileBlocked
+    hsDelayDone, hsShareExpired, hsBlockedLnSpin
 >>
 resVars == <<
     resPC, resAfterFuncRegistered, resAfterFuncRunning, resDoneClosed,
@@ -83,7 +83,7 @@ vars == <<
     netPart, netHeld, lnPart, lnHeld,
     expectedNetPart, expectedNetHeld, expectedLnPart, expectedLnHeld,
     fifoViolation, claimedInvalid,
-    hsDelayDone, hsShareExpired, hsQueuedWhileBlocked,
+    hsDelayDone, hsShareExpired, hsBlockedLnSpin,
     resPC, resAfterFuncRegistered, resAfterFuncRunning, resDoneClosed,
     resLookupCancelled, resSawCloseBeforePostCheck, resErr
 >>
@@ -153,7 +153,7 @@ Init ==
     /\ claimedInvalid = FALSE
     /\ hsDelayDone = FALSE
     /\ hsShareExpired = FALSE
-    /\ hsQueuedWhileBlocked = FALSE
+    /\ hsBlockedLnSpin = FALSE
     /\ resPC = "idle"
     /\ resAfterFuncRegistered = FALSE
     /\ resAfterFuncRunning = FALSE
@@ -404,7 +404,7 @@ HandshakeTimerFire ==
             netVars, queueVars, dialVars,
             netPart, netHeld, lnPart, lnHeld,
             expectedNetPart, expectedNetHeld, expectedLnPart, expectedLnHeld,
-            fifoViolation, claimedInvalid, hsShareExpired, hsQueuedWhileBlocked,
+            fifoViolation, claimedInvalid, hsShareExpired, hsBlockedLnSpin,
             resVars
        >>
 
@@ -419,17 +419,33 @@ HandshakeResume ==
     /\ IF ~lnOpen \/ refused
        THEN /\ dialPC' = [dialPC EXCEPT !["d1"] = "done"]
             /\ closeErr' = [closeErr EXCEPT !["d1"] = "refused"]
-            /\ UNCHANGED <<lnPending, lnRef, reachedPending, hsQueuedWhileBlocked>>
+            /\ UNCHANGED <<lnPending, lnRef, reachedPending>>
        ELSE /\ dialPC' = [dialPC EXCEPT !["d1"] = "queued"]
             /\ lnRef' = [lnRef EXCEPT !["d1"] = "ln"]
             /\ reachedPending' = [reachedPending EXCEPT !["d1"] = TRUE]
             /\ lnPending' = Append(lnPending, "d1")
-            /\ hsQueuedWhileBlocked' = (hsQueuedWhileBlocked \/ blocked["d1"])
             /\ UNCHANGED closeErr
     /\ UNCHANGED <<
             netVars, lnOpen, refusedDials, refused, faultOps,
             blocked, blockedByPart, ctxState, claimed, part, isolated, hold,
             enteredBlockedWithLn, expectedLnTimeout, sawRefusedOnUnblock,
+            netPart, netHeld, lnPart, lnHeld,
+            expectedNetPart, expectedNetHeld, expectedLnPart, expectedLnHeld,
+            fifoViolation, claimedInvalid, hsDelayDone, hsShareExpired, hsBlockedLnSpin,
+            resVars
+       >>
+
+\* Watching lnClosed while blocked on a closed listener causes a synctest busy-spin.
+HandshakeObserveClosedLnWhileBlocked ==
+    /\ scenario = "handshake"
+    /\ dialPC["d1"] = "handshake_wait"
+    /\ ~Ended("d1")
+    /\ blocked["d1"]
+    /\ ~lnOpen
+    /\ ~HandshakeBlockedIgnoresClosedListener
+    /\ hsBlockedLnSpin' = TRUE
+    /\ UNCHANGED <<
+            netVars, queueVars, dialVars,
             netPart, netHeld, lnPart, lnHeld,
             expectedNetPart, expectedNetHeld, expectedLnPart, expectedLnHeld,
             fifoViolation, claimedInvalid, hsDelayDone, hsShareExpired,
@@ -452,7 +468,7 @@ HandshakeShareTimeout ==
             part, isolated, hold, reachedPending, enteredBlockedWithLn, sawRefusedOnUnblock,
             netPart, netHeld, lnPart, lnHeld,
             expectedNetPart, expectedNetHeld, expectedLnPart, expectedLnHeld,
-            fifoViolation, claimedInvalid, hsDelayDone, hsQueuedWhileBlocked,
+            fifoViolation, claimedInvalid, hsDelayDone, hsBlockedLnSpin,
             resVars
        >>
 
@@ -541,7 +557,7 @@ DialFinishFailure(d) ==
             netVars, queueVars,
             lnRef, blocked, blockedByPart, closeErr, ctxState, claimed,
             part, isolated, hold, reachedPending, enteredBlockedWithLn, expectedLnTimeout, sawRefusedOnUnblock,
-            fifoViolation, claimedInvalid, hsDelayDone, hsShareExpired, hsQueuedWhileBlocked, resVars
+            fifoViolation, claimedInvalid, hsDelayDone, hsShareExpired, hsBlockedLnSpin, resVars
        >>
 
 \* (*StreamListener).acceptFromNet scans l.pending in FIFO order, skipping
@@ -574,7 +590,7 @@ AcceptClaim ==
             part, isolated, hold, reachedPending, enteredBlockedWithLn, expectedLnTimeout, sawRefusedOnUnblock,
             netPart, netHeld, lnPart, lnHeld,
             expectedNetPart, expectedNetHeld, expectedLnPart, expectedLnHeld,
-            hsDelayDone, hsShareExpired, hsQueuedWhileBlocked,
+            hsDelayDone, hsShareExpired, hsBlockedLnSpin,
             resVars
        >>
 
@@ -589,7 +605,8 @@ ListenerClose ==
     /\ lnOpen' = FALSE
     /\ LET pendingDials == PendingSet
        IN /\ closeErr' = [d \in Dials |->
-                IF d \in pendingDials /\ ~Ended(d) /\ ~blocked[d]
+                IF (d \in pendingDials /\ ~Ended(d) /\ ~blocked[d])
+                   \/ (scenario = "handshake" /\ d \in blockedDials /\ dialPC[d] = "handshake_wait" /\ ~Ended(d) /\ ~blocked[d])
                 THEN "refused"
                 ELSE closeErr[d]]
           /\ refusedDials' = IF UnregisterClearsBlockedDialListenerAndRetainsRefused
@@ -775,6 +792,7 @@ Next ==
     \/ StepDialBlockedExit
     \/ HandshakeTimerFire
     \/ HandshakeResume
+    \/ HandshakeObserveClosedLnWhileBlocked
     \/ HandshakeShareTimeout
     \/ StepDialQueuedExit
     \/ StepDialTimeout
@@ -829,7 +847,7 @@ RefusedUnblockedDialNeverSucceeds ==
 HandshakeRespectsTimerAndBlockers ==
     scenario = "handshake" =>
         /\ (dialPC["d1"] \in {"queued", "accepted"} => hsDelayDone)
-        /\ ~hsQueuedWhileBlocked
+        /\ ~hsBlockedLnSpin
         /\ (hsShareExpired => (dialPC["d1"] \in {"failing", "done"} /\ ~blocked["d1"] /\ closeErr["d1"] = "none" /\ ~expectedLnTimeout["d1"]))
 
 ResolveEventuallyExitsOnClose ==
