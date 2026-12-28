@@ -50,8 +50,8 @@ func TestTLAReplay(t *testing.T) {
 	t.Logf("matched %d TLC traces with up to three RPCs across two sessions", len(traces))
 }
 
-// Each session copies a distinct XML value. Built-in edit-config only
-// validates its target and locks, so it cannot represent a datastore write.
+// Each session writes a distinct XML value via inline copy-config (matching
+// built-in edit-config with default-operation=replace).
 const replayCfg2 = `<c xmlns="urn:cfg" v="2"/>`
 
 var replayRequests = map[string][]byte{

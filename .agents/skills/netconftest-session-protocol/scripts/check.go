@@ -35,9 +35,9 @@ type coveredFile struct {
 }
 
 var coveredFiles = []coveredFile{
-	{path: "netconftest/server.go", sha256: "9d376ae5f1154f887130bd79b63436e7af1b7e74eb4ea2183ae8514ba1b42fb6"},
+	{path: "netconftest/server.go", sha256: "615229e39bc1fe91c85756dd581b9ad92c07ee5d3fb76f0a216cf7c67267d17d"},
 	{path: "netconftest/session.go", sha256: "e69df866b5bfcfd8869a3be8bdf19db8aa01f15c1f462f612de105ecaf50d97a"},
-	{path: "netconftest/ops.go", sha256: "fd82a40acb23411fdc9669e0277ad107d166ffdb521d0ceb2f4aee7f86ceb990"},
+	{path: "netconftest/ops.go", sha256: "f54473276f302e7510cedd9988ec328b9837be5bf5c3670f709618e12cefb30d"},
 }
 
 type extractedFacts struct {
@@ -494,7 +494,7 @@ func extractCodeFacts(repoRoot string) (extractedFacts, error) {
 	facts.RollbackPreservesCandidate = preservesCandidate
 	facts.TeardownReleasesLocks = checkTeardownLocks(sessFile)
 	facts.LockRejectsDirtyCandidate, facts.LockRejectsForeignConfirmedCommit, facts.CommitChecksRunningAndCandidateLocks, facts.CancelCommitChecksLocks = checkBuiltinOps(opsFile)
-	if !checkForeignLockGuard(opsFile) {
+	if !checkForeignLockGuard(opsFile) || !checkWritableGuards(opsFile) {
 		facts.CommitChecksRunningAndCandidateLocks = false
 		facts.CancelCommitChecksLocks = false
 	}
@@ -830,6 +830,73 @@ func checkForeignLockGuard(file *ast.File) bool {
 	guard, ok := stmts[0].(*ast.IfStmt)
 	return ok && syntax(guard.Init) == "owner, held := se.srv.locks[ds]" && syntax(guard.Cond) == "held && owner != se.id" &&
 		len(guard.Body.List) == 1 && strings.HasPrefix(syntax(guard.Body.List[0]), "return &RPCError{")
+}
+
+func checkWritableGuards(file *ast.File) bool {
+	// 1. writableLocked must enforce notLockedByOtherLocked(ds) before returning ds.
+	hasForeignCheck := false
+	for _, stmt := range body(file, "session", "writableLocked") {
+		ifs, ok := stmt.(*ast.IfStmt)
+		if !ok || !blockHasReturn(ifs.Body) {
+			continue
+		}
+		checkNode := ast.Node(ifs.Cond)
+		if ifs.Init != nil {
+			checkNode = ifs
+		}
+		if nodeCallsWithIdentArg(checkNode, "notLockedByOtherLocked", "ds") {
+			hasForeignCheck = true
+		}
+	}
+	if !hasForeignCheck {
+		return false
+	}
+
+	// 2. editConfigLocked and builtinLocked ("copy-config", "delete-config") must
+	// call writableLocked and check its error before any setConfigLocked call.
+	guardsWrites := func(stmts []ast.Stmt) bool {
+		checkedWritable := false
+		sawWrite := false
+		for _, stmt := range stmts {
+			if stmtCallsMethod(stmt, "writableLocked") {
+				checkedWritable = true
+			}
+			if stmtCallsMethod(stmt, "setConfigLocked") {
+				if !checkedWritable {
+					return false
+				}
+				sawWrite = true
+			}
+		}
+		return sawWrite
+	}
+	if !guardsWrites(body(file, "session", "editConfigLocked")) {
+		return false
+	}
+
+	var copyGuarded, deleteGuarded bool
+	if fn := findMethod(file, "session", "builtinLocked"); fn != nil && fn.Body != nil {
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			cc, ok := n.(*ast.CaseClause)
+			if !ok {
+				return true
+			}
+			for _, expr := range cc.List {
+				lit, ok := expr.(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					continue
+				}
+				switch lit.Value {
+				case `"copy-config"`:
+					copyGuarded = guardsWrites(cc.Body)
+				case `"delete-config"`:
+					deleteGuarded = guardsWrites(cc.Body)
+				}
+			}
+			return true
+		})
+	}
+	return copyGuarded && deleteGuarded
 }
 
 func checkBuiltinOps(file *ast.File) (lockRejectsDirty, lockRejectsForeignConfirm, commitChecksBoth, cancelChecksBoth bool) {

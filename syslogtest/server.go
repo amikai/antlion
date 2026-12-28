@@ -175,6 +175,8 @@ func (s *Server) Start() {
 		} else {
 			s.PacketConn = nettest.ListenLoopbackUDP("syslogtest")
 		}
+	} else if s.PacketConn != nil {
+		s.PacketConn = nettest.AllowMaxDatagram(s.PacketConn)
 	}
 
 	var localAddr net.Addr

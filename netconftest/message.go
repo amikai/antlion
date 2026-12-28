@@ -364,7 +364,7 @@ type opParams struct {
 	DefaultOperation *string        `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 default-operation"`
 	TestOption       *string        `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 test-option"`
 	ErrorOption      *string        `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 error-option"`
-	URL              *string        `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 url"`
+	URL              *emptyElem     `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 url"`
 	Config           *emptyElem     `xml:"urn:ietf:params:xml:ns:netconf:base:1.0 config"`
 }
 

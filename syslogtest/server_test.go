@@ -1138,3 +1138,36 @@ func TestStandaloneOnMessagePanicAndGoexit(t *testing.T) {
 		t.Fatalf("missing standalone syslog panic/Goexit logs: %q", logged)
 	}
 }
+
+func TestCallerSuppliedUDPConnAllowsLargeDatagram(t *testing.T) {
+	t.Parallel()
+
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		pc, err = net.ListenPacket("udp6", "[::1]:0")
+	}
+	if err != nil {
+		t.Fatalf("ListenPacket: %v", err)
+	}
+	srv := NewUnstartedServer(t)
+	srv.PacketConn = pc
+	srv.Start()
+
+	cli, err := net.Dial("udp", srv.Addr)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer cli.Close()
+	if uc, ok := cli.(*net.UDPConn); ok {
+		_ = uc.SetWriteBuffer(256 << 10)
+	}
+
+	payload := strings.Repeat("x", 16000)
+	if _, err := fmt.Fprintf(cli, "<14>1 - host app - BIG - %s", payload); err != nil {
+		t.Fatalf("Write large syslog datagram: %v", err)
+	}
+	msg, err := srv.WaitFor(t.Context(), func(m Message) bool { return m.MsgID == "BIG" })
+	if err != nil || msg.Msg != payload {
+		t.Fatalf("WaitFor BIG = (len=%d, err=%v), want len=%d", len(msg.Msg), err, len(payload))
+	}
+}

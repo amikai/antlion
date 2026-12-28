@@ -83,7 +83,7 @@ type Server struct {
 	// commit), validate and edit-config test-option need [CapValidate] (or
 	// urn:ietf:params:netconf:capability:validate:1.0 for validate and
 	// test-then-set/set), edit-config rollback-on-error needs
-	// [CapRollbackOnError], edit-config <url> needs [CapURL],
+	// [CapRollbackOnError], <url> parameters need [CapURL],
 	// create-subscription needs [CapNotification],
 	// and subscribed sessions accept RPCs other than close-session only with
 	// [CapInterleave].

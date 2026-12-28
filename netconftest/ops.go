@@ -1,7 +1,10 @@
 package netconftest
 
 import (
+	"bytes"
 	"encoding/xml"
+	"errors"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -61,10 +64,34 @@ func (se *session) builtinLocked(p *parsedRPC) (reply, builtinEffect) {
 		if rerr != nil {
 			return errorReply(*rerr), effectNone
 		}
-		src, _, srcOK := srcRef.name()
-		dst, _, dstOK := targetRef.name()
-		if src == "url" || dst == "url" {
-			return errorReply(urlNotSupported()), effectNone
+		src, srcInner, srcOK := srcRef.name()
+		dst, dstInner, dstOK := targetRef.name()
+		if src == "url" {
+			if rerr := s.checkURLInnerLocked(srcInner); rerr != nil {
+				return errorReply(*rerr), effectNone
+			}
+		}
+		if dst == "url" {
+			if rerr := s.checkURLInnerLocked(dstInner); rerr != nil {
+				return errorReply(*rerr), effectNone
+			}
+		}
+		if src == "url" {
+			if dst != "url" {
+				if _, rerr := se.writableLocked(targetRef, Running, Candidate, Startup); rerr != nil {
+					return errorReply(*rerr), effectNone
+				}
+			}
+			return errorReply(RPCError{
+				Type: ErrorTypeProtocol, Tag: ErrorTagOperationNotSupported,
+				Message: "copy-config from url source requires SetOnRPC",
+			}), effectNone
+		}
+		if dst == "url" {
+			if _, rerr := s.copySourceLocked(p, srcRef); rerr != nil {
+				return errorReply(*rerr), effectNone
+			}
+			return okReply(), effectNone
 		}
 		if srcOK && dstOK && src == dst && isDatastoreName(src) {
 			// RFC 6241 §7.3: checked before access and locks.
@@ -91,7 +118,10 @@ func (se *session) builtinLocked(p *parsedRPC) (reply, builtinEffect) {
 		}
 		name, inner, ok := targetRef.name()
 		if name == "url" {
-			return errorReply(urlNotSupported()), effectNone
+			if rerr := s.checkURLInnerLocked(inner); rerr != nil {
+				return errorReply(*rerr), effectNone
+			}
+			return okReply(), effectNone
 		}
 		if ok && name == string(Running) && isXMLSpace(inner) {
 			return errorReply(RPCError{
@@ -196,11 +226,14 @@ func (se *session) builtinLocked(p *parsedRPC) (reply, builtinEffect) {
 		if rerr != nil {
 			return errorReply(*rerr), effectNone
 		}
-		switch name, _, _ := srcRef.name(); name {
+		switch name, inner, _ := srcRef.name(); name {
 		case "config":
 			return okReply(), effectNone
 		case "url":
-			return errorReply(urlNotSupported()), effectNone
+			if rerr := s.checkURLInnerLocked(inner); rerr != nil {
+				return errorReply(*rerr), effectNone
+			}
+			return okReply(), effectNone
 		}
 		if _, rerr := s.readableLocked(srcRef, "source"); rerr != nil {
 			return errorReply(*rerr), effectNone
@@ -278,20 +311,13 @@ func (se *session) editConfigLocked(p *parsedRPC) reply {
 		})
 	}
 	if p.params.URL != nil {
-		if !hasCap(s.caps, CapURL) {
-			return errorReply(urlNotSupported())
+		if rerr := s.checkURLInnerLocked(p.params.URL.Inner); rerr != nil {
+			return errorReply(*rerr)
 		}
 		if p.params.Config != nil {
 			return errorReply(RPCError{
 				Type: ErrorTypeProtocol, Tag: ErrorTagInvalidValue,
 				Message: "edit-config cannot specify both config and url",
-				Info:    "<bad-element>url</bad-element>",
-			})
-		}
-		if strings.Trim(*p.params.URL, " \t\r\n") == "" {
-			return errorReply(RPCError{
-				Type: ErrorTypeProtocol, Tag: ErrorTagInvalidValue,
-				Message: "url must not be empty",
 				Info:    "<bad-element>url</bad-element>",
 			})
 		}
@@ -869,6 +895,47 @@ func urlNotSupported() RPCError {
 		Type: ErrorTypeProtocol, Tag: ErrorTagOperationNotSupported,
 		Message: "the :url capability is not supported",
 	}
+}
+
+func (s *Server) checkURLInnerLocked(inner []byte) *RPCError {
+	if !hasCap(s.caps, CapURL) {
+		uerr := urlNotSupported()
+		return &uerr
+	}
+	d := xml.NewDecoder(bytes.NewReader(inner))
+	var sb strings.Builder
+	for {
+		tok, err := d.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return &RPCError{
+				Type: ErrorTypeProtocol, Tag: ErrorTagInvalidValue,
+				Message: "invalid url element",
+				Info:    "<bad-element>url</bad-element>",
+			}
+		}
+		switch v := tok.(type) {
+		case xml.CharData:
+			sb.Write(v)
+		case xml.Comment:
+		default:
+			return &RPCError{
+				Type: ErrorTypeProtocol, Tag: ErrorTagInvalidValue,
+				Message: "url must not contain child elements",
+				Info:    "<bad-element>url</bad-element>",
+			}
+		}
+	}
+	if strings.Trim(sb.String(), " \t\r\n") == "" {
+		return &RPCError{
+			Type: ErrorTypeProtocol, Tag: ErrorTagInvalidValue,
+			Message: "url must not be empty",
+			Info:    "<bad-element>url</bad-element>",
+		}
+	}
+	return nil
 }
 
 // supportedLocked reports operation-not-supported for an operation the server

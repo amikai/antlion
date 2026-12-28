@@ -9,12 +9,12 @@ Checks the concurrent session and datastore protocol of `netconftest` with TLA+ 
 
 ## Coverage and Sync Record
 
-The last confirmed sync commit is `1a55bd2`.
+The last confirmed sync commit is `9fec407`.
 
 - **Pinned covered-file SHA-256 digests (LF-normalized, enforced in CI via `--strict-drift`):**
-  - `netconftest/server.go`: `9d376ae5f1154f887130bd79b63436e7af1b7e74eb4ea2183ae8514ba1b42fb6` (`(*Server).Close`, `(*Server).SetConfig`, `(*Server).Config`, `(*Server).stopConfirmedLocked`, `(*Server).rollbackConfirmedLocked`, `(*Server).startConfirmTimerLocked`, `(*Server).Notify`, `(*Server).RPCs`, `(*Server).ResetRPCs`, `(*Server).WaitForRPC`)
+  - `netconftest/server.go`: `615229e39bc1fe91c85756dd581b9ad92c07ee5d3fb76f0a216cf7c67267d17d` (`(*Server).Close`, `(*Server).SetConfig`, `(*Server).Config`, `(*Server).stopConfirmedLocked`, `(*Server).rollbackConfirmedLocked`, `(*Server).startConfirmTimerLocked`, `(*Server).Notify`, `(*Server).RPCs`, `(*Server).ResetRPCs`, `(*Server).WaitForRPC`)
   - `netconftest/session.go`: `e69df866b5bfcfd8869a3be8bdf19db8aa01f15c1f462f612de105ecaf50d97a` (`type session`, `(*Server).runSession`, `(*Server).endSession`, `(*session).teardownLocked`, `(*Server).releaseLocksLocked`, `(*Server).unlockLocked`, `(*session).handleMessage`, `(*session).handleParseError`, `(*session).respond`, `(*Server).recordLocked`, `(*session).abortWith`, `(*session).queueNotificationLocked`, `(*session).deliverNotifications`, `(*session).sleep`)
-  - `netconftest/ops.go`: `fd82a40acb23411fdc9669e0277ad107d166ffdb521d0ceb2f4aee7f86ceb990` (`(*session).builtinLocked`, `(*Server).parseCommitParamsLocked`, `(*session).commitLocked`, `(*session).cancelCommitLocked`, `(*session).killSessionLocked`, `(*session).writableLocked`, `(*session).notLockedByOtherLocked`)
+  - `netconftest/ops.go`: `f54473276f302e7510cedd9988ec328b9837be5bf5c3670f709618e12cefb30d` (`(*session).builtinLocked`, `(*session).editConfigLocked`, `(*Server).parseCommitParamsLocked`, `(*session).commitLocked`, `(*session).cancelCommitLocked`, `(*session).killSessionLocked`, `(*session).writableLocked`, `(*session).notLockedByOtherLocked`)
 
 Check whether covered files drifted from the pinned model digests (CI runs `--thorough --strict-drift`):
 
@@ -56,7 +56,7 @@ Run the tagged test to compare 7,440 traces from `NetconfReplay.tla` against
 the Go server after each RPC. The checker flag `--replay` selects this bounded
 projection separately from the concurrent safety sweep. It uses two named sessions,
 ten operations and at most three RPCs. The abstract write `copy_inline_cand`
-uses `copy-config` because built-in `edit-config` only validates targets and locks.
+uses inline `copy-config` (matching built-in `edit-config` when `default-operation=replace` is selected).
 Keep the model, replay mapping and depth counts in sync when changing operations.
 
 ```sh

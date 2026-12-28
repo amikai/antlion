@@ -66,6 +66,37 @@ func TestDeadlockDetectsChanMutexABBAPotentialCycle(t *testing.T) {
 	runDeadlockHelper(t, "TestDeadlockHelperChanMutexABBA", "chan_abba", "POTENTIAL DEADLOCK: Inconsistent locking.")
 }
 
+func TestDeadlockDetectsChanMutexLiveContendedABBA(t *testing.T) {
+	runDeadlockHelper(t, "TestDeadlockHelperChanMutexLiveContendedABBA", "chan_live_abba", "POTENTIAL DEADLOCK: Inconsistent locking.")
+}
+
+func TestDeadlockHelperChanMutexLiveContendedABBA(t *testing.T) {
+	if os.Getenv(helperEnv) != "chan_live_abba" {
+		return
+	}
+	cm := lock.NewChanMutex()
+	var mu lock.Mutex
+
+	g1Held := make(chan struct{})
+	g2Held := make(chan struct{})
+
+	go func() {
+		cm.Lock()
+		close(g1Held)
+		<-g2Held
+		mu.Lock()
+		mu.Unlock()
+		cm.Unlock()
+	}()
+
+	<-g1Held
+	mu.Lock()
+	close(g2Held)
+	cm.Lock()
+	cm.Unlock()
+	mu.Unlock()
+}
+
 func TestDeadlockHelperChanMutexABBA(t *testing.T) {
 	if os.Getenv(helperEnv) != "chan_abba" {
 		return

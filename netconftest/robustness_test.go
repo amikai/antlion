@@ -1155,7 +1155,17 @@ func TestEditConfigOptionsAndReplace(t *testing.T) {
 		fc := open(t, fullSrv)
 		fc.rpc(`<edit-config><target><candidate/></target><error-option>rollback-on-error</error-option><url>https://example.com/cfg.xml</url></edit-config>`).ok(t)
 		fc.rpc(`<edit-config><target><candidate/></target><url>   </url></edit-config>`).err(t, "invalid-value")
+		fc.rpc(`<edit-config><target><candidate/></target><url>https://example.com/<nested/></url></edit-config>`).err(t, "invalid-value")
 		fc.rpc(`<edit-config><target><candidate/></target><config/><url>https://example.com/cfg.xml</url></edit-config>`).err(t, "invalid-value")
+		fc.rpc(`<delete-config><target><url>https://example.com/old.xml</url></target></delete-config>`).ok(t)
+		fc.rpc(`<delete-config><target><url>   </url></target></delete-config>`).err(t, "invalid-value")
+		fc.rpc(`<validate><source><url>https://example.com/cfg.xml</url></source></validate>`).ok(t)
+		fc.rpc(`<validate><source><url><bad/></url></source></validate>`).err(t, "invalid-value")
+		fc.rpc(`<copy-config><target><url>https://example.com/backup.xml</url></target><source><running/></source></copy-config>`).ok(t)
+		fc.rpc(`<copy-config><target><candidate/></target><source><url>https://example.com/src.xml</url></source></copy-config>`).err(t, "operation-not-supported")
+
+		mc.rpc(`<delete-config><target><url>https://example.com/old.xml</url></target></delete-config>`).err(t, "operation-not-supported")
+		mc.rpc(`<copy-config><target><url>https://example.com/backup.xml</url></target><source><running/></source></copy-config>`).err(t, "operation-not-supported")
 	})
 }
 

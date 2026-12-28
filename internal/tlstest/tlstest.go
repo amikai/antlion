@@ -278,6 +278,7 @@ func collectServerSANs(addrs ...net.Addr) ([]string, []net.IP) {
 		if hasZone {
 			continue
 		}
+		host = strings.TrimSuffix(host, ".")
 		if validSANHostname(host) &&
 			!slices.ContainsFunc(dnsNames, func(existing string) bool { return strings.EqualFold(existing, host) }) {
 			dnsNames = append(dnsNames, host)
@@ -287,7 +288,6 @@ func collectServerSANs(addrs ...net.Addr) ([]string, []net.IP) {
 }
 
 func validSANHostname(host string) bool {
-	host = strings.TrimSuffix(host, ".")
 	if host == "" || len(host) > 253 {
 		return false
 	}

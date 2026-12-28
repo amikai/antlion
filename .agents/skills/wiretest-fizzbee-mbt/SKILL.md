@@ -9,7 +9,7 @@ This skill checks the TCP dial, link fault, listener accept, teardown, port reus
 
 ## Coverage and sync record
 
-The last confirmed sync commit is `633c07a`. Advance the sync commit and pinned digest only after `model/WiretestNetDial.fizz` and `mbt/wiretest_net_dial_adapters.go` match the updated Go code and pass `--thorough --strict-drift --check-scaffold`.
+The last confirmed sync commit is `9fec407`. Advance the sync commit and pinned digest only after `model/WiretestNetDial.fizz` and `mbt/wiretest_net_dial_adapters.go` match the updated Go code and pass `--thorough --strict-drift --check-scaffold`.
 
 The runner checks the LF-normalized SHA-256 digest of the covered file with `--strict-drift`:
 

@@ -428,8 +428,11 @@ func TestSetupServerWithAddrsVerifiesCustomIPAndDNSSANs(t *testing.T) {
 		customSANAddr("[::ffff:10.0.0.1]:9443"),
 		customSANAddr("10.0.0.1%eth0:9443"),
 		customSANAddr("pipe::not-a-hostname"),
+		customSANAddr("bad..virtual.test:8443"),
 		customSANAddr("virtual.test:8443"),
+		customSANAddr("fqdn.virtual.test.:8443"),
 		customSANAddr("VIRTUAL.TEST:9443"),
+		customSANAddr("localhost.:8443"),
 		customSANAddr("LOCALHOST:8443"),
 		&net.UnixAddr{Name: "/tmp/non-san.sock", Net: "unix"},
 	)
@@ -438,8 +441,8 @@ func TestSetupServerWithAddrsVerifiesCustomIPAndDNSSANs(t *testing.T) {
 	}
 
 	leaf := pki.Certificate()
-	if !slices.Equal(leaf.DNSNames, []string{"localhost", "virtual.test"}) {
-		t.Fatalf("DNSNames = %v; want [localhost virtual.test]", leaf.DNSNames)
+	if !slices.Equal(leaf.DNSNames, []string{"localhost", "virtual.test", "fqdn.virtual.test"}) {
+		t.Fatalf("DNSNames = %v; want [localhost virtual.test fqdn.virtual.test]", leaf.DNSNames)
 	}
 	wantIPs := []net.IP{
 		net.IPv4(127, 0, 0, 1),
@@ -488,6 +491,7 @@ func TestSetupServerWithAddrsVerifiesCustomIPAndDNSSANs(t *testing.T) {
 	for _, url := range []string{
 		"https://10.0.0.1:8443/",
 		"https://virtual.test:8443/",
+		"https://fqdn.virtual.test:8443/",
 		"https://127.0.0.1:8443/",
 		"https://[::1]:8443/",
 		"https://localhost:8443/",
