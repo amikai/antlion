@@ -9,7 +9,7 @@ import (
 )
 
 // SetPartition, HealAll, CloseConnections, and Close wake blocked goroutines
-// one stream or listener at a time. Map order would make a seed run differently
+// one stream, listener, or UDP endpoint at a time. Map order would make a seed run differently
 // each time.
 func TestNetWakeOrderIsStable(t *testing.T) {
 	n := NewNet(1)
@@ -17,9 +17,10 @@ func TestNetWakeOrderIsStable(t *testing.T) {
 
 	const count = 20
 	var want []string
-	for i := count; i > 0; i-- { // not the order of the addresses
+	for i := count; i > 0; i-- { // against the order of the addresses
 		srv := fmt.Sprintf("10.0.0.%d:80", i)
-		cli := fmt.Sprintf("10.0.1.%d:1000", count+1-i)
+		cli := fmt.Sprintf("10.0.1.%d:1000", i)
+		n.MustListenPacket("udp", srv)
 		ln := n.MustListen("tcp", srv)
 		accepted := make(chan error, 1)
 		go func() {
@@ -35,6 +36,8 @@ func TestNetWakeOrderIsStable(t *testing.T) {
 		want = append(want, cli+" "+srv)
 	}
 
+	slices.Reverse(want)
+
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	var streams []string
@@ -44,11 +47,16 @@ func TestNetWakeOrderIsStable(t *testing.T) {
 	if !slices.Equal(streams, want) {
 		t.Errorf("stream order = %v, want %v", streams, want)
 	}
-	var listeners []netip.AddrPort
+	var listeners, endpoints []netip.AddrPort
 	for _, ln := range sortedValues(n.tcpListeners) {
 		listeners = append(listeners, ln.ap)
 	}
-	if len(listeners) != count || !slices.IsSortedFunc(listeners, netip.AddrPort.Compare) {
-		t.Errorf("listener order = %v, want %d sorted addresses", listeners, count)
+	for _, ep := range sortedValues(n.udpEndpoints) {
+		endpoints = append(endpoints, ep.ap)
+	}
+	for name, got := range map[string][]netip.AddrPort{"listener": listeners, "UDP endpoint": endpoints} {
+		if len(got) != count || !slices.IsSortedFunc(got, netip.AddrPort.Compare) {
+			t.Errorf("%s order = %v, want %d sorted addresses", name, got, count)
+		}
 	}
 }

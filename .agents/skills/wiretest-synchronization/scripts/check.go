@@ -39,7 +39,7 @@ var coveredFiles = []coveredFile{
 	{path: "wiretest/packet.go", sha256: "ab3bb1d8e43688f2f39d4a6e188be1754a23e003f24542f42297d2aea248869c"},
 	{path: "wiretest/pipe.go", sha256: "7af450e9a2eba077f9a956c0b73771659f0c433844110b5ed428073af86e6119"},
 	{path: "wiretest/fault.go", sha256: "3bfbd6c552cd97c78dac59502acbb364979bb8719d985e977942acf29fae328a"},
-	{path: "wiretest/net.go", sha256: "97c6579ebbc9d972253f707901bc4a37f92392b4ae233860394fdd134b363303"},
+	{path: "wiretest/net.go", sha256: "2a8e82f9691b2f26fda982c62cc6a676207a4869b64440c14c0b45ebad26960b"},
 }
 
 type extractedFacts struct {
@@ -1059,7 +1059,7 @@ func checkStreamDirections(file *ast.File) bool {
 	hold := findMethod(file, "Net", "Hold")
 	sync := findMethod(file, "Net", "syncActiveStreamsLocked")
 	if hold == nil || hold.Body == nil || !callsMethodUnderMu(hold.Body, "syncActiveStreamsLocked") ||
-		sync == nil || sync.Body == nil {
+		sync == nil || sync.Body == nil || !checkSortedStreamsCoversAll(file) {
 		return false
 	}
 	for _, stmt := range sync.Body.List {
@@ -1077,6 +1077,25 @@ func checkStreamDirections(file *ast.File) bool {
 			"toCli := n.isBlockedLocked(st.srvAP, st.cliAP)")
 	}
 	return false
+}
+
+// checkSortedStreamsCoversAll and checkSortedValuesCoversAll match the helpers
+// behind the wake loops, so that a helper that skips an entry fails the facts
+// about those loops.
+func checkSortedStreamsCoversAll(netFile *ast.File) bool {
+	fn := findMethod(netFile, "Net", "sortedStreamsLocked")
+	return fn != nil && fn.Body != nil && len(fn.Body.List) == 1 &&
+		matchesNode(fn.Body.List[0], "return slices.SortedFunc(maps.Values(n.streams), func(a, b *activeStream) int {\n"+
+			"\treturn cmp.Or(a.cliAP.Compare(b.cliAP), a.srvAP.Compare(b.srvAP))\n})")
+}
+
+func checkSortedValuesCoversAll(netFile *ast.File) bool {
+	fn := findFunc(netFile, "sortedValues")
+	return fn != nil && fn.Body != nil && len(fn.Body.List) == 3 &&
+		hasStmts(fn.Body,
+			"vals := make([]V, 0, len(m))",
+			"for _, ap := range slices.SortedFunc(maps.Keys(m), netip.AddrPort.Compare) {\n\tvals = append(vals, m[ap])\n}",
+			"return vals")
 }
 
 func checkHalfCloseAndReset(pipeFile *ast.File) bool {
@@ -1465,7 +1484,7 @@ func dialSyncLoop(netFile *ast.File) *ast.BlockStmt {
 
 func checkBlockWakesPendingDial(netFile *ast.File) bool {
 	dial := findMethod(netFile, "Net", "dialTCP")
-	return dial != nil &&
+	return dial != nil && checkSortedValuesCoversAll(netFile) &&
 		methodHasStmts(netFile, "Net", "syncActiveStreamsLocked",
 			"for _, ln := range sortedValues(n.tcpListeners) {\n\tn.syncPendingDialsLocked(ln.pending)\n}") &&
 		hasStmts(dialSyncLoop(netFile),
@@ -3892,7 +3911,7 @@ func checkRefuseClearsUnblockedDialsUnderLock(netFile *ast.File) bool {
 			break
 		}
 	}
-	if !dialChecksRefused {
+	if !dialChecksRefused || !checkSortedValuesCoversAll(netFile) {
 		return false
 	}
 	if !methodHasStmts(netFile, "Net", "syncActiveStreamsLocked",
@@ -3904,7 +3923,7 @@ func checkRefuseClearsUnblockedDialsUnderLock(netFile *ast.File) bool {
 	}
 	if !methodHasStmts(netFile, "Net", "refusePendingDialsLocked",
 		"n.refuseMatchingDialsLocked(n.blockedDials)",
-		"for _, ln := range n.tcpListeners {\n\tn.refuseMatchingDialsLocked(ln.pending)\n}",
+		"for _, ln := range sortedValues(n.tcpListeners) {\n\tn.refuseMatchingDialsLocked(ln.pending)\n}",
 	) {
 		return false
 	}

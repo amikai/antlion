@@ -699,7 +699,7 @@ func (n *Net) SetStreamConfig(cfg StreamConfig) {
 	validateStreamConfig(cfg)
 	n.mu.Lock()
 	n.streamCfg = cfg
-	for _, ln := range n.tcpListeners {
+	for _, ln := range sortedValues(n.tcpListeners) {
 		ln.setConfigValidated(cfg)
 	}
 	n.mu.Unlock()
@@ -2082,7 +2082,7 @@ func (n *Net) refusePendingDialsLocked() {
 		return
 	}
 	n.refuseMatchingDialsLocked(n.blockedDials)
-	for _, ln := range n.tcpListeners {
+	for _, ln := range sortedValues(n.tcpListeners) {
 		n.refuseMatchingDialsLocked(ln.pending)
 	}
 }
