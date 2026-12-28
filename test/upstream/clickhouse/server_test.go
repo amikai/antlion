@@ -3,10 +3,12 @@ package clickhouse_test
 import (
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/ClickHouse/ch-go/proto"
 	chproto "github.com/ClickHouse/clickhouse-go/v2/lib/proto"
+	"github.com/amikai/testkit/wiretest"
 )
 
 const revision = chproto.DBMS_TCP_PROTOCOL_VERSION
@@ -17,17 +19,19 @@ const revision = chproto.DBMS_TCP_PROTOCOL_VERSION
 type server struct {
 	stored    atomic.Int64 // rows of the INSERTs that the client has finished
 	rejecting atomic.Bool  // answer each new INSERT with an exception
-	stalled   atomic.Bool  // stop reading from the clients
+
+	mu      sync.Mutex
+	closed  bool
+	stalled bool
+	conns   map[*wiretest.FaultConn]struct{}
 
 	// answer is what follows the header of a SELECT: the rows and the end of the
 	// stream, unless a test sets it.
 	answer func(out *proto.Buffer)
-
-	done chan struct{} // closed by Close
 }
 
 func newServer(ln net.Listener) *server {
-	s := &server{done: make(chan struct{})}
+	s := &server{conns: make(map[*wiretest.FaultConn]struct{})}
 	s.answer = func(out *proto.Buffer) {
 		putBlock(out, chproto.ServerData, 1, 2, 3)
 		endOfStream(out)
@@ -38,33 +42,57 @@ func newServer(ln net.Listener) *server {
 			if err != nil {
 				return
 			}
+			fc := wiretest.WrapConn(conn, wiretest.StreamFault{})
+			s.mu.Lock()
+			if s.closed {
+				s.mu.Unlock()
+				_ = fc.Close()
+				return
+			}
+			if s.stalled {
+				fc.Stall(wiretest.DirInbound, true)
+			}
+			s.conns[fc] = struct{}{}
+			s.mu.Unlock()
 			go func() {
-				defer conn.Close()
-				_ = s.handle(conn)
+				defer func() {
+					s.mu.Lock()
+					delete(s.conns, fc)
+					s.mu.Unlock()
+					fc.Close()
+				}()
+				_ = s.handle(fc)
 			}()
 		}
 	}()
 	return s
 }
 
-func (s *server) Close() { close(s.done) }
-
-// stallingConn blocks in Read while the server is stalled.
-type stallingConn struct {
-	net.Conn
-	srv *server
+func (s *server) setStalled(on bool) {
+	s.mu.Lock()
+	s.stalled = on
+	for fc := range s.conns {
+		fc.Stall(wiretest.DirInbound, on)
+	}
+	s.mu.Unlock()
 }
 
-func (c stallingConn) Read(p []byte) (int, error) {
-	if c.srv.stalled.Load() {
-		<-c.srv.done
-		return 0, net.ErrClosed
+func (s *server) Close() {
+	s.mu.Lock()
+	s.closed = true
+	conns := make([]*wiretest.FaultConn, 0, len(s.conns))
+	for fc := range s.conns {
+		conns = append(conns, fc)
 	}
-	return c.Conn.Read(p)
+	clear(s.conns)
+	s.mu.Unlock()
+	for _, fc := range conns {
+		_ = fc.Close()
+	}
 }
 
 func (s *server) handle(conn net.Conn) error {
-	r := proto.NewReader(stallingConn{conn, s})
+	r := proto.NewReader(conn)
 	for {
 		packet, err := r.ReadByte()
 		if err != nil {
