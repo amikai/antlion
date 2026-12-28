@@ -18,8 +18,8 @@ import (
 
 // RFC 4320, 4.1 lets a server answer a slow non-INVITE request with "100 Trying"
 // first, and RFC 3261, 17.1.2.2 keeps the transaction open until the final
-// response. Bye takes the 100 as the final answer: it returns an error and closes
-// the session, although the peer has accepted the BYE.
+// response. Bye takes the 100 as the final answer: it returns an error and leaves
+// the dialog confirmed, although the peer accepts the BYE.
 func TestSipgoByeAfterTrying(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in emiago/sipgo v1.7.6, not reported yet: Bye fails when the peer sends 100 Trying before 200 OK")

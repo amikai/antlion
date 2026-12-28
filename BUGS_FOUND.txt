@@ -175,5 +175,5 @@
 2026-12-28  found@fdc1e70                wind-c/comqtt                 to be reported                                           a client that publishes with QoS 2 gets more unacknowledged messages than its Receive Maximum
 2026-12-28  found@fdc1e70                wind-c/comqtt                 to be reported                                           messages that wait for a free Receive Maximum slot lose their expiry and are delivered long after it
 2026-12-28  found@fdc1e70                wind-c/comqtt                 to be reported                                           a Keep Alive above 43690 seconds overflows, so the broker closes healthy connections early
-2026-12-28  found@efd4d90                emiago/sipgo                  to be reported                                           Bye returns an error and closes the session when the peer sends 100 Trying before 200 OK
+2026-12-28  found@efd4d90                emiago/sipgo                  to be reported                                           Bye returns an error and leaves the dialog confirmed when the peer sends 100 Trying before 200 OK
 2026-12-28  found@efd4d90                emiago/sipgo                  to be reported                                           a lost 200 OK for an INVITE is sent again after 0.5 s and then only every 4 s, so a call on a lossy network is answered late
