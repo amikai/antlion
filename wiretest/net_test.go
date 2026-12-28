@@ -3369,6 +3369,7 @@ func TestNetTailConfigValidationPanics(t *testing.T) {
 		name string
 		cfg  wiretest.StreamConfig
 	}{
+		{"negative HandshakeDelay", wiretest.StreamConfig{HandshakeDelay: -1}},
 		{"negative TailDelay", wiretest.StreamConfig{TailDelay: -1}},
 		{"TailRate < 0", wiretest.StreamConfig{TailRate: -0.01}},
 		{"TailRate > 1", wiretest.StreamConfig{TailRate: 1.01}},
