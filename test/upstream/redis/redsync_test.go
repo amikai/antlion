@@ -2,7 +2,6 @@ package redis_test
 
 import (
 	"bufio"
-	"context"
 	"fmt"
 	"net"
 	"os"
@@ -81,15 +80,12 @@ func newMutex(t *testing.T, vnet *wiretest.Net, host string) *redsync.Mutex {
 			delay = 50 * time.Millisecond // node 1 is slow
 		}
 		vnet.SetLinkStreamConfig(d.Addr(), &net.IPAddr{IP: net.ParseIP(node)},
-			wiretest.StreamConfig{MinDelay: delay, MaxDelay: delay})
+			wiretest.StreamConfig{MinDelay: delay, MaxDelay: delay, HandshakeDelay: 2 * delay})
 		client := redis.NewClient(&redis.Options{
 			Addr:            node + ":6379",
 			Protocol:        2,
 			DisableIdentity: true,
-			Dialer: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				time.Sleep(2 * delay) // the TCP handshake, which wiretest does not delay
-				return d.DialContext(ctx, network, addr)
-			},
+			Dialer:          d.DialContext,
 		})
 		t.Cleanup(func() { _ = client.Close() })
 		pools = append(pools, goredis.NewPool(client))
