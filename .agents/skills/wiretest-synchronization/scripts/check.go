@@ -39,7 +39,7 @@ var coveredFiles = []coveredFile{
 	{path: "wiretest/packet.go", sha256: "ab3bb1d8e43688f2f39d4a6e188be1754a23e003f24542f42297d2aea248869c"},
 	{path: "wiretest/pipe.go", sha256: "7af450e9a2eba077f9a956c0b73771659f0c433844110b5ed428073af86e6119"},
 	{path: "wiretest/fault.go", sha256: "5ffa93c08aaf38459e4e6cfd4aa97d3d6dd67cc127c675f552d3e811042702eb"},
-	{path: "wiretest/net.go", sha256: "9dc92db83480968b11734a1b03893df8f7342ccff81293791985c78e16d4450a"},
+	{path: "wiretest/net.go", sha256: "d49ef4b2b003ef65ac4d15b612e457620a92e5bdf17e8dee946ef0c234923ee2"},
 }
 
 type extractedFacts struct {
@@ -72,6 +72,7 @@ type extractedFacts struct {
 	SchedulerSelectsWithoutDefaultSpin                   bool
 	NetCloseAndSchedulerExitCleanly                      bool
 	PacketReadFromSnapshotsUnderMuAndFlushesDue          bool
+	OnPacketHookCalledOutsideNetMu                       bool
 	CloseOnceClosesDoneAndCachesErr                      bool
 	TeardownSerializesInFlightAndCachesResult            bool
 	RunTeardownDefersClearAndCloseInFlight               bool
@@ -122,6 +123,7 @@ ReleaseWakesOnEmptyOrEarlierHead == %s
 SchedulerSelectsWithoutDefaultSpin == %s
 NetCloseAndSchedulerExitCleanly == %s
 PacketReadFromSnapshotsUnderMuAndFlushesDue == %s
+OnPacketHookCalledOutsideNetMu == %s
 CloseOnceClosesDoneAndCachesErr == %s
 TeardownSerializesInFlightAndCachesResult == %s
 RunTeardownDefersClearAndCloseInFlight == %s
@@ -164,6 +166,7 @@ HandshakeBlockedIgnoresClosedListener == %s
 		b(f.SchedulerSelectsWithoutDefaultSpin),
 		b(f.NetCloseAndSchedulerExitCleanly),
 		b(f.PacketReadFromSnapshotsUnderMuAndFlushesDue),
+		b(f.OnPacketHookCalledOutsideNetMu),
 		b(f.CloseOnceClosesDoneAndCachesErr),
 		b(f.TeardownSerializesInFlightAndCachesResult),
 		b(f.RunTeardownDefersClearAndCloseInFlight),
@@ -233,6 +236,7 @@ func run() int {
 	fmt.Printf("  SchedulerSelectsWithoutDefaultSpin            = %v\n", facts.SchedulerSelectsWithoutDefaultSpin)
 	fmt.Printf("  NetCloseAndSchedulerExitCleanly               = %v\n", facts.NetCloseAndSchedulerExitCleanly)
 	fmt.Printf("  PacketReadFromSnapshotsUnderMuAndFlushesDue   = %v\n", facts.PacketReadFromSnapshotsUnderMuAndFlushesDue)
+	fmt.Printf("  OnPacketHookCalledOutsideNetMu                = %v\n", facts.OnPacketHookCalledOutsideNetMu)
 	fmt.Printf("  CloseOnceClosesDoneAndCachesErr               = %v\n", facts.CloseOnceClosesDoneAndCachesErr)
 	fmt.Printf("  TeardownSerializesInFlightAndCachesResult     = %v\n", facts.TeardownSerializesInFlightAndCachesResult)
 	fmt.Printf("  RunTeardownDefersClearAndCloseInFlight        = %v\n", facts.RunTeardownDefersClearAndCloseInFlight)
@@ -584,6 +588,10 @@ func extractCodeFacts(repoRoot string) (extractedFacts, error) {
 	if err := checkFaultLiveControls(faultFile); err != nil {
 		return extractedFacts{}, err
 	}
+	onPacketOutsideNetMu, err := checkOnPacketHookGuards(netFile)
+	if err != nil {
+		return extractedFacts{}, err
+	}
 	schedule := findMethod(netFile, "Net", "scheduleReleasedLocked")
 	return extractedFacts{
 		LockHalvesOrdersByHalfOrder:                          checkLockHalvesOrder(pipeFile),
@@ -615,6 +623,7 @@ func extractCodeFacts(repoRoot string) (extractedFacts, error) {
 		SchedulerSelectsWithoutDefaultSpin:                   checkSchedulerSelectsWithoutDefaultSpin(netFile),
 		NetCloseAndSchedulerExitCleanly:                      checkNetCloseAndSchedulerExitCleanly(netFile),
 		PacketReadFromSnapshotsUnderMuAndFlushesDue:          checkPacketReadFromSnapshotsAndFlushes(netFile),
+		OnPacketHookCalledOutsideNetMu:                       onPacketOutsideNetMu,
 		CloseOnceClosesDoneAndCachesErr:                      checkCloseOnce(faultFile),
 		TeardownSerializesInFlightAndCachesResult:            checkTeardownSerializesInFlight(faultFile),
 		RunTeardownDefersClearAndCloseInFlight:               checkRunTeardownDefer(faultFile),
@@ -4082,4 +4091,365 @@ func checkHandshakeBlockedIgnoresClosedListener(netFile *ast.File) bool {
 func failf(format string, args ...any) int {
 	fmt.Fprintf(os.Stderr, "wiretest-synchronization: "+format+"\n", args...)
 	return 2
+}
+
+func checkOnPacketHookGuards(netFile *ast.File) (bool, error) {
+	if err := checkSetOnPacketAndCloseClear(netFile); err != nil {
+		return false, err
+	}
+
+	writeToFn := findMethod(netFile, "PacketEndpoint", "writeTo")
+	if writeToFn == nil || writeToFn.Body == nil || blockHasDeferUnlock(writeToFn.Body) {
+		return false, nil
+	}
+
+	calledUnderMu := false
+	for _, decl := range netFile.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil || fn == writeToFn {
+			continue
+		}
+		if onPacketInvokedUnderMu(fn.Body, 0) {
+			calledUnderMu = true
+		}
+	}
+
+	var hookIf *ast.IfStmt
+	hookIdx := -1
+	locked := 0
+	w := onPacketMuWalk{}
+	for i, stmt := range writeToFn.Body.List {
+		if ifs, ok := stmt.(*ast.IfStmt); ok &&
+			ifs.Else == nil &&
+			ifs.Init != nil &&
+			matchesNode(ifs.Init, "hook := vn.onPacket") &&
+			matchesNode(ifs.Cond, "hook != nil") {
+			if hookIf != nil || locked != 1 {
+				return false, nil
+			}
+			hookIf = ifs
+			hookIdx = i
+			continue
+		}
+		locked = w.stmt(stmt, locked)
+		if w.called {
+			calledUnderMu = true
+		}
+		if hookIf == nil {
+			if ifs, ok := stmt.(*ast.IfStmt); ok && nodeCallsMethod(ifs.Cond, "isPartitionedLocked") {
+				continue
+			}
+			if nodeMentionsSelector(stmt, "Sent") {
+				return false, fmt.Errorf("writeTo must not increment Sent before SetOnPacket hook")
+			}
+		}
+	}
+	if hookIf == nil || hookIf.Body == nil || hookIdx < 0 {
+		return false, nil
+	}
+
+	unlockIdx := -1
+	callIdx := -1
+	lockIdx := -1
+	closedIfIdx := -1
+	nowIdx := -1
+	dlIfIdx := -1
+	partIfIdx := -1
+	hookCalls := 0
+
+	stmts := hookIf.Body.List
+	for i, stmt := range stmts {
+		if calls := countHookOrOnPacketCalls(stmt, w.aliases); calls > 0 {
+			hookCalls += calls
+			if callIdx < 0 {
+				callIdx = i
+			}
+		}
+		if unlockIdx < 0 && isTopLevelSelectorCall(stmt, "mu", "Unlock") {
+			unlockIdx = i
+			continue
+		}
+		if callIdx >= 0 && lockIdx < 0 && isTopLevelSelectorCall(stmt, "mu", "Lock") {
+			lockIdx = i
+			continue
+		}
+		if lockIdx >= 0 {
+			if ifs, ok := stmt.(*ast.IfStmt); ok {
+				if closedIfIdx < 0 && isOrOfClosedFields(ifs.Cond) &&
+					blockUnlocksMuAndReturns(ifs.Body) &&
+					!nodeMentionsSelector(ifs.Body, "Sent") {
+					closedIfIdx = i
+					continue
+				}
+				if closedIfIdx >= 0 && nowIdx > closedIfIdx && dlIfIdx < 0 &&
+					exprMentionsSelector(ifs.Cond, "writeDeadline") &&
+					blockUnlocksMuAndReturns(ifs.Body) &&
+					!nodeMentionsSelector(ifs.Body, "Sent") {
+					dlIfIdx = i
+					continue
+				}
+				if dlIfIdx >= 0 && partIfIdx < 0 &&
+					matchesNode(ifs.Cond, "vn.isPartitionedLocked(e.ap, dstAP)") &&
+					blockIncSelectorField(ifs.Body, "Sent") &&
+					blockIncSelectorField(ifs.Body, "Partitioned") &&
+					blockUnlocksMuAndReturns(ifs.Body) {
+					partIfIdx = i
+					continue
+				}
+			}
+			if closedIfIdx >= 0 && nowIdx < 0 && matchesNode(stmt, "now = time.Now()") {
+				nowIdx = i
+				continue
+			}
+		}
+	}
+
+	if calledUnderMu || hookCalls != 1 || unlockIdx < 0 || callIdx <= unlockIdx || lockIdx <= callIdx {
+		return false, nil
+	}
+	for i := unlockIdx + 1; i < lockIdx; i++ {
+		if isTopLevelSelectorCall(stmts[i], "mu", "Lock") || isTopLevelSelectorCall(stmts[i], "mu", "Unlock") {
+			return false, nil
+		}
+	}
+	if closedIfIdx <= lockIdx {
+		return false, fmt.Errorf("writeTo must re-check closed state after SetOnPacket hook without incrementing Sent")
+	}
+	if nowIdx <= closedIfIdx || dlIfIdx <= nowIdx {
+		return false, fmt.Errorf("writeTo must refresh now and re-check writeDeadline after SetOnPacket hook without incrementing Sent")
+	}
+	if partIfIdx <= dlIfIdx {
+		return false, fmt.Errorf("writeTo must re-check isPartitionedLocked after SetOnPacket hook")
+	}
+	return true, nil
+}
+
+func checkSetOnPacketAndCloseClear(netFile *ast.File) error {
+	setFn := findMethod(netFile, "Net", "SetOnPacket")
+	if setFn == nil || setFn.Body == nil || blockHasDeferUnlock(setFn.Body) {
+		return fmt.Errorf("SetOnPacket must guard n.onPacket assignment under !n.closed and Net.mu")
+	}
+	lockIdx, assignIfIdx, unlockIdx := -1, -1, -1
+	for i, stmt := range setFn.Body.List {
+		if lockIdx < 0 && isTopLevelSelectorCall(stmt, "mu", "Lock") {
+			lockIdx = i
+			continue
+		}
+		if lockIdx >= 0 && assignIfIdx < 0 {
+			if ifs, ok := stmt.(*ast.IfStmt); ok && ifs.Else == nil &&
+				matchesNode(ifs.Cond, "!n.closed") &&
+				ifs.Body != nil && len(ifs.Body.List) == 1 &&
+				matchesNode(ifs.Body.List[0], "n.onPacket = fn") {
+				assignIfIdx = i
+				continue
+			}
+		}
+		if assignIfIdx >= 0 && unlockIdx < 0 && isTopLevelSelectorCall(stmt, "mu", "Unlock") {
+			unlockIdx = i
+		}
+	}
+	if !(lockIdx >= 0 && assignIfIdx > lockIdx && unlockIdx > assignIfIdx) {
+		return fmt.Errorf("SetOnPacket must guard n.onPacket assignment under !n.closed and Net.mu")
+	}
+
+	closeFn := findMethod(netFile, "Net", "Close")
+	if closeFn == nil || closeFn.Body == nil || blockHasDeferUnlock(closeFn.Body) {
+		return fmt.Errorf("Net.Close must clear n.onPacket under Net.mu")
+	}
+	closeLockIdx, clearIfIdx, closeUnlockIdx := -1, -1, -1
+	for i, stmt := range closeFn.Body.List {
+		if closeLockIdx < 0 && isTopLevelSelectorCall(stmt, "mu", "Lock") {
+			closeLockIdx = i
+			continue
+		}
+		if closeLockIdx >= 0 && clearIfIdx < 0 {
+			if ifs, ok := stmt.(*ast.IfStmt); ok && ifs.Else == nil &&
+				matchesNode(ifs.Cond, "!n.closed") &&
+				ifs.Body != nil && hasStmts(ifs.Body, "n.onPacket = nil") {
+				clearIfIdx = i
+				continue
+			}
+		}
+		if clearIfIdx >= 0 && closeUnlockIdx < 0 && isTopLevelSelectorCall(stmt, "mu", "Unlock") {
+			closeUnlockIdx = i
+		}
+	}
+	if !(closeLockIdx >= 0 && clearIfIdx > closeLockIdx && closeUnlockIdx > clearIfIdx) {
+		return fmt.Errorf("Net.Close must clear n.onPacket under Net.mu")
+	}
+	return nil
+}
+
+func countHookOrOnPacketCalls(stmt ast.Stmt, aliases []string) int {
+	count := 0
+	ast.Inspect(stmt, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		switch fun := call.Fun.(type) {
+		case *ast.Ident:
+			if fun.Name == "hook" || slices.Contains(aliases, fun.Name) {
+				count++
+			}
+		case *ast.SelectorExpr:
+			if fun.Sel.Name == "onPacket" {
+				count++
+			}
+		}
+		return true
+	})
+	return count
+}
+
+func onPacketInvokedUnderMu(b *ast.BlockStmt, held int) bool {
+	w := onPacketMuWalk{}
+	w.block(b, held)
+	return w.called
+}
+
+type onPacketMuWalk struct {
+	aliases []string
+	called  bool
+}
+
+func (w *onPacketMuWalk) note(node ast.Node, held int) {
+	if node == nil {
+		return
+	}
+	ast.Inspect(node, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			for i, rhs := range x.Rhs {
+				if i >= len(x.Lhs) {
+					continue
+				}
+				if sel, ok := rhs.(*ast.SelectorExpr); ok && sel.Sel.Name == "onPacket" {
+					if id, ok := x.Lhs[i].(*ast.Ident); ok && !slices.Contains(w.aliases, id.Name) {
+						w.aliases = append(w.aliases, id.Name)
+					}
+				}
+			}
+		case *ast.CallExpr:
+			if held <= 0 {
+				return true
+			}
+			switch fun := x.Fun.(type) {
+			case *ast.SelectorExpr:
+				if fun.Sel.Name == "onPacket" {
+					w.called = true
+					return false
+				}
+			case *ast.Ident:
+				if slices.Contains(w.aliases, fun.Name) {
+					w.called = true
+					return false
+				}
+			}
+		}
+		return !w.called
+	})
+}
+
+func (w *onPacketMuWalk) block(b *ast.BlockStmt, held int) int {
+	return w.stmts(b.List, held)
+}
+
+func (w *onPacketMuWalk) stmts(list []ast.Stmt, held int) int {
+	for _, stmt := range list {
+		held = w.stmt(stmt, held)
+	}
+	return held
+}
+
+func (w *onPacketMuWalk) stmt(s ast.Stmt, held int) int {
+	switch s := s.(type) {
+	case *ast.ExprStmt:
+		if isTopLevelSelectorCall(s, "mu", "Lock") {
+			return held + 1
+		}
+		if isTopLevelSelectorCall(s, "mu", "Unlock") {
+			return max(0, held-1)
+		}
+		w.note(s, held)
+		return held
+	case *ast.BlockStmt:
+		return w.block(s, held)
+	case *ast.IfStmt:
+		if s.Init != nil {
+			held = w.stmt(s.Init, held)
+		}
+		w.note(s.Cond, held)
+		thenEnd := w.block(s.Body, held)
+		if terminates(s.Body) {
+			thenEnd = 0
+		}
+		if s.Else == nil {
+			return max(thenEnd, held)
+		}
+		els, isBlock := s.Else.(*ast.BlockStmt)
+		elseEnd := w.stmt(s.Else, held)
+		if isBlock && terminates(els) {
+			elseEnd = 0
+		}
+		return max(thenEnd, elseEnd)
+	case *ast.ForStmt:
+		if s.Init != nil {
+			held = w.stmt(s.Init, held)
+		}
+		if s.Cond != nil {
+			w.note(s.Cond, held)
+		}
+		after := w.block(s.Body, held)
+		loopHeld := max(after, held)
+		if s.Post != nil {
+			w.note(s.Post, loopHeld)
+		}
+		if after > held {
+			if s.Cond != nil {
+				w.note(s.Cond, after)
+			}
+			w.block(s.Body, after)
+		}
+		return loopHeld
+	case *ast.RangeStmt:
+		w.note(s.X, held)
+		after := w.block(s.Body, held)
+		if after > held {
+			w.block(s.Body, after)
+		}
+		return max(after, held)
+	case *ast.SelectStmt:
+		after := 0
+		for _, clause := range s.Body.List {
+			cc := clause.(*ast.CommClause)
+			if cc.Comm != nil {
+				w.note(cc.Comm, held)
+			}
+			end := w.stmts(cc.Body, held)
+			if !terminates(&ast.BlockStmt{List: cc.Body}) {
+				after = max(after, end)
+			}
+		}
+		return after
+	case *ast.SwitchStmt:
+		if s.Tag != nil {
+			w.note(s.Tag, held)
+		}
+		after := held
+		for _, clause := range s.Body.List {
+			cc := clause.(*ast.CaseClause)
+			for _, expr := range cc.List {
+				w.note(expr, held)
+			}
+			end := w.stmts(cc.Body, held)
+			if !terminates(&ast.BlockStmt{List: cc.Body}) {
+				after = max(after, end)
+			}
+		}
+		return after
+	default:
+		w.note(s, held)
+		return held
+	}
 }

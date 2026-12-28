@@ -38,7 +38,9 @@
 // virtual DNS server hosted on the same [Net]) before dialing.
 // [Net.SetLinkPacketConfig] and [Net.SetLinkStreamConfig] apply per-path
 // gray-failure impairments (including [StreamConfig.HandshakeDelay] for TCP
-// dials) that override switch-wide defaults. [Net.Hold],
+// dials) that override switch-wide defaults. [Net.SetOnPacket] installs a
+// per-packet hook receiving [PacketInfo] and returning a [PacketAction] for
+// deterministic UDP fault injection. [Net.Hold],
 // [Net.Release], and [Net.ReleaseAll] stall directed links and flush buffered
 // UDP datagrams and TCP writes in bursts, while [Net.SetPartition],
 // [Net.Isolate], [Net.Rejoin], [Net.Heal], and [Net.HealAll] apply and
