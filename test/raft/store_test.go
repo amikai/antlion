@@ -1,0 +1,242 @@
+package raft_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/hashicorp/go-hclog"
+	"github.com/hashicorp/raft"
+	"github.com/stretchr/testify/require"
+
+	"github.com/amikai/testkit/wiretest"
+)
+
+const (
+	raftPort  = 8300
+	storePort = 80
+)
+
+// mistake is an error in the store that the checker has to find.
+type mistake int
+
+const (
+	noMistake mistake = iota
+	ackBeforeCommit
+	readFromFollower
+)
+
+func serverHost(i int) *net.IPAddr { return &net.IPAddr{IP: net.IPv4(10, 0, 0, byte(i+1))} }
+func clientHost(i int) *net.IPAddr { return &net.IPAddr{IP: net.IPv4(10, 0, 1, byte(i+1))} }
+
+// request reads or writes a key.
+type request struct {
+	ID    string // the same when a client tries again
+	Key   string
+	Write bool
+	Value string
+}
+
+type outcome int
+
+const (
+	done    outcome = iota
+	failed          // without any effect
+	unknown         // the request may have run, or may still run
+)
+
+type reply struct {
+	Value   string
+	Outcome outcome
+}
+
+// send sends req to a server and returns its reply.
+func send(dialer *wiretest.Dialer, server int, req request) (value string, result outcome) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	conn, err := dialer.DialContext(ctx, "tcp", fmt.Sprintf("%v:%d", serverHost(server), storePort))
+	if err != nil {
+		return "", failed
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		return "", failed
+	}
+	var r reply
+	if json.NewEncoder(conn).Encode(req) != nil || json.NewDecoder(conn).Decode(&r) != nil {
+		return "", unknown
+	}
+	return r.Value, r.Outcome
+}
+
+// server is one replica of the store.
+type server struct {
+	raft    *raft.Raft
+	ln      net.Listener
+	data    *data
+	mistake mistake
+
+	mu        sync.Mutex
+	readyTerm uint64 // the term in which the server has applied all older writes
+}
+
+func startServer(t *testing.T, vnet *wiretest.Net, i int, m mistake) *server {
+	t.Helper()
+	var cluster raft.Configuration
+	for n := range serverCount {
+		cluster.Servers = append(cluster.Servers, raft.Server{
+			ID:      raft.ServerID(fmt.Sprint(n)),
+			Address: raft.ServerAddress(fmt.Sprintf("%v:%d", serverHost(n), raftPort)),
+		})
+	}
+	self := cluster.Servers[i]
+	logger := hclog.NewNullLogger()
+	trans := raft.NewNetworkTransportWithConfig(&raft.NetworkTransportConfig{
+		Stream:  streamLayer{vnet.MustListen("tcp", string(self.Address)), vnet.Dialer(serverHost(i).String())},
+		MaxPool: 3,
+		// No pipelining: in raft v1.8.0, a pipeline that a partition has broken
+		// can block Shutdown forever.
+		MaxRPCsInFlight: 1,
+		Timeout:         10 * time.Second,
+		Logger:          logger,
+	})
+	cfg := raft.DefaultConfig()
+	cfg.LocalID = self.ID
+	cfg.Logger = logger
+	store, snapshots := raft.NewInmemStore(), raft.NewDiscardSnapshotStore()
+	require.NoError(t, raft.BootstrapCluster(cfg, store, store, snapshots, trans, cluster))
+
+	s := &server{
+		ln:      vnet.MustListen("tcp", fmt.Sprintf("%v:%d", serverHost(i), storePort)),
+		data:    &data{values: map[string]string{}, applied: map[string]bool{}},
+		mistake: m,
+	}
+	var err error
+	s.raft, err = raft.NewRaft(cfg, s.data, store, store, snapshots, trans)
+	require.NoError(t, err)
+	go s.serve()
+	return s
+}
+
+func (s *server) serve() {
+	for {
+		conn, err := s.ln.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			defer conn.Close()
+			var req request
+			if json.NewDecoder(conn).Decode(&req) != nil {
+				return
+			}
+			var r reply
+			if req.Write {
+				r.Outcome = s.write(req)
+			} else {
+				r.Value, r.Outcome = s.read(req.Key)
+			}
+			_ = json.NewEncoder(conn).Encode(r) // the client may be gone
+		}()
+	}
+}
+
+func (s *server) write(req request) outcome {
+	cmd, err := json.Marshal(req)
+	if err != nil {
+		return failed
+	}
+	future := s.raft.Apply(cmd, 2*time.Second)
+	if s.mistake == ackBeforeCommit && s.raft.State() == raft.Leader {
+		return done
+	}
+	switch err := future.Error(); {
+	case err == nil:
+		return done
+	case errors.Is(err, raft.ErrNotLeader), errors.Is(err, raft.ErrEnqueueTimeout):
+		return failed
+	default:
+		return unknown
+	}
+}
+
+// read returns the value of key if this server is the leader, and stayed so
+// until all writes that clients know of were in s.data.
+func (s *server) read(key string) (string, outcome) {
+	if s.mistake == readFromFollower {
+		return s.data.get(key), done
+	}
+	term := s.raft.CurrentTerm()
+	if err := s.catchUp(term); err != nil {
+		return "", failed
+	}
+	if s.raft.VerifyLeader().Error() != nil || s.raft.CurrentTerm() != term {
+		return "", failed
+	}
+	return s.data.get(key), done
+}
+
+// catchUp waits until a new leader has applied the writes of earlier leaders.
+func (s *server) catchUp(term uint64) error {
+	s.mu.Lock()
+	ready := s.readyTerm == term
+	s.mu.Unlock()
+	if ready {
+		return nil
+	}
+	if err := s.raft.Barrier(2 * time.Second).Error(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.readyTerm = term
+	s.mu.Unlock()
+	return nil
+}
+
+// data is the state machine that raft replicates.
+type data struct {
+	mu      sync.Mutex
+	values  map[string]string
+	applied map[string]bool // IDs, so that a write sent twice runs once
+}
+
+func (d *data) Apply(l *raft.Log) any {
+	var req request
+	if err := json.Unmarshal(l.Data, &req); err != nil {
+		panic(err)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.applied[req.ID] {
+		d.applied[req.ID] = true
+		d.values[req.Key] = req.Value
+	}
+	return nil
+}
+
+func (d *data) get(key string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.values[key]
+}
+
+func (*data) Snapshot() (raft.FSMSnapshot, error) { return nil, errors.ErrUnsupported }
+func (*data) Restore(io.ReadCloser) error         { return errors.ErrUnsupported }
+
+// streamLayer connects a NetworkTransport to a virtual network.
+type streamLayer struct {
+	net.Listener
+	dialer *wiretest.Dialer
+}
+
+func (s streamLayer) Dial(addr raft.ServerAddress, timeout time.Duration) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return s.dialer.DialContext(ctx, "tcp", string(addr))
+}
