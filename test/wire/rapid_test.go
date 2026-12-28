@@ -504,11 +504,15 @@ type faultPacketConnMachine struct {
 
 func drawDeterministicPacketFault(rt *rapid.T, prefix string) wiretest.PacketFault {
 	delayOpts := []time.Duration{0, 10 * time.Millisecond, 25 * time.Millisecond, 50 * time.Millisecond}
+	tailRates := []float64{0, 1}
+	tailDelayOpts := []time.Duration{0, 15 * time.Millisecond, 30 * time.Millisecond}
 	dropRates := []float64{0, 1}
 	truncOpts := []int{0, 4, 8, 16}
 	discOpts := []int{0, 1, 2, 3}
 	return wiretest.PacketFault{
 		Delay:           rapid.SampledFrom(delayOpts).Draw(rt, prefix+"Delay"),
+		TailRate:        rapid.SampledFrom(tailRates).Draw(rt, prefix+"TailRate"),
+		TailDelay:       rapid.SampledFrom(tailDelayOpts).Draw(rt, prefix+"TailDelay"),
 		DropFirst:       rapid.IntRange(0, 2).Draw(rt, prefix+"DropFirst"),
 		DropRate:        rapid.SampledFrom(dropRates).Draw(rt, prefix+"DropRate"),
 		TruncateAt:      rapid.SampledFrom(truncOpts).Draw(rt, prefix+"TruncateAt"),
@@ -516,6 +520,14 @@ func drawDeterministicPacketFault(rt *rapid.T, prefix string) wiretest.PacketFau
 		Direction:       drawDirection(rt, prefix+"Dir"),
 		Seed:            rapid.Uint64().Draw(rt, prefix+"Seed"),
 	}
+}
+
+func (m *faultPacketConnMachine) effectiveDelay() time.Duration {
+	d := m.fault.Delay
+	if m.fault.TailRate >= 1 && m.fault.TailDelay > 0 {
+		d += m.fault.TailDelay
+	}
+	return d
 }
 
 func newFaultPacketConnMachine(rt *rapid.T, useSkip bool) *faultPacketConnMachine {
@@ -661,10 +673,10 @@ func (m *faultPacketConnMachine) ReadFrom(rt *rapid.T) {
 			if m.fault.TruncateAt > 0 && wantN > m.fault.TruncateAt {
 				wantN = m.fault.TruncateAt
 			}
-			if m.fault.Delay > 0 {
+			if d := m.effectiveDelay(); d > 0 {
 				m.hasPending = true
 				m.pendingData = append([]byte(nil), rawMsg[:wantN]...)
-				m.deliverAt = now.Add(m.fault.Delay)
+				m.deliverAt = now.Add(d)
 				break
 			}
 			if err != nil || n != wantN || addr == nil || addr.String() != m.peer.LocalAddr().String() {
@@ -789,8 +801,8 @@ func (m *faultPacketConnMachine) WriteTo(rt *rapid.T) {
 		return
 	}
 
-	if m.fault.Delay > 0 {
-		target := now.Add(m.fault.Delay)
+	if d := m.effectiveDelay(); d > 0 {
+		target := now.Add(d)
 		if !m.writeDeadline.IsZero() && !target.Before(m.writeDeadline) {
 			if n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
 				rt.Fatalf("WriteTo delay deadline: got (%d, %v), want (0, os.ErrDeadlineExceeded)", n, err)
@@ -997,6 +1009,8 @@ func TestRapidFaultPacketConn(t *testing.T) {
 		fault := wiretest.PacketFault{
 			Delay:           time.Duration(rapid.IntRange(0, 20).Draw(rt, "delayMs")) * time.Millisecond,
 			Jitter:          time.Duration(rapid.IntRange(1, 30).Draw(rt, "jitterMs")) * time.Millisecond,
+			TailRate:        rapid.Float64Range(0, 1).Draw(rt, "tailRate"),
+			TailDelay:       time.Duration(rapid.IntRange(0, 30).Draw(rt, "tailDelayMs")) * time.Millisecond,
 			DropFirst:       rapid.IntRange(0, 2).Draw(rt, "dropFirst"),
 			DropRate:        rapid.Float64Range(0.1, 0.9).Draw(rt, "dropRate"),
 			TruncateAt:      rapid.IntRange(0, 12).Draw(rt, "truncateAt"),
@@ -1168,15 +1182,27 @@ type faultConnMachine struct {
 
 func drawDeterministicStreamFault(rt *rapid.T, prefix string) wiretest.StreamFault {
 	delayOpts := []time.Duration{0, 10 * time.Millisecond, 25 * time.Millisecond}
+	tailRates := []float64{0, 1}
+	tailDelayOpts := []time.Duration{0, 15 * time.Millisecond, 30 * time.Millisecond}
 	segOpts := []int{0, 3, 7, 16}
 	discOpts := []int64{0, 8, 16, 32}
 	return wiretest.StreamFault{
 		Delay:                rapid.SampledFrom(delayOpts).Draw(rt, prefix+"Delay"),
+		TailRate:             rapid.SampledFrom(tailRates).Draw(rt, prefix+"TailRate"),
+		TailDelay:            rapid.SampledFrom(tailDelayOpts).Draw(rt, prefix+"TailDelay"),
 		MaxSegment:           rapid.SampledFrom(segOpts).Draw(rt, prefix+"MaxSegment"),
 		DisconnectAfterBytes: rapid.SampledFrom(discOpts).Draw(rt, prefix+"DisconnectAfterBytes"),
 		Direction:            drawDirection(rt, prefix+"Dir"),
 		Seed:                 rapid.Uint64().Draw(rt, prefix+"Seed"),
 	}
+}
+
+func (m *faultConnMachine) effectiveDelay() time.Duration {
+	d := m.fault.Delay
+	if m.fault.TailRate >= 1 && m.fault.TailDelay > 0 {
+		d += m.fault.TailDelay
+	}
+	return d
 }
 
 func newFaultConnMachine(rt *rapid.T, useSkip bool) *faultConnMachine {
@@ -1285,7 +1311,7 @@ func (m *faultConnMachine) Read(rt *rapid.T) {
 		if deltaWire > 0 {
 			m.hasPendingSeg = true
 			m.pendingSegBytes = deltaWire
-			m.pendingDeliver = now.Add(m.fault.Delay)
+			m.pendingDeliver = now.Add(m.effectiveDelay())
 		}
 		return
 	}
@@ -1352,8 +1378,8 @@ func (m *faultConnMachine) Read(rt *rapid.T) {
 		if m.fault.MaxSegment > 0 && n > m.fault.MaxSegment {
 			rt.Fatalf("Read %d > MaxSegment %d", n, m.fault.MaxSegment)
 		}
-		if m.fault.Delay > 0 && time.Since(now) < m.fault.Delay {
-			rt.Fatalf("Read delay %v < %v", time.Since(now), m.fault.Delay)
+		if d := m.effectiveDelay(); d > 0 && time.Since(now) < d {
+			rt.Fatalf("Read delay %v < %v", time.Since(now), d)
 		}
 		if m.fault.DisconnectAfterBytes > 0 {
 			m.transferred += int64(n)
@@ -1665,6 +1691,8 @@ func TestRapidFaultConn(t *testing.T) {
 		fault := wiretest.StreamFault{
 			Delay:                time.Duration(rapid.IntRange(1, 15).Draw(rt, "delayMs")) * time.Millisecond,
 			Jitter:               time.Duration(rapid.IntRange(1, 25).Draw(rt, "jitterMs")) * time.Millisecond,
+			TailRate:             rapid.Float64Range(0, 1).Draw(rt, "tailRate"),
+			TailDelay:            time.Duration(rapid.IntRange(0, 30).Draw(rt, "tailDelayMs")) * time.Millisecond,
 			MaxSegment:           rapid.IntRange(1, 8).Draw(rt, "maxSeg"),
 			DisconnectAfterBytes: rapid.Int64Range(0, 64).Draw(rt, "discBytes"),
 			Direction:            drawDirection(rt, "dir"),

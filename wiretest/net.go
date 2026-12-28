@@ -42,11 +42,20 @@ var (
 // PacketConfig configures deterministic packet delay, reordering, loss,
 // duplication, truncation, corruption, and receive-queue capacity on a [Net].
 type PacketConfig struct {
-	// MinDelay and MaxDelay bound the uniform random flight delay of each
-	// datagram, both inclusive. When MaxDelay is zero, every datagram takes
-	// exactly MinDelay. Datagrams with different delays can arrive out of order.
+	// MinDelay and MaxDelay bound the uniform random base flight delay of each
+	// datagram, both inclusive. When MaxDelay is zero, every datagram's base
+	// flight delay is MinDelay (before TailDelay). Datagrams with different
+	// delays can arrive out of order.
 	MinDelay time.Duration
 	MaxDelay time.Duration
+
+	// TailRate is the probability in [0, 1] of adding TailDelay to a datagram's
+	// flight delay. Zero disables tail latency.
+	TailRate float64
+
+	// TailDelay is the extra fixed flight delay added when TailRate triggers.
+	// Zero disables tail latency.
+	TailDelay time.Duration
 
 	// DropRate is the probability in [0, 1] of losing a datagram.
 	DropRate float64
@@ -83,6 +92,10 @@ func validatePacketConfig(cfg PacketConfig) {
 	if cfg.MaxDelay > 0 && cfg.MaxDelay < cfg.MinDelay {
 		panic("wiretest: MaxDelay < MinDelay")
 	}
+	if cfg.TailDelay < 0 {
+		panic("wiretest: negative TailDelay")
+	}
+	checkFaultRate("TailRate", cfg.TailRate)
 	checkFaultRate("DropRate", cfg.DropRate)
 	checkFaultRate("DupRate", cfg.DupRate)
 	checkFaultRate("TruncateRate", cfg.TruncateRate)
@@ -129,6 +142,15 @@ type StreamConfig struct {
 	// [StreamFault.Jitter]. Zero disables jitter.
 	MaxJitter time.Duration
 
+	// TailRate is copied to [StreamFault.TailRate] for each accepted
+	// connection. Zero disables tail latency.
+	TailRate float64
+
+	// TailDelay is copied to [StreamFault.TailDelay] for each accepted
+	// connection, clamped if needed so Delay + Jitter + TailDelay does not
+	// overflow [time.Duration]. Zero disables tail latency.
+	TailDelay time.Duration
+
 	// MinSegment and MaxSegment bound the uniform random draw of
 	// [StreamFault.MaxSegment], both inclusive. When MaxSegment is zero, the
 	// segment limit is exactly MinSegment. When both are zero, there is no limit.
@@ -173,6 +195,10 @@ func validateStreamConfig(cfg StreamConfig) {
 	if cfg.MaxJitter < 0 {
 		panic("wiretest: negative stream MaxJitter")
 	}
+	if cfg.TailDelay < 0 {
+		panic("wiretest: negative stream TailDelay")
+	}
+	checkFaultRate("TailRate", cfg.TailRate)
 	if cfg.MinSegment < 0 || cfg.MaxSegment < 0 {
 		panic("wiretest: negative stream Segment")
 	}
@@ -2016,6 +2042,13 @@ func (e *PacketEndpoint) writeTo(p []byte, addr net.Addr) (int, error) {
 	if span := maxD - minD; span > 0 {
 		delay += drawDurationInclusive(rng, span)
 	}
+	if cfg.TailRate > 0 && cfg.TailDelay > 0 && rng.Float64() < cfg.TailRate {
+		if delay > math.MaxInt64-cfg.TailDelay {
+			delay = math.MaxInt64
+		} else {
+			delay += cfg.TailDelay
+		}
+	}
 
 	vn.linkSeq[lk]++
 	pkt := routedPacket{
@@ -2181,7 +2214,7 @@ func addAcceptedStreamStats(stats *StreamStats, fault StreamFault) {
 	if fault.MaxSegment > 0 {
 		stats.SegmentedConns++
 	}
-	if fault.Delay > 0 || fault.Jitter > 0 {
+	if fault.Delay > 0 || fault.Jitter > 0 || (fault.TailRate > 0 && fault.TailDelay > 0) {
 		stats.DelayedConns++
 	}
 	if fault.DisconnectAfterBytes > 0 {
@@ -2422,6 +2455,19 @@ func drawStreamFault(seed, connSeq uint64, cfg StreamConfig) StreamFault {
 		}
 	}
 
+	tailDelay := cfg.TailDelay
+	if cfg.TailRate > 0 && tailDelay > 0 {
+		maxBase := delay
+		if jitter > 0 {
+			maxBase += jitter - 1
+		}
+		if maxBase == math.MaxInt64 {
+			tailDelay = 0
+		} else if tailDelay > math.MaxInt64-maxBase {
+			tailDelay = math.MaxInt64 - maxBase
+		}
+	}
+
 	var maxSeg int
 	if cfg.MaxSegment > 0 {
 		minSeg := max(cfg.MinSegment, 1)
@@ -2452,6 +2498,8 @@ func drawStreamFault(seed, connSeq uint64, cfg StreamConfig) StreamFault {
 	return StreamFault{
 		Delay:                delay,
 		Jitter:               jitter,
+		TailRate:             cfg.TailRate,
+		TailDelay:            tailDelay,
 		MaxSegment:           maxSeg,
 		DisconnectAfterBytes: discBytes,
 		ResetOnDisconnect:    resetOnDisc,

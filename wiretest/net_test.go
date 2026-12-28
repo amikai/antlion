@@ -2857,3 +2857,529 @@ func TestNetIPv6LocalAddrShorthandAndMultiTargetUDPDial(t *testing.T) {
 		})
 	})
 }
+
+func TestNetPacketTailLatency(t *testing.T) {
+	t.Run("TailRate=1 adds fixed spike and DupRate builds on tail-delayed packet", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(101)
+			defer vnet.Close()
+
+			vnet.SetPacketConfig(wiretest.PacketConfig{
+				MinDelay:  10 * time.Millisecond,
+				MaxDelay:  10 * time.Millisecond,
+				TailRate:  1,
+				TailDelay: 100 * time.Millisecond,
+				DupRate:   1,
+			})
+			a := vnet.MustListenPacket("udp", "127.0.0.1:42001")
+			b := vnet.MustListenPacket("udp", "127.0.0.1:42002")
+
+			start := time.Now()
+			if _, err := a.WriteTo([]byte("spike"), b.LocalAddr()); err != nil {
+				t.Fatalf("WriteTo: %v", err)
+			}
+			var buf [16]byte
+			n1, _, err := b.ReadFrom(buf[:])
+			if err != nil || string(buf[:n1]) != "spike" {
+				t.Fatalf("first ReadFrom = (%q, %v), want spike", buf[:n1], err)
+			}
+			t1 := time.Since(start)
+			if t1 != 110*time.Millisecond {
+				t.Fatalf("primary arrival = %v, want 110ms", t1)
+			}
+
+			n2, _, err := b.ReadFrom(buf[:])
+			if err != nil || string(buf[:n2]) != "spike" {
+				t.Fatalf("dup ReadFrom = (%q, %v), want spike", buf[:n2], err)
+			}
+			t2 := time.Since(start)
+			if t2 <= t1 || t2 > t1+10*time.Millisecond {
+				t.Fatalf("duplicate arrival = %v, want in (%v, %v]", t2, t1, t1+10*time.Millisecond)
+			}
+		})
+	})
+
+	t.Run("zero-tail RNG compatibility", func(t *testing.T) {
+		run := func(cfg wiretest.PacketConfig) []string {
+			var trace []string
+			synctest.Test(t, func(t *testing.T) {
+				vnet := wiretest.NewNet(2026)
+				defer vnet.Close()
+				vnet.SetPacketConfig(cfg)
+				a := vnet.MustListenPacket("udp", "127.0.0.1:42011")
+				b := vnet.MustListenPacket("udp", "127.0.0.1:42012")
+
+				start := time.Now()
+				for i := range 24 {
+					if _, err := a.WriteTo([]byte{byte(i)}, b.LocalAddr()); err != nil {
+						t.Fatalf("WriteTo[%d]: %v", i, err)
+					}
+				}
+				_ = b.SetReadDeadline(start.Add(time.Second))
+				var buf [4]byte
+				for {
+					n, _, err := b.ReadFrom(buf[:])
+					if errors.Is(err, os.ErrDeadlineExceeded) {
+						break
+					}
+					if err != nil {
+						t.Fatalf("ReadFrom: %v", err)
+					}
+					trace = append(trace, fmt.Sprintf("%d@%v", buf[:n][0], time.Since(start)))
+				}
+			})
+			return trace
+		}
+
+		wantGolden := []string{
+			"0@6.708935ms", "15@12.966961ms", "14@13.667308ms", "13@17.018698ms",
+			"1@17.698332ms", "6@19.422196ms", "18@19.993889ms", "2@20.462464ms",
+			"11@20.767584ms", "12@22.543314ms", "20@24.061119ms", "14@25.795189ms",
+			"19@25.955102ms", "22@27.926286ms", "7@30.277881ms", "3@30.927817ms",
+			"21@31.784096ms", "16@32.411434ms", "8@33.680866ms", "0@36.008454ms",
+			"18@37.440604ms", "9@38.085703ms", "22@42.199314ms", "13@49.692653ms",
+			"16@60.51433ms",
+		}
+		baseCfg := wiretest.PacketConfig{
+			MinDelay: 5 * time.Millisecond,
+			MaxDelay: 40 * time.Millisecond,
+			DropRate: 0.15,
+			DupRate:  0.2,
+		}
+		base := run(baseCfg)
+		if !slices.Equal(base, wantGolden) {
+			t.Fatalf("baseline diverged from golden 6880c01 trace:\ngot:  %v\nwant: %v", base, wantGolden)
+		}
+
+		zeroRateCfg := baseCfg
+		zeroRateCfg.TailRate = 0
+		zeroRateCfg.TailDelay = 300 * time.Millisecond
+		if got := run(zeroRateCfg); !slices.Equal(got, wantGolden) {
+			t.Fatalf("TailRate=0 diverged from golden 6880c01 trace:\ngot:  %v\nwant: %v", got, wantGolden)
+		}
+
+		zeroDelayCfg := baseCfg
+		zeroDelayCfg.TailRate = 1
+		zeroDelayCfg.TailDelay = 0
+		if got := run(zeroDelayCfg); !slices.Equal(got, wantGolden) {
+			t.Fatalf("TailDelay=0 diverged from golden 6880c01 trace:\ngot:  %v\nwant: %v", got, wantGolden)
+		}
+	})
+
+	t.Run("TailRate=0.25 bimodal replay determinism", func(t *testing.T) {
+		run := func(seed uint64, tailRate float64) []time.Duration {
+			var out []time.Duration
+			synctest.Test(t, func(t *testing.T) {
+				vnet := wiretest.NewNet(seed)
+				defer vnet.Close()
+				vnet.SetPacketConfig(wiretest.PacketConfig{
+					MinDelay:  10 * time.Millisecond,
+					MaxDelay:  10 * time.Millisecond,
+					TailRate:  tailRate,
+					TailDelay: 90 * time.Millisecond,
+				})
+				a := vnet.MustListenPacket("udp", "127.0.0.1:42021")
+				b := vnet.MustListenPacket("udp", "127.0.0.1:42022")
+
+				var buf [4]byte
+				for i := range 40 {
+					start := time.Now()
+					if _, err := a.WriteTo([]byte{byte(i)}, b.LocalAddr()); err != nil {
+						t.Fatalf("WriteTo[%d]: %v", i, err)
+					}
+					if _, _, err := b.ReadFrom(buf[:]); err != nil {
+						t.Fatalf("ReadFrom[%d]: %v", i, err)
+					}
+					out = append(out, time.Since(start))
+				}
+			})
+			return out
+		}
+
+		r1 := run(4242, 0.25)
+		r2 := run(4242, 0.25)
+		r50 := run(4242, 0.50)
+		rOther := run(9999, 0.25)
+
+		var baseHits, tailHits, extraAt50 int
+		for i, d := range r1 {
+			switch d {
+			case 10 * time.Millisecond:
+				baseHits++
+				if r50[i] == 100*time.Millisecond {
+					extraAt50++
+				}
+			case 100 * time.Millisecond:
+				tailHits++
+				if r50[i] != 100*time.Millisecond {
+					t.Fatalf("packet[%d] spiked at 0.25 (%v) but not at 0.50 (%v)", i, d, r50[i])
+				}
+			default:
+				t.Fatalf("packet[%d] delay = %v, want 10ms or 100ms", i, d)
+			}
+		}
+		if baseHits == 0 || tailHits == 0 {
+			t.Fatalf("expected bimodal packet latencies, got baseHits=%d tailHits=%d", baseHits, tailHits)
+		}
+		if extraAt50 == 0 {
+			t.Fatalf("TailRate=0.50 produced no extra spikes over TailRate=0.25 on seed 4242")
+		}
+		if !slices.Equal(r1, r2) {
+			t.Fatalf("same seed diverged: %v vs %v", r1, r2)
+		}
+		if slices.Equal(r1, rOther) {
+			t.Fatalf("different seeds produced identical packet tail delays: %v", r1)
+		}
+	})
+
+	t.Run("burst with zero base jitter reorders via tail spikes and preempts scheduler timer", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(4243)
+			defer vnet.Close()
+			vnet.SetPacketConfig(wiretest.PacketConfig{
+				MinDelay:  10 * time.Millisecond,
+				MaxDelay:  10 * time.Millisecond,
+				TailRate:  0.25,
+				TailDelay: 90 * time.Millisecond,
+			})
+			a := vnet.MustListenPacket("udp", "127.0.0.1:42031")
+			b := vnet.MustListenPacket("udp", "127.0.0.1:42032")
+
+			const total = 32
+			start := time.Now()
+			for i := range total {
+				if _, err := a.WriteTo([]byte{byte(i)}, b.LocalAddr()); err != nil {
+					t.Fatalf("WriteTo[%d]: %v", i, err)
+				}
+			}
+			if elapsed := time.Since(start); elapsed != 0 {
+				t.Fatalf("burst WriteTo advanced clock by %v, want 0", elapsed)
+			}
+			if got := vnet.InFlightPackets(); got != total {
+				t.Fatalf("InFlightPackets = %d, want %d", got, total)
+			}
+
+			var order []byte
+			var fastCount, tailCount int
+			var buf [4]byte
+			for range total {
+				n, _, err := b.ReadFrom(buf[:])
+				if err != nil || n != 1 {
+					t.Fatalf("ReadFrom = (%d, %v)", n, err)
+				}
+				switch at := time.Since(start); at {
+				case 10 * time.Millisecond:
+					if tailCount > 0 {
+						t.Fatalf("fast packet %d arrived at %v after tail packet", buf[0], at)
+					}
+					fastCount++
+				case 100 * time.Millisecond:
+					tailCount++
+				default:
+					t.Fatalf("packet %d arrived at %v, want 10ms or 100ms", buf[0], at)
+				}
+				order = append(order, buf[0])
+			}
+
+			if fastCount == 0 || tailCount == 0 {
+				t.Fatalf("expected both fast and tail burst arrivals, got fast=%d tail=%d", fastCount, tailCount)
+			}
+			sawOutOfOrder := false
+			for i := 1; i < len(order); i++ {
+				if order[i] < order[i-1] {
+					sawOutOfOrder = true
+					break
+				}
+			}
+			if st := vnet.PacketStats(); !sawOutOfOrder || st.Reordered == 0 {
+				t.Fatalf("expected tail-induced reordering: sawOutOfOrder=%v stats=%+v order=%v", sawOutOfOrder, st, order)
+			}
+		})
+	})
+}
+
+func TestNetStreamTailLatencyAndClamping(t *testing.T) {
+	t.Run("TailRate and TailDelay alone activates FaultConn and counts DelayedConns", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(303)
+			defer vnet.Close()
+
+			ln := vnet.MustListen("tcp", "127.0.0.1:43001")
+
+			acceptPair := func() (net.Conn, net.Conn) {
+				srvCh := make(chan net.Conn, 1)
+				errCh := make(chan error, 1)
+				go func() {
+					sc, err := ln.Accept()
+					if err != nil {
+						errCh <- err
+						return
+					}
+					srvCh <- sc
+				}()
+				cc, err := vnet.DialContext(t.Context(), "tcp", ln.Addr().String())
+				if err != nil {
+					t.Fatalf("DialContext: %v", err)
+				}
+				select {
+				case err := <-errCh:
+					t.Fatalf("Accept: %v", err)
+					return nil, nil
+				case sc := <-srvCh:
+					return sc, cc
+				}
+			}
+
+			for _, disabledCfg := range []wiretest.StreamConfig{
+				{TailRate: 0, TailDelay: 50 * time.Millisecond},
+				{TailRate: 1, TailDelay: 0},
+			} {
+				ln.SetConfig(disabledCfg)
+				sc, cc := acceptPair()
+				if _, ok := sc.(*wiretest.PipeConn); !ok {
+					t.Fatalf("cfg %+v returned %T, want *wiretest.PipeConn", disabledCfg, sc)
+				}
+				_ = sc.Close()
+				_ = cc.Close()
+			}
+			if st := ln.Stats(); st.Accepted != 2 || st.DelayedConns != 0 {
+				t.Fatalf("disabled tail listener stats = %+v, want Accepted=2 DelayedConns=0", st)
+			}
+			if st := vnet.StreamStats(); st.Accepted != 2 || st.DelayedConns != 0 {
+				t.Fatalf("disabled tail net stats = %+v, want Accepted=2 DelayedConns=0", st)
+			}
+
+			ln.SetConfig(wiretest.StreamConfig{
+				TailRate:  0.25,
+				TailDelay: 80 * time.Millisecond,
+				Direction: wiretest.DirOutbound,
+			})
+			sc, cc := acceptPair()
+			defer sc.Close()
+			defer cc.Close()
+			if _, ok := sc.(*wiretest.FaultConn); !ok {
+				t.Fatalf("tail-only Accept returned %T, want *wiretest.FaultConn", sc)
+			}
+			if st := ln.Stats(); st.Accepted != 3 || st.DelayedConns != 1 {
+				t.Fatalf("tail-only listener stats = %+v, want Accepted=3 DelayedConns=1", st)
+			}
+			if st := vnet.StreamStats(); st.Accepted != 3 || st.DelayedConns != 1 {
+				t.Fatalf("tail-only net stats = %+v, want Accepted=3 DelayedConns=1", st)
+			}
+
+			var baseHits, tailHits int
+			var buf [1]byte
+			for i := range 40 {
+				start := time.Now()
+				if _, err := sc.Write([]byte{byte(i)}); err != nil {
+					t.Fatalf("sc.Write[%d]: %v", i, err)
+				}
+				d := time.Since(start)
+				if _, err := io.ReadFull(cc, buf[:]); err != nil {
+					t.Fatalf("cc.Read[%d]: %v", i, err)
+				}
+				switch d {
+				case 0:
+					baseHits++
+				case 80 * time.Millisecond:
+					tailHits++
+				default:
+					t.Fatalf("stream chunk[%d] delay = %v, want 0 or 80ms", i, d)
+				}
+			}
+			if baseHits == 0 || tailHits == 0 {
+				t.Fatalf("expected bimodal stream delays, got baseHits=%d tailHits=%d", baseHits, tailHits)
+			}
+		})
+	})
+
+	t.Run("bimodal replay determinism across seeds", func(t *testing.T) {
+		run := func(seed uint64, tailRate float64) []time.Duration {
+			var out []time.Duration
+			synctest.Test(t, func(t *testing.T) {
+				vnet := wiretest.NewNet(seed)
+				defer vnet.Close()
+				vnet.SetStreamConfig(wiretest.StreamConfig{
+					MinDelay:  5 * time.Millisecond,
+					MaxDelay:  5 * time.Millisecond,
+					TailRate:  tailRate,
+					TailDelay: 50 * time.Millisecond,
+					Direction: wiretest.DirOutbound,
+				})
+				ln := vnet.MustListen("tcp", "127.0.0.1:43002")
+				srvCh := make(chan net.Conn, 1)
+				go func() {
+					sc, err := ln.Accept()
+					if err == nil {
+						srvCh <- sc
+					}
+				}()
+				cc, err := vnet.DialContext(t.Context(), "tcp", ln.Addr().String())
+				if err != nil {
+					t.Fatalf("DialContext: %v", err)
+				}
+				defer cc.Close()
+				sc := <-srvCh
+				defer sc.Close()
+
+				var buf [1]byte
+				for range 32 {
+					start := time.Now()
+					if _, err := sc.Write([]byte("a")); err != nil {
+						t.Fatalf("Write: %v", err)
+					}
+					out = append(out, time.Since(start))
+					if _, err := io.ReadFull(cc, buf[:]); err != nil {
+						t.Fatalf("Read: %v", err)
+					}
+				}
+			})
+			return out
+		}
+
+		r1 := run(7001, 0.25)
+		r2 := run(7001, 0.25)
+		r50 := run(7001, 0.50)
+		rOther := run(7002, 0.25)
+		extraAt50 := 0
+		for i, d := range r1 {
+			if d == 55*time.Millisecond && r50[i] != 55*time.Millisecond {
+				t.Fatalf("chunk[%d] spiked at 0.25 (%v) but not at 0.50 (%v)", i, d, r50[i])
+			}
+			if d == 5*time.Millisecond && r50[i] == 55*time.Millisecond {
+				extraAt50++
+			}
+		}
+		if extraAt50 == 0 {
+			t.Fatalf("TailRate=0.50 produced no extra stream spikes over TailRate=0.25 on seed 7001")
+		}
+		if !slices.Equal(r1, r2) {
+			t.Fatalf("same seed stream tail diverged: %v vs %v", r1, r2)
+		}
+		if slices.Equal(r1, rOther) {
+			t.Fatalf("different seeds produced identical stream tail delays: %v", r1)
+		}
+	})
+
+	t.Run("large MinDelay and MaxJitter clamp TailDelay without panicking on Accept", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			cfg           wiretest.StreamConfig
+			wantTailZero  bool
+			wantClampedTo func(f wiretest.StreamFault) bool
+		}{
+			{
+				name: "MinDelay=MaxInt64 clamps TailDelay to 0",
+				cfg: wiretest.StreamConfig{
+					MinDelay:  time.Duration(math.MaxInt64),
+					MaxDelay:  time.Duration(math.MaxInt64),
+					TailRate:  1,
+					TailDelay: 10 * time.Millisecond,
+				},
+				wantTailZero: true,
+			},
+			{
+				name: "MinDelay+MaxJitter near MaxInt64 clamps TailDelay safely",
+				cfg: wiretest.StreamConfig{
+					MinDelay:  time.Duration(math.MaxInt64 - 10),
+					MaxDelay:  time.Duration(math.MaxInt64 - 10),
+					MaxJitter: 6,
+					TailRate:  1,
+					TailDelay: 100,
+				},
+				wantClampedTo: func(f wiretest.StreamFault) bool {
+					maxBase := f.Delay
+					if f.Jitter > 0 {
+						maxBase += f.Jitter - 1
+					}
+					return f.TailDelay == time.Duration(math.MaxInt64)-maxBase
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					vnet := wiretest.NewNet(404)
+					defer vnet.Close()
+					vnet.SetStreamConfig(tc.cfg)
+					ln := vnet.MustListen("tcp", "127.0.0.1:43003")
+
+					srvCh := make(chan net.Conn, 1)
+					errCh := make(chan error, 1)
+					go func() {
+						sc, err := ln.Accept()
+						if err != nil {
+							errCh <- err
+							return
+						}
+						srvCh <- sc
+					}()
+					cc, err := vnet.DialContext(t.Context(), "tcp", ln.Addr().String())
+					if err != nil {
+						t.Fatalf("DialContext: %v", err)
+					}
+					defer cc.Close()
+					select {
+					case err := <-errCh:
+						t.Fatalf("Accept: %v", err)
+					case sc := <-srvCh:
+						defer sc.Close()
+					}
+
+					faults := ln.Faults()
+					if len(faults) != 1 {
+						t.Fatalf("len(Faults) = %d, want 1", len(faults))
+					}
+					if tc.wantTailZero && faults[0].TailDelay != 0 {
+						t.Fatalf("drawn TailDelay = %v, want 0", faults[0].TailDelay)
+					}
+					if tc.wantClampedTo != nil && !tc.wantClampedTo(faults[0]) {
+						t.Fatalf("drawn fault not clamped to MaxInt64 boundary: %+v", faults[0])
+					}
+				})
+			})
+		}
+	})
+}
+
+func TestNetTailConfigValidationPanics(t *testing.T) {
+	vnet := wiretest.NewNet(505)
+	defer vnet.Close()
+
+	epA := vnet.MustListenPacket("udp", "127.0.0.1:44001")
+	epB := vnet.MustListenPacket("udp", "127.0.0.1:44002")
+	ln := vnet.MustListen("tcp", "127.0.0.1:44003")
+
+	badPkt := []struct {
+		name string
+		cfg  wiretest.PacketConfig
+	}{
+		{"negative TailDelay", wiretest.PacketConfig{TailDelay: -1}},
+		{"TailRate < 0", wiretest.PacketConfig{TailRate: -0.01}},
+		{"TailRate > 1", wiretest.PacketConfig{TailRate: 1.01}},
+		{"TailRate NaN", wiretest.PacketConfig{TailRate: math.NaN()}},
+	}
+	for _, tc := range badPkt {
+		t.Run("PacketConfig/"+tc.name, func(t *testing.T) {
+			expectWiretestPanic(t, func() { vnet.SetPacketConfig(tc.cfg) })
+			expectWiretestPanic(t, func() { vnet.SetLinkPacketConfig(epA.LocalAddr(), epB.LocalAddr(), tc.cfg) })
+		})
+	}
+
+	badStream := []struct {
+		name string
+		cfg  wiretest.StreamConfig
+	}{
+		{"negative TailDelay", wiretest.StreamConfig{TailDelay: -1}},
+		{"TailRate < 0", wiretest.StreamConfig{TailRate: -0.01}},
+		{"TailRate > 1", wiretest.StreamConfig{TailRate: 1.01}},
+		{"TailRate NaN", wiretest.StreamConfig{TailRate: math.NaN()}},
+	}
+	for _, tc := range badStream {
+		t.Run("StreamConfig/"+tc.name, func(t *testing.T) {
+			expectWiretestPanic(t, func() { vnet.SetStreamConfig(tc.cfg) })
+			expectWiretestPanic(t, func() { vnet.SetLinkStreamConfig(epA.LocalAddr(), ln.Addr(), tc.cfg) })
+			expectWiretestPanic(t, func() { ln.SetConfig(tc.cfg) })
+			expectWiretestPanic(t, func() { wiretest.NewStreamListener(1, tc.cfg) })
+		})
+	}
+}

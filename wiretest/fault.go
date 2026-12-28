@@ -54,6 +54,14 @@ type PacketFault struct {
 	// Jitter is the uniform random delay in [0, Jitter) added to Delay.
 	Jitter time.Duration
 
+	// TailRate is the probability in [0, 1] of adding TailDelay on top of
+	// Delay and Jitter for a datagram. Zero disables tail latency.
+	TailRate float64
+
+	// TailDelay is the extra fixed delay added when TailRate triggers. Zero
+	// disables tail latency.
+	TailDelay time.Duration
+
 	// DropFirst is the number of initial datagrams silently dropped. When
 	// Direction is DirBoth, DropFirst applies independently to reads and
 	// writes.
@@ -95,6 +103,14 @@ type StreamFault struct {
 	// Jitter is the uniform random delay in [0, Jitter) added to Delay.
 	Jitter time.Duration
 
+	// TailRate is the probability in [0, 1] of adding TailDelay on top of
+	// Delay and Jitter for a read or write chunk. Zero disables tail latency.
+	TailRate float64
+
+	// TailDelay is the extra fixed delay added when TailRate triggers. Zero
+	// disables tail latency.
+	TailDelay time.Duration
+
 	// MaxSegment caps each read and write chunk to MaxSegment bytes when
 	// positive. Over an unbuffered transport such as [net.Pipe], peers must
 	// read and write concurrently when MaxSegment is set; buffered transports
@@ -125,7 +141,7 @@ type StreamFault struct {
 }
 
 func (f StreamFault) active() bool {
-	return f.Delay > 0 || f.Jitter > 0 || f.MaxSegment > 0 || f.DisconnectAfterBytes > 0
+	return f.Delay > 0 || f.Jitter > 0 || (f.TailRate > 0 && f.TailDelay > 0) || f.MaxSegment > 0 || f.DisconnectAfterBytes > 0
 }
 
 func validatePacketFault(f PacketFault) {
@@ -137,6 +153,19 @@ func validatePacketFault(f PacketFault) {
 	}
 	if f.Jitter > 0 && f.Delay > math.MaxInt64-(f.Jitter-1) {
 		panic("wiretest: Delay + Jitter overflows time.Duration")
+	}
+	if f.TailDelay < 0 {
+		panic("wiretest: negative TailDelay")
+	}
+	checkFaultRate("TailRate", f.TailRate)
+	if f.TailRate > 0 && f.TailDelay > 0 {
+		maxBase := f.Delay
+		if f.Jitter > 0 {
+			maxBase += f.Jitter - 1
+		}
+		if maxBase > math.MaxInt64-f.TailDelay {
+			panic("wiretest: Delay + Jitter + TailDelay overflows time.Duration")
+		}
 	}
 	if f.DropFirst < 0 {
 		panic("wiretest: negative DropFirst")
@@ -165,6 +194,19 @@ func validateStreamFault(f StreamFault) {
 	if f.Jitter > 0 && f.Delay > math.MaxInt64-(f.Jitter-1) {
 		panic("wiretest: Delay + Jitter overflows time.Duration")
 	}
+	if f.TailDelay < 0 {
+		panic("wiretest: negative TailDelay")
+	}
+	checkFaultRate("TailRate", f.TailRate)
+	if f.TailRate > 0 && f.TailDelay > 0 {
+		maxBase := f.Delay
+		if f.Jitter > 0 {
+			maxBase += f.Jitter - 1
+		}
+		if maxBase > math.MaxInt64-f.TailDelay {
+			panic("wiretest: Delay + Jitter + TailDelay overflows time.Duration")
+		}
+	}
 	if f.MaxSegment < 0 {
 		panic("wiretest: negative MaxSegment")
 	}
@@ -180,9 +222,15 @@ func newRNG(seed, stream uint64) *rand.Rand {
 	return rand.New(rand.NewPCG(seed, stream))
 }
 
-func nextDelay(rng *rand.Rand, delay, jitter time.Duration) time.Duration {
+func nextDelay(rng *rand.Rand, delay, jitter time.Duration, tailRate float64, tailDelay time.Duration) time.Duration {
 	if jitter > 0 {
 		delay += time.Duration(rng.Int64N(int64(jitter)))
+	}
+	if tailRate > 0 && tailDelay > 0 && rng.Float64() < tailRate {
+		if delay > math.MaxInt64-tailDelay {
+			return math.MaxInt64
+		}
+		delay += tailDelay
 	}
 	return delay
 }
@@ -641,7 +689,7 @@ func (f *FaultPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 			clear(buf[:n])
 			continue
 		}
-		delay := nextDelay(f.inRNG, f.fault.Delay, f.fault.Jitter)
+		delay := nextDelay(f.inRNG, f.fault.Delay, f.fault.Jitter, f.fault.TailRate, f.fault.TailDelay)
 		truncateAt := f.fault.TruncateAt
 		if delay > 0 {
 			stored := buf[:n]
@@ -701,7 +749,7 @@ func (f *FaultPacketConn) writePacket(p []byte, preflight func() error, send fun
 			f.mu.Unlock()
 			return len(p), nil
 		}
-		delay = nextDelay(f.outRNG, f.fault.Delay, f.fault.Jitter)
+		delay = nextDelay(f.outRNG, f.fault.Delay, f.fault.Jitter, f.fault.TailRate, f.fault.TailDelay)
 		truncateAt = f.fault.TruncateAt
 	}
 	f.mu.Unlock()
@@ -1119,7 +1167,7 @@ func (f *FaultConn) Read(b []byte) (int, error) {
 		enabled := f.fault.Direction.inbound()
 		var delay time.Duration
 		if enabled && n > 0 {
-			delay = nextDelay(f.inRNG, f.fault.Delay, f.fault.Jitter)
+			delay = nextDelay(f.inRNG, f.fault.Delay, f.fault.Jitter, f.fault.TailRate, f.fault.TailDelay)
 		}
 		if delay > 0 {
 			f.pending = append([]byte(nil), readBuf[:n]...)
@@ -1157,7 +1205,7 @@ func (f *FaultConn) Write(p []byte) (int, error) {
 		var delay time.Duration
 		if enabled && chunkLen > 0 {
 			chunkLen = f.clampLenLocked(chunkLen)
-			delay = nextDelay(f.outRNG, f.fault.Delay, f.fault.Jitter)
+			delay = nextDelay(f.outRNG, f.fault.Delay, f.fault.Jitter, f.fault.TailRate, f.fault.TailDelay)
 		}
 		f.mu.Unlock()
 

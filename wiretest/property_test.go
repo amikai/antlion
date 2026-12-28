@@ -680,6 +680,17 @@ func decodePacketFault(r *actionReader, exact bool) wiretest.PacketFault {
 	if !exact && r.intN(10) >= 3 {
 		f.Jitter = r.ms(1, 20)
 	}
+	if exact {
+		if r.intN(4) == 0 {
+			f.TailRate = 1.0
+			f.TailDelay = r.ms(1, 20)
+		} else if r.intN(4) == 0 {
+			f.TailDelay = r.ms(1, 20)
+		}
+	} else if r.intN(3) != 0 {
+		f.TailRate = float64(r.intN(5)) * 0.25
+		f.TailDelay = r.ms(1, 20)
+	}
 	if r.intN(5) < 2 {
 		f.DropFirst = 1 + r.intN(3)
 	}
@@ -816,14 +827,22 @@ func (m *fpktModel) predictRead(now time.Time, bufLen int, effDL time.Time) ([]b
 		if trunc > 0 && outN > trunc {
 			outN = trunc
 		}
-		if m.fault.Delay > 0 {
+		if d := m.effectiveDelay(); d > 0 {
 			m.hasPending, m.pendingData = true, slices.Clone(pkt[:outN])
-			m.deliverAt = cur.Add(m.fault.Delay)
+			m.deliverAt = cur.Add(d)
 			continue
 		}
 		m.recordDelivered(true)
 		return slices.Clone(pkt[:outN]), nil, cur, truncFrom, truncTo
 	}
+}
+
+func (m *fpktModel) effectiveDelay() time.Duration {
+	d := m.fault.Delay
+	if m.fault.TailRate >= 1.0 && m.fault.TailDelay > 0 {
+		d += m.fault.TailDelay
+	}
+	return d
 }
 
 func (m *fpktModel) predictWrite(now time.Time, pkt []byte) (int, error, time.Time) {
@@ -845,7 +864,7 @@ func (m *fpktModel) predictWrite(now time.Time, pkt []byte) (int, error, time.Ti
 		if m.fault.DropRate >= 1.0 {
 			return len(pkt), nil, cur
 		}
-		delay, trunc = m.fault.Delay, m.fault.TruncateAt
+		delay, trunc = m.effectiveDelay(), m.fault.TruncateAt
 	}
 	if delay > 0 {
 		target := cur.Add(delay)
@@ -1124,6 +1143,17 @@ func decodeStreamFault(r *actionReader, exact bool) wiretest.StreamFault {
 	if !exact && r.intN(10) >= 3 {
 		f.Jitter = r.ms(1, 20)
 	}
+	if exact {
+		if r.intN(4) == 0 {
+			f.TailRate = 1.0
+			f.TailDelay = r.ms(1, 16)
+		} else if r.intN(4) == 0 {
+			f.TailDelay = r.ms(1, 16)
+		}
+	} else if r.intN(3) != 0 {
+		f.TailRate = float64(r.intN(5)) * 0.25
+		f.TailDelay = r.ms(1, 16)
+	}
 	if r.intN(5) >= 2 {
 		f.MaxSegment = 1 + r.intN(8)
 	}
@@ -1301,9 +1331,9 @@ func (m *fconnModel) predictRead(now time.Time, bufLen int) ([]byte, error, time
 			m.advancePeerClose()
 		}
 		enabled := dirInbound(m.fault.Direction)
-		if enabled && len(chunk) > 0 && m.fault.Delay > 0 {
+		if d := m.effectiveDelay(); enabled && len(chunk) > 0 && d > 0 {
 			m.pending = chunk
-			m.deliverAt = cur.Add(m.fault.Delay)
+			m.deliverAt = cur.Add(d)
 			continue
 		}
 		if enabled && len(chunk) > 0 {
@@ -1311,6 +1341,14 @@ func (m *fconnModel) predictRead(now time.Time, bufLen int) ([]byte, error, time
 		}
 		return chunk, nil, cur
 	}
+}
+
+func (m *fconnModel) effectiveDelay() time.Duration {
+	d := m.fault.Delay
+	if m.fault.TailRate >= 1.0 && m.fault.TailDelay > 0 {
+		d += m.fault.TailDelay
+	}
+	return d
 }
 
 func (m *fconnModel) predictWrite(now time.Time, payload []byte) (int, error, time.Time) {
@@ -1325,7 +1363,7 @@ func (m *fconnModel) predictWrite(now time.Time, payload []byte) (int, error, ti
 		enabled, chunkLen := dirOutbound(m.fault.Direction), len(payload)-total
 		var delay time.Duration
 		if enabled && chunkLen > 0 {
-			chunkLen, delay = m.clampLen(chunkLen), m.fault.Delay
+			chunkLen, delay = m.clampLen(chunkLen), m.effectiveDelay()
 		}
 		if delay > 0 {
 			target := cur.Add(delay)
@@ -1541,6 +1579,10 @@ func decodeListenerFault(r *actionReader) wiretest.StreamFault {
 	f := wiretest.StreamFault{Direction: wiretest.DirOutbound, Seed: r.u64()}
 	if r.bool() {
 		f.Delay = r.ms(1, 8)
+	}
+	if r.intN(3) == 0 {
+		f.TailRate = float64(r.intN(5)) * 0.25
+		f.TailDelay = r.ms(1, 8)
 	}
 	if r.bool() {
 		f.MaxSegment = 1 + r.intN(5)

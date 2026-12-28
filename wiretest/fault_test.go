@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
 	"net"
 	"os"
 	"slices"
@@ -1437,6 +1438,12 @@ func TestInvalidFaultConfigPanics(t *testing.T) {
 		{"negative Delay", wiretest.PacketFault{Delay: -1}},
 		{"negative Jitter", wiretest.PacketFault{Jitter: -1}},
 		{"Delay + Jitter overflow", wiretest.PacketFault{Delay: math.MaxInt64, Jitter: 2}},
+		{"negative TailDelay", wiretest.PacketFault{TailDelay: -1}},
+		{"TailRate < 0", wiretest.PacketFault{TailRate: -0.1}},
+		{"TailRate > 1", wiretest.PacketFault{TailRate: 1.1}},
+		{"TailRate NaN", wiretest.PacketFault{TailRate: math.NaN()}},
+		{"Delay + TailDelay overflow", wiretest.PacketFault{Delay: math.MaxInt64, TailRate: 1, TailDelay: 1}},
+		{"Delay + Jitter + TailDelay overflow", wiretest.PacketFault{Delay: math.MaxInt64 - 1, Jitter: 2, TailRate: 1, TailDelay: 1}},
 		{"negative DropFirst", wiretest.PacketFault{DropFirst: -1}},
 		{"DropRate < 0", wiretest.PacketFault{DropRate: -0.1}},
 		{"DropRate > 1", wiretest.PacketFault{DropRate: 1.1}},
@@ -1460,6 +1467,12 @@ func TestInvalidFaultConfigPanics(t *testing.T) {
 		{"negative Delay", wiretest.StreamFault{Delay: -1}},
 		{"negative Jitter", wiretest.StreamFault{Jitter: -1}},
 		{"Delay + Jitter overflow", wiretest.StreamFault{Delay: math.MaxInt64, Jitter: 2}},
+		{"negative TailDelay", wiretest.StreamFault{TailDelay: -1}},
+		{"TailRate < 0", wiretest.StreamFault{TailRate: -0.1}},
+		{"TailRate > 1", wiretest.StreamFault{TailRate: 1.1}},
+		{"TailRate NaN", wiretest.StreamFault{TailRate: math.NaN()}},
+		{"Delay + TailDelay overflow", wiretest.StreamFault{Delay: math.MaxInt64, TailRate: 1, TailDelay: 1}},
+		{"Delay + Jitter + TailDelay overflow", wiretest.StreamFault{Delay: math.MaxInt64 - 1, Jitter: 2, TailRate: 1, TailDelay: 1}},
 		{"negative MaxSegment", wiretest.StreamFault{MaxSegment: -1}},
 		{"negative DisconnectAfterBytes", wiretest.StreamFault{DisconnectAfterBytes: -1}},
 		{"invalid Direction", wiretest.StreamFault{Direction: wiretest.Direction(42)}},
@@ -2065,35 +2078,78 @@ func TestDelayPlusJitterMaxDurationBoundary(t *testing.T) {
 	defer cliS.Close()
 
 	for _, tc := range []struct {
-		delay  time.Duration
-		jitter time.Duration
+		delay     time.Duration
+		jitter    time.Duration
+		tailRate  float64
+		tailDelay time.Duration
 	}{
 		{delay: time.Duration(math.MaxInt64), jitter: 1},
 		{delay: time.Duration(math.MaxInt64 - 1), jitter: 1},
 		{delay: time.Duration(math.MaxInt64 - 1), jitter: 2},
+		{delay: time.Duration(math.MaxInt64 - 1), jitter: 0, tailRate: 1, tailDelay: 1},
+		{delay: time.Duration(math.MaxInt64 - 1), jitter: 1, tailRate: 1, tailDelay: 1},
+		{delay: time.Duration(math.MaxInt64 - 2), jitter: 2, tailRate: 1, tailDelay: 1},
+		{delay: 0, jitter: time.Duration(math.MaxInt64), tailRate: 1, tailDelay: 1},
+		{delay: time.Duration(math.MaxInt64), jitter: 0, tailRate: 0, tailDelay: time.Second},
+		{delay: time.Duration(math.MaxInt64), jitter: 1, tailRate: 0, tailDelay: time.Second},
+		{delay: time.Duration(math.MaxInt64), jitter: 1, tailRate: 1, tailDelay: 0},
 	} {
-		fpc := wiretest.WrapPacketConn(cliP, wiretest.PacketFault{Delay: tc.delay, Jitter: tc.jitter})
-		fpc.SetFault(wiretest.PacketFault{Delay: tc.delay, Jitter: tc.jitter})
+		pf := wiretest.PacketFault{Delay: tc.delay, Jitter: tc.jitter, TailRate: tc.tailRate, TailDelay: tc.tailDelay}
+		fpc := wiretest.WrapPacketConn(cliP, pf)
+		fpc.SetFault(pf)
 
-		fc := wiretest.WrapConn(cliS, wiretest.StreamFault{Delay: tc.delay, Jitter: tc.jitter})
-		fc.SetFault(wiretest.StreamFault{Delay: tc.delay, Jitter: tc.jitter})
+		sf := wiretest.StreamFault{Delay: tc.delay, Jitter: tc.jitter, TailRate: tc.tailRate, TailDelay: tc.tailDelay}
+		fc := wiretest.WrapConn(cliS, sf)
+		fc.SetFault(sf)
 	}
 
-	assertPanics := func(fn func()) {
+	assertPanics := func(want string, fn func()) {
 		t.Helper()
 		defer func() {
-			if recover() == nil {
+			r := recover()
+			if r == nil {
 				t.Fatal("expected overflow panic, got nil")
+			}
+			if msg, ok := r.(string); !ok || msg != want {
+				t.Fatalf("panic = %v, want %q", r, want)
 			}
 		}()
 		fn()
 	}
-	assertPanics(func() {
+	assertPanics("wiretest: Delay + Jitter overflows time.Duration", func() {
 		wiretest.WrapPacketConn(cliP, wiretest.PacketFault{Delay: time.Duration(math.MaxInt64), Jitter: 2})
 	})
-	assertPanics(func() {
+	assertPanics("wiretest: Delay + Jitter overflows time.Duration", func() {
 		wiretest.WrapConn(cliS, wiretest.StreamFault{Delay: time.Duration(math.MaxInt64), Jitter: 2})
 	})
+	for _, tc := range []struct {
+		delay     time.Duration
+		jitter    time.Duration
+		tailRate  float64
+		tailDelay time.Duration
+	}{
+		{delay: time.Duration(math.MaxInt64), jitter: 0, tailRate: 0.5, tailDelay: 1},
+		{delay: time.Duration(math.MaxInt64 - 1), jitter: 2, tailRate: 0.5, tailDelay: 1},
+		{delay: 0, jitter: time.Duration(math.MaxInt64), tailRate: 0.5, tailDelay: 2},
+	} {
+		const wantMsg = "wiretest: Delay + Jitter + TailDelay overflows time.Duration"
+		assertPanics(wantMsg, func() {
+			wiretest.WrapPacketConn(cliP, wiretest.PacketFault{
+				Delay:     tc.delay,
+				Jitter:    tc.jitter,
+				TailRate:  tc.tailRate,
+				TailDelay: tc.tailDelay,
+			})
+		})
+		assertPanics(wantMsg, func() {
+			wiretest.WrapConn(cliS, wiretest.StreamFault{
+				Delay:     tc.delay,
+				Jitter:    tc.jitter,
+				TailRate:  tc.tailRate,
+				TailDelay: tc.tailDelay,
+			})
+		})
+	}
 }
 
 type stubWritePacketConn struct {
@@ -3063,5 +3119,290 @@ func TestFaultPacketConnDialContextHermeticVsOSFallback(t *testing.T) {
 	wrappedReal := wiretest.WrapPacketConn(realUDP, wiretest.PacketFault{})
 	if _, err := wrappedReal.DialContext(t.Context(), "udp", realUDP.LocalAddr().String()); !errors.Is(err, errors.ErrUnsupported) {
 		t.Fatalf("wrapped real *net.UDPConn DialContext err = %v, want errors.ErrUnsupported", err)
+	}
+}
+
+func TestFaultTailLatency(t *testing.T) {
+	measurePacket := func(t *testing.T, dir wiretest.Direction, fault wiretest.PacketFault, count int) []time.Duration {
+		t.Helper()
+		fault.Direction = dir
+		out := make([]time.Duration, 0, count)
+		synctest.Test(t, func(t *testing.T) {
+			srv, cli := wiretest.NewPacketPair(30261, 30262)
+			defer srv.Close()
+			defer cli.Close()
+
+			if dir == wiretest.DirOutbound {
+				w := wiretest.WrapPacketConn(cli, fault)
+				buf := make([]byte, 8)
+				for range count {
+					start := time.Now()
+					if _, err := w.WriteTo([]byte("x"), srv.LocalAddr()); err != nil {
+						t.Fatalf("WriteTo: %v", err)
+					}
+					out = append(out, time.Since(start))
+					if _, _, err := srv.ReadFrom(buf); err != nil {
+						t.Fatalf("srv.ReadFrom: %v", err)
+					}
+				}
+			} else {
+				w := wiretest.WrapPacketConn(srv, fault)
+				buf := make([]byte, 8)
+				for range count {
+					if _, err := cli.WriteTo([]byte("x"), srv.LocalAddr()); err != nil {
+						t.Fatalf("cli.WriteTo: %v", err)
+					}
+					start := time.Now()
+					if _, _, err := w.ReadFrom(buf); err != nil {
+						t.Fatalf("ReadFrom: %v", err)
+					}
+					out = append(out, time.Since(start))
+				}
+			}
+		})
+		return out
+	}
+
+	measureStream := func(t *testing.T, dir wiretest.Direction, fault wiretest.StreamFault, count int) []time.Duration {
+		t.Helper()
+		fault.Direction = dir
+		out := make([]time.Duration, 0, count)
+		synctest.Test(t, func(t *testing.T) {
+			srv, cli := wiretest.NewPipePair()
+			defer srv.Close()
+			defer cli.Close()
+
+			if dir == wiretest.DirOutbound {
+				w := wiretest.WrapConn(cli, fault)
+				buf := make([]byte, 8)
+				for range count {
+					start := time.Now()
+					if _, err := w.Write([]byte("x")); err != nil {
+						t.Fatalf("Write: %v", err)
+					}
+					out = append(out, time.Since(start))
+					if _, err := io.ReadFull(srv, buf[:1]); err != nil {
+						t.Fatalf("srv.Read: %v", err)
+					}
+				}
+			} else {
+				w := wiretest.WrapConn(srv, fault)
+				buf := make([]byte, 8)
+				for range count {
+					if _, err := cli.Write([]byte("x")); err != nil {
+						t.Fatalf("cli.Write: %v", err)
+					}
+					start := time.Now()
+					if _, err := io.ReadFull(w, buf[:1]); err != nil {
+						t.Fatalf("Read: %v", err)
+					}
+					out = append(out, time.Since(start))
+				}
+			}
+		})
+		return out
+	}
+
+	expectedPCGDelays := func(seed, stream uint64, delay, jitter time.Duration, tailRate float64, tailDelay time.Duration, count int) []time.Duration {
+		rng := rand.New(rand.NewPCG(seed, stream))
+		out := make([]time.Duration, count)
+		for i := range count {
+			d := delay
+			if jitter > 0 {
+				d += time.Duration(rng.Int64N(int64(jitter)))
+			}
+			if tailRate > 0 && tailDelay > 0 && rng.Float64() < tailRate {
+				d += tailDelay
+			}
+			out[i] = d
+		}
+		return out
+	}
+
+	dirs := []struct {
+		name   string
+		dir    wiretest.Direction
+		stream uint64
+	}{
+		{"Inbound", wiretest.DirInbound, 0},
+		{"Outbound", wiretest.DirOutbound, 1},
+	}
+
+	for _, d := range dirs {
+		t.Run("PacketFault/"+d.name, func(t *testing.T) {
+			gotFixed := measurePacket(t, d.dir, wiretest.PacketFault{
+				Delay:     15 * time.Millisecond,
+				TailRate:  1,
+				TailDelay: 120 * time.Millisecond,
+				Seed:      7,
+			}, 4)
+			for i, dur := range gotFixed {
+				if dur != 135*time.Millisecond {
+					t.Fatalf("fixed[%d] = %v, want 135ms", i, dur)
+				}
+			}
+
+			wantBase := expectedPCGDelays(1234, d.stream, 10*time.Millisecond, 50*time.Millisecond, 0, 0, 16)
+			base := measurePacket(t, d.dir, wiretest.PacketFault{
+				Delay:  10 * time.Millisecond,
+				Jitter: 50 * time.Millisecond,
+				Seed:   1234,
+			}, 16)
+			zeroRate := measurePacket(t, d.dir, wiretest.PacketFault{
+				Delay:     10 * time.Millisecond,
+				Jitter:    50 * time.Millisecond,
+				TailRate:  0,
+				TailDelay: 250 * time.Millisecond,
+				Seed:      1234,
+			}, 16)
+			zeroDelay := measurePacket(t, d.dir, wiretest.PacketFault{
+				Delay:     10 * time.Millisecond,
+				Jitter:    50 * time.Millisecond,
+				TailRate:  1,
+				TailDelay: 0,
+				Seed:      1234,
+			}, 16)
+			if !slices.Equal(base, wantBase) {
+				t.Fatalf("baseline diverged from reference PCG: %v vs %v", base, wantBase)
+			}
+			if !slices.Equal(zeroRate, wantBase) {
+				t.Fatalf("TailRate=0 diverged from reference PCG: %v vs %v", zeroRate, wantBase)
+			}
+			if !slices.Equal(zeroDelay, wantBase) {
+				t.Fatalf("TailDelay=0 diverged from reference PCG: %v vs %v", zeroDelay, wantBase)
+			}
+
+			wantBimodal := expectedPCGDelays(42, d.stream, 10*time.Millisecond, 0, 0.25, 100*time.Millisecond, 40)
+			run1 := measurePacket(t, d.dir, wiretest.PacketFault{
+				Delay:     10 * time.Millisecond,
+				TailRate:  0.25,
+				TailDelay: 100 * time.Millisecond,
+				Seed:      42,
+			}, 40)
+			run2 := measurePacket(t, d.dir, wiretest.PacketFault{
+				Delay:     10 * time.Millisecond,
+				TailRate:  0.25,
+				TailDelay: 100 * time.Millisecond,
+				Seed:      42,
+			}, 40)
+			runOther := measurePacket(t, d.dir, wiretest.PacketFault{
+				Delay:     10 * time.Millisecond,
+				TailRate:  0.25,
+				TailDelay: 100 * time.Millisecond,
+				Seed:      99,
+			}, 40)
+
+			var baseHits, tailHits int
+			for i, dur := range run1 {
+				switch dur {
+				case 10 * time.Millisecond:
+					baseHits++
+				case 110 * time.Millisecond:
+					tailHits++
+				default:
+					t.Fatalf("bimodal[%d] = %v, want 10ms or 110ms", i, dur)
+				}
+			}
+			if baseHits == 0 || tailHits == 0 {
+				t.Fatalf("expected bimodal distribution, got baseHits=%d tailHits=%d", baseHits, tailHits)
+			}
+			if !slices.Equal(run1, wantBimodal) {
+				t.Fatalf("bimodal sequence diverged from reference PCG:\ngot:  %v\nwant: %v", run1, wantBimodal)
+			}
+			if !slices.Equal(run1, run2) {
+				t.Fatalf("same seed diverged: %v vs %v", run1, run2)
+			}
+			if slices.Equal(run1, runOther) {
+				t.Fatalf("different seeds produced identical tail sequence: %v", run1)
+			}
+		})
+
+		t.Run("StreamFault/"+d.name, func(t *testing.T) {
+			gotFixed := measureStream(t, d.dir, wiretest.StreamFault{
+				Delay:     20 * time.Millisecond,
+				TailRate:  1,
+				TailDelay: 80 * time.Millisecond,
+				Seed:      7,
+			}, 4)
+			for i, dur := range gotFixed {
+				if dur != 100*time.Millisecond {
+					t.Fatalf("fixed[%d] = %v, want 100ms", i, dur)
+				}
+			}
+
+			wantBase := expectedPCGDelays(5678, d.stream, 10*time.Millisecond, 50*time.Millisecond, 0, 0, 16)
+			base := measureStream(t, d.dir, wiretest.StreamFault{
+				Delay:  10 * time.Millisecond,
+				Jitter: 50 * time.Millisecond,
+				Seed:   5678,
+			}, 16)
+			zeroRate := measureStream(t, d.dir, wiretest.StreamFault{
+				Delay:     10 * time.Millisecond,
+				Jitter:    50 * time.Millisecond,
+				TailRate:  0,
+				TailDelay: 250 * time.Millisecond,
+				Seed:      5678,
+			}, 16)
+			zeroDelay := measureStream(t, d.dir, wiretest.StreamFault{
+				Delay:     10 * time.Millisecond,
+				Jitter:    50 * time.Millisecond,
+				TailRate:  1,
+				TailDelay: 0,
+				Seed:      5678,
+			}, 16)
+			if !slices.Equal(base, wantBase) {
+				t.Fatalf("baseline diverged from reference PCG: %v vs %v", base, wantBase)
+			}
+			if !slices.Equal(zeroRate, wantBase) {
+				t.Fatalf("TailRate=0 diverged from reference PCG: %v vs %v", zeroRate, wantBase)
+			}
+			if !slices.Equal(zeroDelay, wantBase) {
+				t.Fatalf("TailDelay=0 diverged from reference PCG: %v vs %v", zeroDelay, wantBase)
+			}
+
+			wantBimodal := expectedPCGDelays(42, d.stream, 5*time.Millisecond, 0, 0.25, 95*time.Millisecond, 40)
+			run1 := measureStream(t, d.dir, wiretest.StreamFault{
+				Delay:     5 * time.Millisecond,
+				TailRate:  0.25,
+				TailDelay: 95 * time.Millisecond,
+				Seed:      42,
+			}, 40)
+			run2 := measureStream(t, d.dir, wiretest.StreamFault{
+				Delay:     5 * time.Millisecond,
+				TailRate:  0.25,
+				TailDelay: 95 * time.Millisecond,
+				Seed:      42,
+			}, 40)
+			runOther := measureStream(t, d.dir, wiretest.StreamFault{
+				Delay:     5 * time.Millisecond,
+				TailRate:  0.25,
+				TailDelay: 95 * time.Millisecond,
+				Seed:      99,
+			}, 40)
+
+			var baseHits, tailHits int
+			for i, dur := range run1 {
+				switch dur {
+				case 5 * time.Millisecond:
+					baseHits++
+				case 100 * time.Millisecond:
+					tailHits++
+				default:
+					t.Fatalf("bimodal[%d] = %v, want 5ms or 100ms", i, dur)
+				}
+			}
+			if baseHits == 0 || tailHits == 0 {
+				t.Fatalf("expected bimodal distribution, got baseHits=%d tailHits=%d", baseHits, tailHits)
+			}
+			if !slices.Equal(run1, wantBimodal) {
+				t.Fatalf("bimodal sequence diverged from reference PCG:\ngot:  %v\nwant: %v", run1, wantBimodal)
+			}
+			if !slices.Equal(run1, run2) {
+				t.Fatalf("same seed diverged: %v vs %v", run1, run2)
+			}
+			if slices.Equal(run1, runOther) {
+				t.Fatalf("different seeds produced identical tail sequence: %v", run1)
+			}
+		})
 	}
 }
