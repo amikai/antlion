@@ -98,9 +98,7 @@ func TestFranzGoGroupTransactSessionRevoke(t *testing.T) {
 						kgo.ConsumeTopics("topic"),
 						tt.balancer,
 						kgo.DisableClientMetrics(),
-						kgo.Dialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
-							return vnet.DialFromContext(ctx, network, ip+":0", addr)
-						}),
+						kgo.Dialer(vnet.Dialer(ip).DialContext),
 					}
 				}
 

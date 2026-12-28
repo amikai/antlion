@@ -73,13 +73,14 @@ func lockAndUnlock(t *testing.T, mutex *redsync.Mutex) {
 var redisNodes = []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"}
 
 func newMutex(t *testing.T, vnet *wiretest.Net, host string) *redsync.Mutex {
+	d := vnet.Dialer(host)
 	var pools []redsyncredis.Pool
 	for i, node := range redisNodes {
 		delay := time.Millisecond
 		if i == 0 {
 			delay = 50 * time.Millisecond // node 1 is slow
 		}
-		vnet.SetLinkStreamConfig(&net.IPAddr{IP: net.ParseIP(host)}, &net.IPAddr{IP: net.ParseIP(node)},
+		vnet.SetLinkStreamConfig(d.Addr(), &net.IPAddr{IP: net.ParseIP(node)},
 			wiretest.StreamConfig{MinDelay: delay, MaxDelay: delay})
 		client := redis.NewClient(&redis.Options{
 			Addr:            node + ":6379",
@@ -87,7 +88,7 @@ func newMutex(t *testing.T, vnet *wiretest.Net, host string) *redsync.Mutex {
 			DisableIdentity: true,
 			Dialer: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				time.Sleep(2 * delay) // the TCP handshake, which wiretest does not delay
-				return vnet.DialFromContext(ctx, network, host+":0", addr)
+				return d.DialContext(ctx, network, addr)
 			},
 		})
 		t.Cleanup(func() { _ = client.Close() })

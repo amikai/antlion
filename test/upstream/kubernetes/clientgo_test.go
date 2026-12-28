@@ -29,11 +29,12 @@ const (
 	retryPeriod   = 2 * time.Second
 )
 
-var (
-	serverHost = &net.IPAddr{IP: net.ParseIP("10.0.1.1")}
-	hostA      = &net.IPAddr{IP: net.ParseIP("10.0.0.1")}
-	hostB      = &net.IPAddr{IP: net.ParseIP("10.0.0.2")}
+const (
+	hostA = "10.0.0.1"
+	hostB = "10.0.0.2"
 )
+
+var serverHost = &net.IPAddr{IP: net.ParseIP("10.0.1.1")}
 
 // notReported stands in for the link of a bug that has no upstream issue yet.
 const notReported = "not reported yet"
@@ -59,12 +60,6 @@ func run(t *testing.T, f func(t *testing.T, vnet *wiretest.Net, api *apiServer))
 
 type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
-func dialFrom(vnet *wiretest.Net, host net.Addr) dialFunc {
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		return vnet.DialFromContext(ctx, network, host.String()+":0", addr)
-	}
-}
-
 func newClient(t *testing.T, dial dialFunc) *kubernetes.Clientset {
 	client, err := kubernetes.NewForConfig(&rest.Config{
 		Host:          "http://" + serverAddr,
@@ -83,7 +78,7 @@ type elector struct {
 	returned chan struct{}
 }
 
-func startElector(t *testing.T, vnet *wiretest.Net, releaseOnCancel bool) *elector {
+func startElector(t *testing.T, d *wiretest.Dialer, releaseOnCancel bool) *elector {
 	ctx, cancel := context.WithCancel(quiet(t))
 	e := &elector{
 		cancel:   cancel,
@@ -94,7 +89,7 @@ func startElector(t *testing.T, vnet *wiretest.Net, releaseOnCancel bool) *elect
 	le, err := leaderelection.NewLeaderElector(leaderelection.LeaderElectionConfig{
 		Lock: &resourcelock.LeaseLock{
 			LeaseMeta:  metav1.ObjectMeta{Namespace: "default", Name: "job"},
-			Client:     newClient(t, dialFrom(vnet, hostA)).CoordinationV1(),
+			Client:     newClient(t, d.DialContext).CoordinationV1(),
 			LockConfig: resourcelock.ResourceLockConfig{Identity: "a"},
 		},
 		LeaseDuration:   leaseDuration,
@@ -128,11 +123,12 @@ func quiet(t *testing.T) context.Context {
 // it is told to stop.
 func testPartition(t *testing.T, releaseOnCancel bool) (led time.Duration) {
 	run(t, func(t *testing.T, vnet *wiretest.Net, api *apiServer) {
-		a := startElector(t, vnet, releaseOnCancel)
+		d := vnet.Dialer(hostA)
+		a := startElector(t, d, releaseOnCancel)
 		<-a.started
 		leadForAMinute()
 
-		vnet.Isolate(hostA)
+		vnet.Isolate(d.Addr())
 		led = (<-a.stopped).Sub(api.lastWrite("a"))
 		vnet.HealAll()
 		<-a.returned
@@ -161,21 +157,22 @@ func TestLeaderStopsWhenCutOffWithReleaseOnCancel(t *testing.T) {
 // returns how long after its last renewal the leader is told to stop.
 func testReply(t *testing.T, delay time.Duration) (led time.Duration) {
 	run(t, func(t *testing.T, vnet *wiretest.Net, api *apiServer) {
-		a := startElector(t, vnet, false)
+		d := vnet.Dialer(hostA)
+		a := startElector(t, d, false)
 		<-a.started
 		leadForAMinute()
 
 		renewed := make(chan struct{})
 		api.onNextWrite(func() {
-			vnet.Hold(serverHost, hostA)
+			vnet.Hold(serverHost, d.Addr())
 			close(renewed)
 		})
 		<-renewed
 		time.Sleep(delay)
-		vnet.Release(serverHost, hostA)
+		vnet.Release(serverHost, d.Addr())
 		synctest.Wait()
 
-		vnet.Isolate(hostA)
+		vnet.Isolate(d.Addr())
 		led = (<-a.stopped).Sub(api.lastWrite("a"))
 		vnet.HealAll()
 		<-a.returned
@@ -210,12 +207,12 @@ func TestLeaderStopsWhenLeaseIsTaken(t *testing.T) {
 	t.Parallel()
 	skipUpstreamBug(t, notReported, "a leader that sees another holder in the lease goes on for RenewDeadline")
 	run(t, func(t *testing.T, vnet *wiretest.Net, api *apiServer) {
-		a := startElector(t, vnet, false)
+		a := startElector(t, vnet.Dialer(hostA), false)
 		<-a.started
 		leadForAMinute()
 
 		// Nothing can freeze one goroutine, so b takes the Lease at once.
-		leases := newClient(t, dialFrom(vnet, hostB)).CoordinationV1().Leases("default")
+		leases := newClient(t, vnet.Dialer(hostB).DialContext).CoordinationV1().Leases("default")
 		lease, err := leases.Get(t.Context(), "job", metav1.GetOptions{})
 		require.NoError(t, err)
 		lease.Spec.HolderIdentity = new("b")
@@ -230,7 +227,7 @@ func TestLeaderStopsWhenLeaseIsTaken(t *testing.T) {
 func TestReleaseOnCancel(t *testing.T) {
 	t.Parallel()
 	run(t, func(t *testing.T, vnet *wiretest.Net, api *apiServer) {
-		a := startElector(t, vnet, true)
+		a := startElector(t, vnet.Dialer(hostA), true)
 		<-a.started
 		a.cancel()
 		<-a.returned
@@ -247,16 +244,17 @@ func TestReleaseOnCancelWhileAcquiring(t *testing.T) {
 	t.Parallel()
 	skipUpstreamBug(t, notReported, "a cancel while the lease is being acquired leaves the lease held, although ReleaseOnCancel is set")
 	run(t, func(t *testing.T, vnet *wiretest.Net, api *apiServer) {
+		d := vnet.Dialer(hostA)
 		acquired := make(chan struct{})
 		api.onNextWrite(func() {
-			vnet.Hold(serverHost, hostA)
+			vnet.Hold(serverHost, d.Addr())
 			close(acquired)
 		})
-		a := startElector(t, vnet, true)
+		a := startElector(t, d, true)
 		<-acquired
 		a.cancel()
 		time.Sleep(100 * time.Millisecond)
-		vnet.Release(serverHost, hostA)
+		vnet.Release(serverHost, d.Addr())
 		<-a.returned
 		assert.Empty(t, api.holder("job"))
 	})
@@ -274,10 +272,10 @@ func TestInformerShutdownWhileServerIsDown(t *testing.T) {
 		vnet := wiretest.NewNet(1) // nobody listens
 		defer vnet.Close()
 		dials := make(chan struct{})
-		dial := dialFrom(vnet, hostA)
+		dial := vnet.Dialer(hostA)
 		factory := informers.NewSharedInformerFactory(newClient(t, func(ctx context.Context, network, addr string) (net.Conn, error) {
 			dials <- struct{}{}
-			return dial(ctx, network, addr)
+			return dial.DialContext(ctx, network, addr)
 		}), 0)
 		factory.Coordination().V1().Leases().Informer()
 		ctx, cancel := context.WithCancel(quiet(t))

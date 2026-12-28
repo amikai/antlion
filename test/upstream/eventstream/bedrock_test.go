@@ -2,7 +2,6 @@ package eventstream_test
 
 import (
 	"context"
-	"net"
 	"net/http"
 	"os"
 	"testing"
@@ -60,9 +59,7 @@ func TestAWSEventStreamHidesBrokenConnection(t *testing.T) {
 		defer srv.Close()
 
 		transport := &http.Transport{
-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return vnet.DialFromContext(ctx, network, "10.0.0.1:0", addr)
-			},
+			DialContext: vnet.Dialer("10.0.0.1").DialContext,
 		}
 		defer transport.CloseIdleConnections()
 		client := bedrockruntime.New(bedrockruntime.Options{

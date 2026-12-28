@@ -1,10 +1,8 @@
 package consul_test
 
 import (
-	"context"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -37,9 +35,7 @@ func newClient(t *testing.T, vnet *wiretest.Net) (*agent, *api.Client, *http.Tra
 	a.ErrorLog = log.New(io.Discard, "", 0)
 	cfg := api.DefaultConfig()
 	cfg.Address = agentAddr
-	cfg.Transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		return vnet.DialFromContext(ctx, network, "10.0.0.1:0", addr)
-	}
+	cfg.Transport.DialContext = vnet.Dialer("10.0.0.1").DialContext
 	client, err := api.NewClient(cfg)
 	require.NoError(t, err)
 	return a, client, cfg.Transport

@@ -26,12 +26,6 @@ func skipUpstreamBug(t *testing.T, symptom string) {
 	}
 }
 
-type dialer func(ctx context.Context, network, addr string) (net.Conn, error)
-
-func (d dialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	return d(ctx, network, addr)
-}
-
 // run calls f with a server and a client that is connected to it.
 func run(t *testing.T, opts *options.ClientOptions, f func(t *testing.T, vnet *wiretest.Net, server *mongod, client *mongo.Client)) {
 	synctest.Test(t, func(t *testing.T) {
@@ -39,9 +33,7 @@ func run(t *testing.T, opts *options.ClientOptions, f func(t *testing.T, vnet *w
 		defer vnet.Close()
 		server := startServer(vnet.MustListen("tcp", serverAddr))
 		client, err := mongo.Connect(opts.ApplyURI("mongodb://" + serverAddr + "/?replicaSet=rs").
-			SetDialer(dialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return vnet.DialFromContext(ctx, network, "10.0.0.1:0", addr)
-			})))
+			SetDialer(vnet.Dialer("10.0.0.1")))
 		require.NoError(t, err)
 		defer client.Disconnect(context.Background())
 		require.NoError(t, client.Ping(t.Context(), nil))
@@ -90,7 +82,7 @@ func testDisconnect(t *testing.T, connectTimeout time.Duration) {
 		client, err := mongo.Connect(options.Client().ApplyURI("mongodb://" + serverAddr + "/?replicaSet=rs").
 			SetConnectTimeout(connectTimeout).
 			SetMinPoolSize(1).
-			SetDialer(dialer(vnet.DialContext)))
+			SetDialer(vnet))
 		require.NoError(t, err)
 		time.Sleep(time.Second)
 

@@ -26,19 +26,19 @@
 // [PacketEndpoint] sockets scheduled through an in-flight delivery heap that
 // models latency, packet reordering, loss, duplication, truncation, and
 // single-bit corruption. A [Net] seed gives each client the same faults even
-// when clients dial concurrently, if they use distinct host IPs or fixed local
-// ports through [Net.DialFromContext]. [Net.Dial], [Net.DialContext], and
-// [Net.DialFromContext] connect standard library and third-party dialers over
-// the same virtual address table, and [Net.SetResolver] resolves non-literal
-// host names (for example through a virtual DNS server hosted on the same
-// [Net]) before dialing. [Net.SetLinkPacketConfig] and
-// [Net.SetLinkStreamConfig] apply per-path gray-failure impairments that
-// override switch-wide defaults. [Net.Hold], [Net.Release], and
-// [Net.ReleaseAll] stall directed links and flush buffered UDP datagrams and
-// TCP writes in bursts, while [Net.SetPartition], [Net.Isolate], [Net.Rejoin],
-// [Net.Heal], and [Net.HealAll] apply and selectively or globally clear
-// blackhole partitions across UDP packets, pending TCP dials, and established
-// TCP streams.
+// when clients dial concurrently, if they use distinct host IPs through
+// [Net.Dialer] or fixed local ports through [Net.DialFromContext]. [Net.Dial],
+// [Net.DialContext], [Net.DialFromContext], and [Dialer] connect standard
+// library and third-party dialers over the same virtual address table, and
+// [Net.SetResolver] resolves non-literal host names (for example through a
+// virtual DNS server hosted on the same [Net]) before dialing.
+// [Net.SetLinkPacketConfig] and [Net.SetLinkStreamConfig] apply per-path
+// gray-failure impairments that override switch-wide defaults. [Net.Hold],
+// [Net.Release], and [Net.ReleaseAll] stall directed links and flush buffered
+// UDP datagrams and TCP writes in bursts, while [Net.SetPartition],
+// [Net.Isolate], [Net.Rejoin], [Net.Heal], and [Net.HealAll] apply and
+// selectively or globally clear blackhole partitions across UDP packets,
+// pending TCP dials, and established TCP streams.
 //
 // # Bubble creation rules
 //
