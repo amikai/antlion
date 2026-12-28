@@ -301,7 +301,8 @@ type activeStream struct {
 	srvToCli   *pipeHalf
 	srvConn    *PipeConn
 	cliConn    *PipeConn
-	srvWrapped net.Conn
+	srvWrapped *FaultConn
+	accepted   bool
 }
 
 type pendingTCPDial struct {
@@ -415,6 +416,7 @@ type Net struct {
 	partitions     map[linkKey]bool
 	isolated       map[netip.AddrPort]bool
 	holds          map[linkKey]bool
+	refused        map[netip.AddrPort]bool
 	held           []heldPacket
 	linkPktCfgs    map[linkKey]PacketConfig
 	linkStreamCfgs map[linkKey]StreamConfig
@@ -449,6 +451,7 @@ func NewNet(seed uint64) *Net {
 		partitions:     make(map[linkKey]bool),
 		isolated:       make(map[netip.AddrPort]bool),
 		holds:          make(map[linkKey]bool),
+		refused:        make(map[netip.AddrPort]bool),
 		linkPktCfgs:    make(map[linkKey]PacketConfig),
 		linkStreamCfgs: make(map[linkKey]StreamConfig),
 		linkRNGs:       make(map[linkKey]*rand.Rand),
@@ -1039,7 +1042,7 @@ func (n *Net) dialTCP(ctx, blockedCtx context.Context, fam addrFamily, localAddr
 	}
 
 	ln := n.tcpListeners[remoteAP]
-	if ln == nil || ln.isClosed() {
+	if ln == nil || ln.isClosed() || n.isRefusedLocked(localAP, remoteAP) {
 		delete(n.tcpClientPorts, localAP)
 		n.mu.Unlock()
 		return nil, &net.OpError{
@@ -1334,6 +1337,164 @@ func mustAddrSelector(method string, addr net.Addr) netip.AddrPort {
 	return sel
 }
 
+func mustAddrSelectors(method string, addrs []net.Addr) []netip.AddrPort {
+	sels := make([]netip.AddrPort, len(addrs))
+	for i, addr := range addrs {
+		sels[i] = mustAddrSelector(method, addr)
+	}
+	return sels
+}
+
+func matchesAnySelector(sels []netip.AddrPort, ap netip.AddrPort) bool {
+	for _, sel := range sels {
+		if selectorCovers(sel, ap) {
+			return true
+		}
+	}
+	return false
+}
+
+type streamCutter interface {
+	Close() error
+	Reset() error
+}
+
+// CloseConnections closes the matching endpoint of each accepted TCP stream
+// touching any address in addrs and returns the number of affected streams.
+// Pass a [*net.TCPAddr], [*net.UDPAddr], or host:port [net.Addr] to match one
+// ip:port, or port 0 or [*net.IPAddr] to match all ports on that virtual IP.
+// When both endpoints match (for example on loopback), both are closed and the
+// stream is counted once. Unaccepted pending dials are skipped. When a stream
+// uses a [FaultConn], closing the server side discards any staged delay buffer
+// and wakes blocked reads with [net.ErrClosed]. Only the matching endpoint is
+// closed, so active [Net.SetPartition], [Net.Isolate], or [Net.Hold] rules
+// still hide EOF until unblocked. To avoid a reconnect window, call
+// [Net.RefuseDials] before CloseConnections. CloseConnections returns 0 when
+// addrs is empty or n is closed, and panics if any address is nil or invalid
+// without closing any connection.
+func (n *Net) CloseConnections(addrs ...net.Addr) int {
+	return n.cutConnections(false, addrs...)
+}
+
+// ResetConnections aborts the matching endpoint of each accepted TCP stream
+// touching any address in addrs with a TCP reset and returns the number of
+// affected streams. Address selection, loopback counting, pending-dial skipping,
+// [FaultConn] forwarding, and partition/hold isolation match
+// [Net.CloseConnections]; an already-closed [FaultConn] is not converted to a
+// reset. To avoid a reconnect window, call [Net.RefuseDials] before
+// ResetConnections. ResetConnections returns 0 when addrs is empty or n is
+// closed, and panics if any address is nil or invalid without resetting any
+// connection.
+func (n *Net) ResetConnections(addrs ...net.Addr) int {
+	return n.cutConnections(true, addrs...)
+}
+
+func (n *Net) cutConnections(reset bool, addrs ...net.Addr) int {
+	if len(addrs) == 0 {
+		return 0
+	}
+	method := "CloseConnections"
+	if reset {
+		method = "ResetConnections"
+	}
+	sels := mustAddrSelectors(method, addrs)
+
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return 0
+	}
+	var targets []streamCutter
+	count := 0
+	for _, st := range n.streams {
+		if !st.accepted {
+			continue
+		}
+		matchSrv := matchesAnySelector(sels, st.srvAP)
+		matchCli := matchesAnySelector(sels, st.cliAP)
+		if !matchSrv && !matchCli {
+			continue
+		}
+		count++
+		if matchSrv {
+			srv := streamCutter(st.srvConn)
+			if st.srvWrapped != nil {
+				srv = st.srvWrapped
+			}
+			targets = append(targets, srv)
+		}
+		if matchCli {
+			targets = append(targets, st.cliConn)
+		}
+	}
+	n.mu.Unlock()
+
+	for _, c := range targets {
+		if reset {
+			_ = c.Reset()
+		} else {
+			_ = c.Close()
+		}
+	}
+	return count
+}
+
+// RefuseDials causes future TCP dials and unblocked dials waiting in a
+// listener's accept queue whose local or remote address matches any address in
+// addrs to fail with [syscall.ECONNREFUSED]. Pass a [*net.TCPAddr],
+// [*net.UDPAddr], or host:port [net.Addr] to match one ip:port, or port 0 or
+// [*net.IPAddr] to match all ports on that virtual IP. Call RefuseDials before
+// [Net.CloseConnections] or [Net.ResetConnections] to avoid a reconnect window.
+// RefuseDials is orthogonal to [Net.SetPartition], [Net.Isolate], and
+// [Net.Hold]: active blockers take precedence so blocked dials wait (and count
+// as Partitioned or Held on timeout) until unblocked, and [Net.Heal],
+// [Net.HealAll], [Net.Rejoin], [Net.Release], and [Net.ReleaseAll] leave
+// refusal rules active. Calling RefuseDials with no addresses or on a closed
+// [Net] is a no-op. RefuseDials panics if any address is nil or invalid without
+// modifying rules.
+func (n *Net) RefuseDials(addrs ...net.Addr) {
+	if len(addrs) == 0 {
+		return
+	}
+	sels := mustAddrSelectors("RefuseDials", addrs)
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return
+	}
+	for _, sel := range sels {
+		n.refused[sel] = true
+	}
+	n.syncActiveStreamsLocked()
+	notifyChan(&n.partWake)
+	n.mu.Unlock()
+}
+
+// AllowDials removes [Net.RefuseDials] rules covered by any address in addrs.
+// Passing port 0 or [*net.IPAddr] clears port-specific rules on that virtual
+// IP; passing an ip:port address leaves host-wide rules on that IP active.
+// Calling AllowDials before unblocking a blocked dial lets it succeed once the
+// blocker clears. Calling AllowDials with no addresses or on a closed [Net] is a
+// no-op. AllowDials panics if any address is nil or invalid without modifying
+// rules.
+func (n *Net) AllowDials(addrs ...net.Addr) {
+	if len(addrs) == 0 {
+		return
+	}
+	sels := mustAddrSelectors("AllowDials", addrs)
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return
+	}
+	for ap := range n.refused {
+		if matchesAnySelector(sels, ap) {
+			delete(n.refused, ap)
+		}
+	}
+	n.mu.Unlock()
+}
+
 // Hold stalls UDP and TCP traffic on the directed link (from, to). Each
 // address selects one endpoint, or all ports on a host for port 0 or
 // [*net.IPAddr]. The reverse direction is unaffected. While a link is held and not
@@ -1551,8 +1712,31 @@ func (n *Net) syncActiveStreamsLocked() {
 	for _, ln := range n.tcpListeners {
 		n.syncPendingDialsLocked(ln.pending)
 	}
+	n.refusePendingDialsLocked()
 	n.syncPendingDialsLocked(n.refusedDials)
 	n.refusedDials = n.refusedDials.refuseLocked()
+}
+
+func (n *Net) refusePendingDialsLocked() {
+	if len(n.refused) == 0 {
+		return
+	}
+	for _, ln := range n.tcpListeners {
+		for _, pd := range ln.pending {
+			if !pd.ended() && !pd.blocked && n.isRefusedLocked(pd.cliAP, pd.srvAP) {
+				pd.closeErr = syscall.ECONNREFUSED
+			}
+		}
+	}
+}
+
+func (n *Net) isRefusedLocked(cliAP, srvAP netip.AddrPort) bool {
+	if len(n.refused) == 0 {
+		return false
+	}
+	cliHost := netip.AddrPortFrom(cliAP.Addr(), 0)
+	srvHost := netip.AddrPortFrom(srvAP.Addr(), 0)
+	return n.refused[cliAP] || n.refused[cliHost] || n.refused[srvAP] || n.refused[srvHost]
 }
 
 func (n *Net) syncPendingDialsLocked(dials tcpDialQueue) {
@@ -1641,6 +1825,7 @@ func (n *Net) Close() error {
 		n.inflight = nil
 		n.held = nil
 		clear(n.holds)
+		clear(n.refused)
 		clear(n.linkPktCfgs)
 		clear(n.linkStreamCfgs)
 		eps := make([]*PacketEndpoint, 0, len(n.udpEndpoints))
@@ -2260,6 +2445,7 @@ func (l *StreamListener) acceptFromNet() (net.Conn, error) {
 				var client netip.AddrPort
 				var dialCfg *StreamConfig
 				if st != nil {
+					st.accepted = true
 					client = st.dialedAP
 					dialCfg = &st.cfg
 				}
