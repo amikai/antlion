@@ -538,12 +538,14 @@ func chanClosed(ch <-chan struct{}) bool {
 // [StreamListener.SetOnAccept] hook before [StreamListener.Accept] returns.
 type ConnInfo struct {
 	// Seq is the 1-based sequence number of connections accepted by the
-	// listener across all clients.
+	// listener across all clients. A panicking hook still consumes a sequence
+	// number even though stats and Faults skip that connection.
 	Seq uint64
 
 	// ClientSeq is the 1-based sequence number of connections accepted by the
 	// listener from the client's dialed address (with port 0 for ephemeral
-	// ports, matching [StreamListener.Accept]'s fault-seeding key).
+	// ports, matching [StreamListener.Accept]'s fault-seeding key). A panicking
+	// hook still consumes a ClientSeq and advances the fault-draw index.
 	ClientSeq uint64
 
 	// ClientAddr is a copy of the remote client address.
@@ -713,7 +715,8 @@ func (n *Net) StreamConfig() StreamConfig {
 // hook via [StreamListener.SetOnAccept]. The hook runs outside n's lock with a
 // [FaultConn] initialized to the drawn [StreamFault]. Passing nil clears the
 // hook and restores the zero-fault [*PipeConn] bypass. SetOnAccept is a no-op
-// once n is closed.
+// once n is closed. The hook must not wait for the matching [Net.DialContext]
+// call to return, because that dial waits for the hook to finish.
 func (n *Net) SetOnAccept(fn func(ConnInfo)) {
 	n.mu.Lock()
 	if !n.closed {
@@ -1365,6 +1368,7 @@ func (n *Net) dialTCP(ctx, blockedCtx context.Context, fam addrFamily, localAddr
 	}
 	if pd.claimed {
 		n.mu.Unlock()
+		<-pd.accepted
 		return cliConn, nil
 	}
 	ln.pending.removeLocked(pd)
@@ -2188,6 +2192,9 @@ func (n *Net) Close() error {
 
 	for _, ln := range lns {
 		_ = ln.pipe.Close()
+		ln.mu.Lock()
+		ln.onAccept = nil
+		ln.mu.Unlock()
 	}
 	for _, st := range streams {
 		if st.srvWrapped != nil {
@@ -3021,7 +3028,9 @@ func (l *StreamListener) Config() StreamConfig {
 // listener. The hook runs outside l's and n's locks with a [FaultConn]
 // initialized to the drawn [StreamFault]. Passing nil clears the listener hook,
 // falling back to [Net.SetOnAccept] if set or restoring the zero-fault
-// [*PipeConn] bypass otherwise. SetOnAccept is a no-op once l is closed.
+// [*PipeConn] bypass otherwise. SetOnAccept is a no-op once l is closed. On a
+// [Net]-bound listener, the hook must not wait for the matching dial call to
+// return, because that dial waits for the hook to finish.
 func (l *StreamListener) SetOnAccept(fn func(ConnInfo)) {
 	l.mu.Lock()
 	if !l.isClosed() {
@@ -3038,10 +3047,9 @@ func (l *StreamListener) Stats() StreamStats {
 }
 
 // Faults returns a copy of the [StreamFault] values recorded for accepted
-// connections. When a [Net.SetOnAccept] or [StreamListener.SetOnAccept] hook
-// modifies a connection's [StreamFault], the recorded value reflects
-// [FaultConn.Fault] when the hook returns (in completion order if hooks run
-// concurrently).
+// connections. When a [Net.SetOnAccept] or [StreamListener.SetOnAccept] hook is
+// active, each entry records [FaultConn.Fault] when the hook returns (in hook
+// completion order if hooks run concurrently).
 func (l *StreamListener) Faults() []StreamFault {
 	l.mu.Lock()
 	defer l.mu.Unlock()
