@@ -100,6 +100,7 @@ require (
 	github.com/twmb/franz-go v1.22.5
 	github.com/twmb/franz-go/pkg/kfake v0.0.0-20261223045904-d440928ec96b
 	github.com/txthinking/socks5 v0.0.0-20260601051520-339b044ab0eb
+	github.com/wagslane/go-rabbitmq v0.16.1
 	github.com/wind-c/comqtt/v2 v2.6.8
 	github.com/wneessen/go-mail v0.8.3-0.20261224121044-d81a168d63ab
 	github.com/wxccs/radius v1.1.0
