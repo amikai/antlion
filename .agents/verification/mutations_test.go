@@ -80,6 +80,8 @@ var wire = []mutation{
 	{"handshake-skip-delay", "net.go", []edit{{"if cfg.HandshakeDelay > 0 {", "if false && cfg.HandshakeDelay > 0 {"}}, "HandshakeWaitsOutsideNetMuAndRespectsBlockers", "HandshakeRespectsTimerAndBlockers"},
 	{"handshake-watch-closed-ln-while-blocked", "net.go", []edit{{"if pd.blocked {\n\t\t\tlnClosed = nil\n\t\t}", "if false {\n\t\t\tlnClosed = nil\n\t\t}"}}, "HandshakeBlockedIgnoresClosedListener", "HandshakeRespectsTimerAndBlockers"},
 	{"on-packet-under-lock", "net.go", []edit{{"vn.mu.Unlock()\n\t\taction = hook(info)\n\t\tvn.mu.Lock()", "action = hook(info)"}}, "OnPacketHookCalledOutsideNetMu", "OnPacketHookOutsideNetMu"},
+	{"on-accept-under-lock", "net.go", []edit{{"\t\t\t\t\tn.mu.Unlock()\n\t\t\t\t\tfinalFault := runOnAcceptHook(hook, info, func() {\n\t\t\t\t\t\tn.mu.Lock()\n\t\t\t\t\t\tclose(pd.accepted)\n\t\t\t\t\t\tn.mu.Unlock()\n\t\t\t\t\t})\n\t\t\t\t\tn.mu.Lock()", "\t\t\t\t\tfinalFault := runOnAcceptHook(hook, info, func() {\n\t\t\t\t\t\tn.mu.Lock()\n\t\t\t\t\t\tclose(pd.accepted)\n\t\t\t\t\t\tn.mu.Unlock()\n\t\t\t\t\t})"}}, "OnAcceptHookCalledOutsideNetMu", "OnAcceptHookOutsideNetMu"},
+	{"on-accept-no-srv-wrapped", "net.go", []edit{{"fc := WrapConn(pd.srvConn, fault)\n\t\t\t\t\tif st != nil {\n\t\t\t\t\t\tst.srvWrapped = fc\n\t\t\t\t\t}\n\t\t\t\t\tinfo := ConnInfo{", "fc := WrapConn(pd.srvConn, fault)\n\t\t\t\t\tinfo := ConnInfo{"}}, "OnAcceptHookSetsSrvWrapped", "OnAcceptHookOutsideNetMu"},
 }
 
 const ctxGuard = "if se.ctx.Err() != nil {\n\t\ts.mu.Unlock()\n\t\treturn sessionAborted\n\t}\n\trep, effect"

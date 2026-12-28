@@ -38,8 +38,8 @@ type coveredFile struct {
 var coveredFiles = []coveredFile{
 	{path: "wiretest/packet.go", sha256: "ab3bb1d8e43688f2f39d4a6e188be1754a23e003f24542f42297d2aea248869c"},
 	{path: "wiretest/pipe.go", sha256: "7af450e9a2eba077f9a956c0b73771659f0c433844110b5ed428073af86e6119"},
-	{path: "wiretest/fault.go", sha256: "5ffa93c08aaf38459e4e6cfd4aa97d3d6dd67cc127c675f552d3e811042702eb"},
-	{path: "wiretest/net.go", sha256: "d49ef4b2b003ef65ac4d15b612e457620a92e5bdf17e8dee946ef0c234923ee2"},
+	{path: "wiretest/fault.go", sha256: "3bfbd6c552cd97c78dac59502acbb364979bb8719d985e977942acf29fae328a"},
+	{path: "wiretest/net.go", sha256: "c15946aa2f350cad56b4cd12f8c99ce31ec8e10a7b5a0ace199853ea3bf665e8"},
 }
 
 type extractedFacts struct {
@@ -84,6 +84,8 @@ type extractedFacts struct {
 	RefuseClearsUnblockedDialsUnderLock                  bool
 	HandshakeWaitsOutsideNetMuAndRespectsBlockers        bool
 	HandshakeBlockedIgnoresClosedListener                bool
+	OnAcceptHookCalledOutsideNetMu                       bool
+	OnAcceptHookSetsSrvWrapped                           bool
 }
 
 func (f extractedFacts) renderTLA() string {
@@ -135,6 +137,8 @@ ResolveCancelsOnNetCloseAndDrainsAfterFunc == %s
 RefuseClearsUnblockedDialsUnderLock == %s
 HandshakeWaitsOutsideNetMuAndRespectsBlockers == %s
 HandshakeBlockedIgnoresClosedListener == %s
+OnAcceptHookCalledOutsideNetMu == %s
+OnAcceptHookSetsSrvWrapped == %s
 ====
 `,
 		b(f.NotifyChanClosesBeforeReplace),
@@ -178,6 +182,8 @@ HandshakeBlockedIgnoresClosedListener == %s
 		b(f.RefuseClearsUnblockedDialsUnderLock),
 		b(f.HandshakeWaitsOutsideNetMuAndRespectsBlockers),
 		b(f.HandshakeBlockedIgnoresClosedListener),
+		b(f.OnAcceptHookCalledOutsideNetMu),
+		b(f.OnAcceptHookSetsSrvWrapped),
 	)
 }
 
@@ -248,6 +254,8 @@ func run() int {
 	fmt.Printf("  RefuseClearsUnblockedDialsUnderLock           = %v\n", facts.RefuseClearsUnblockedDialsUnderLock)
 	fmt.Printf("  HandshakeWaitsOutsideNetMuAndRespectsBlockers = %v\n", facts.HandshakeWaitsOutsideNetMuAndRespectsBlockers)
 	fmt.Printf("  HandshakeBlockedIgnoresClosedListener         = %v\n", facts.HandshakeBlockedIgnoresClosedListener)
+	fmt.Printf("  OnAcceptHookCalledOutsideNetMu                = %v\n", facts.OnAcceptHookCalledOutsideNetMu)
+	fmt.Printf("  OnAcceptHookSetsSrvWrapped                    = %v\n", facts.OnAcceptHookSetsSrvWrapped)
 
 	stageDir := *exportDir
 	cleanup := func() {}
@@ -635,6 +643,8 @@ func extractCodeFacts(repoRoot string) (extractedFacts, error) {
 		RefuseClearsUnblockedDialsUnderLock:                  checkRefuseClearsUnblockedDialsUnderLock(netFile),
 		HandshakeWaitsOutsideNetMuAndRespectsBlockers:        checkHandshakeWaitsOutsideNetMuAndRespectsBlockers(netFile),
 		HandshakeBlockedIgnoresClosedListener:                checkHandshakeBlockedIgnoresClosedListener(netFile),
+		OnAcceptHookCalledOutsideNetMu:                       checkOnAcceptHookCalledOutsideNetMu(netFile),
+		OnAcceptHookSetsSrvWrapped:                           checkOnAcceptHookSetsSrvWrapped(netFile),
 	}, nil
 }
 
@@ -4084,6 +4094,120 @@ func checkHandshakeBlockedIgnoresClosedListener(netFile *ast.File) bool {
 			"lnClosed := ln.pipe.closed",
 			"if pd.blocked {\n\tlnClosed = nil\n}",
 		)
+	}
+	return false
+}
+
+func acceptHookBranch(netFile *ast.File) *ast.BlockStmt {
+	claim := acceptClaimBlock(netFile)
+	if claim == nil {
+		return nil
+	}
+	for _, stmt := range claim.List {
+		if ifs, ok := stmt.(*ast.IfStmt); ok && matchesNode(ifs.Cond, "hook != nil") {
+			return ifs.Body
+		}
+	}
+	return nil
+}
+
+func checkOnAcceptHookCalledOutsideNetMu(netFile *ast.File) bool {
+	branch := acceptHookBranch(netFile)
+	if branch == nil {
+		return false
+	}
+	netMuHeld := true
+	hookCalls := 0
+	hookOutsideMu := false
+	panicClosesAccepted := false
+	afterHookReacquired := false
+	recordsStatsUnderMu := false
+	closesAcceptedUnderMu := false
+	returnsFC := false
+	for _, stmt := range branch.List {
+		switch {
+		case matchesNode(stmt, "n.mu.Unlock()"):
+			netMuHeld = false
+		case matchesNode(stmt, "n.mu.Lock()"):
+			netMuHeld = true
+			if hookCalls == 1 {
+				afterHookReacquired = true
+			}
+		case matchesNode(stmt, "l.recordAcceptedFault(finalFault)"):
+			if afterHookReacquired && netMuHeld {
+				recordsStatsUnderMu = true
+			}
+		case matchesNode(stmt, "close(pd.accepted)"):
+			if afterHookReacquired && netMuHeld {
+				closesAcceptedUnderMu = true
+			}
+		case matchesNode(stmt, "return fc, nil"):
+			if afterHookReacquired && !netMuHeld {
+				returnsFC = true
+			}
+		}
+		assign, ok := stmt.(*ast.AssignStmt)
+		if !ok || len(assign.Rhs) != 1 {
+			continue
+		}
+		call, ok := assign.Rhs[0].(*ast.CallExpr)
+		if !ok || !matchesNode(call.Fun, "runOnAcceptHook") || len(call.Args) != 3 {
+			continue
+		}
+		hookCalls++
+		hookOutsideMu = !netMuHeld
+		if lit, ok := call.Args[2].(*ast.FuncLit); ok {
+			panicClosesAccepted = hasStmts(lit.Body, "n.mu.Lock()", "close(pd.accepted)", "n.mu.Unlock()")
+		}
+	}
+	if hookCalls != 1 || !hookOutsideMu || !panicClosesAccepted || !afterHookReacquired || !recordsStatsUnderMu || !closesAcceptedUnderMu || !returnsFC {
+		return false
+	}
+
+	// Standalone Accept must run runOnAcceptHook outside l.mu, and the
+	// prepare/record helpers must release l.mu before returning.
+	acceptFn := findMethod(netFile, "StreamListener", "Accept")
+	if acceptFn == nil || acceptFn.Body == nil || blockCallsMethod(acceptFn.Body, "Lock") {
+		return false
+	}
+	if !hasStmts(acceptFn.Body,
+		"finalFault := runOnAcceptHook(hook, info, nil)",
+		"l.recordAcceptedFault(finalFault)",
+		"return fc, nil",
+	) {
+		return false
+	}
+	if !methodHasStmts(netFile, "StreamListener", "prepareAcceptedFault", "l.mu.Lock()", "l.mu.Unlock()") ||
+		!methodHasStmts(netFile, "StreamListener", "recordAcceptedFault", "l.mu.Lock()", "l.mu.Unlock()") {
+		return false
+	}
+	if !methodHasStmts(netFile, "Net", "dialTCP",
+		"if pd.claimed {\n\tn.mu.Unlock()\n\t<-pd.accepted\n\treturn cliConn, nil\n}",
+	) {
+		return false
+	}
+	return methodHasStmts(netFile, "", "runOnAcceptHook",
+		"hookDone := false",
+		"defer func() {\n\tif !hookDone {\n\t\t_ = info.Conn.Close()\n\t\tif onPanic != nil {\n\t\t\tonPanic()\n\t\t}\n\t}\n}()",
+		"hook(info)",
+		"hookDone = true",
+		"return info.Conn.Fault()",
+	)
+}
+
+func checkOnAcceptHookSetsSrvWrapped(netFile *ast.File) bool {
+	branch := acceptHookBranch(netFile)
+	if branch == nil {
+		return false
+	}
+	sawWrap := false
+	for _, stmt := range branch.List {
+		if matchesNode(stmt, "n.mu.Unlock()") {
+			return sawWrap
+		}
+		if matchesNode(stmt, "if st != nil {\n\tst.srvWrapped = fc\n}") {
+			sawWrap = true
+		}
 	}
 	return false
 }

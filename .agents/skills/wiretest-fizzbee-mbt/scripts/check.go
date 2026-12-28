@@ -40,7 +40,7 @@ type coveredFile struct {
 }
 
 var coveredFiles = []coveredFile{
-	{path: "wiretest/net.go", sha256: "d49ef4b2b003ef65ac4d15b612e457620a92e5bdf17e8dee946ef0c234923ee2"},
+	{path: "wiretest/net.go", sha256: "c15946aa2f350cad56b4cd12f8c99ce31ec8e10a7b5a0ace199853ea3bf665e8"},
 }
 
 type archiveSpec struct {

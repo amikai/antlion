@@ -13,7 +13,8 @@ CONSTANTS
     EnableDualOps,
     EnableSecondWriter,
     EnableFaultGate,
-    AllowNetClose
+    AllowNetClose,
+    AllowAcceptHook
 
 Halves == {0, 1}
 Endpoints == {"srv", "cli"}
@@ -58,6 +59,7 @@ VARIABLES
     lnClosed,
     acceptPC,
     acceptWoken,
+    acceptSrvWrapped,
     netClientPortInUse,
     netStreamRegistered,
     trackerRem,
@@ -113,7 +115,7 @@ netTopVars == <<netClosed, netCloseCleaning, netPartition, partPC, partWasUnbloc
 \* its share (blockedDone) and of ctx (ctxDone), a refusal that arrived (closeErr),
 \* and the listener.
 pendingVars == <<dialBlocked, dialWaitBlocked, dialShareDone, dialCtxDone, dialRefused, lnClosed>>
-acceptVars == <<acceptPC, acceptWoken>>
+acceptVars == <<acceptPC, acceptWoken, acceptSrvWrapped>>
 dialQueueVars == <<pendingVars, acceptVars>>
 regVars == <<dialPC, dialWoken, dialQueueVars, netClientPortInUse, netStreamRegistered, trackerRem, pendingTrackerFire, closeHoldHalf>>
 dualVars == <<dualPC, dualKind>>
@@ -155,6 +157,7 @@ Init ==
     /\ lnClosed = FALSE
     /\ acceptPC = "idle"
     /\ acceptWoken = FALSE
+    /\ acceptSrvWrapped = FALSE
     /\ netClientPortInUse = FALSE
     /\ netStreamRegistered = FALSE
     /\ trackerRem = 0
@@ -253,7 +256,7 @@ DialEnqueue ==
     /\ dialPC' = "wait_accept"
     /\ dialWoken' = FALSE
     /\ acceptWoken' = (acceptWoken \/ (acceptPC = "parked" /\ QueuedDialWakesAccept))
-    /\ UNCHANGED <<pendingVars, acceptPC>>
+    /\ UNCHANGED <<pendingVars, acceptPC, acceptSrvWrapped>>
     /\ netClientPortInUse' = TRUE
     /\ netStreamRegistered' = TRUE
     /\ trackerRem' = InitTrackerCount
@@ -395,7 +398,7 @@ ListenerClose ==
        IN /\ dialRefused' = (dialRefused \/ refused)
           /\ partitionLeak' = (partitionLeak \/ (refused /\ PathBlocked))
     /\ UNCHANGED <<
-            lockVars, netTopVars, dialPC, dialBlocked, dialWaitBlocked, dialShareDone, dialCtxDone, acceptPC,
+            lockVars, netTopVars, dialPC, dialBlocked, dialWaitBlocked, dialShareDone, dialCtxDone, acceptPC, acceptSrvWrapped,
             netClientPortInUse, netStreamRegistered, trackerRem, pendingTrackerFire, closeHoldHalf,
             dualVars, halfStateVars, halfWaitVars, faultVars, readSemViolation, signalLost
        >>
@@ -427,8 +430,47 @@ AcceptStep ==
        ELSE /\ acceptPC' = "parked"
             /\ UNCHANGED <<dialPC, dialWoken, pendingVars, partitionLeak>>
     /\ UNCHANGED <<
-            lockVars, netTopVars, netClientPortInUse, netStreamRegistered, trackerRem, pendingTrackerFire, closeHoldHalf,
+            lockVars, netTopVars, netClientPortInUse, netStreamRegistered, trackerRem, pendingTrackerFire, closeHoldHalf, acceptSrvWrapped,
             dualVars, halfStateVars, halfWaitVars, faultVars, readSemViolation, signalLost
+       >>
+
+\* acceptFromNet with a SetOnAccept hook claims the dial, stores
+\* st.srvWrapped = fc under Net.mu, releases Net.mu before invoking the hook,
+\* and re-acquires Net.mu to finalize stats and close(pd.accepted).
+AcceptHookBegin ==
+    /\ AllowAcceptHook
+    /\ netMu = "free"
+    /\ \/ (acceptPC = "idle" /\ dialPC # "aborted" /\ ~netClosed /\ faultOps = 0)
+       \/ (acceptPC = "parked" /\ acceptWoken)
+    /\ ~netClosed
+    /\ ~lnClosed
+    /\ dialPC = "wait_accept"
+    /\ ~PathBlocked
+    /\ ~DialEnded
+    /\ acceptPC' = "in_hook"
+    /\ acceptWoken' = FALSE
+    /\ acceptSrvWrapped' = OnAcceptHookSetsSrvWrapped
+    /\ dialPC' = "claimed_in_hook"
+    /\ dialWoken' = FALSE
+    /\ dialBlocked' = FALSE
+    /\ dialWaitBlocked' = FALSE
+    /\ dialShareDone' = FALSE
+    /\ dialCtxDone' = FALSE
+    /\ dialRefused' = FALSE
+    /\ netMu' = IF OnAcceptHookCalledOutsideNetMu THEN "free" ELSE "accept_hook"
+    /\ UNCHANGED <<
+            halfMu, netTopVars, lnClosed, netClientPortInUse, netStreamRegistered, trackerRem, pendingTrackerFire, closeHoldHalf,
+            dualVars, halfStateVars, halfWaitVars, faultVars, obsVars
+       >>
+
+AcceptHookFinish ==
+    /\ acceptPC = "in_hook"
+    /\ netMu = "free"
+    /\ acceptPC' = "done"
+    /\ dialPC' = "connected"
+    /\ UNCHANGED <<
+            lockVars, netTopVars, dialWoken, dialQueueVars, netClientPortInUse, netStreamRegistered, trackerRem, pendingTrackerFire, closeHoldHalf,
+            dualVars, halfStateVars, halfWaitVars, faultVars, obsVars
        >>
 
 DialCancel ==
@@ -486,7 +528,7 @@ NetHealBegin(links) ==
             /\ acceptWoken' = (acceptWoken \/ (acceptPC = "parked" /\ HealNotifiesWaiters))
     /\ UNCHANGED <<
             halfMu, netClosed, netCloseCleaning, partOps,
-            dialPC, pendingVars, acceptPC, netClientPortInUse, netStreamRegistered, trackerRem, pendingTrackerFire, closeHoldHalf,
+            dialPC, pendingVars, acceptPC, acceptSrvWrapped, netClientPortInUse, netStreamRegistered, trackerRem, pendingTrackerFire, closeHoldHalf,
             dualVars, halfStateVars, halfWaitVars, faultVars, obsVars
        >>
 
@@ -547,7 +589,7 @@ NetPartitionSyncHalf1AndUnlock ==
     /\ partWasUnblock' = FALSE
     /\ UNCHANGED <<
             halfMu, netClosed, netCloseCleaning, netPartition, partOps,
-            dialPC, dialWaitBlocked, dialShareDone, dialCtxDone, lnClosed, acceptPC, netClientPortInUse, netStreamRegistered, trackerRem, pendingTrackerFire, closeHoldHalf,
+            dialPC, dialWaitBlocked, dialShareDone, dialCtxDone, lnClosed, acceptPC, acceptSrvWrapped, netClientPortInUse, netStreamRegistered, trackerRem, pendingTrackerFire, closeHoldHalf,
             dualVars,
             readSeen, writeSeen, buf, nextToken, delivered, sentBeforeFin,
             readClosed, writeClosed, readReset, writeReset,
@@ -1310,7 +1352,7 @@ NetClosePhase1 ==
     /\ netMu' = "free"
     /\ UNCHANGED <<
             halfMu, netPartition, partPC, partWasUnblock, partOps,
-            dialPC, pendingVars, acceptPC, trackerRem, pendingTrackerFire, closeHoldHalf,
+            dialPC, pendingVars, acceptPC, acceptSrvWrapped, trackerRem, pendingTrackerFire, closeHoldHalf,
             dualVars, halfStateVars, halfWaitVars, faultVars, obsVars
        >>
 
@@ -1406,6 +1448,8 @@ StepDialCtxEnds == DialCtxEnds
 StepDialContextReenters == DialContextReenters
 StepListenerClose == ListenerClose
 StepAcceptStep == AcceptStep
+StepAcceptHookBegin == AcceptHookBegin
+StepAcceptHookFinish == AcceptHookFinish
 StepDialCancel == DialCancel
 StepNetPartitionBegin == \E links \in Links : NetPartitionBegin(links)
 \* PartialHeal opens one direction at a time, like Release of one directed link.
@@ -1449,6 +1493,8 @@ Next ==
     \/ StepDialContextReenters
     \/ StepListenerClose
     \/ StepAcceptStep
+    \/ StepAcceptHookBegin
+    \/ StepAcceptHookFinish
     \/ StepDialCancel
     \/ StepNetPartitionBegin
     \/ StepNetHealBegin
@@ -1610,6 +1656,11 @@ ObservedSignalPersists ==
 
 \* Accept never returns a connection whose dial already failed.
 AcceptClaimsLiveDial == dialPC # "misclaimed"
+
+\* A SetOnAccept hook runs outside Net.mu with st.srvWrapped already stored so
+\* Net.Close closes the FaultConn if shutdown overlaps the hook.
+OnAcceptHookOutsideNetMu ==
+    acceptPC = "in_hook" => (netMu # "accept_hook" /\ acceptSrvWrapped)
 
 NoPendingTracker ==
     /\ ~pendingTrackerFire
