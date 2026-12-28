@@ -9,6 +9,7 @@ import (
 	"net"
 	"sync"
 
+	"github.com/amikai/testkit/wiretest"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
@@ -29,6 +30,8 @@ var errDropReply = errors.New("drop the reply")
 // by equality, every update is an upsert that matches nothing, and there are no
 // indexes besides the one on _id.
 type mongod struct {
+	vnet              *wiretest.Net
+	addr              net.Addr
 	maxWriteBatchSize int
 
 	// before, if set, runs before a command is carried out, and after runs
@@ -36,22 +39,24 @@ type mongod struct {
 	before, after func(name string, cmd bson.Raw) error
 
 	mu    sync.Mutex
-	conns []net.Conn
 	colls map[string][]bson.Raw // by namespace, in the order of insertion
 	done  map[string]bson.D     // replies to retryable writes, by session and number
 }
 
-func startServer(ln net.Listener) *mongod {
-	m := &mongod{maxWriteBatchSize: 100_000, colls: map[string][]bson.Raw{}, done: map[string]bson.D{}}
+func startServer(vnet *wiretest.Net, ln net.Listener) *mongod {
+	m := &mongod{
+		vnet:              vnet,
+		addr:              ln.Addr(),
+		maxWriteBatchSize: 100_000,
+		colls:             map[string][]bson.Raw{},
+		done:              map[string]bson.D{},
+	}
 	go func() {
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			m.mu.Lock()
-			m.conns = append(m.conns, conn)
-			m.mu.Unlock()
 			go func() {
 				defer conn.Close()
 				for m.serveOne(conn) == nil {
@@ -64,12 +69,7 @@ func startServer(ln net.Listener) *mongod {
 
 // disconnect closes every connection. The server accepts new ones.
 func (m *mongod) disconnect() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, conn := range m.conns {
-		conn.Close()
-	}
-	m.conns = nil
+	m.vnet.CloseConnections(m.addr)
 }
 
 // insert adds a document unless its _id is taken.

@@ -31,7 +31,7 @@ func run(t *testing.T, opts *options.ClientOptions, f func(t *testing.T, vnet *w
 	synctest.Test(t, func(t *testing.T) {
 		vnet := wiretest.NewNet(1)
 		defer vnet.Close()
-		server := startServer(vnet.MustListen("tcp", serverAddr))
+		server := startServer(vnet, vnet.MustListen("tcp", serverAddr))
 		client, err := mongo.Connect(opts.ApplyURI("mongodb://" + serverAddr + "/?replicaSet=rs").
 			SetDialer(vnet.Dialer("10.0.0.1")))
 		require.NoError(t, err)
@@ -73,7 +73,7 @@ func testDisconnect(t *testing.T, connectTimeout time.Duration) {
 	synctest.Test(t, func(t *testing.T) {
 		vnet := wiretest.NewNet(1)
 		defer vnet.Close()
-		server := startServer(vnet.MustListen("tcp", serverAddr))
+		server := startServer(vnet, vnet.MustListen("tcp", serverAddr))
 		silence := make(chan struct{})
 		server.before = func(string, bson.Raw) error {
 			<-silence
