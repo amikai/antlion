@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/testkit/wiretest"
 )
 
 const (
@@ -801,6 +803,14 @@ type iterState struct {
 	startTime    time.Time
 	failed       atomic.Bool
 	skipped      atomic.Bool
+
+	netMu         lock.Mutex
+	nets          map[*wiretest.Net]*netBinding
+	listeners     map[*wiretest.StreamListener]*listenerBinding
+	connsByAddr   map[netip.AddrPort][]*wiretest.FaultConn
+	connsByRaw    map[string][]*wiretest.FaultConn
+	dropPacket    map[netip.AddrPort]int
+	armedConnDrop map[*wiretest.FaultConn]int
 }
 
 func newIterState(runIdx int, plan Plan, isReplay bool, cfg *config) *iterState {
@@ -809,18 +819,24 @@ func newIterState(runIdx int, plan Plan, isReplay bool, cfg *config) *iterState 
 		targets[stepTarget{site: s.Site, at: s.At}] = s.Action
 	}
 	return &iterState{
-		runIdx:       runIdx,
-		plan:         plan,
-		maxFaults:    cfg.maxFaults,
-		maxPerSite:   cfg.maxPerSite,
-		isReplay:     isReplay,
-		targets:      targets,
-		fired:        make(map[stepTarget]bool, len(plan.steps)),
-		siteCounts:   make(map[string]uint64),
-		openBefore:   make(map[string][]*OpScope),
-		preFirstSeen: make(map[stepTarget]bool),
-		helperPCs:    make(map[uintptr]struct{}),
-		stagedTrue:   make(map[string]int),
+		runIdx:        runIdx,
+		plan:          plan,
+		maxFaults:     cfg.maxFaults,
+		maxPerSite:    cfg.maxPerSite,
+		isReplay:      isReplay,
+		targets:       targets,
+		fired:         make(map[stepTarget]bool, len(plan.steps)),
+		siteCounts:    make(map[string]uint64),
+		openBefore:    make(map[string][]*OpScope),
+		preFirstSeen:  make(map[stepTarget]bool),
+		helperPCs:     make(map[uintptr]struct{}),
+		stagedTrue:    make(map[string]int),
+		nets:          make(map[*wiretest.Net]*netBinding),
+		listeners:     make(map[*wiretest.StreamListener]*listenerBinding),
+		connsByAddr:   make(map[netip.AddrPort][]*wiretest.FaultConn),
+		connsByRaw:    make(map[string][]*wiretest.FaultConn),
+		dropPacket:    make(map[netip.AddrPort]int),
+		armedConnDrop: make(map[*wiretest.FaultConn]int),
 	}
 }
 

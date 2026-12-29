@@ -23,18 +23,24 @@
 // Because plans execute in breadth-first order, stopping at the first failure
 // produces a counterexample with minimum injected fault count.
 //
-// # Operation boundaries and reply loss
+// # Network, stream, dial, and protocol-double composition
 //
-// Stateful servers distinguish aborting before an effect from losing the reply
-// after the effect commits:
+// Transport hooks and operation-boundary hooks compose on the same [wiretest.Net]
+// or standalone listener without modifying core wiretest files:
 //
-//   - [T.Op] and [T.RunOp] return [OpPass], [OpFailBefore], or [OpFailAfter]
-//     (or only [OpFailBefore] when [ReadOnly] is passed).
-//   - [T.BeginOp] returns an [*OpScope] whose [OpScope.FailBefore] and
-//     [OpScope.FailAfter] methods split pre-commit and post-commit fault points
-//     across an in-flight operation.
-//   - [T.FailBefore] and [T.FailAfter] correlate separate before and after
-//     callbacks on sequential servers under one occurrence counter.
+//   - [T.AttachNet], [T.HookPackets], and [T.HookAccept] share a unified
+//     multiplexer on [*wiretest.Net]. [T.TrackListenerAccept] and
+//     [T.HookListenerAccept] attach directly to a [*wiretest.StreamListener].
+//   - [T.WrapConn] and [T.WrapListener] explore per-transfer Read and Write
+//     faults while forwarding [*wiretest.FaultConn] controls and virtual
+//     DialContext methods. [T.WrapDialContext] explores client dial failures
+//     and optional stream faults on established connections.
+//   - [T.Op], [T.RunOp], [T.BeginOp], [T.FailBefore], and [T.FailAfter] split
+//     pre-commit abort ([OpFailBefore]) from post-commit reply loss
+//     ([OpFailAfter]). Pairing [OpFailAfter] with [T.DropReplyConn],
+//     [T.DropReplyAddr], or [T.DropReplyPacket] lets a protocol server commit
+//     its state change and drop the outbound TCP or UDP reply without double
+//     counting the dropped reply as a separate transport fault site.
 //
 // # Single-line replay
 //

@@ -1,0 +1,961 @@
+package explore_test
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/amikai/testkit/dnstest"
+	"github.com/amikai/testkit/internal/leaktest"
+	"github.com/amikai/testkit/modbustest"
+	"github.com/amikai/testkit/snmptest"
+	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/explore"
+)
+
+func TestModbusTCPFailBeforeVsFailAfterAndArmedConnDrop(t *testing.T) {
+	base := leaktest.Snapshot()
+	defer func() {
+		if leaked := leaktest.Check(base); leaked != "" {
+			t.Fatalf("leaked goroutines:\n%s", leaked)
+		}
+	}()
+
+	readHoldingReg0 := func(conn net.Conn, txID uint16) (uint16, error) {
+		pdu := []byte{0x00, 0x00, 0x00, 0x01}
+		req := modbustest.Frame{
+			Header: modbustest.MBAPHeader{
+				TransactionID: txID,
+				ProtocolID:    0,
+				Length:        uint16(1 + 1 + len(pdu)),
+				UnitID:        1,
+			},
+			Function: modbustest.FuncReadHoldingRegisters,
+			Data:     pdu,
+		}
+		wire, err := req.MarshalBinary()
+		if err != nil {
+			return 0, err
+		}
+		if _, err := conn.Write(wire); err != nil {
+			return 0, err
+		}
+		resp, _, err := modbustest.ReadFrame(conn, modbustest.MaxPDULength)
+		if err != nil {
+			return 0, err
+		}
+		if resp.IsException() || len(resp.Data) < 3 {
+			return 0, fmt.Errorf("unexpected read response: %+v", resp)
+		}
+		return binary.BigEndian.Uint16(resp.Data[1:3]), nil
+	}
+
+	writeSingleReg0 := func(conn net.Conn, txID, val uint16) error {
+		var pdu [4]byte
+		binary.BigEndian.PutUint16(pdu[0:2], 0)
+		binary.BigEndian.PutUint16(pdu[2:4], val)
+		req := modbustest.Frame{
+			Header: modbustest.MBAPHeader{
+				TransactionID: txID,
+				ProtocolID:    0,
+				Length:        uint16(1 + 1 + len(pdu)),
+				UnitID:        1,
+			},
+			Function: modbustest.FuncWriteSingleRegister,
+			Data:     pdu[:],
+		}
+		wire, err := req.MarshalBinary()
+		if err != nil {
+			return err
+		}
+		if _, err := conn.Write(wire); err != nil {
+			return err
+		}
+		resp, _, err := modbustest.ReadFrame(conn, modbustest.MaxPDULength)
+		if err != nil {
+			return err
+		}
+		if resp.IsException() {
+			return fmt.Errorf("modbus exception: %v", resp.Exception())
+		}
+		return nil
+	}
+
+	runScenario := func(x *explore.T, idempotent bool) {
+		vnet := wiretest.NewNet(1)
+		x.Cleanup(func() { _ = vnet.Close() })
+		x.AttachNet(vnet)
+
+		rawLn := vnet.MustListen("tcp", "10.0.0.2:502")
+		srv := modbustest.NewUnstartedServer(x)
+		srv.Listener = x.WrapListener(rawLn, "srv:write")
+		srv.SetHoldingRegisters(0, 5)
+
+		hitBefore := x.Goal("modbus-write-fail-before")
+		hitAfter := x.Goal("modbus-write-fail-after")
+
+		srv.SetOnRequest(func(ex *modbustest.Exchange) {
+			if ex.Request.Function != modbustest.FuncWriteSingleRegister {
+				return
+			}
+			switch x.Op("modbus:write") {
+			case explore.OpFailBefore:
+				hitBefore.Reach()
+				ex.Drop()
+				ex.CloseConn = true
+			case explore.OpFailAfter:
+				hitAfter.Reach()
+				x.DropReplyConn(ex.RemoteAddr, wiretest.DropReset)
+			}
+		})
+		srv.Start()
+
+		dial := vnet.Dialer("10.0.0.10")
+		var txID uint16
+
+		var targetVal uint16
+		haveTarget := false
+
+		var lastErr error
+		for attempt := range 4 {
+			conn, err := dial.DialContext(x.Context(), "tcp", srv.Addr)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			if !idempotent || !haveTarget {
+				txID++
+				cur, rErr := readHoldingReg0(conn, txID)
+				if rErr != nil {
+					_ = conn.Close()
+					lastErr = rErr
+					continue
+				}
+				targetVal = cur + 10
+				haveTarget = true
+			}
+			txID++
+			wErr := writeSingleReg0(conn, txID, targetVal)
+			_ = conn.Close()
+			if wErr == nil {
+				lastErr = nil
+				break
+			}
+			lastErr = fmt.Errorf("attempt %d: %w", attempt+1, wErr)
+		}
+		if lastErr != nil {
+			x.Fatalf("modbus client exhausted retries: %v", lastErr)
+		}
+		got := srv.HoldingRegisters(0, 1)[0]
+		if got != 15 {
+			x.Fatalf("holding register[0] = %d, want 15", got)
+		}
+	}
+
+	_, err := explore.Check(t, func(x *explore.T) {
+		runScenario(x, false)
+	})
+	var expErr *explore.Error
+	if !errors.As(err, &expErr) {
+		t.Fatalf("buggy modbus client err = %v, want *explore.Error", err)
+	}
+	f := expErr.Failures[0]
+	if f.Plan.String() != "modbus:write@1=fail-after" {
+		t.Fatalf("buggy modbus Plan = %q, want \"modbus:write@1=fail-after\"\n%s", f.Plan, expErr)
+	}
+	srvWrites := 0
+	for _, ev := range f.Trace {
+		if ev.Site == "srv:write" {
+			srvWrites++
+		}
+	}
+	if srvWrites != 3 {
+		t.Fatalf("srv:write trace count = %d, want 3 (4th dropped reply skipped by armedConnDrop); trace=%+v", srvWrites, f.Trace)
+	}
+
+	repReplay, errReplay := explore.Check(t, func(x *explore.T) {
+		runScenario(x, false)
+	}, explore.WithReplay("modbus:write@1=fail-after"))
+	if errReplay == nil || repReplay.Runs != 1 {
+		t.Fatalf("replay = (runs=%d, err=%v), want 1 failing run", repReplay.Runs, errReplay)
+	}
+
+	repFixed := explore.Explore(t, func(x *explore.T) {
+		runScenario(x, true)
+	})
+	if repFixed.Sometimes["modbus-write-fail-before"].TrueCount == 0 ||
+		repFixed.Sometimes["modbus-write-fail-after"].TrueCount == 0 {
+		t.Fatalf("Sometimes stats = %+v, want both FailBefore and FailAfter goals reached", repFixed.Sometimes)
+	}
+}
+
+func TestSNMPUDPFailBeforeVsFailAfterAndDropReplyPacketDedup(t *testing.T) {
+	base := leaktest.Snapshot()
+	defer func() {
+		if leaked := leaktest.Check(base); leaked != "" {
+			t.Fatalf("leaked goroutines:\n%s", leaked)
+		}
+	}()
+
+	const targetOID = "1.3.6.1.2.1.1.5.0"
+
+	sendSNMP := func(ctx context.Context, dial *wiretest.Dialer, addr string, pkt snmptest.Packet) (snmptest.Packet, error) {
+		conn, err := dial.DialContext(ctx, "udp", addr)
+		if err != nil {
+			return snmptest.Packet{}, err
+		}
+		defer conn.Close()
+
+		wire, err := pkt.MarshalBinary()
+		if err != nil {
+			return snmptest.Packet{}, err
+		}
+		_ = conn.SetDeadline(time.Now().Add(100 * time.Millisecond))
+		if _, err := conn.Write(wire); err != nil {
+			return snmptest.Packet{}, err
+		}
+		var buf [2048]byte
+		n, err := conn.Read(buf[:])
+		if err != nil {
+			return snmptest.Packet{}, err
+		}
+		return snmptest.ParsePacket(buf[:n])
+	}
+
+	runSNMP := func(x *explore.T, reconcileOnTimeout bool) {
+		vnet := wiretest.NewNet(1)
+		x.Cleanup(func() { _ = vnet.Close() })
+
+		agentConn := vnet.MustListenPacket("udp", "10.0.0.3:161")
+		x.HookPackets(vnet, explore.WithPacketServers(agentConn.LocalAddr()))
+
+		agent := snmptest.NewUnstartedAgent(x)
+		agent.Conn = agentConn
+		agent.Set(targetOID, snmptest.OctetString("init"))
+
+		reconciledAfterDrop := x.Goal("snmp-reconciled-after-reply-loss")
+
+		agent.SetOnPacket(func(ex *snmptest.Exchange) {
+			if ex.Request.PDUType != snmptest.PDUSetRequest {
+				return
+			}
+			switch x.Op("snmp:set") {
+			case explore.OpFailBefore:
+				ex.Drop()
+			case explore.OpFailAfter:
+				x.DropReplyPacket(ex.RemoteAddr)
+			}
+		})
+		agent.Start()
+
+		dial := vnet.Dialer("10.0.0.10")
+		reqID := int32(1)
+
+		desired := "gen-1"
+		applied := false
+		for attempt := range 5 {
+			if attempt > 0 && reconcileOnTimeout {
+				reqID++
+				getResp, gErr := sendSNMP(x.Context(), dial, agent.Addr, snmptest.Packet{
+					Version:   snmptest.Version2c,
+					Community: "public",
+					PDUType:   snmptest.PDUGetRequest,
+					RequestID: reqID,
+					VarBinds:  []snmptest.VarBind{{OID: snmptest.MustParseOID(targetOID), Value: snmptest.Null()}},
+				})
+				if gErr == nil && len(getResp.VarBinds) == 1 {
+					if b, ok := getResp.VarBinds[0].Value.Bytes(); ok && string(b) == desired {
+						reconciledAfterDrop.Reach()
+						applied = true
+						break
+					}
+				}
+			} else if attempt > 0 && !reconcileOnTimeout {
+				desired = fmt.Sprintf("gen-%d", attempt+1)
+			}
+
+			reqID++
+			_, sErr := sendSNMP(x.Context(), dial, agent.Addr, snmptest.Packet{
+				Version:   snmptest.Version2c,
+				Community: "private",
+				PDUType:   snmptest.PDUSetRequest,
+				RequestID: reqID,
+				VarBinds:  []snmptest.VarBind{{OID: snmptest.MustParseOID(targetOID), Value: snmptest.OctetString(desired)}},
+			})
+			if sErr == nil {
+				applied = true
+				break
+			}
+		}
+
+		if !applied {
+			x.Fatal("SNMP SET exhausted all retries")
+		}
+		gotVal, ok := agent.Get(targetOID)
+		gotBytes, hasBytes := gotVal.Bytes()
+		if !ok || !hasBytes || string(gotBytes) != "gen-1" {
+			x.Fatalf("MIB sysName = %q, want \"gen-1\"", string(gotBytes))
+		}
+	}
+
+	_, err := explore.Check(t, func(x *explore.T) {
+		runSNMP(x, false)
+	})
+	var expErr *explore.Error
+	if !errors.As(err, &expErr) {
+		t.Fatalf("buggy SNMP client err = %v, want *explore.Error", err)
+	}
+	if expErr.Failures[0].Plan.Len() != 1 {
+		t.Fatalf("expected 1-fault counterexample, got %s", expErr.Failures[0].Plan)
+	}
+
+	_, replayErr := explore.Check(t, func(x *explore.T) {
+		runSNMP(x, false)
+	}, explore.WithReplay("snmp:set@1=fail-after"))
+	if !errors.As(replayErr, &expErr) {
+		t.Fatalf("Replay(\"snmp:set@1=fail-after\") err = %v, want *explore.Error", replayErr)
+	}
+	replySites := 0
+	for _, ev := range expErr.Failures[0].Trace {
+		if ev.Site == "udp:10.0.0.3:161->10.0.0.10" {
+			replySites++
+		}
+	}
+	if replySites != 1 {
+		t.Fatalf("HookPackets reply site count = %d, want 1 (dropped FailAfter reply suppressed); trace=%+v",
+			replySites, expErr.Failures[0].Trace)
+	}
+
+	rep := explore.Explore(t, func(x *explore.T) {
+		runSNMP(x, true)
+	})
+	if rep.Sometimes["snmp-reconciled-after-reply-loss"].TrueCount == 0 {
+		t.Fatalf("expected snmp-reconciled-after-reply-loss goal to be satisfied: %+v", rep.Sometimes)
+	}
+}
+
+func TestDNSTestUDPToTCPFallbackRetryOnlySecondFault(t *testing.T) {
+	base := leaktest.Snapshot()
+	defer func() {
+		if leaked := leaktest.Check(base); leaked != "" {
+			t.Fatalf("leaked goroutines:\n%s", leaked)
+		}
+	}()
+
+	buildQuery := func(txID uint16) []byte {
+		msg := dnstest.Message{
+			Header: dnstest.Header{
+				ID:               txID,
+				RecursionDesired: true,
+			},
+			Questions: []dnstest.Question{{
+				Name:  "svc.example.test.",
+				Type:  dnstest.TypeA,
+				Class: dnstest.ClassIN,
+			}},
+		}
+		wire, err := msg.MarshalBinary()
+		if err != nil {
+			panic(err)
+		}
+		return wire
+	}
+
+	queryUDP := func(ctx context.Context, dial *wiretest.Dialer, addr string, wire []byte) (dnstest.Message, error) {
+		conn, err := dial.DialContext(ctx, "udp", addr)
+		if err != nil {
+			return dnstest.Message{}, err
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(50 * time.Millisecond))
+		if _, err := conn.Write(wire); err != nil {
+			return dnstest.Message{}, err
+		}
+		var buf [512]byte
+		n, err := conn.Read(buf[:])
+		if err != nil {
+			return dnstest.Message{}, err
+		}
+		msg, err := dnstest.ParseMessage(buf[:n])
+		if err != nil {
+			return dnstest.Message{}, err
+		}
+		if msg.Header.Truncated || len(msg.Answers) == 0 {
+			return dnstest.Message{}, errors.New("truncated or empty UDP answer")
+		}
+		return msg, nil
+	}
+
+	queryTCP := func(ctx context.Context, dial *wiretest.Dialer, addr string, wire []byte) (dnstest.Message, error) {
+		conn, err := dial.DialContext(ctx, "tcp", addr)
+		if err != nil {
+			return dnstest.Message{}, err
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(100 * time.Millisecond))
+
+		var frame []byte
+		frame = binary.BigEndian.AppendUint16(frame, uint16(len(wire)))
+		frame = append(frame, wire...)
+		if _, err := conn.Write(frame); err != nil {
+			return dnstest.Message{}, err
+		}
+		var lenBuf [2]byte
+		if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
+			return dnstest.Message{}, err
+		}
+		respBuf := make([]byte, binary.BigEndian.Uint16(lenBuf[:]))
+		if _, err := io.ReadFull(conn, respBuf); err != nil {
+			return dnstest.Message{}, err
+		}
+		return dnstest.ParseMessage(respBuf)
+	}
+
+	runDNS := func(x *explore.T, tcpAttempts int) {
+		vnet := wiretest.NewNet(1)
+		x.Cleanup(func() { _ = vnet.Close() })
+
+		udpConn := vnet.MustListenPacket("udp", "10.0.0.53:53")
+		tcpLn := vnet.MustListen("tcp", "10.0.0.53:53")
+
+		x.HookPackets(vnet,
+			explore.WithPacketServers(udpConn.LocalAddr()),
+			explore.WithPacketFaults(explore.PacketDrop(), explore.PacketTruncate(8)),
+		)
+		x.HookAccept(vnet,
+			explore.WithAcceptFaults(explore.AcceptReset()),
+		)
+
+		srv := dnstest.NewUnstartedServer(x)
+		srv.PacketConn = udpConn
+		srv.Listener = tcpLn
+		srv.SetRecords("svc.example.test.", dnstest.RecordA("svc.example.test.", "10.0.0.99", 60))
+		srv.Start()
+
+		tcpRecovered := x.Goal("dns-tcp-fallback-after-reset")
+		dial := vnet.Dialer("10.0.0.10")
+		wire := buildQuery(0x4242)
+
+		msg, err := queryUDP(x.Context(), dial, srv.Addr, wire)
+		if err != nil {
+			for attempt := range tcpAttempts {
+				msg, err = queryTCP(x.Context(), dial, srv.Addr, wire)
+				if err == nil {
+					if attempt > 0 {
+						tcpRecovered.Reach()
+					}
+					break
+				}
+			}
+		}
+		if err != nil {
+			x.Fatalf("DNS lookup failed: %v", err)
+		}
+		if len(msg.Answers) != 1 || net.IP(msg.Answers[0].Data).String() != "10.0.0.99" {
+			x.Fatalf("unexpected DNS answers: %+v", msg.Answers)
+		}
+	}
+
+	_, err := explore.Check(t, func(x *explore.T) {
+		runDNS(x, 1)
+	})
+	var expErr *explore.Error
+	if !errors.As(err, &expErr) {
+		t.Fatalf("DNS 1-attempt TCP fallback err = %v, want *explore.Error", err)
+	}
+	failPlan := expErr.Failures[0].Plan
+	if failPlan.Len() != 2 {
+		t.Fatalf("failPlan = %s, want 2-fault UDP + TCP fallback plan", failPlan)
+	}
+	if !strings.Contains(failPlan.String(), "tcp:10.0.0.10->10.0.0.53:53@1=reset") {
+		t.Fatalf("failPlan = %s, want retry-only tcp accept reset step", failPlan)
+	}
+
+	rep := explore.Explore(t, func(x *explore.T) {
+		runDNS(x, 2)
+	})
+	if rep.Sometimes["dns-tcp-fallback-after-reset"].TrueCount == 0 {
+		t.Fatalf("expected dns-tcp-fallback-after-reset goal to be reached: %+v", rep.Sometimes)
+	}
+}
+
+func TestCustomBatchServerCatchesInjectedTwoFaultRetryBug(t *testing.T) {
+	base := leaktest.Snapshot()
+	defer func() {
+		if leaked := leaktest.Check(base); leaked != "" {
+			t.Fatalf("leaked goroutines:\n%s", leaked)
+		}
+	}()
+
+	runBatchScenario := func(x *explore.T, preserveIDOnSecondFault bool) {
+		vnet := wiretest.NewNet(1)
+		x.Cleanup(func() { _ = vnet.Close() })
+		x.AttachNet(vnet)
+
+		ln := vnet.MustListen("tcp", "10.0.0.20:9000")
+		x.Cleanup(func() { _ = ln.Close() })
+
+		var (
+			docs    []string
+			seenIDs = make(map[string]bool)
+		)
+
+		type rpcReq struct {
+			clientAP netip.AddrPort
+			line     string
+			replyCh  chan string
+		}
+		reqCh := make(chan rpcReq)
+		srvDone := make(chan struct{})
+		go func() {
+			defer close(srvDone)
+			for req := range reqCh {
+				fields := strings.Fields(req.line)
+				if len(fields) != 2 {
+					req.replyCh <- "ERR\n"
+					continue
+				}
+				cmd, id := fields[0], fields[1]
+				switch cmd {
+				case "INSERT":
+					op := x.BeginOp("op:insert")
+					if op.FailBefore() {
+						req.replyCh <- ""
+						continue
+					}
+					if !seenIDs[id] {
+						seenIDs[id] = true
+						docs = append(docs, id)
+					}
+					if op.FailAfter() {
+						x.DropReplyConn(req.clientAP, wiretest.DropReset)
+					}
+					req.replyCh <- "OK\n"
+
+				case "CHECK":
+					if x.Op("op:check", explore.ReadOnly()) == explore.OpFailBefore {
+						req.replyCh <- ""
+						continue
+					}
+					if seenIDs[id] {
+						req.replyCh <- "FOUND\n"
+					} else {
+						req.replyCh <- "MISSING\n"
+					}
+				}
+			}
+		}()
+
+		acceptDone := make(chan struct{})
+		go func() {
+			defer close(acceptDone)
+			defer close(reqCh)
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				clientAP := netip.MustParseAddrPort(conn.RemoteAddr().String())
+				sc := bufio.NewScanner(conn)
+				for sc.Scan() {
+					replyCh := make(chan string, 1)
+					reqCh <- rpcReq{clientAP: clientAP, line: sc.Text(), replyCh: replyCh}
+					resp := <-replyCh
+					if resp == "" {
+						_ = conn.Close()
+						break
+					}
+					if _, wErr := conn.Write([]byte(resp)); wErr != nil {
+						_ = conn.Close()
+						break
+					}
+				}
+				_ = conn.Close()
+			}
+		}()
+		x.Cleanup(func() {
+			_ = ln.Close()
+			<-acceptDone
+			<-srvDone
+		})
+
+		dialFn := x.WrapDialContext(
+			vnet.Dialer("10.0.0.10").DialContext,
+			"client:dial",
+			explore.WithDialFaults(explore.DialRefused(), explore.DialTimeout()),
+		)
+
+		callRPC := func(line string) (string, error) {
+			conn, err := dialFn(x.Context(), "tcp", "10.0.0.20:9000")
+			if err != nil {
+				return "", err
+			}
+			defer conn.Close()
+			if _, err := conn.Write([]byte(line + "\n")); err != nil {
+				return "", err
+			}
+			r := bufio.NewReader(conn)
+			resp, err := r.ReadString('\n')
+			if err != nil {
+				return "", err
+			}
+			return strings.TrimSpace(resp), nil
+		}
+
+		docID := "order-100"
+		succeeded := false
+		needReconcile := false
+
+		for attempt := range 4 {
+			if needReconcile {
+				chk, cErr := callRPC("CHECK " + docID)
+				if cErr == nil {
+					if chk == "FOUND" {
+						succeeded = true
+						break
+					}
+					needReconcile = false
+				} else if !preserveIDOnSecondFault {
+					docID = fmt.Sprintf("order-100-fallback-%d", attempt)
+					needReconcile = false
+				} else {
+					continue
+				}
+			}
+
+			resp, err := callRPC("INSERT " + docID)
+			if err == nil && resp == "OK" {
+				succeeded = true
+				break
+			}
+			needReconcile = true
+		}
+
+		if !succeeded {
+			x.Fatal("batch client failed to complete insert")
+		}
+		if len(docs) != 1 {
+			x.Fatalf("duplicate documents inserted: %v (want exactly 1)", docs)
+		}
+	}
+
+	explore.Explore(t, func(x *explore.T) {
+		runBatchScenario(x, false)
+	}, explore.WithMaxFaults(1))
+
+	_, err := explore.Check(t, func(x *explore.T) {
+		runBatchScenario(x, false)
+	}, explore.WithMaxFaults(2))
+	var expErr *explore.Error
+	if !errors.As(err, &expErr) {
+		t.Fatalf("expected 2-fault bug caught, got err=%v", err)
+	}
+	f := expErr.Failures[0]
+	if f.Plan.Len() != 2 {
+		t.Fatalf("counterexample plan = %s, want 2-fault plan\n%s", f.Plan, expErr)
+	}
+
+	repReplay, errReplay := explore.Check(t, func(x *explore.T) {
+		runBatchScenario(x, false)
+	}, explore.WithReplayPlan(f.Plan))
+	if errReplay == nil || repReplay.Runs != 1 {
+		t.Fatalf("WithReplayPlan(%s) = (runs=%d, err=%v), want 1 failing run", f.Plan, repReplay.Runs, errReplay)
+	}
+
+	explore.Explore(t, func(x *explore.T) {
+		runBatchScenario(x, true)
+	}, explore.WithMaxFaults(2))
+}
+
+func TestPacketAcceptStreamAndDialFaultVariants(t *testing.T) {
+	base := leaktest.Snapshot()
+	defer func() {
+		if leaked := leaktest.Check(base); leaked != "" {
+			t.Fatalf("leaked goroutines:\n%s", leaked)
+		}
+	}()
+
+	t.Run("udp_packet_variants_and_custom_site", func(t *testing.T) {
+		rep := explore.Explore(t, func(x *explore.T) {
+			vnet := wiretest.NewNet(1)
+			x.Cleanup(func() { _ = vnet.Close() })
+
+			srv := vnet.MustListenPacket("udp", "10.0.0.2:7000")
+			cli := vnet.MustListenPacket("udp", "10.0.0.1:40001")
+			x.Cleanup(func() {
+				_ = cli.Close()
+				_ = srv.Close()
+			})
+
+			x.HookPackets(vnet,
+				explore.WithPacketFilter(func(info wiretest.PacketInfo) bool {
+					return info.To.Port() == 7000
+				}),
+				explore.WithPacketSite(func(wiretest.PacketInfo) (string, bool) {
+					return "udp:req", true
+				}),
+				explore.WithPacketFaults(
+					explore.PacketDelay(5*time.Millisecond),
+					explore.PacketCorrupt(0, 0xff),
+					explore.PacketDuplicate(2*time.Millisecond),
+					explore.PacketHold(),
+					explore.PacketCustom("replace-ping", func(wiretest.PacketInfo) wiretest.PacketAction {
+						return wiretest.PacketAction{}.Replace([]byte("ALT!"))
+					}),
+				),
+			)
+
+			if _, err := cli.WriteTo([]byte("PING"), srv.LocalAddr()); err != nil {
+				x.Fatalf("WriteTo: %v", err)
+			}
+			stopRelease := make(chan struct{})
+			releaseDone := make(chan struct{})
+			go func() {
+				defer close(releaseDone)
+				select {
+				case <-time.After(10 * time.Millisecond):
+					vnet.ReleaseAll()
+				case <-stopRelease:
+				}
+			}()
+
+			var buf [16]byte
+			_ = srv.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+			n, _, err := srv.ReadFrom(buf[:])
+			close(stopRelease)
+			<-releaseDone
+			if err != nil || n == 0 {
+				x.Fatalf("ReadFrom = (%d, %v)", n, err)
+			}
+		}, explore.WithMaxFaults(1))
+
+		if rep.FaultPlans != 5 {
+			t.Fatalf("UDP FaultPlans = %d, want 5", rep.FaultPlans)
+		}
+	})
+
+	t.Run("listener_accept_variants_track_lifo_and_standalone_pipe", func(t *testing.T) {
+		rep := explore.Explore(t, func(x *explore.T) {
+			vnet := wiretest.NewNet(1)
+			x.Cleanup(func() { _ = vnet.Close() })
+
+			ln := vnet.MustListen("tcp", "10.0.0.2:8080")
+			x.Cleanup(func() { _ = ln.Close() })
+
+			x.HookListenerAccept(ln,
+				explore.WithAcceptFilter(func(info wiretest.ConnInfo) bool {
+					return info.Seq == 1
+				}),
+				explore.WithAcceptSite(func(wiretest.ConnInfo) (string, bool) {
+					return "tcp:accept", true
+				}),
+				explore.WithAcceptFaults(
+					explore.AcceptClose(),
+					explore.AcceptDropInbound(wiretest.DropClose),
+					explore.AcceptCutAfterBytes(wiretest.DirOutbound, 2, true),
+					explore.AcceptStall(wiretest.DirOutbound),
+					explore.AcceptCustom("custom-rst", func(info wiretest.ConnInfo) {
+						_ = info.Conn.Reset()
+					}),
+				),
+			)
+
+			srvDone := make(chan struct{})
+			go func() {
+				defer close(srvDone)
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(25 * time.Millisecond))
+				var in [4]byte
+				if _, err := conn.Read(in[:]); err != nil {
+					return
+				}
+				clientAP := netip.MustParseAddrPort(conn.RemoteAddr().String())
+				if fc, ok := x.ConnFor(clientAP); !ok || fc == nil {
+					x.Errorf("ConnFor(%s) missing tracked connection", clientAP)
+				}
+				_, _ = conn.Write([]byte("PONG"))
+			}()
+
+			conn, err := vnet.DialContext(x.Context(), "tcp", "10.0.0.2:8080")
+			if err == nil {
+				_ = conn.SetDeadline(time.Now().Add(25 * time.Millisecond))
+				_, _ = conn.Write([]byte("PING"))
+				var out [4]byte
+				_, _ = io.ReadFull(conn, out[:])
+				_ = conn.Close()
+			}
+			<-srvDone
+		}, explore.WithMaxFaults(1))
+
+		if rep.FaultPlans != 5 {
+			t.Fatalf("Accept FaultPlans = %d, want 5", rep.FaultPlans)
+		}
+
+		explore.Explore(t, func(x *explore.T) {
+			pipeLn := wiretest.NewPipeListener()
+			wrappedLn := x.WrapListener(pipeLn, "pipe:srv", explore.WithWriteFaults())
+			x.Cleanup(func() { _ = wrappedLn.Close() })
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				sc, err := wrappedLn.Accept()
+				if err != nil {
+					return
+				}
+				defer sc.Close()
+				if x.Fault("drop-pipe-reply") {
+					x.DropReplyAddr(sc.RemoteAddr().String(), wiretest.DropClose)
+				}
+				_, _ = sc.Write([]byte("OK"))
+			}()
+
+			cc, err := wrappedLn.DialContext(x.Context(), "tcp", "pipe")
+			if err != nil {
+				x.Fatalf("DialContext: %v", err)
+			}
+			var buf [2]byte
+			n, rErr := cc.Read(buf[:])
+			if x.Plan().IsBaseline() {
+				if rErr != nil || string(buf[:n]) != "OK" {
+					x.Fatalf("baseline Read = (%q, %v), want (\"OK\", nil)", buf[:n], rErr)
+				}
+			} else if !errors.Is(rErr, io.EOF) || n != 0 {
+				x.Fatalf("faulted Read = (%d, %v), want (0, io.EOF)", n, rErr)
+			}
+			_ = cc.Close()
+			<-done
+		}, explore.WithMaxFaults(1))
+	})
+
+	t.Run("wrap_conn_methods_read_write_faults_and_wrap_dial_context", func(t *testing.T) {
+		customErr := errors.New("custom stream failure")
+		customDialErr := errors.New("custom dial failure")
+
+		rep := explore.Explore(t, func(x *explore.T) {
+			vnet := wiretest.NewNet(1)
+			x.Cleanup(func() { _ = vnet.Close() })
+
+			ln := vnet.MustListen("tcp", "10.0.0.2:9100")
+			x.TrackListenerAccept(ln)
+			x.Cleanup(func() { _ = ln.Close() })
+
+			srvDone := make(chan struct{})
+			go func() {
+				defer close(srvDone)
+				sc, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer sc.Close()
+				_ = sc.SetDeadline(time.Now().Add(30 * time.Millisecond))
+				var req [6]byte
+				if _, err := io.ReadFull(sc, req[:]); err != nil {
+					return
+				}
+				_, _ = sc.Write([]byte("ANSWER"))
+			}()
+
+			dial := x.WrapDialContext(
+				vnet.Dialer("10.0.0.10").DialContext,
+				"cli:dial",
+				explore.WithDialFilter(func(info explore.DialInfo) bool {
+					return info.Address == "10.0.0.2:9100"
+				}),
+				explore.WithDialFaults(
+					explore.DialRefused(),
+					explore.DialTimeout(),
+					explore.DialCustom("custom", func(context.Context, explore.DialInfo) error {
+						return customDialErr
+					}),
+				),
+				explore.WithDialStreamOptions(
+					explore.WithTransferFilter(func(info explore.TransferInfo) bool {
+						return info.BufLen > 0
+					}),
+					explore.WithWriteFaults(
+						explore.TransferClose(),
+						explore.TransferDropSilent(),
+						explore.TransferPartialReset(2),
+						explore.TransferStall(),
+						explore.TransferFail("boom", customErr),
+						explore.TransferCustom("custom-write", func(fc *wiretest.FaultConn, _ []byte, _ wiretest.Direction) (int, error) {
+							_ = fc.Reset()
+							return 0, wiretest.ErrDisconnected
+						}),
+					),
+					explore.WithReadFaults(
+						explore.TransferReset(),
+					),
+				),
+			)
+
+			rawConn, err := dial(x.Context(), "tcp", "10.0.0.2:9100")
+			if err != nil {
+				switch x.Plan().String() {
+				case "cli:dial@1=refused":
+					if !errors.Is(err, syscall.ECONNREFUSED) {
+						x.Fatalf("DialRefused err = %v, want ECONNREFUSED", err)
+					}
+				case "cli:dial@1=timeout":
+					var ne net.Error
+					if !errors.As(err, &ne) || !ne.Timeout() ||
+						!errors.Is(err, context.DeadlineExceeded) ||
+						!errors.Is(err, os.ErrDeadlineExceeded) {
+						x.Fatalf("DialTimeout err = %v, want timeout matching DeadlineExceeded", err)
+					}
+				case "cli:dial@1=custom":
+					if !errors.Is(err, customDialErr) {
+						x.Fatalf("DialCustom err = %v, want customDialErr", err)
+					}
+				}
+				_ = ln.Close()
+				<-srvDone
+				return
+			}
+
+			ec := rawConn.(*explore.Conn)
+			if ec.FaultConn() == nil || ec.LocalAddr() == nil || ec.RemoteAddr() == nil {
+				x.Fatal("WrapConn returned nil FaultConn or address")
+			}
+			if err := ec.SetReadBufferSize(32 << 10); err != nil {
+				x.Fatalf("SetReadBufferSize: %v", err)
+			}
+			_ = ec.SetReadDeadline(time.Now().Add(30 * time.Millisecond))
+			_ = ec.SetWriteDeadline(time.Now().Add(30 * time.Millisecond))
+			_ = ec.SetDeadline(time.Now().Add(30 * time.Millisecond))
+
+			if _, wErr := ec.Write([]byte("HELLO!")); wErr == nil {
+				var resp [6]byte
+				_, _ = io.ReadFull(ec, resp[:])
+				_ = ec.CloseWrite()
+				_ = ec.CloseRead()
+			}
+			if x.Plan().IsBaseline() {
+				_ = ec.Close()
+			} else {
+				_ = ec.Reset()
+			}
+			_ = ln.Close()
+			<-srvDone
+		}, explore.WithMaxFaults(1))
+
+		if rep.FaultPlans != 10 {
+			t.Fatalf("FaultPlans = %d, want 10", rep.FaultPlans)
+		}
+	})
+}
