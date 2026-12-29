@@ -1,0 +1,67 @@
+name: Upstream Modules
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  bugs-count:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Check README bug counts match BUGS_FOUND.txt
+        run: python3 .github/scripts/check-bugs-count.py
+
+  nested-modules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Install golang
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: |
+            go.sum
+            test/upstream/*/go.sum
+
+      # Compile, vet, and lint every nested module under test/upstream/ because
+      # `go test ./...` and `staticcheck ./...` in test/ stop at module boundaries.
+      # CHECKS matches the lint job in .github/workflows/main.yml.
+      - name: Compile, vet, and lint nested upstream modules
+        shell: bash
+        env:
+          CHECKS: SA*,U1000,-SA1019,-SA4000,-SA6005
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mods=(test/upstream/*/go.mod)
+          if (( ${#mods[@]} == 0 )); then
+            echo "no nested go.mod files found under test/upstream/" >&2
+            exit 1
+          fi
+          failed=0
+          for mod in "${mods[@]}"; do
+            dir="$(dirname "$mod")"
+            echo "::group::${dir}"
+            if ! (cd "$dir" && go test -run='^$' -vet=all ./... && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -checks "$CHECKS" ./...); then
+              echo "::error::check failed in ${dir}"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"
