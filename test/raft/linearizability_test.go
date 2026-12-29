@@ -81,22 +81,22 @@ func TestRetryAfterLostReply(t *testing.T) {
 
 		// Only the direction of the reply is cut, and only once the connection is
 		// open, so the request still arrives.
-		conn, err := dial(alice, leader)
+		conn, err := dial(t.Context(), alice, leader)
 		require.NoError(t, err)
 		vnet.SetPartition(target, alice.Addr(), true)
 		_, result := exchange(conn, first)
 		require.Equal(t, unknown, result)
 		vnet.HealAll()
 
-		value, result := send(bob, leader, read)
+		value, result := send(t.Context(), bob, leader, read)
 		require.Equal(t, done, result)
 		require.Equal(t, "first", value, "the write without a reply was not committed")
-		_, result = send(bob, leader, second)
+		_, result = send(t.Context(), bob, leader, second)
 		require.Equal(t, done, result)
 
-		_, result = send(alice, leader, first)
+		_, result = send(t.Context(), alice, leader, first)
 		require.Equal(t, done, result)
-		value, result = send(bob, leader, read)
+		value, result = send(t.Context(), bob, leader, read)
 		require.Equal(t, done, result)
 		assert.Equal(t, "second", value, "the retry ran the write again")
 	})
@@ -111,8 +111,11 @@ func simulate(t *testing.T, seed uint64, m mistake) (h *history) {
 		waitLeader(t, servers)
 
 		ctx, stop := context.WithCancel(t.Context())
-		defer stop()
 		var clients sync.WaitGroup
+		defer func() {
+			stop()
+			clients.Wait()
+		}()
 		for i := range clientCount {
 			clients.Go(func() { runClient(ctx, vnet, seed, i, h) })
 		}
@@ -131,19 +134,17 @@ func simulate(t *testing.T, seed uint64, m mistake) (h *history) {
 			h.breakNetwork(t, vnet, rng, servers)
 			pause(6 * time.Second)
 			vnet.HealAll()
+			h.endFault()
 		}
 
 		// A store that stops answering, or that only answers reads, is
 		// linearizable too, so make sure that both work again after the faults.
 		// The checker compares the value that is read.
 		probe := newClient(vnet, seed, clientCount)
-		assert.True(t, probe.do(h, request{ID: "recovery", Key: "recovery", Write: true, Value: "recovered"}, time.Now().Add(20*time.Second)),
+		assert.True(t, probe.do(t.Context(), h, request{ID: "recovery", Key: "recovery", Write: true, Value: "recovered"}, time.Now().Add(20*time.Second)),
 			"no write succeeds after the network has healed")
-		assert.True(t, probe.do(h, request{Key: "recovery"}, time.Now().Add(20*time.Second)),
+		assert.True(t, probe.do(t.Context(), h, request{Key: "recovery"}, time.Now().Add(20*time.Second)),
 			"no read succeeds after the network has healed")
-
-		stop()
-		clients.Wait()
 	})
 	return h
 }
@@ -204,7 +205,11 @@ func (h *history) breakNetwork(t *testing.T, vnet *wiretest.Net, rng *rand.Rand,
 func runClient(ctx context.Context, vnet *wiretest.Net, seed uint64, id int, h *history) {
 	c := newClient(vnet, seed, id)
 	for n := 0; ctx.Err() == nil; n++ {
-		time.Sleep(time.Duration(c.rng.IntN(200)) * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Duration(c.rng.IntN(200)) * time.Millisecond):
+		}
 		req := request{
 			ID:  fmt.Sprintf("%d-%d", id, n),
 			Key: fmt.Sprintf("key%d", c.rng.IntN(3)),
@@ -212,7 +217,7 @@ func runClient(ctx context.Context, vnet *wiretest.Net, seed uint64, id int, h *
 		if c.rng.IntN(2) == 0 {
 			req.Write, req.Value = true, req.ID // every write has its own value
 		}
-		c.do(h, req, time.Now().Add(5*time.Second))
+		c.do(ctx, h, req, time.Now().Add(5*time.Second))
 	}
 }
 
@@ -230,18 +235,21 @@ func newClient(vnet *wiretest.Net, seed uint64, id int) *client {
 
 // do records req in h and reports whether it succeeded. Like a real client, it
 // tries other servers until deadline.
-func (c *client) do(h *history, req request, deadline time.Time) bool {
+func (c *client) do(ctx context.Context, h *history, req request, deadline time.Time) bool {
 	call := h.now()
 	mayHaveRun := false
-	for time.Now().Before(deadline) {
-		value, result := send(c.dialer, c.target, req)
+	for time.Now().Before(deadline) && ctx.Err() == nil {
+		value, result := send(ctx, c.dialer, c.target, req)
 		if result == done {
 			h.add(c.id, req, call, h.now(), value)
 			return true
 		}
 		mayHaveRun = mayHaveRun || result == unknown
 		c.target = c.rng.IntN(serverCount)
-		time.Sleep(time.Duration(c.rng.IntN(100)) * time.Millisecond)
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Duration(c.rng.IntN(100)) * time.Millisecond):
+		}
 	}
 	if req.Write && mayHaveRun {
 		// It can still take effect at any time.
@@ -284,6 +292,15 @@ func (h *history) addFault(name string) {
 	h.notes = append(h.notes, porcupine.Annotation{Tag: "network", Start: at, Description: name})
 }
 
+func (h *history) endFault() {
+	at := h.now()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.notes) > 0 {
+		h.notes[len(h.notes)-1].End = at
+	}
+}
+
 // register is the specification: each key holds the value written last.
 var register = porcupine.Model{
 	Partition: func(ops []porcupine.Operation) [][]porcupine.Operation {
@@ -292,7 +309,11 @@ var register = porcupine.Model{
 			key := op.Input.(request).Key
 			byKey[key] = append(byKey[key], op)
 		}
-		return slices.Collect(maps.Values(byKey))
+		partitions := make([][]porcupine.Operation, 0, len(byKey))
+		for _, key := range slices.Sorted(maps.Keys(byKey)) {
+			partitions = append(partitions, byKey[key])
+		}
+		return partitions
 	},
 	Init: func() any { return "" },
 	Step: func(state, input, output any) (bool, any) {

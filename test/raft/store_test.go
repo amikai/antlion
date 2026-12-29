@@ -58,16 +58,16 @@ type reply struct {
 }
 
 // send sends req to a server and returns its reply.
-func send(dialer *wiretest.Dialer, server int, req request) (value string, result outcome) {
-	conn, err := dial(dialer, server)
+func send(ctx context.Context, dialer *wiretest.Dialer, server int, req request) (value string, result outcome) {
+	conn, err := dial(ctx, dialer, server)
 	if err != nil {
 		return "", failed
 	}
 	return exchange(conn, req)
 }
 
-func dial(dialer *wiretest.Dialer, server int) (net.Conn, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+func dial(ctx context.Context, dialer *wiretest.Dialer, server int) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	return dialer.DialContext(ctx, "tcp", fmt.Sprintf("%v:%d", serverHost(server), storePort))
 }
@@ -96,18 +96,17 @@ func startCluster(t *testing.T, seed uint64, m mistake) (*wiretest.Net, []*serve
 		MaxJitter: 5 * time.Millisecond,
 	})
 	servers := make([]*server, serverCount)
+	t.Cleanup(func() {
+		assert.NoError(t, vnet.Close())
+		for _, s := range servers {
+			if s != nil {
+				s.close(t)
+			}
+		}
+	})
 	for i := range servers {
 		servers[i] = startServer(t, vnet, i, m)
 	}
-	t.Cleanup(func() {
-		time.Sleep(30 * time.Second) // requests that clients gave up on
-		for _, s := range servers {
-			assert.NoError(t, s.ln.Close())
-			assert.NoError(t, s.raft.Shutdown().Error())
-		}
-		assert.NoError(t, vnet.Close())
-		time.Sleep(time.Minute) // lets the goroutines of the transports end
-	})
 	return vnet, servers
 }
 
@@ -133,9 +132,11 @@ func waitLeader(t *testing.T, servers []*server) int {
 // server is one replica of the store.
 type server struct {
 	raft    *raft.Raft
+	trans   *raft.NetworkTransport
 	ln      net.Listener
 	data    *data
 	mistake mistake
+	wg      sync.WaitGroup
 
 	mu        sync.Mutex
 	readyTerm uint64 // the term in which the server has applied all older writes
@@ -168,6 +169,7 @@ func startServer(t *testing.T, vnet *wiretest.Net, i int, m mistake) *server {
 	require.NoError(t, raft.BootstrapCluster(cfg, store, store, snapshots, trans, cluster))
 
 	s := &server{
+		trans:   trans,
 		ln:      vnet.MustListen("tcp", fmt.Sprintf("%v:%d", serverHost(i), storePort)),
 		data:    &data{values: map[string]string{}, applied: map[string]bool{}},
 		mistake: m,
@@ -175,8 +177,16 @@ func startServer(t *testing.T, vnet *wiretest.Net, i int, m mistake) *server {
 	var err error
 	s.raft, err = raft.NewRaft(cfg, s.data, store, store, snapshots, trans)
 	require.NoError(t, err)
-	go s.serve()
+	s.wg.Go(s.serve)
 	return s
+}
+
+func (s *server) close(t *testing.T) {
+	t.Helper()
+	assert.NoError(t, s.ln.Close())
+	assert.NoError(t, s.raft.Shutdown().Error())
+	assert.NoError(t, s.trans.Close())
+	s.wg.Wait()
 }
 
 func (s *server) serve() {
@@ -185,8 +195,11 @@ func (s *server) serve() {
 		if err != nil {
 			return
 		}
-		go func() {
+		s.wg.Go(func() {
 			defer conn.Close()
+			if conn.SetDeadline(time.Now().Add(5*time.Second)) != nil {
+				return
+			}
 			var req request
 			if json.NewDecoder(conn).Decode(&req) != nil {
 				return
@@ -198,7 +211,7 @@ func (s *server) serve() {
 				r.Value, r.Outcome = s.read(req.Key)
 			}
 			_ = json.NewEncoder(conn).Encode(r) // the client may be gone
-		}()
+		})
 	}
 }
 
@@ -249,7 +262,7 @@ func (s *server) catchUp(term uint64) error {
 		return err
 	}
 	s.mu.Lock()
-	s.readyTerm = term
+	s.readyTerm = max(s.readyTerm, term)
 	s.mu.Unlock()
 	return nil
 }
