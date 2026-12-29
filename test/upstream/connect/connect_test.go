@@ -108,6 +108,9 @@ func TestUnaryCallFollowsEarlyRedirect(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		vnet := wiretest.NewNet(1)
 		t.Cleanup(func() { _ = vnet.Close() })
+		// Without a delay, the first body has sometimes been sent before the
+		// client handles the redirect, and the call succeeds.
+		vnet.SetStreamConfig(wiretest.StreamConfig{MinDelay: time.Millisecond})
 		want := bytes.Repeat([]byte("0123456789abcdef"), 1<<16)
 		spec := connect.Spec{Procedure: "/test.v1.Files/Put", StreamType: connect.StreamTypeUnary}
 		serve(t, vnet, connect.Method{Spec: spec, Handler: func(_ context.Context, _ connect.Spec, stream connect.ServerStream) error {
