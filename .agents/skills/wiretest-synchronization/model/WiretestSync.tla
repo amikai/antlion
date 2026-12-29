@@ -388,13 +388,13 @@ DialContextReenters ==
 \* path, the rule that opens the path refuses it.
 ListenerClose ==
     /\ netMu = "free"
-    /\ dialPC = "wait_accept"
+    /\ dialPC \in {"wait_accept", "claimed_in_hook"}
     /\ ~netClosed
     /\ ~lnClosed
     /\ lnClosed' = TRUE
-    /\ dialWoken' = (dialWoken \/ ~dialWaitBlocked)
+    /\ dialWoken' = (dialWoken \/ (dialPC = "wait_accept" /\ ~dialWaitBlocked))
     /\ acceptWoken' = (acceptPC = "parked")
-    /\ LET refused == ~DialEnded /\ (~dialBlocked \/ ~PartitionGatesPeerObservations)
+    /\ LET refused == dialPC = "wait_accept" /\ ~DialEnded /\ (~dialBlocked \/ ~PartitionGatesPeerObservations)
        IN /\ dialRefused' = (dialRefused \/ refused)
           /\ partitionLeak' = (partitionLeak \/ (refused /\ PathBlocked))
     /\ UNCHANGED <<
@@ -434,9 +434,6 @@ AcceptStep ==
             dualVars, halfStateVars, halfWaitVars, faultVars, readSemViolation, signalLost
        >>
 
-\* acceptFromNet with a SetOnAccept hook claims the dial, stores
-\* st.srvWrapped = fc under Net.mu, releases Net.mu before invoking the hook,
-\* and re-acquires Net.mu to finalize stats and close(pd.accepted).
 AcceptHookBegin ==
     /\ AllowAcceptHook
     /\ netMu = "free"
@@ -465,12 +462,20 @@ AcceptHookBegin ==
 
 AcceptHookFinish ==
     /\ acceptPC = "in_hook"
+    /\ faultWaitPC = "idle"
     /\ netMu = "free"
     /\ acceptPC' = "done"
+    /\ acceptSrvWrapped' = FALSE
+    /\ lnClosed' = FALSE
     /\ dialPC' = "connected"
+    /\ gateState' = IF netClosed THEN gateState ELSE "open"
+    /\ gateReadClosed' = IF netClosed THEN gateReadClosed ELSE FALSE
+    /\ faultOps' = IF netClosed THEN faultOps ELSE 0
     /\ UNCHANGED <<
-            lockVars, netTopVars, dialWoken, dialQueueVars, netClientPortInUse, netStreamRegistered, trackerRem, pendingTrackerFire, closeHoldHalf,
-            dualVars, halfStateVars, halfWaitVars, faultVars, obsVars
+            lockVars, netTopVars, dialWoken,
+            dialBlocked, dialWaitBlocked, dialShareDone, dialCtxDone, dialRefused, acceptWoken,
+            netClientPortInUse, netStreamRegistered, trackerRem, pendingTrackerFire, closeHoldHalf,
+            dualVars, halfStateVars, halfWaitVars, faultWaitPC, faultWaitWoken, obsVars
        >>
 
 DialCancel ==
@@ -1264,8 +1269,8 @@ WriterNoteReset(h) ==
 FaultWaitEnter(mode) ==
     /\ EnableFaultGate
     /\ ~netClosed
-    /\ dialPC = "unstarted"
-    /\ acceptPC = "idle"
+    /\ \/ (dialPC = "unstarted" /\ acceptPC = "idle")
+       \/ (dialPC = "claimed_in_hook" /\ acceptPC = "in_hook")
     /\ partOps = 0
     /\ faultOps = 0
     /\ faultWaitPC = "idle"
@@ -1346,7 +1351,7 @@ NetClosePhase1 ==
     /\ acceptWoken' = (acceptPC = "parked")
     /\ netStreamRegistered' = IF StreamTeardownUnregistersFromNet THEN FALSE ELSE netStreamRegistered
     /\ netClientPortInUse' = IF StreamTeardownUnregistersFromNet THEN FALSE ELSE netClientPortInUse
-    /\ IF dialPC = "connected" \/ (EnableFaultGate /\ faultWaitPC # "idle" /\ gateState = "open")
+    /\ IF dialPC \in {"connected", "claimed_in_hook"} \/ (EnableFaultGate /\ faultWaitPC # "idle" /\ gateState = "open")
        THEN /\ netCloseCleaning' = TRUE
        ELSE /\ netCloseCleaning' = FALSE
     /\ netMu' = "free"
@@ -1362,12 +1367,13 @@ NetClosePhase2 ==
     /\ halfMu[0] = "free"
     /\ halfMu[1] = "free"
     /\ netCloseCleaning' = FALSE
-    /\ gateState' = IF EnableFaultGate /\ faultWaitPC # "idle" THEN "closed" ELSE gateState
-    /\ gateReadClosed' = IF EnableFaultGate /\ faultWaitPC # "idle" THEN TRUE ELSE gateReadClosed
-    /\ faultWaitWoken' = IF EnableFaultGate /\ faultWaitPC # "idle" /\ FaultCloseClosesGateChannels
-                         THEN TRUE
-                         ELSE faultWaitWoken
-    /\ IF dialPC = "connected"
+    /\ LET closesGate == EnableFaultGate /\ faultWaitPC # "idle" /\ (dialPC = "claimed_in_hook" => acceptSrvWrapped)
+       IN /\ gateState' = IF closesGate THEN "closed" ELSE gateState
+          /\ gateReadClosed' = IF closesGate THEN TRUE ELSE gateReadClosed
+          /\ faultWaitWoken' = IF closesGate /\ FaultCloseClosesGateChannels
+                               THEN TRUE
+                               ELSE faultWaitWoken
+    /\ IF dialPC \in {"connected", "claimed_in_hook"}
        THEN /\ readClosed' = [h \in Halves |-> TRUE]
             /\ writeClosed' = [h \in Halves |-> TRUE]
             /\ deadBytes' = [h \in Halves |-> 0]
@@ -1420,6 +1426,7 @@ AllQuiescent ==
     /\ halfMu[0] = "free"
     /\ halfMu[1] = "free"
     /\ partPC = "idle"
+    /\ acceptPC # "in_hook"
     /\ ~pendingTrackerFire
     /\ closeHoldHalf[0] = FALSE
     /\ closeHoldHalf[1] = FALSE
@@ -1657,10 +1664,10 @@ ObservedSignalPersists ==
 \* Accept never returns a connection whose dial already failed.
 AcceptClaimsLiveDial == dialPC # "misclaimed"
 
-\* A SetOnAccept hook runs outside Net.mu with st.srvWrapped already stored so
-\* Net.Close closes the FaultConn if shutdown overlaps the hook.
 OnAcceptHookOutsideNetMu ==
-    acceptPC = "in_hook" => (netMu # "accept_hook" /\ acceptSrvWrapped)
+    /\ (acceptPC = "in_hook" => netMu # "accept_hook")
+    /\ ((LocksFreeAndNotMidClose /\ netClosed /\ acceptPC = "in_hook" /\ faultWaitPC # "idle")
+        => (gateState = "closed" /\ faultWaitWoken))
 
 NoPendingTracker ==
     /\ ~pendingTrackerFire
