@@ -116,7 +116,7 @@ func cutConnections(t *testing.T, addr string) {
 // removed member can be activated a second time.
 func TestHollywoodClusterMemberIsLostAfterOneBrokenConnection(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in anthdm/hollywood v1.0.5, not reported yet: a member never returns to the member list after one broken connection")
+		t.Skip("upstream bug in anthdm/hollywood v1.0.5, https://github.com/anthdm/hollywood/issues/217: a member never returns to the member list after one broken connection")
 	}
 	nodes := startCluster(t, "A", "B", "C")
 	cutConnections(t, nodes[1].Address())
@@ -132,7 +132,7 @@ func TestHollywoodClusterMemberIsLostAfterOneBrokenConnection(t *testing.T) {
 // knowing about them.
 func TestHollywoodClusterActivationsOnEachOtherFail(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in anthdm/hollywood v1.0.5, not reported yet: two members that activate actors on each other both get nil, and the actors run unlisted")
+		t.Skip("upstream bug in anthdm/hollywood v1.0.5, https://github.com/anthdm/hollywood/issues/218: two members that activate actors on each other both get nil, and the actors run unlisted")
 	}
 	nodes := startCluster(t, "A", "B")
 	a, b := nodes[0], nodes[1]

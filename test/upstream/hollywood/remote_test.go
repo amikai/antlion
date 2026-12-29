@@ -81,7 +81,7 @@ func text(s string) *actor.Ping { return &actor.Ping{From: actor.NewPID("body", 
 //	current received message.
 func TestHollywoodRemoteMessageWithoutSenderGetsAnother(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in anthdm/hollywood v1.0.5, not reported yet: a message without a sender arrives with the sender of another message")
+		t.Skip("upstream bug in anthdm/hollywood v1.0.5, https://github.com/anthdm/hollywood/issues/219: a message without a sender arrives with the sender of another message")
 	}
 	from, to := newEngine(t), newEngine(t)
 	in := &inbox{}
