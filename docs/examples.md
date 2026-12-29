@@ -20,30 +20,30 @@ go -C test test -v -run TestRaftPartitionAndFailover ./examples
 
 These five examples run inside `testing/synctest` bubbles on `wiretest.Net`. Virtual time advances across multi-minute waits and timeouts in milliseconds.
 
-| Scenario | Issue | Test |
+| Scenario | Test | Issue |
 | --- | --- | --- |
-| Three-node `hashicorp/raft` snapshot sync and leader failover after partition. | [hashicorp/raft#779](https://github.com/hashicorp/raft/issues/779) | [`TestRaftPartitionAndFailover`](../test/examples/raft_partition_test.go) |
-| `client-go` leader election partition cutoff, delayed renew reply, and cancel release. | [kubernetes/kubernetes#145409](https://github.com/kubernetes/kubernetes/issues/145409) | [`TestK8sLeaderElection`](../test/examples/k8s_leaderelection_test.go) |
-| Three-agent `snmptest` and `gosnmp` gray failure failover, duplicate microburst, and partial heal ([diagram](./wiretest-gray-failure-flow.svg)). | None | [`TestSNMPGrayFailureMicroburstAndPartialHeal`](../test/examples/snmp_gray_failure_test.go) |
-| `pion/turn/v5` UDP relay outage and recovery across two minutes of virtual time. | [pion/turn#641](https://github.com/pion/turn/issues/641) | [`TestTURNRelayOutageAndRecovery`](../test/examples/turn_relay_outage_test.go) |
-| AWS SDK v2 `stscreds` refresh across a two-hour STS HTTP 500 outage and idle connection cleanup. | Unreported | [`TestAWSSTSCredentialsSurviveOutage`](../test/examples/aws_sts_outage_test.go) |
+| Three-node `hashicorp/raft` snapshot sync and leader failover after partition. | [`TestRaftPartitionAndFailover`](../test/examples/raft_partition_test.go) | [hashicorp/raft#779](https://github.com/hashicorp/raft/issues/779) |
+| `client-go` leader election partition cutoff, delayed renew reply, and cancel release. | [`TestK8sLeaderElection`](../test/examples/k8s_leaderelection_test.go) | [kubernetes/kubernetes#145409](https://github.com/kubernetes/kubernetes/issues/145409) |
+| Three-agent `snmptest` and `gosnmp` gray failure failover, duplicate microburst, and partial heal ([diagram](./wiretest-gray-failure-flow.svg)). | [`TestSNMPGrayFailureMicroburstAndPartialHeal`](../test/examples/snmp_gray_failure_test.go) | None |
+| `pion/turn/v5` UDP relay outage and recovery across two minutes of virtual time. | [`TestTURNRelayOutageAndRecovery`](../test/examples/turn_relay_outage_test.go) | [pion/turn#641](https://github.com/pion/turn/issues/641) |
+| AWS SDK v2 `stscreds` refresh across a two-hour STS HTTP 500 outage and idle connection cleanup. | [`TestAWSSTSCredentialsSurviveOutage`](../test/examples/aws_sts_outage_test.go) | Unreported |
 
 ## Stream segmentation
 
 This example wraps a `wiretest.Net` TCP connection inside `testing/synctest` to force single-byte reads.
 
-| Scenario | Issue | Test |
+| Scenario | Test | Issue |
 | --- | --- | --- |
-| `sourcegraph/jsonrpc2` framing over normal and 1-byte segmented TCP streams. | [sourcegraph/jsonrpc2#109](https://github.com/sourcegraph/jsonrpc2/issues/109) | [`TestJSONRPCSegmentedStream`](../test/examples/jsonrpc_segmentation_test.go) |
+| `sourcegraph/jsonrpc2` framing over normal and 1-byte segmented TCP streams. | [`TestJSONRPCSegmentedStream`](../test/examples/jsonrpc_segmentation_test.go) | [sourcegraph/jsonrpc2#109](https://github.com/sourcegraph/jsonrpc2/issues/109) |
 
 ## Protocol test doubles
 
 These two examples run real third-party clients against standalone protocol test doubles on loopback ports.
 
-| Scenario | Issue | Test |
+| Scenario | Test | Issue |
 | --- | --- | --- |
-| `netconftest` and `scrapligo` NETCONF 1.1 reply with a `##` line and 1-byte reads. | [scrapli/scrapligo#266](https://github.com/scrapli/scrapligo/issues/266) | [`TestNetconfV1Dot1DoubleHashLine`](../test/examples/netconf_framing_test.go) |
-| `smtptest` and `wneessen/go-mail` concurrent STARTTLS delivery with opportunistic auth. | [wneessen/go-mail#691](https://github.com/wneessen/go-mail/issues/691) | [`TestSMTPConcurrentSTARTTLS`](../test/examples/smtp_starttls_test.go) |
+| `netconftest` and `scrapligo` NETCONF 1.1 reply with a `##` line and 1-byte reads. | [`TestNetconfV1Dot1DoubleHashLine`](../test/examples/netconf_framing_test.go) | [scrapli/scrapligo#266](https://github.com/scrapli/scrapligo/issues/266) |
+| `smtptest` and `wneessen/go-mail` concurrent STARTTLS delivery with opportunistic auth. | [`TestSMTPConcurrentSTARTTLS`](../test/examples/smtp_starttls_test.go) | [wneessen/go-mail#691](https://github.com/wneessen/go-mail/issues/691) |
 
 ## Related examples and regression suites
 
