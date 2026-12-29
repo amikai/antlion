@@ -1,0 +1,214 @@
+package explore_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/amikai/testkit/internal/leaktest"
+	"github.com/amikai/testkit/wiretest/explore"
+)
+
+func callerLine(skip int) int {
+	_, _, line, _ := runtime.Caller(skip + 1)
+	return line
+}
+
+const watchdogSubprocEnv = "WIRETEST_EXPLORE_WATCHDOG_SUBPROC"
+
+func TestWatchdogDetectsUnbubbledChanAndSyncMutexStallsCleanly(t *testing.T) {
+	base := leaktest.Snapshot()
+
+	t.Run("unbubbled_channel_stall_recovers_with_zero_leaks", func(t *testing.T) {
+		// Create channel OUTSIDE synctest so receiving on it inside the bubble
+		// is a non-durable block that freezes the virtual clock.
+		unblock := make(chan struct{})
+		var closeOnce sync.Once
+
+		_, err := explore.Check(t, func(x *explore.T) {
+			stopDurable := make(chan struct{})
+			x.Cleanup(func() { close(stopDurable) })
+			go func() {
+				select {
+				case <-time.After(10 * time.Minute):
+				case <-stopDurable:
+				}
+			}()
+
+			if x.Fault("op:step") {
+				<-unblock
+			}
+		},
+			explore.WithStallTimeout(30*time.Millisecond),
+			explore.WithOnStall(func() {
+				closeOnce.Do(func() { close(unblock) })
+			}),
+		)
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureStall {
+			t.Fatalf("err = %v, want FailureStall", err)
+		}
+		f := expErr.Failures[0]
+		if f.Plan.String() != "op:step@1=fault" {
+			t.Fatalf("stalled Plan = %q, want op:step@1=fault", f.Plan.String())
+		}
+		nonDurableIdx := strings.Index(f.Stack, "stalled non-durable bubble goroutines (clock blockers):")
+		durableIdx := strings.Index(f.Stack, "durably blocked bubble goroutines:")
+		if nonDurableIdx < 0 || durableIdx < 0 || nonDurableIdx >= durableIdx {
+			t.Fatalf("expected non-durable culprit section sorted before durable section:\n%s", f.Stack)
+		}
+		if !strings.Contains(f.Stack, "watchdog_test.go") {
+			t.Fatalf("stall stack missing watchdog_test.go:\n%s", f.Stack)
+		}
+	})
+
+	t.Run("sync_mutex_contention_across_virtual_sleep_recovers_with_zero_leaks", func(t *testing.T) {
+		var externalMu sync.Mutex
+		var held sync.Mutex
+		var isLocked bool
+
+		lockExternal := func() {
+			held.Lock()
+			if !isLocked {
+				externalMu.Lock()
+				isLocked = true
+			}
+			held.Unlock()
+		}
+		unlockExternal := func() {
+			held.Lock()
+			if isLocked {
+				isLocked = false
+				externalMu.Unlock()
+			}
+			held.Unlock()
+		}
+		defer unlockExternal()
+
+		_, err := explore.Check(t, func(x *explore.T) {
+			if x.Fault("ssh:write") {
+				lockExternal()
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					time.Sleep(5 * time.Second)
+					unlockExternal()
+				}()
+				var acquires int
+				externalMu.Lock()
+				acquires++
+				externalMu.Unlock()
+				if acquires != 1 {
+					x.Fatalf("acquires = %d, want 1", acquires)
+				}
+				<-done
+			}
+		},
+			explore.WithStallTimeout(30*time.Millisecond),
+			explore.WithOnStall(unlockExternal),
+		)
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureStall {
+			t.Fatalf("err = %v, want FailureStall", err)
+		}
+		if !strings.Contains(expErr.Failures[0].Stack, "stalled non-durable bubble goroutines") {
+			t.Fatalf("missing non-durable culprit header:\n%s", expErr.Failures[0].Stack)
+		}
+	})
+
+	t.Run("multi_minute_virtual_sleeps_cause_zero_false_positives", func(t *testing.T) {
+		explore.Explore(t, func(x *explore.T) {
+			if x.Fault("retry") {
+				time.Sleep(30 * time.Minute)
+			}
+			time.Sleep(15 * time.Minute)
+		}, explore.WithStallTimeout(40*time.Millisecond))
+	})
+
+	if leaked := leaktest.Check(base); leaked != "" {
+		t.Fatalf("leaked goroutines after watchdog tests:\n%s", leaked)
+	}
+}
+
+func TestWatchdogUnrecoverableStallAndNativeDeadlockSubprocess(t *testing.T) {
+	switch os.Getenv(watchdogSubprocEnv) {
+	case "unrecoverable_stall":
+		var mu sync.Mutex
+		mu.Lock()
+		explore.Explore(t, func(x *explore.T) {
+			if x.Fault("wedge") {
+				mu.Lock()
+			}
+		})
+		return
+
+	case "native_deadlock":
+		explore.Explore(t, func(x *explore.T) {
+			if x.Fault("deadlock-trigger") {
+				ch := make(chan struct{})
+				<-ch
+			}
+		})
+		return
+	}
+
+	t.Run("unrecoverable_stall_exits_fast_via_StallEnvVar", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+
+		start := time.Now()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWatchdogUnrecoverableStallAndNativeDeadlockSubprocess$")
+		cmd.Env = append(os.Environ(),
+			watchdogSubprocEnv+"=unrecoverable_stall",
+			explore.StallEnvVar+"=35ms",
+		)
+		out, err := cmd.CombinedOutput()
+		elapsed := time.Since(start)
+		if err == nil {
+			t.Fatalf("subprocess exited 0; want non-zero stall failure:\n%s", out)
+		}
+		if elapsed >= 2*time.Second {
+			t.Fatalf("subprocess took %s; want fast abort < 2s:\n%s", elapsed, out)
+		}
+		text := string(out)
+		for _, want := range []string{
+			"[stall] (plan: wedge@1=fault)",
+			"stalled non-durable bubble goroutines (clock blockers):",
+			"WIRETEST_EXPLORE_REPLAY='wedge@1=fault'",
+		} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("subprocess output missing %q:\n%s", want, text)
+			}
+		}
+	})
+
+	t.Run("native_synctest_durable_deadlock_reports_plan_and_replay", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWatchdogUnrecoverableStallAndNativeDeadlockSubprocess$")
+		cmd.Env = append(os.Environ(), watchdogSubprocEnv+"=native_deadlock")
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("subprocess exited 0; want non-zero deadlock failure:\n%s", out)
+		}
+		text := string(out)
+		for _, want := range []string{
+			"[deadlock] (plan: deadlock-trigger@1=fault)",
+			"deadlock: all goroutines in bubble are blocked",
+			"WIRETEST_EXPLORE_REPLAY='deadlock-trigger@1=fault'",
+		} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("subprocess output missing %q:\n%s", want, text)
+			}
+		}
+	})
+}
