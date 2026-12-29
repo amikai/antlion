@@ -39,7 +39,7 @@ var coveredFiles = []coveredFile{
 	{path: "wiretest/packet.go", sha256: "ab3bb1d8e43688f2f39d4a6e188be1754a23e003f24542f42297d2aea248869c"},
 	{path: "wiretest/pipe.go", sha256: "7af450e9a2eba077f9a956c0b73771659f0c433844110b5ed428073af86e6119"},
 	{path: "wiretest/fault.go", sha256: "3bfbd6c552cd97c78dac59502acbb364979bb8719d985e977942acf29fae328a"},
-	{path: "wiretest/net.go", sha256: "630de1dec2dd33badee06fd37b3b05f6120de74b3e72551254429a2f2f897553"},
+	{path: "wiretest/net.go", sha256: "4953ae19488ce7ff2c1504aa6b5ab2bd857131625e7f1f9a602fadfbb2be58d3"},
 }
 
 type extractedFacts struct {
@@ -1059,12 +1059,12 @@ func checkStreamDirections(file *ast.File) bool {
 	hold := findMethod(file, "Net", "Hold")
 	sync := findMethod(file, "Net", "syncActiveStreamsLocked")
 	if hold == nil || hold.Body == nil || !callsMethodUnderMu(hold.Body, "syncActiveStreamsLocked") ||
-		sync == nil || sync.Body == nil {
+		sync == nil || sync.Body == nil || !checkSortedStreamsCoversAll(file) {
 		return false
 	}
 	for _, stmt := range sync.Body.List {
 		loop, ok := stmt.(*ast.RangeStmt)
-		if !ok || !isRecvFieldExpr(loop.X, "n", "streams") || loop.Value == nil || !matchesNode(loop.Value, "st") {
+		if !ok || !matchesNode(loop.X, "n.sortedStreamsLocked()") || loop.Value == nil || !matchesNode(loop.Value, "st") {
 			continue
 		}
 		var forward, reverse bool
@@ -1077,6 +1077,37 @@ func checkStreamDirections(file *ast.File) bool {
 			"toCli := n.isBlockedLocked(st.srvAP, st.cliAP)")
 	}
 	return false
+}
+
+// checkSortedStreamsCoversAll and checkValuesByAddrCoversAll match the helpers
+// behind the wake loops, so that a helper that skips an entry fails the facts
+// about those loops.
+func checkSortedStreamsCoversAll(netFile *ast.File) bool {
+	fn := findMethod(netFile, "Net", "sortedStreamsLocked")
+	return fn != nil && fn.Body != nil && len(fn.Body.List) == 1 &&
+		matchesNode(fn.Body.List[0], "return slices.SortedFunc(maps.Values(n.streams), func(a, b *activeStream) int {\n"+
+			"\treturn a.cliAP.Compare(b.cliAP)\n})")
+}
+
+func checkValuesByAddrCoversAll(netFile *ast.File) bool {
+	fn := findFunc(netFile, "valuesByAddr")
+	return fn != nil && fn.Body != nil && len(fn.Body.List) == 3 &&
+		hasStmts(fn.Body,
+			"vals := make([]V, 0, len(m))",
+			"for _, ap := range slices.SortedFunc(maps.Keys(m), netip.AddrPort.Compare) {\n\tvals = append(vals, m[ap])\n}",
+			"return vals")
+}
+
+func netCloseUnclosedBody(lockedRegion *ast.BlockStmt) *ast.BlockStmt {
+	if lockedRegion == nil {
+		return nil
+	}
+	for _, stmt := range lockedRegion.List {
+		if ifs, ok := stmt.(*ast.IfStmt); ok && ifs.Else == nil && matchesNode(ifs.Cond, "!n.closed") {
+			return ifs.Body
+		}
+	}
+	return nil
 }
 
 func checkHalfCloseAndReset(pipeFile *ast.File) bool {
@@ -1465,9 +1496,10 @@ func dialSyncLoop(netFile *ast.File) *ast.BlockStmt {
 
 func checkBlockWakesPendingDial(netFile *ast.File) bool {
 	dial := findMethod(netFile, "Net", "dialTCP")
-	return dial != nil &&
+	return dial != nil && checkValuesByAddrCoversAll(netFile) &&
 		methodHasStmts(netFile, "Net", "syncActiveStreamsLocked",
-			"for _, ln := range n.tcpListeners {\n\tn.syncPendingDialsLocked(ln.pending)\n}") &&
+			"listeners := valuesByAddr(n.tcpListeners)",
+			"for _, ln := range listeners {\n\tn.syncPendingDialsLocked(ln.pending)\n}") &&
 		hasStmts(dialSyncLoop(netFile),
 			"part := n.isPartitionedLocked(pd.cliAP, pd.srvAP) || n.isPartitionedLocked(pd.srvAP, pd.cliAP)",
 			"held := n.isHeldLocked(pd.cliAP, pd.srvAP) || n.isHeldLocked(pd.srvAP, pd.cliAP)",
@@ -2850,10 +2882,10 @@ func checkPacketReadFromSnapshotsAndFlushes(netFile *ast.File) bool {
 	}
 	netLocked, _, _ := netCloseLockedRegion(netCloseFn)
 	if netLocked == nil ||
+		!checkValuesByAddrCoversAll(netFile) ||
 		!blockAssignsFieldIdent(netLocked, "inflight", "nil") ||
 		!blockAssignsFieldIdent(netLocked, "held", "nil") ||
-		!nodeMentionsSelector(netLocked, "udpEndpoints") ||
-		!blockCallsMethod(netLocked, "closeLocked") {
+		!hasStmts(netCloseUnclosedBody(netLocked), "for _, ep := range valuesByAddr(n.udpEndpoints) {\n\tep.closeLocked()\n}") {
 		return false
 	}
 
@@ -3892,19 +3924,20 @@ func checkRefuseClearsUnblockedDialsUnderLock(netFile *ast.File) bool {
 			break
 		}
 	}
-	if !dialChecksRefused {
+	if !dialChecksRefused || !checkValuesByAddrCoversAll(netFile) {
 		return false
 	}
 	if !methodHasStmts(netFile, "Net", "syncActiveStreamsLocked",
 		"n.syncPendingDialsLocked(n.blockedDials)",
-		"for _, ln := range n.tcpListeners {\n\tn.syncPendingDialsLocked(ln.pending)\n}",
-		"n.refusePendingDialsLocked()",
+		"listeners := valuesByAddr(n.tcpListeners)",
+		"for _, ln := range listeners {\n\tn.syncPendingDialsLocked(ln.pending)\n}",
+		"n.refusePendingDialsLocked(listeners)",
 	) {
 		return false
 	}
 	if !methodHasStmts(netFile, "Net", "refusePendingDialsLocked",
 		"n.refuseMatchingDialsLocked(n.blockedDials)",
-		"for _, ln := range n.tcpListeners {\n\tn.refuseMatchingDialsLocked(ln.pending)\n}",
+		"for _, ln := range listeners {\n\tn.refuseMatchingDialsLocked(ln.pending)\n}",
 	) {
 		return false
 	}
@@ -4289,6 +4322,11 @@ func checkOnAcceptHookGuards(netFile *ast.File) (bool, error) {
 	if err := checkSetOnAcceptAndCloseClear(netFile); err != nil {
 		return false, err
 	}
+	netLocked, _, _ := netCloseLockedRegion(findMethod(netFile, "Net", "Close"))
+	if !checkValuesByAddrCoversAll(netFile) ||
+		!hasStmts(netCloseUnclosedBody(netLocked), "lns = valuesByAddr(n.tcpListeners)") {
+		return false, nil
+	}
 
 	acceptFromNetFn := findMethod(netFile, "StreamListener", "acceptFromNet")
 	acceptFn := findMethod(netFile, "StreamListener", "Accept")
@@ -4449,6 +4487,11 @@ func checkOnAcceptHookSetsSrvWrapped(netFile *ast.File) bool {
 
 	netCloseFn := findMethod(netFile, "Net", "Close")
 	if netCloseFn == nil || netCloseFn.Body == nil || blockHasDeferUnlock(netCloseFn.Body) {
+		return false
+	}
+	netLocked, _, _ := netCloseLockedRegion(netCloseFn)
+	if !checkSortedStreamsCoversAll(netFile) ||
+		!hasStmts(netCloseUnclosedBody(netLocked), "streams = n.sortedStreamsLocked()") {
 		return false
 	}
 	unlocked := false

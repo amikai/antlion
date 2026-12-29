@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"net"
@@ -697,7 +698,7 @@ func (n *Net) SetStreamConfig(cfg StreamConfig) {
 	validateStreamConfig(cfg)
 	n.mu.Lock()
 	n.streamCfg = cfg
-	for _, ln := range n.tcpListeners {
+	for _, ln := range valuesByAddr(n.tcpListeners) {
 		ln.setConfigValidated(cfg)
 	}
 	n.mu.Unlock()
@@ -1741,7 +1742,7 @@ func (n *Net) cutConnections(reset bool, addrs ...net.Addr) int {
 	}
 	var targets []streamCutter
 	count := 0
-	for _, st := range n.streams {
+	for _, st := range n.sortedStreamsLocked() {
 		if !st.accepted {
 			continue
 		}
@@ -2040,28 +2041,48 @@ func (n *Net) scheduleReleasedLocked(now time.Time, pkts []heldPacket) int {
 	return released
 }
 
+// sortedStreamsLocked returns the active streams ordered by client address.
+// Waking or closing them in map order would change the order in which the
+// blocked goroutines run from one run to the next.
+func (n *Net) sortedStreamsLocked() []*activeStream {
+	return slices.SortedFunc(maps.Values(n.streams), func(a, b *activeStream) int {
+		return a.cliAP.Compare(b.cliAP)
+	})
+}
+
+// valuesByAddr returns the values of m ordered by address key, for the same
+// reason as [Net.sortedStreamsLocked].
+func valuesByAddr[V any](m map[netip.AddrPort]V) []V {
+	vals := make([]V, 0, len(m))
+	for _, ap := range slices.SortedFunc(maps.Keys(m), netip.AddrPort.Compare) {
+		vals = append(vals, m[ap])
+	}
+	return vals
+}
+
 func (n *Net) syncActiveStreamsLocked() {
-	for _, st := range n.streams {
+	for _, st := range n.sortedStreamsLocked() {
 		toSrv := n.isBlockedLocked(st.cliAP, st.srvAP)
 		toCli := n.isBlockedLocked(st.srvAP, st.cliAP)
 		st.cliToSrv.setBlocked(toSrv, toCli)
 		st.srvToCli.setBlocked(toCli, toSrv)
 	}
 	n.syncPendingDialsLocked(n.blockedDials)
-	for _, ln := range n.tcpListeners {
+	listeners := valuesByAddr(n.tcpListeners)
+	for _, ln := range listeners {
 		n.syncPendingDialsLocked(ln.pending)
 	}
-	n.refusePendingDialsLocked()
+	n.refusePendingDialsLocked(listeners)
 	n.syncPendingDialsLocked(n.refusedDials)
 	n.refusedDials = n.refusedDials.refuseLocked()
 }
 
-func (n *Net) refusePendingDialsLocked() {
+func (n *Net) refusePendingDialsLocked(listeners []*StreamListener) {
 	if len(n.refused) == 0 {
 		return
 	}
 	n.refuseMatchingDialsLocked(n.blockedDials)
-	for _, ln := range n.tcpListeners {
+	for _, ln := range listeners {
 		n.refuseMatchingDialsLocked(ln.pending)
 	}
 }
@@ -2174,26 +2195,18 @@ func (n *Net) Close() error {
 		clear(n.refused)
 		clear(n.linkPktCfgs)
 		clear(n.linkStreamCfgs)
-		eps := make([]*PacketEndpoint, 0, len(n.udpEndpoints))
-		for _, ep := range n.udpEndpoints {
-			eps = append(eps, ep)
-		}
-		for _, ep := range eps {
+		for _, ep := range valuesByAddr(n.udpEndpoints) {
 			ep.closeLocked()
 		}
-		lns = make([]*StreamListener, 0, len(n.tcpListeners))
-		for _, ln := range n.tcpListeners {
+		lns = valuesByAddr(n.tcpListeners)
+		for _, ln := range lns {
 			ln.pending.closeLocked(net.ErrClosed)
-			lns = append(lns, ln)
 		}
 		n.blockedDials.closeLocked(net.ErrClosed)
 		n.refusedDials.closeLocked(net.ErrClosed)
 		close(n.closedCh)
 		clear(n.tcpListeners)
-		streams = make([]*activeStream, 0, len(n.streams))
-		for _, st := range n.streams {
-			streams = append(streams, st)
-		}
+		streams = n.sortedStreamsLocked()
 		clear(n.streams)
 		clear(n.tcpClientPorts)
 	}
