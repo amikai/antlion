@@ -850,7 +850,9 @@ func TestHelloRejectsRepeatedCapabilities(t *testing.T) {
 	c.recv()
 	caps := `<capabilities><capability>` + netconftest.CapBase10 + `</capability></capabilities>`
 	c.send(`<hello xmlns="` + baseNS + `">` + caps + caps + `</hello>`)
-	c.send(`<rpc xmlns="` + baseNS + `" message-id="1"><get/></rpc>`)
+	if err := c.sendErr(`<rpc xmlns="` + baseNS + `" message-id="1"><get/></rpc>`); err != nil && !errors.Is(err, io.EOF) {
+		t.Fatalf("send: %v", err)
+	}
 	raw, err := c.recvErr()
 	if !errors.Is(err, io.EOF) || len(srv.Sessions()) != 0 {
 		t.Errorf("reply = %q, err = %v, sessions = %+v; want EOF and no session for invalid hello", raw, err, srv.Sessions())

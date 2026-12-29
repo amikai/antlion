@@ -106,15 +106,19 @@ func (c *client) hello(caps ...string) {
 
 func (c *client) send(msg string) {
 	c.t.Helper()
+	if err := c.sendErr(msg); err != nil {
+		c.t.Fatalf("send: %v", err)
+	}
+}
+
+func (c *client) sendErr(msg string) error {
 	var err error
 	if c.chunked {
 		_, err = fmt.Fprintf(c.w, "\n#%d\n%s\n##\n", len(msg), msg)
 	} else {
 		_, err = io.WriteString(c.w, msg+"]]>]]>")
 	}
-	if err != nil {
-		c.t.Fatalf("send: %v", err)
-	}
+	return err
 }
 
 func (c *client) recv() string {
