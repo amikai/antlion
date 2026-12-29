@@ -284,7 +284,10 @@ synctest.Test(t, func(t *testing.T) {
 
 ## Examples
 
-See [`docs/examples.md`](./docs/examples.md) for a curated index of nine standalone tests in [`test/examples/`](./test/examples). Each file runs a real Go client or server library against `wiretest` or a protocol test double. Run the suite with `go -C test test -v ./examples`.
+[`docs/examples.md`](./docs/examples.md) indexes two example suites under `test/`:
+
+- **Standalone protocol and fault tests.** [`test/examples/`](./test/examples) holds nine standalone tests that run real Go client and server libraries against `wiretest` or a protocol test double. Run the suite with `go -C test test -v ./examples`.
+- **Jepsen-style Raft linearizability suite.** [`test/raft/`](./test/raft) runs a 5-node `hashicorp/raft` key-value store on `wiretest.Net` inside `testing/synctest` and checks histories with Porcupine. Run the suite with `go -C test test -v ./raft`.
 
 ## Verification
 

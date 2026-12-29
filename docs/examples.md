@@ -7,7 +7,7 @@ The [`test/examples`](../test/examples) package holds nine standalone tests in `
 Run all examples from the repository root:
 
 ```sh
-go -C test test -v ./examples
+go -C test test -v ./examples ./raft
 ```
 
 Run a single example by test name:
@@ -45,6 +45,44 @@ These two examples run real third-party clients against standalone protocol test
 | --- | --- | --- |
 | `netconftest` and `scrapligo` NETCONF 1.1 reply with a `##` line and 1-byte reads. | [`TestNetconfV1Dot1DoubleHashLine`](../test/examples/netconf_framing_test.go) | [scrapli/scrapligo#266](https://github.com/scrapli/scrapligo/issues/266) |
 | `smtptest` and `wneessen/go-mail` concurrent STARTTLS delivery with opportunistic auth. | [`TestSMTPConcurrentSTARTTLS`](../test/examples/smtp_starttls_test.go) | [wneessen/go-mail#691](https://github.com/wneessen/go-mail/issues/691) |
+
+## Linearizability testing
+
+The [`test/raft`](../test/raft) package runs a Jepsen-style linearizability example in [`linearizability_test.go`](../test/raft/linearizability_test.go) and [`store_test.go`](../test/raft/store_test.go). A 5-node `hashicorp/raft` key-value store serves 5 concurrent clients inside a `testing/synctest` bubble on `wiretest.Net`. Porcupine checks the recorded history against a single-copy register model.
+
+Run the linearizability suite from the repository root:
+
+```sh
+go -C test test -v ./raft
+```
+
+To keep the HTML timeline that Porcupine writes on a linearizability failure, pass `-artifacts`:
+
+```sh
+go -C test test -v -artifacts ./raft
+```
+
+| Scenario | Test |
+| --- | --- |
+| Five-seed linearizability check under six network fault shapes, with a write and a read after the last `HealAll`. | [`TestLinearizable`](../test/raft/linearizability_test.go) |
+| Checker validation against two planted bugs (`ackBeforeCommit` and `readFromFollower`). | [`TestCheckerFindsMistakes`](../test/raft/linearizability_test.go) |
+| Retry of a committed write whose reply was lost, after another client has written the same key. | [`TestRetryAfterLostReply`](../test/raft/linearizability_test.go) |
+
+During each fault phase, `breakNetwork` picks from six network shapes at random intervals. It waits for a leader before it applies a shape that targets one:
+
+- `PartitionHalves` splits the 5 servers into two disconnected groups.
+- `PartitionBridge` splits the servers into two groups joined by one bridge node.
+- `PartitionMajoritiesRing` connects the servers in a ring where each node sees a distinct majority.
+- `PartitionHalves` isolates the leader from the other 4 servers while clients still reach the leader.
+- `SetPartition` blocks one-way traffic from every other server into the leader.
+- `SetPartition` blocks traffic from the leader to every client. Replies on open connections are blocked until the partition heals or the client times out, and new connections cannot be made.
+
+`TestCheckerFindsMistakes` plants two bugs in [`store_test.go`](../test/raft/store_test.go). `ackBeforeCommit` acknowledges a write on the leader before Raft commits the log entry. `readFromFollower` serves reads from any server without leader verification.
+
+Two limits apply to this test:
+
+- **Replication pipelining is disabled.** The transport sets `MaxRPCsInFlight: 1` because a partitioned pipeline in `hashicorp/raft` v1.8.0 can hang `Shutdown`.
+- **Go goroutine scheduling remains nondeterministic.** `testing/synctest` makes virtual time deterministic, while Go still schedules runnable goroutines in nondeterministic order.
 
 ## Related examples and regression suites
 
