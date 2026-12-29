@@ -4,7 +4,7 @@ The three TLA+ checkers extract facts from Go syntax and run TLC on bounded mode
 The FizzBee checker verifies a bounded `wiretest.Net` TCP dial model and runs model-based tests against real `wiretest.Net` instances inside `testing/synctest` bubbles.
 A digest tracks source changes. An AST fact describes a specific code pattern.
 A counterexample shows how the model can fail when that fact changes.
-The checks cover 38 TLA+ state invariants, 10 FizzBee assertions, eight conditional liveness properties, one action property, and
+The checks cover 39 TLA+ state invariants, 10 FizzBee assertions, eight conditional liveness properties, one action property, and
 a bounded comparison of NETCONF executions. They do not cover every Go execution.
 
 ## Running the checks
@@ -37,8 +37,9 @@ configuration with one TLC worker. Only the mutated copies run without strict di
   unexpected traces and tool failures also fail the suite.
 - `AST REJECTED` separately verifies that removing a wake channel from
   `waitDeadline`, the closed-endpoint guard from `deliverLocked`, hold rule
-  removal from `Release` or `ReleaseAll`, `FaultConn` live-control guards, or
-  post-`SetOnPacket` close and partition re-checks stops extraction before TLC.
+  removal from `Release` or `ReleaseAll`, `FaultConn` live-control guards,
+  post-`SetOnPacket` close and partition re-checks, or `SetOnAccept` close-clear
+  and post-hook `st.accepted` guards stops extraction before TLC.
   These checks do not count as detections.
 - `MBT MISMATCH` verifies that Go `-overlay` mutations of `wiretest/net.go` fail
   `fizzbee-mbt-runner` trace validation against the unmodified FizzBee model.
@@ -145,6 +146,7 @@ See [wiretest bounds](../skills/wiretest-synchronization/SKILL.md). Paths are re
 | PartitionBlackholeIsolation | pipe.go pipeHalf.writeErrLocked, read, net.go Net.dialTCP, tcpDialQueue.refuseLocked, StreamListener.acceptFromNet | PartitionGatesPeerObservations | partition-leak, reset-direction, refusal-leak | TestNetPartitionedTCPPeerCloseAndResetNoBusySpin, TestNetOneWayBlockGatesPeerSignalsByDirection, TestNetDialTCPBlockedWhileParkedOnAccept, TestNetBlockHidesRefusalFromPendingDial |
 | ObservedSignalPersists | pipe.go PipeConn.Read, PipeConn.Write, pipeHalf.read, writeErrLocked, noteReadReset, noteWriteReset | ObservedPeerSignalsStick, ResetCarriedToOtherHalf | forgotten-eof, one-sided-reset | TestNetPartitionKeepsObservedPeerSignals |
 | AcceptClaimsLiveDial | net.go StreamListener.acceptFromNet, pendingTCPDial.ended, Net.syncPendingDialsLocked | AcceptSkipsEndedDials | ended-dial | TestNetDialTCPCancelBeforeAcceptSkipsCanceledDial, TestNetDialTCPHoldAfterTimeoutDoesNotCountHeld |
+| OnAcceptHookOutsideNetMu | net.go Net.SetOnAccept, Net.Close, StreamListener.SetOnAccept, StreamListener.Accept, StreamListener.acceptFromNet, StreamListener.Close, runOnAcceptHook, Net.dialTCP | OnAcceptHookCalledOutsideNetMu, OnAcceptHookSetsSrvWrapped | on-accept-under-lock, on-accept-under-listener-lock, on-accept-no-srv-wrapped, on-accept-close-skips-srv-wrapped | TestNetOnAcceptReentrancy, TestNetOnAcceptDialWaitsForHookCompletionAcrossPartitionHealWakeup, TestNetOnAcceptCloseAndCutWhileHookBlocked, TestOnAcceptHookPanicCleansUpAndPreservesStats, TestStreamListenerStandaloneOnAccept |
 | NoStrandedWaiterAfterHealOrClose | net.go Net.syncActiveStreamsLocked, Net.syncPendingDialsLocked, Net.unregisterListenerLocked, Net.dialTCP, StreamListener.acceptFromNet, pipe.go pipeHalf.setBlocked, resetReadLocked, packet.go notifyChan, fault.go faultGate.closeLocked | UnblockNotifiesReadAndWriteWake, BlockWakesPendingDial, RulesReachOrphanedDials, QueuedDialWakesAccept, NotifyChanClosesBeforeReplace, FaultCloseClosesGateChannels | heal-wake, heal-reverse, late-reset-wake, rejoin-wake, pending-dial-wake, orphaned-dial, accept-wake | TestNetOneWayHoldWakesFullWriter, TestNetDialTriesNextAddressWhenFirstIsBlocked, TestNetBlockHidesRefusalFromPendingDial, TestNetDialTCPBlockedWhileParkedOnAccept, TestNetStdlibHTTPKeepAliveIsolateFailoverAndHeal, TestNetBlockedOperationsCloseNoLeak, TestNetHoldReleaseMicroburstAndStall, TestNetPartialHealAndValidationPanics |
 | HalfCloseAndResetSemantics | pipe.go pipeHalf.closeWrite, resetWriteLocked, PipeConn.Reset | HalfClosePreservesAndResetDiscards, ResetAfterCloseIsNoOp | reset-buffer, reset-after-close | TestPipeConnHalfClose, TestPipeConnReset, TestResetAfterCloseKeepsUnreadPeerData |
 | StreamRegistryCleanOnTeardown | net.go Net.removeStream, Close | StreamTeardownUnregistersFromNet | port-leak | TestNetTCPClientPortReusableAfterClose, TestNetAddressErrorsRebindAndIPv6 |

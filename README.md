@@ -73,6 +73,7 @@ defer ln.Close()
 | Directed partitions, drops, and gray failures | `SetPartition`, `Isolate`, `PartitionHalves`, `PartitionBridge`, `PartitionMajoritiesRing`, `Rejoin`, partial `Heal`, `HealAll`, `CloseConnections`, `ResetConnections`, `RefuseDials`, `AllowDials`, `SetLinkPacketConfig`, `SetLinkStreamConfig` |
 | Microbursts and stalled links | `Hold`, `Release`, `ReleaseAll`, `HeldPackets` |
 | Per-packet UDP fault hooks | `SetOnPacket` (`PacketInfo`, `PacketAction`: `Drop`, `Hold`, `Delay`, `Truncate`, `Corrupt`, `Replace`, `Duplicate`) |
+| Per-connection TCP accept fault hooks | `SetOnAccept`, `StreamListener.SetOnAccept` (`ConnInfo`, `FaultConn.Fault`, `FaultConn.SetFault`) |
 | Seeded packet and stream faults | `Delay`, `Jitter`, `TailRate`, `TailDelay`, `DropRate`, `DupRate`, `TruncateRate`, `CorruptRate`, `MaxSegment`, `DisconnectAfterBytes`, `ResetRate` |
 | Point-to-point wrappers | `NewPacketPair`, `NewPipeListener`, `WrapPacketConn`, `WrapConn` (`Fail`, `Stall`, `DropNext`, `Reset` via `Reset`/`SetLinger(0)`), `WrapListener` |
 
@@ -293,7 +294,7 @@ synctest.Test(t, func(t *testing.T) {
 
 CI verifies `testkit` itself across four layers (details in [`.agents/verification/README.md`](./.agents/verification/README.md)):
 
-- **Formal models in CI.** 8 TLA+ specifications (38 state invariants, 8 conditional liveness properties, 1 action property, and bounded NETCONF trace replay) plus a FizzBee model (10 assertions) with Go model-based tests against real `wiretest.Net` instances inside `testing/synctest`.
+- **Formal models in CI.** 8 TLA+ specifications (39 state invariants, 8 conditional liveness properties, 1 action property, and bounded NETCONF trace replay) plus a FizzBee model (10 assertions) with Go model-based tests against real `wiretest.Net` instances inside `testing/synctest`.
 - **Model-to-code drift checks.** AST fact extraction and weekly mutation suites verify that breaking lock-order, wakeup, or teardown guards fails TLC or `fizzbee-mbt`.
 - **Concurrency and fuzzing.** Every PR runs `-race`, `go-deadlock` lock-order checks, `rapid` property suites, `testing/synctest` deterministic simulation tests, and differential fuzzers.
 - **Real client interop.** The isolated [`test/`](./test) module tests the protocol doubles against real clients and tools (`openssh`, `swaks`, `msmtp`, `chrony`, `freeradius`, `syslog-ng`, `net-snmp`, `ncclient`, `bind9`, and third-party Go client libraries).

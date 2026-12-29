@@ -80,6 +80,10 @@ var wire = []mutation{
 	{"handshake-skip-delay", "net.go", []edit{{"if cfg.HandshakeDelay > 0 {", "if false && cfg.HandshakeDelay > 0 {"}}, "HandshakeWaitsOutsideNetMuAndRespectsBlockers", "HandshakeRespectsTimerAndBlockers"},
 	{"handshake-watch-closed-ln-while-blocked", "net.go", []edit{{"if pd.blocked {\n\t\t\tlnClosed = nil\n\t\t}", "if false {\n\t\t\tlnClosed = nil\n\t\t}"}}, "HandshakeBlockedIgnoresClosedListener", "HandshakeRespectsTimerAndBlockers"},
 	{"on-packet-under-lock", "net.go", []edit{{"vn.mu.Unlock()\n\t\taction = hook(info)\n\t\tvn.mu.Lock()", "action = hook(info)"}}, "OnPacketHookCalledOutsideNetMu", "OnPacketHookOutsideNetMu"},
+	{"on-accept-under-lock", "net.go", []edit{{"\t\t\t\t\tn.mu.Unlock()\n\t\t\t\t\tfault = runOnAcceptHook(hook, info, pd.accepted)\n\t\t\t\t\tn.mu.Lock()", "\t\t\t\t\tfault = runOnAcceptHook(hook, info, pd.accepted)"}}, "OnAcceptHookCalledOutsideNetMu", "OnAcceptHookOutsideNetMu"},
+	{"on-accept-under-listener-lock", "net.go", []edit{{"\t\t\t\t\tn.mu.Unlock()\n\t\t\t\t\tfault = runOnAcceptHook(hook, info, pd.accepted)\n\t\t\t\t\tn.mu.Lock()", "\t\t\t\t\tn.mu.Unlock()\n\t\t\t\t\tl.mu.Lock()\n\t\t\t\t\tfault = runOnAcceptHook(hook, info, pd.accepted)\n\t\t\t\t\tl.mu.Unlock()\n\t\t\t\t\tn.mu.Lock()"}}, "OnAcceptHookCalledOutsideNetMu", "OnAcceptHookOutsideNetMu"},
+	{"on-accept-no-srv-wrapped", "net.go", []edit{{"fc := WrapConn(pd.srvConn, fault)\n\t\t\t\t\tif st != nil {\n\t\t\t\t\t\tst.srvWrapped = fc\n\t\t\t\t\t}\n\t\t\t\t\tconn = fc\n\t\t\t\t\tinfo := ConnInfo{", "fc := WrapConn(pd.srvConn, fault)\n\t\t\t\t\tconn = fc\n\t\t\t\t\tinfo := ConnInfo{"}}, "OnAcceptHookSetsSrvWrapped", "OnAcceptHookOutsideNetMu"},
+	{"on-accept-close-skips-srv-wrapped", "net.go", []edit{{"\tfor _, st := range streams {\n\t\tif st.srvWrapped != nil {\n\t\t\t_ = st.srvWrapped.Close()\n\t\t}\n\t\t_ = st.srvConn.Close()", "\tfor _, st := range streams {\n\t\t_ = st.srvConn.Close()"}}, "OnAcceptHookSetsSrvWrapped", "OnAcceptHookOutsideNetMu"},
 }
 
 const ctxGuard = "if se.ctx.Err() != nil {\n\t\ts.mu.Unlock()\n\t\treturn sessionAborted\n\t}\n\trep, effect"
@@ -490,6 +494,11 @@ func sweep(t *testing.T, pkg, skill string, cases []mutation) {
 			{"drop-reset-flag-missing", "fault.go", []edit{{"f.disconnectReset = true\n\t\tuseReset = true", "useReset = true"}}, "extract Go AST facts: disconnectDropLocked must call disconnectLocked"},
 			{"on-packet-no-recheck-close", "net.go", []edit{{"\t\tif e.closed || vn.closed {\n\t\t\tvn.mu.Unlock()\n\t\t\treturn 0, &net.OpError{\n\t\t\t\tOp:     \"write\",\n\t\t\t\tNet:    \"udp\",\n\t\t\t\tSource: cloneUDPAddr(e.localAddr),\n\t\t\t\tErr:    net.ErrClosed,\n\t\t\t}\n\t\t}\n", ""}}, "extract Go AST facts: writeTo must re-check closed state after SetOnPacket hook"},
 			{"on-packet-no-recheck-partition", "net.go", []edit{{"\t\tif vn.isPartitionedLocked(e.ap, dstAP) {\n\t\t\tvn.pktStats.Sent++\n\t\t\tvn.pktStats.Partitioned++\n\t\t\tvn.mu.Unlock()\n\t\t\treturn len(p), nil\n\t\t}\n", ""}}, "extract Go AST facts: writeTo must re-check isPartitionedLocked after SetOnPacket hook"},
+			{"on-accept-early-accepted", "net.go", []edit{
+				{"\t\t\t\thook, seq, clientSeq, fault := l.prepareAcceptedFault(", "\t\t\t\tif st != nil {\n\t\t\t\t\tst.accepted = true\n\t\t\t\t}\n\t\t\t\thook, seq, clientSeq, fault := l.prepareAcceptedFault("},
+				{"\t\t\t\t}\n\t\t\t\tif st != nil {\n\t\t\t\t\tst.accepted = true\n\t\t\t\t}\n\t\t\t\tn.streamStats.Dialed++", "\t\t\t\t}\n\t\t\t\tn.streamStats.Dialed++"},
+			}, "extract Go AST facts: acceptFromNet must set st.accepted = true under Net.mu after SetOnAccept hook"},
+			{"on-accept-no-close-clear", "net.go", []edit{{"\t\tn.onPacket = nil\n\t\tn.onAccept = nil\n", "\t\tn.onPacket = nil\n"}}, "extract Go AST facts: Net.Close must clear n.onAccept under Net.mu"},
 		} {
 			t.Run(reject.name, func(t *testing.T) {
 				path := filepath.Join(tmp, pkg, reject.file)

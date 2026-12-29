@@ -381,9 +381,11 @@ func validateStreamConfig(cfg StreamConfig) {
 // resolved address that timed out.
 //
 // SegmentedConns, DelayedConns, Disconnects, and Resets count the faults that
-// [StreamListener.Accept] drew, at the time of Accept. Disconnects and Resets
-// therefore include a connection that never transfers enough bytes to reach its
-// cutoff.
+// [StreamListener.Accept] drew, at the time of Accept. When a
+// [Net.SetOnAccept] or [StreamListener.SetOnAccept] hook modifies a
+// connection's [StreamFault], these counters reflect [FaultConn.Fault] when the
+// hook returns. Disconnects and Resets therefore include a connection that
+// never transfers enough bytes to reach its cutoff.
 type StreamStats struct {
 	Accepted       uint64
 	Dialed         uint64
@@ -532,6 +534,33 @@ func chanClosed(ch <-chan struct{}) bool {
 	}
 }
 
+// ConnInfo describes a server connection passed to a [Net.SetOnAccept] or
+// [StreamListener.SetOnAccept] hook before [StreamListener.Accept] returns.
+type ConnInfo struct {
+	// Seq is the 1-based sequence number of connections accepted by the
+	// listener across all clients. A panicking hook still consumes a sequence
+	// number even though stats and Faults skip that connection.
+	Seq uint64
+
+	// ClientSeq is the 1-based sequence number of connections accepted by the
+	// listener from the client's dialed address (with port 0 for ephemeral
+	// ports, matching [StreamListener.Accept]'s fault-seeding key). A panicking
+	// hook still consumes a ClientSeq and advances the fault-draw index.
+	ClientSeq uint64
+
+	// ClientAddr is a copy of the remote client address.
+	ClientAddr net.Addr
+
+	// ServerAddr is a copy of the local listener address.
+	ServerAddr net.Addr
+
+	// Conn wraps the accepted server connection. Hooks inspect the drawn fault
+	// via [FaultConn.Fault], replace or clear it via [FaultConn.SetFault],
+	// apply live controls with [FaultConn.Fail], [FaultConn.Stall], or
+	// [FaultConn.DropNext], or retain Conn for later fault injection.
+	Conn *FaultConn
+}
+
 // Net is a deterministic in-memory virtual IPv4 and IPv6 switch for TCP and UDP
 // endpoints, backed by bubble-local channels and timers for [testing/synctest].
 // When used inside a [testing/synctest] bubble, create Net inside that bubble
@@ -549,6 +578,7 @@ type Net struct {
 	seed         uint64
 	pktCfg       PacketConfig
 	streamCfg    StreamConfig
+	onAccept     func(ConnInfo)
 	resolver     *net.Resolver
 	closeCtx     context.Context
 	closeCancel  context.CancelFunc
@@ -678,6 +708,21 @@ func (n *Net) StreamConfig() StreamConfig {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.streamCfg
+}
+
+// SetOnAccept installs a default hook invoked by [StreamListener.Accept] for
+// each accepted connection on listeners bound to n that do not set their own
+// hook via [StreamListener.SetOnAccept]. The hook runs outside n's lock with a
+// [FaultConn] initialized to the drawn [StreamFault]. Passing nil clears the
+// hook and restores the zero-fault [*PipeConn] bypass. SetOnAccept is a no-op
+// once n is closed. The hook must not wait for the matching [Net.DialContext]
+// call to return, because that dial waits for the hook to finish.
+func (n *Net) SetOnAccept(fn func(ConnInfo)) {
+	n.mu.Lock()
+	if !n.closed {
+		n.onAccept = fn
+	}
+	n.mu.Unlock()
 }
 
 // SetLinkPacketConfig configures the UDP [PacketConfig] applied to future
@@ -1323,6 +1368,7 @@ func (n *Net) dialTCP(ctx, blockedCtx context.Context, fam addrFamily, localAddr
 	}
 	if pd.claimed {
 		n.mu.Unlock()
+		<-pd.accepted
 		return cliConn, nil
 	}
 	ln.pending.removeLocked(pd)
@@ -1647,27 +1693,33 @@ type streamCutter interface {
 // Pass a [*net.TCPAddr], [*net.UDPAddr], or host:port [net.Addr] to match one
 // ip:port, or port 0 or [*net.IPAddr] to match all ports on that virtual IP.
 // When both endpoints match (for example on loopback), both are closed and the
-// stream is counted once. Unaccepted pending dials are skipped. When a stream
-// uses a [FaultConn], closing the server side discards any staged delay buffer
-// and wakes blocked reads with [net.ErrClosed]. Only the matching endpoint is
-// closed, so active [Net.SetPartition], [Net.Isolate], or [Net.Hold] rules
-// still hide EOF until unblocked. To avoid a reconnect window, call
-// [Net.RefuseDials] before CloseConnections. CloseConnections returns 0 when
-// addrs is empty or n is closed, and panics if any address is nil or invalid
-// without closing any connection.
+// stream is counted once. Unaccepted pending dials and connections claimed by
+// [StreamListener.Accept] that have not finished accept finalization (including
+// an active [Net.SetOnAccept] or [StreamListener.SetOnAccept] hook) are
+// skipped. When a stream uses a [FaultConn], closing the server side discards
+// any staged delay buffer and wakes blocked reads with [net.ErrClosed]. Only
+// the matching endpoint is closed, so active [Net.SetPartition], [Net.Isolate],
+// or [Net.Hold] rules still hide EOF until unblocked. To avoid a reconnect
+// window, call [Net.RefuseDials] first, wait for any already-claimed
+// connections to finish [StreamListener.Accept] or the matching dial, and then
+// call CloseConnections. CloseConnections returns 0 when addrs is empty or n is
+// closed, and panics if any address is nil or invalid without closing any
+// connection.
 func (n *Net) CloseConnections(addrs ...net.Addr) int {
 	return n.cutConnections(false, addrs...)
 }
 
 // ResetConnections aborts the matching endpoint of each accepted TCP stream
 // touching any address in addrs with a TCP reset and returns the number of
-// affected streams. Address selection, loopback counting, pending-dial skipping,
+// affected streams. Address selection, loopback counting, skipping pending
+// dials and claimed connections not yet finalized by [StreamListener.Accept],
 // [FaultConn] forwarding, and partition/hold isolation match
 // [Net.CloseConnections]; an already-closed [FaultConn] is not converted to a
-// reset. To avoid a reconnect window, call [Net.RefuseDials] before
-// ResetConnections. ResetConnections returns 0 when addrs is empty or n is
-// closed, and panics if any address is nil or invalid without resetting any
-// connection.
+// reset. To avoid a reconnect window, call [Net.RefuseDials] first, wait for
+// any already-claimed connections to finish [StreamListener.Accept] or the
+// matching dial, and then call ResetConnections. ResetConnections returns 0
+// when addrs is empty or n is closed, and panics if any address is nil or
+// invalid without resetting any connection.
 func (n *Net) ResetConnections(addrs ...net.Addr) int {
 	return n.cutConnections(true, addrs...)
 }
@@ -1724,10 +1776,14 @@ func (n *Net) cutConnections(reset bool, addrs ...net.Addr) int {
 
 // RefuseDials causes future TCP dials and unblocked dials waiting in a
 // listener's accept queue whose local or remote address matches any address in
-// addrs to fail with [syscall.ECONNREFUSED]. Pass a [*net.TCPAddr],
+// addrs to fail with [syscall.ECONNREFUSED]. A dial already claimed by
+// [StreamListener.Accept] (including one running a [Net.SetOnAccept] or
+// [StreamListener.SetOnAccept] hook) is not refused. Pass a [*net.TCPAddr],
 // [*net.UDPAddr], or host:port [net.Addr] to match one ip:port, or port 0 or
-// [*net.IPAddr] to match all ports on that virtual IP. Call RefuseDials before
-// [Net.CloseConnections] or [Net.ResetConnections] to avoid a reconnect window.
+// [*net.IPAddr] to match all ports on that virtual IP. To avoid a reconnect
+// window, call RefuseDials first, wait for any already-claimed connections to
+// finish [StreamListener.Accept] or the matching dial, and then call
+// [Net.CloseConnections] or [Net.ResetConnections].
 // RefuseDials is orthogonal to [Net.SetPartition], [Net.Isolate], and
 // [Net.Hold]: active blockers take precedence so blocked dials wait (and count
 // as Partitioned or Held on timeout) until unblocked, and [Net.Heal],
@@ -2111,6 +2167,7 @@ func (n *Net) Close() error {
 	if !n.closed {
 		n.closed = true
 		n.onPacket = nil
+		n.onAccept = nil
 		n.inflight = nil
 		n.held = nil
 		clear(n.holds)
@@ -2145,6 +2202,9 @@ func (n *Net) Close() error {
 
 	for _, ln := range lns {
 		_ = ln.pipe.Close()
+		ln.mu.Lock()
+		ln.onAccept = nil
+		ln.mu.Unlock()
 	}
 	for _, st := range streams {
 		if st.srvWrapped != nil {
@@ -2749,6 +2809,9 @@ type StreamListener struct {
 
 	mu               lock.Mutex
 	cfg              StreamConfig
+	onAccept         func(ConnInfo)
+	acceptInFlight   int
+	acceptedSeq      uint64
 	acceptedByClient map[netip.AddrPort]uint64
 	faults           []StreamFault
 	stats            StreamStats
@@ -2797,20 +2860,80 @@ func addAcceptedStreamStats(stats *StreamStats, fault StreamFault) {
 	}
 }
 
-func (l *StreamListener) drawAcceptedFault(seed uint64, client netip.AddrPort, dialCfg *StreamConfig) StreamFault {
+func (l *StreamListener) beginStandaloneAccept() bool {
 	l.mu.Lock()
-	seq := l.acceptedByClient[client]
-	l.acceptedByClient[client]++
+	if l.isClosed() {
+		l.mu.Unlock()
+		return false
+	}
+	l.acceptInFlight++
+	l.mu.Unlock()
+	return true
+}
+
+func (l *StreamListener) finishStandaloneAccept() {
+	l.mu.Lock()
+	l.acceptInFlight--
+	if l.isClosed() && l.acceptInFlight == 0 {
+		l.onAccept = nil
+	}
+	l.mu.Unlock()
+}
+
+func (l *StreamListener) recordAcceptedFaultLocked(fault StreamFault) {
+	l.faults = append(l.faults, fault)
+	l.stats.Dialed++
+	addAcceptedStreamStats(&l.stats, fault)
+}
+
+func (l *StreamListener) prepareAcceptedFault(seed uint64, client netip.AddrPort, dialCfg *StreamConfig, netHook func(ConnInfo), standalone bool) (hook func(ConnInfo), seq, clientSeq uint64, fault StreamFault) {
+	l.mu.Lock()
+	l.acceptedSeq++
+	seq = l.acceptedSeq
+	clientIdx := l.acceptedByClient[client]
+	l.acceptedByClient[client] = clientIdx + 1
+	clientSeq = clientIdx + 1
 	cfg := l.cfg
 	if dialCfg != nil {
 		cfg = *dialCfg
 	}
-	fault := drawStreamFault(seed, seq, cfg)
-	l.faults = append(l.faults, fault)
-	l.stats.Dialed++
-	addAcceptedStreamStats(&l.stats, fault)
+	fault = drawStreamFault(seed, clientIdx, cfg)
+	hook = l.onAccept
+	if hook == nil {
+		hook = netHook
+	}
+	if standalone {
+		l.acceptInFlight--
+		if l.isClosed() && l.acceptInFlight == 0 {
+			l.onAccept = nil
+		}
+	}
+	if hook == nil {
+		l.recordAcceptedFaultLocked(fault)
+	}
 	l.mu.Unlock()
-	return fault
+	return hook, seq, clientSeq, fault
+}
+
+func (l *StreamListener) recordAcceptedFault(fault StreamFault) {
+	l.mu.Lock()
+	l.recordAcceptedFaultLocked(fault)
+	l.mu.Unlock()
+}
+
+func runOnAcceptHook(hook func(ConnInfo), info ConnInfo, accepted chan struct{}) StreamFault {
+	hookDone := false
+	defer func() {
+		if !hookDone {
+			_ = info.Conn.Close()
+			if accepted != nil {
+				close(accepted)
+			}
+		}
+	}()
+	hook(info)
+	hookDone = true
+	return info.Conn.Fault()
 }
 
 func (l *StreamListener) acceptFromNet() (net.Conn, error) {
@@ -2832,18 +2955,37 @@ func (l *StreamListener) acceptFromNet() (net.Conn, error) {
 				var client netip.AddrPort
 				var dialCfg *StreamConfig
 				if st != nil {
-					st.accepted = true
 					client = st.dialedAP
 					dialCfg = &st.cfg
 				}
-				fault := l.drawAcceptedFault(hashAddrPort(l.seed, client), client, dialCfg)
+				hook, seq, clientSeq, fault := l.prepareAcceptedFault(hashAddrPort(l.seed, client), client, dialCfg, n.onAccept, false)
 				conn := net.Conn(pd.srvConn)
-				if fault.active() {
+				if hook != nil {
 					fc := WrapConn(pd.srvConn, fault)
 					if st != nil {
 						st.srvWrapped = fc
 					}
 					conn = fc
+					info := ConnInfo{
+						Seq:        seq,
+						ClientSeq:  clientSeq,
+						ClientAddr: fc.RemoteAddr(),
+						ServerAddr: fc.LocalAddr(),
+						Conn:       fc,
+					}
+					n.mu.Unlock()
+					fault = runOnAcceptHook(hook, info, pd.accepted)
+					n.mu.Lock()
+					l.recordAcceptedFault(fault)
+				} else if fault.active() {
+					fc := WrapConn(pd.srvConn, fault)
+					if st != nil {
+						st.srvWrapped = fc
+					}
+					conn = fc
+				}
+				if st != nil {
+					st.accepted = true
 				}
 				n.streamStats.Dialed++
 				addAcceptedStreamStats(&n.streamStats, fault)
@@ -2908,6 +3050,22 @@ func (l *StreamListener) Config() StreamConfig {
 	return l.cfg
 }
 
+// SetOnAccept installs a hook invoked by [StreamListener.Accept] for each
+// accepted connection on l, overriding [Net.SetOnAccept] on a [Net]-bound
+// listener. The hook runs outside l's and n's locks with a [FaultConn]
+// initialized to the drawn [StreamFault]. Passing nil clears the listener hook,
+// falling back to [Net.SetOnAccept] if set or restoring the zero-fault
+// [*PipeConn] bypass otherwise. SetOnAccept is a no-op once l is closed. On a
+// [Net]-bound listener, the hook must not wait for the matching dial call to
+// return, because that dial waits for the hook to finish.
+func (l *StreamListener) SetOnAccept(fn func(ConnInfo)) {
+	l.mu.Lock()
+	if !l.isClosed() {
+		l.onAccept = fn
+	}
+	l.mu.Unlock()
+}
+
 // Stats returns a snapshot of connection and fault counters on l.
 func (l *StreamListener) Stats() StreamStats {
 	l.mu.Lock()
@@ -2915,8 +3073,12 @@ func (l *StreamListener) Stats() StreamStats {
 	return l.stats
 }
 
-// Faults returns a copy of the [StreamFault] values drawn for accepted
-// connections in accept order.
+// Faults returns a copy of the [StreamFault] values recorded for accepted
+// connections in recording order. When a [Net.SetOnAccept] or
+// [StreamListener.SetOnAccept] hook is active, each entry records the
+// snapshot of [FaultConn.Fault] taken after the hook returns; concurrent
+// [StreamListener.Accept] calls can record entries in a different order from
+// callback returns.
 func (l *StreamListener) Faults() []StreamFault {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -2962,33 +3124,66 @@ func (l *StreamListener) DialContext(ctx context.Context, network, address strin
 // address the client dialed from, with port 0 for an allocated port, and how many
 // connections l already accepted from that address. On a standalone listener,
 // the draw uses the number of connections accepted so far. Concurrent Accept
-// calls can swap the faults of consecutive connections. If any fault is active,
-// Accept wraps the server connection with [WrapConn]. Otherwise Accept returns
-// the underlying [*PipeConn] directly.
+// calls can swap the faults of consecutive connections. If a
+// [StreamListener.SetOnAccept] or [Net.SetOnAccept] hook applies, Accept wraps
+// the connection in a [FaultConn], calls the hook outside internal locks, and
+// records [FaultConn.Fault] when the hook returns (closing the connection and
+// skipping stats if the hook panics). Otherwise, Accept wraps the server
+// connection with [WrapConn] only if a fault is active, and returns the
+// underlying [*PipeConn] directly when no fault is active.
 func (l *StreamListener) Accept() (net.Conn, error) {
 	if l.net != nil {
 		return l.acceptFromNet()
 	}
+	if !l.beginStandaloneAccept() {
+		return nil, net.ErrClosed
+	}
 	c, err := l.pipe.Accept()
 	if err != nil {
+		l.finishStandaloneAccept()
 		return nil, err
 	}
-	fault := l.drawAcceptedFault(l.seed, netip.AddrPort{}, nil)
-	if !fault.active() {
-		return c, nil
+	hook, seq, clientSeq, fault := l.prepareAcceptedFault(l.seed, netip.AddrPort{}, nil, nil, true)
+	if hook == nil {
+		if !fault.active() {
+			return c, nil
+		}
+		return WrapConn(c, fault), nil
 	}
-	return WrapConn(c, fault), nil
+	fc := WrapConn(c, fault)
+	info := ConnInfo{
+		Seq:        seq,
+		ClientSeq:  clientSeq,
+		ClientAddr: fc.RemoteAddr(),
+		ServerAddr: fc.LocalAddr(),
+		Conn:       fc,
+	}
+	finalFault := runOnAcceptHook(hook, info, nil)
+	l.recordAcceptedFault(finalFault)
+	return fc, nil
 }
 
 // Close closes l and, when bound on a [Net], unregisters its TCP address so the
 // port can be rebound. Close is idempotent.
 func (l *StreamListener) Close() error {
+	var err error
 	if l.net != nil {
 		l.net.mu.Lock()
-		defer l.net.mu.Unlock()
 		l.net.unregisterListenerLocked(l)
+		err = l.pipe.Close()
+		l.mu.Lock()
+		l.onAccept = nil
+		l.mu.Unlock()
+		l.net.mu.Unlock()
+		return err
 	}
-	return l.pipe.Close()
+	err = l.pipe.Close()
+	l.mu.Lock()
+	if l.acceptInFlight == 0 {
+		l.onAccept = nil
+	}
+	l.mu.Unlock()
+	return err
 }
 
 // Addr returns a cloned [*net.TCPAddr] when bound on a [Net], or the underlying

@@ -50,7 +50,10 @@
 // [Net.ActiveConnections], [Net.CloseConnections], [Net.ResetConnections],
 // [Net.RefuseDials], and [Net.AllowDials] count, close, or reset accepted TCP
 // connections and refuse or re-allow TCP dials for selected hosts or endpoints
-// independently of holds and partitions.
+// independently of holds and partitions. [Net.SetOnAccept] and
+// [StreamListener.SetOnAccept] inspect or rewrite the [StreamFault] and apply
+// live [FaultConn] controls for specific accepted connections (for example,
+// faulting only the nth connection) using [ConnInfo].
 //
 // # Reproducible event order
 //

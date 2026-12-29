@@ -13,7 +13,8 @@ CONSTANTS
     EnableDualOps,
     EnableSecondWriter,
     EnableFaultGate,
-    AllowNetClose
+    AllowNetClose,
+    AllowAcceptHook
 
 Halves == {0, 1}
 Endpoints == {"srv", "cli"}
@@ -58,6 +59,7 @@ VARIABLES
     lnClosed,
     acceptPC,
     acceptWoken,
+    acceptSrvWrapped,
     netClientPortInUse,
     netStreamRegistered,
     trackerRem,
@@ -113,7 +115,7 @@ netTopVars == <<netClosed, netCloseCleaning, netPartition, partPC, partWasUnbloc
 \* its share (blockedDone) and of ctx (ctxDone), a refusal that arrived (closeErr),
 \* and the listener.
 pendingVars == <<dialBlocked, dialWaitBlocked, dialShareDone, dialCtxDone, dialRefused, lnClosed>>
-acceptVars == <<acceptPC, acceptWoken>>
+acceptVars == <<acceptPC, acceptWoken, acceptSrvWrapped>>
 dialQueueVars == <<pendingVars, acceptVars>>
 regVars == <<dialPC, dialWoken, dialQueueVars, netClientPortInUse, netStreamRegistered, trackerRem, pendingTrackerFire, closeHoldHalf>>
 dualVars == <<dualPC, dualKind>>
@@ -155,6 +157,7 @@ Init ==
     /\ lnClosed = FALSE
     /\ acceptPC = "idle"
     /\ acceptWoken = FALSE
+    /\ acceptSrvWrapped = FALSE
     /\ netClientPortInUse = FALSE
     /\ netStreamRegistered = FALSE
     /\ trackerRem = 0
@@ -253,7 +256,7 @@ DialEnqueue ==
     /\ dialPC' = "wait_accept"
     /\ dialWoken' = FALSE
     /\ acceptWoken' = (acceptWoken \/ (acceptPC = "parked" /\ QueuedDialWakesAccept))
-    /\ UNCHANGED <<pendingVars, acceptPC>>
+    /\ UNCHANGED <<pendingVars, acceptPC, acceptSrvWrapped>>
     /\ netClientPortInUse' = TRUE
     /\ netStreamRegistered' = TRUE
     /\ trackerRem' = InitTrackerCount
@@ -385,17 +388,17 @@ DialContextReenters ==
 \* path, the rule that opens the path refuses it.
 ListenerClose ==
     /\ netMu = "free"
-    /\ dialPC = "wait_accept"
+    /\ dialPC \in {"wait_accept", "claimed_in_hook"}
     /\ ~netClosed
     /\ ~lnClosed
     /\ lnClosed' = TRUE
-    /\ dialWoken' = (dialWoken \/ ~dialWaitBlocked)
+    /\ dialWoken' = (dialWoken \/ (dialPC = "wait_accept" /\ ~dialWaitBlocked))
     /\ acceptWoken' = (acceptPC = "parked")
-    /\ LET refused == ~DialEnded /\ (~dialBlocked \/ ~PartitionGatesPeerObservations)
+    /\ LET refused == dialPC = "wait_accept" /\ ~DialEnded /\ (~dialBlocked \/ ~PartitionGatesPeerObservations)
        IN /\ dialRefused' = (dialRefused \/ refused)
           /\ partitionLeak' = (partitionLeak \/ (refused /\ PathBlocked))
     /\ UNCHANGED <<
-            lockVars, netTopVars, dialPC, dialBlocked, dialWaitBlocked, dialShareDone, dialCtxDone, acceptPC,
+            lockVars, netTopVars, dialPC, dialBlocked, dialWaitBlocked, dialShareDone, dialCtxDone, acceptPC, acceptSrvWrapped,
             netClientPortInUse, netStreamRegistered, trackerRem, pendingTrackerFire, closeHoldHalf,
             dualVars, halfStateVars, halfWaitVars, faultVars, readSemViolation, signalLost
        >>
@@ -427,8 +430,52 @@ AcceptStep ==
        ELSE /\ acceptPC' = "parked"
             /\ UNCHANGED <<dialPC, dialWoken, pendingVars, partitionLeak>>
     /\ UNCHANGED <<
-            lockVars, netTopVars, netClientPortInUse, netStreamRegistered, trackerRem, pendingTrackerFire, closeHoldHalf,
+            lockVars, netTopVars, netClientPortInUse, netStreamRegistered, trackerRem, pendingTrackerFire, closeHoldHalf, acceptSrvWrapped,
             dualVars, halfStateVars, halfWaitVars, faultVars, readSemViolation, signalLost
+       >>
+
+AcceptHookBegin ==
+    /\ AllowAcceptHook
+    /\ netMu = "free"
+    /\ \/ (acceptPC = "idle" /\ dialPC # "aborted" /\ ~netClosed /\ faultOps = 0)
+       \/ (acceptPC = "parked" /\ acceptWoken)
+    /\ ~netClosed
+    /\ ~lnClosed
+    /\ dialPC = "wait_accept"
+    /\ ~PathBlocked
+    /\ ~DialEnded
+    /\ acceptPC' = "in_hook"
+    /\ acceptWoken' = FALSE
+    /\ acceptSrvWrapped' = OnAcceptHookSetsSrvWrapped
+    /\ dialPC' = "claimed_in_hook"
+    /\ dialWoken' = FALSE
+    /\ dialBlocked' = FALSE
+    /\ dialWaitBlocked' = FALSE
+    /\ dialShareDone' = FALSE
+    /\ dialCtxDone' = FALSE
+    /\ dialRefused' = FALSE
+    /\ netMu' = IF OnAcceptHookCalledOutsideNetMu THEN "free" ELSE "accept_hook"
+    /\ UNCHANGED <<
+            halfMu, netTopVars, lnClosed, netClientPortInUse, netStreamRegistered, trackerRem, pendingTrackerFire, closeHoldHalf,
+            dualVars, halfStateVars, halfWaitVars, faultVars, obsVars
+       >>
+
+AcceptHookFinish ==
+    /\ acceptPC = "in_hook"
+    /\ faultWaitPC = "idle"
+    /\ netMu = "free"
+    /\ acceptPC' = "done"
+    /\ acceptSrvWrapped' = FALSE
+    /\ lnClosed' = FALSE
+    /\ dialPC' = "connected"
+    /\ gateState' = IF netClosed THEN gateState ELSE "open"
+    /\ gateReadClosed' = IF netClosed THEN gateReadClosed ELSE FALSE
+    /\ faultOps' = IF netClosed THEN faultOps ELSE 0
+    /\ UNCHANGED <<
+            lockVars, netTopVars, dialWoken,
+            dialBlocked, dialWaitBlocked, dialShareDone, dialCtxDone, dialRefused, acceptWoken,
+            netClientPortInUse, netStreamRegistered, trackerRem, pendingTrackerFire, closeHoldHalf,
+            dualVars, halfStateVars, halfWaitVars, faultWaitPC, faultWaitWoken, obsVars
        >>
 
 DialCancel ==
@@ -486,7 +533,7 @@ NetHealBegin(links) ==
             /\ acceptWoken' = (acceptWoken \/ (acceptPC = "parked" /\ HealNotifiesWaiters))
     /\ UNCHANGED <<
             halfMu, netClosed, netCloseCleaning, partOps,
-            dialPC, pendingVars, acceptPC, netClientPortInUse, netStreamRegistered, trackerRem, pendingTrackerFire, closeHoldHalf,
+            dialPC, pendingVars, acceptPC, acceptSrvWrapped, netClientPortInUse, netStreamRegistered, trackerRem, pendingTrackerFire, closeHoldHalf,
             dualVars, halfStateVars, halfWaitVars, faultVars, obsVars
        >>
 
@@ -547,7 +594,7 @@ NetPartitionSyncHalf1AndUnlock ==
     /\ partWasUnblock' = FALSE
     /\ UNCHANGED <<
             halfMu, netClosed, netCloseCleaning, netPartition, partOps,
-            dialPC, dialWaitBlocked, dialShareDone, dialCtxDone, lnClosed, acceptPC, netClientPortInUse, netStreamRegistered, trackerRem, pendingTrackerFire, closeHoldHalf,
+            dialPC, dialWaitBlocked, dialShareDone, dialCtxDone, lnClosed, acceptPC, acceptSrvWrapped, netClientPortInUse, netStreamRegistered, trackerRem, pendingTrackerFire, closeHoldHalf,
             dualVars,
             readSeen, writeSeen, buf, nextToken, delivered, sentBeforeFin,
             readClosed, writeClosed, readReset, writeReset,
@@ -1222,8 +1269,8 @@ WriterNoteReset(h) ==
 FaultWaitEnter(mode) ==
     /\ EnableFaultGate
     /\ ~netClosed
-    /\ dialPC = "unstarted"
-    /\ acceptPC = "idle"
+    /\ \/ (dialPC = "unstarted" /\ acceptPC = "idle")
+       \/ (dialPC = "claimed_in_hook" /\ acceptPC = "in_hook")
     /\ partOps = 0
     /\ faultOps = 0
     /\ faultWaitPC = "idle"
@@ -1304,13 +1351,13 @@ NetClosePhase1 ==
     /\ acceptWoken' = (acceptPC = "parked")
     /\ netStreamRegistered' = IF StreamTeardownUnregistersFromNet THEN FALSE ELSE netStreamRegistered
     /\ netClientPortInUse' = IF StreamTeardownUnregistersFromNet THEN FALSE ELSE netClientPortInUse
-    /\ IF dialPC = "connected" \/ (EnableFaultGate /\ faultWaitPC # "idle" /\ gateState = "open")
+    /\ IF dialPC \in {"connected", "claimed_in_hook"} \/ (EnableFaultGate /\ faultWaitPC # "idle" /\ gateState = "open")
        THEN /\ netCloseCleaning' = TRUE
        ELSE /\ netCloseCleaning' = FALSE
     /\ netMu' = "free"
     /\ UNCHANGED <<
             halfMu, netPartition, partPC, partWasUnblock, partOps,
-            dialPC, pendingVars, acceptPC, trackerRem, pendingTrackerFire, closeHoldHalf,
+            dialPC, pendingVars, acceptPC, acceptSrvWrapped, trackerRem, pendingTrackerFire, closeHoldHalf,
             dualVars, halfStateVars, halfWaitVars, faultVars, obsVars
        >>
 
@@ -1320,12 +1367,13 @@ NetClosePhase2 ==
     /\ halfMu[0] = "free"
     /\ halfMu[1] = "free"
     /\ netCloseCleaning' = FALSE
-    /\ gateState' = IF EnableFaultGate /\ faultWaitPC # "idle" THEN "closed" ELSE gateState
-    /\ gateReadClosed' = IF EnableFaultGate /\ faultWaitPC # "idle" THEN TRUE ELSE gateReadClosed
-    /\ faultWaitWoken' = IF EnableFaultGate /\ faultWaitPC # "idle" /\ FaultCloseClosesGateChannels
-                         THEN TRUE
-                         ELSE faultWaitWoken
-    /\ IF dialPC = "connected"
+    /\ LET closesGate == EnableFaultGate /\ faultWaitPC # "idle" /\ (dialPC = "claimed_in_hook" => acceptSrvWrapped)
+       IN /\ gateState' = IF closesGate THEN "closed" ELSE gateState
+          /\ gateReadClosed' = IF closesGate THEN TRUE ELSE gateReadClosed
+          /\ faultWaitWoken' = IF closesGate /\ FaultCloseClosesGateChannels
+                               THEN TRUE
+                               ELSE faultWaitWoken
+    /\ IF dialPC \in {"connected", "claimed_in_hook"}
        THEN /\ readClosed' = [h \in Halves |-> TRUE]
             /\ writeClosed' = [h \in Halves |-> TRUE]
             /\ deadBytes' = [h \in Halves |-> 0]
@@ -1378,6 +1426,7 @@ AllQuiescent ==
     /\ halfMu[0] = "free"
     /\ halfMu[1] = "free"
     /\ partPC = "idle"
+    /\ acceptPC # "in_hook"
     /\ ~pendingTrackerFire
     /\ closeHoldHalf[0] = FALSE
     /\ closeHoldHalf[1] = FALSE
@@ -1406,6 +1455,8 @@ StepDialCtxEnds == DialCtxEnds
 StepDialContextReenters == DialContextReenters
 StepListenerClose == ListenerClose
 StepAcceptStep == AcceptStep
+StepAcceptHookBegin == AcceptHookBegin
+StepAcceptHookFinish == AcceptHookFinish
 StepDialCancel == DialCancel
 StepNetPartitionBegin == \E links \in Links : NetPartitionBegin(links)
 \* PartialHeal opens one direction at a time, like Release of one directed link.
@@ -1449,6 +1500,8 @@ Next ==
     \/ StepDialContextReenters
     \/ StepListenerClose
     \/ StepAcceptStep
+    \/ StepAcceptHookBegin
+    \/ StepAcceptHookFinish
     \/ StepDialCancel
     \/ StepNetPartitionBegin
     \/ StepNetHealBegin
@@ -1610,6 +1663,11 @@ ObservedSignalPersists ==
 
 \* Accept never returns a connection whose dial already failed.
 AcceptClaimsLiveDial == dialPC # "misclaimed"
+
+OnAcceptHookOutsideNetMu ==
+    /\ (acceptPC = "in_hook" => netMu # "accept_hook")
+    /\ ((LocksFreeAndNotMidClose /\ netClosed /\ acceptPC = "in_hook" /\ faultWaitPC # "idle")
+        => (gateState = "closed" /\ faultWaitWoken))
 
 NoPendingTracker ==
     /\ ~pendingTrackerFire
