@@ -141,7 +141,7 @@ func getString(t *testing.T, dm olric.DMap, key string) string {
 // the newest one, every later Get returns it.
 func TestOlricExpireKeepsReplicatedValue(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in olric-data/olric v0.8.1, not reported yet: Expire clears the value when ReplicaCount is above 1")
+		t.Skip("upstream bug in olric-data/olric v0.8.1, https://github.com/olric-data/olric/issues/305: Expire clears the value when ReplicaCount is above 1")
 	}
 	a, _ := startPair(t, 2, nil)
 	client, err := olric.NewClusterClient([]string{a.addr})
@@ -165,7 +165,7 @@ func TestOlricExpireKeepsReplicatedValue(t *testing.T) {
 // it times out.
 func TestOlricUnlockAfterLease(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in olric-data/olric v0.8.1, not reported yet: a lock cannot be released after Lease when ReplicaCount is above 1")
+		t.Skip("upstream bug in olric-data/olric v0.8.1, https://github.com/olric-data/olric/issues/305: a lock cannot be released after Lease when ReplicaCount is above 1")
 	}
 	a, _ := startPair(t, 2, nil)
 	client, err := olric.NewClusterClient([]string{a.addr})

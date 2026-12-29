@@ -82,7 +82,7 @@ defer ln.Close()
 
 ## Bugs found in real Go clients
 
-Running third-party Go clients against `wiretest` and the protocol doubles has turned up **204 bugs across 77 Go repositories** (113 reported upstream). Every case is tracked in [`BUGS_FOUND.txt`](./BUGS_FOUND.txt) with regression tests in [`test/upstream`](./test/upstream) (open bugs stay skipped unless `TESTKIT_UPSTREAM_BUGS` is set).
+Running third-party Go clients against `wiretest` and the protocol doubles has turned up **212 bugs across 79 Go repositories** (117 reported upstream). Every case is tracked in [`BUGS_FOUND.txt`](./BUGS_FOUND.txt) with regression tests in [`test/upstream`](./test/upstream) (open bugs stay skipped unless `TESTKIT_UPSTREAM_BUGS` is set).
 
 Representative examples:
 

@@ -62,7 +62,7 @@ func newClient(t *testing.T, vnet *wiretest.Net, mode client.FailMode, addrs ...
 // lost.
 func TestRpcxCancelledCallLeavesOthersAlone(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in smallnest/rpcx v1.9.4, not reported yet: a call with a cancelled context cancels another caller's call")
+		t.Skip("upstream bug in smallnest/rpcx v1.9.4, https://github.com/smallnest/rpcx/issues/947: a call with a cancelled context cancels another caller's call")
 	}
 	synctest.Test(t, func(t *testing.T) {
 		vnet := wiretest.NewNet(1)
@@ -91,7 +91,7 @@ func TestRpcxCancelledCallLeavesOthersAlone(t *testing.T) {
 // and an empty reply, without waiting for the first server.
 func TestRpcxFailbackupWithUnreachableBackup(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in smallnest/rpcx v1.9.4, not reported yet: Failbackup reports success with an empty reply when the second server is down")
+		t.Skip("upstream bug in smallnest/rpcx v1.9.4, https://github.com/smallnest/rpcx/issues/948: Failbackup reports success with an empty reply when the second server is down")
 	}
 	synctest.Test(t, func(t *testing.T) {
 		vnet := wiretest.NewNet(1)
