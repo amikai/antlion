@@ -6,9 +6,83 @@ on:
       - main
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  build:
+  changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.detect.outputs.code }}
+    steps:
+      - name: Check out code
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Detect code changes
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" != "pull_request" || -z "${BASE_SHA}" ]]; then
+            echo "event=${EVENT_NAME}; defaulting to code=true."
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            if ! git fetch --no-tags origin "${BASE_SHA}" 2>/dev/null; then
+              echo "base commit ${BASE_SHA} unavailable; defaulting to code=true."
+              echo "code=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          diff_file="$(mktemp)"
+          trap 'rm -f "$diff_file"' EXIT
+          if ! git diff --name-only --no-renames -z "${BASE_SHA}...HEAD" >"$diff_file"; then
+            echo "git diff against ${BASE_SHA} failed; defaulting to code=true."
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          code=false
+          count=0
+          while IFS= read -r -d '' file; do
+            count=$((count + 1))
+            case "$file" in
+              *.md|docs/*)
+                ;;
+              *)
+                echo "Non-docs file changed: ${file}"
+                code=true
+                break
+                ;;
+            esac
+          done < "$diff_file"
+
+          if [[ "$count" -eq 0 ]]; then
+            echo "No changed files detected; defaulting to code=true."
+            code=true
+          fi
+
+          echo "code=${code}"
+          echo "code=${code}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Check out code
         uses: actions/checkout@v7
@@ -55,7 +129,10 @@ jobs:
           go -C test run ./cmd/deadlocktest -module=test -- -count=1 -vet=all ./...
 
   lint:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Check out code
         uses: actions/checkout@v7
@@ -89,8 +166,64 @@ jobs:
           (cd test && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -checks "$CHECKS" ./...)
           (cd .agents/skills/wiretest-fizzbee-mbt/mbt && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -checks "$CHECKS" ./...)
 
-  models:
+  models-wiretest-sync:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Install golang
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: go.sum
+
+      - name: Cache pinned TLA+ tools
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/testkit-tla
+          key: tla2tools-v1.7.4
+
+      - name: Verify wiretest TLA+ synchronization model
+        run: |
+          go run ./.agents/skills/wiretest-synchronization/scripts/check.go --thorough --strict-drift
+
+  models-netconf:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Install golang
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: go.sum
+
+      - name: Cache pinned TLA+ tools
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/testkit-tla
+          key: tla2tools-v1.7.4
+
+      - name: Verify NETCONF TLA+ session protocol model
+        run: |
+          go run ./.agents/skills/netconftest-session-protocol/scripts/check.go --thorough --strict-drift
+
+      - name: Replay NETCONF model traces against Go
+        run: go test -tags=tlareplay -race -vet=all -count=1 -v -run '^TestTLAReplay$' ./netconftest
+
+  models-other:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Check out code
         uses: actions/checkout@v7
@@ -118,17 +251,6 @@ jobs:
       - name: Check verification matrix
         run: go test -count=1 -vet=all -run '^TestVerificationMatrix$' ./.agents/verification
 
-      - name: Verify NETCONF TLA+ session protocol model
-        run: |
-          go run ./.agents/skills/netconftest-session-protocol/scripts/check.go --thorough --strict-drift
-
-      - name: Replay NETCONF model traces against Go
-        run: go test -tags=tlareplay -race -vet=all -count=1 -v -run '^TestTLAReplay$' ./netconftest
-
-      - name: Verify wiretest TLA+ synchronization model
-        run: |
-          go run ./.agents/skills/wiretest-synchronization/scripts/check.go --thorough --strict-drift
-
       - name: Verify WaitFor* TLA+ notification model
         run: |
           go run ./.agents/skills/waitfor-notification/scripts/check.go --thorough --strict-drift
@@ -138,7 +260,10 @@ jobs:
           go run ./.agents/skills/wiretest-fizzbee-mbt/scripts/check.go --thorough --strict-drift --check-scaffold
 
   min-go:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Check out code
         uses: actions/checkout@v7
@@ -159,3 +284,62 @@ jobs:
           go test -count=1 -race -vet=all ./...
           go test -count=1 -vet=all -run '^TestVerificationMatrix$' ./.agents/verification
           (cd .agents/skills/wiretest-fizzbee-mbt/mbt && go test -c -o /dev/null .)
+
+  ci-ok:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs:
+      - changes
+      - build
+      - lint
+      - min-go
+      - models-wiretest-sync
+      - models-netconf
+      - models-other
+    steps:
+      - name: Check required job results
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          CODE_CHANGED: ${{ needs.changes.outputs.code }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          LINT_RESULT: ${{ needs.lint.result }}
+          MIN_GO_RESULT: ${{ needs.min-go.result }}
+          MODELS_WIRETEST_SYNC_RESULT: ${{ needs.models-wiretest-sync.result }}
+          MODELS_NETCONF_RESULT: ${{ needs.models-netconf.result }}
+          MODELS_OTHER_RESULT: ${{ needs.models-other.result }}
+        run: |
+          set -euo pipefail
+          echo "changes=${CHANGES_RESULT} code=${CODE_CHANGED}"
+          if [[ "${CHANGES_RESULT}" != "success" ]]; then
+            echo "changes job did not succeed: ${CHANGES_RESULT}" >&2
+            exit 1
+          fi
+          if [[ "${CODE_CHANGED}" != "true" && "${CODE_CHANGED}" != "false" ]]; then
+            echo "unexpected changes.outputs.code: '${CODE_CHANGED}'" >&2
+            exit 1
+          fi
+          failed=0
+          for entry in \
+            "build=${BUILD_RESULT}" \
+            "lint=${LINT_RESULT}" \
+            "min-go=${MIN_GO_RESULT}" \
+            "models-wiretest-sync=${MODELS_WIRETEST_SYNC_RESULT}" \
+            "models-netconf=${MODELS_NETCONF_RESULT}" \
+            "models-other=${MODELS_OTHER_RESULT}"; do
+            name="${entry%%=*}"
+            result="${entry#*=}"
+            echo "${name}=${result}"
+            if [[ "${CODE_CHANGED}" == "true" ]]; then
+              if [[ "${result}" != "success" ]]; then
+                echo "job ${name} did not succeed: ${result}" >&2
+                failed=1
+              fi
+            else
+              if [[ "${result}" != "skipped" && "${result}" != "success" ]]; then
+                echo "job ${name} did not skip or succeed: ${result}" >&2
+                failed=1
+              fi
+            fi
+          done
+          exit "${failed}"
