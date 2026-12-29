@@ -2,7 +2,6 @@ package wiretest
 
 import (
 	"bytes"
-	"cmp"
 	"container/heap"
 	"context"
 	"encoding/binary"
@@ -699,7 +698,7 @@ func (n *Net) SetStreamConfig(cfg StreamConfig) {
 	validateStreamConfig(cfg)
 	n.mu.Lock()
 	n.streamCfg = cfg
-	for _, ln := range sortedValues(n.tcpListeners) {
+	for _, ln := range valuesByAddr(n.tcpListeners) {
 		ln.setConfigValidated(cfg)
 	}
 	n.mu.Unlock()
@@ -2042,18 +2041,18 @@ func (n *Net) scheduleReleasedLocked(now time.Time, pkts []heldPacket) int {
 	return released
 }
 
-// sortedStreamsLocked returns the active streams ordered by client and server
-// address. Waking or closing them in map order would change the order in which
-// the blocked goroutines run from one run to the next.
+// sortedStreamsLocked returns the active streams ordered by client address.
+// Waking or closing them in map order would change the order in which the
+// blocked goroutines run from one run to the next.
 func (n *Net) sortedStreamsLocked() []*activeStream {
 	return slices.SortedFunc(maps.Values(n.streams), func(a, b *activeStream) int {
-		return cmp.Or(a.cliAP.Compare(b.cliAP), a.srvAP.Compare(b.srvAP))
+		return a.cliAP.Compare(b.cliAP)
 	})
 }
 
-// sortedValues returns the values of m ordered by address, for the same reason
-// as [Net.sortedStreamsLocked].
-func sortedValues[V any](m map[netip.AddrPort]V) []V {
+// valuesByAddr returns the values of m ordered by address key, for the same
+// reason as [Net.sortedStreamsLocked].
+func valuesByAddr[V any](m map[netip.AddrPort]V) []V {
 	vals := make([]V, 0, len(m))
 	for _, ap := range slices.SortedFunc(maps.Keys(m), netip.AddrPort.Compare) {
 		vals = append(vals, m[ap])
@@ -2069,7 +2068,7 @@ func (n *Net) syncActiveStreamsLocked() {
 		st.srvToCli.setBlocked(toCli, toSrv)
 	}
 	n.syncPendingDialsLocked(n.blockedDials)
-	for _, ln := range sortedValues(n.tcpListeners) {
+	for _, ln := range valuesByAddr(n.tcpListeners) {
 		n.syncPendingDialsLocked(ln.pending)
 	}
 	n.refusePendingDialsLocked()
@@ -2082,7 +2081,7 @@ func (n *Net) refusePendingDialsLocked() {
 		return
 	}
 	n.refuseMatchingDialsLocked(n.blockedDials)
-	for _, ln := range sortedValues(n.tcpListeners) {
+	for _, ln := range valuesByAddr(n.tcpListeners) {
 		n.refuseMatchingDialsLocked(ln.pending)
 	}
 }
@@ -2195,10 +2194,10 @@ func (n *Net) Close() error {
 		clear(n.refused)
 		clear(n.linkPktCfgs)
 		clear(n.linkStreamCfgs)
-		for _, ep := range sortedValues(n.udpEndpoints) {
+		for _, ep := range valuesByAddr(n.udpEndpoints) {
 			ep.closeLocked()
 		}
-		lns = sortedValues(n.tcpListeners)
+		lns = valuesByAddr(n.tcpListeners)
 		for _, ln := range lns {
 			ln.pending.closeLocked(net.ErrClosed)
 		}
