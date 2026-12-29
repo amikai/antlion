@@ -103,8 +103,6 @@ Representative examples:
 
 ## Protocol test doubles
 
-Each protocol package follows `net/http/httptest`. `New*(t)` binds loopback ports and registers `t.Cleanup`. `NewUnstarted*(t)` lets you attach `wiretest` listeners or custom TLS before `Start()`. Every server records requests in arrival order (`WaitFor*`) and supports fault hooks (`SetOn*`) to delay, drop, override, or corrupt replies.
-
 | Package | Protocol | Capabilities |
 | --- | --- | --- |
 | [`dnstest`](./dnstest) | DNS (UDP, TCP, DoT, DoH) | Dual UDP and TCP on one port with truncation fallback, DoT, RFC 8484 DoH, mTLS, 12 record types, and EDNS0 |
