@@ -7,7 +7,7 @@ The [`test/examples`](../test/examples) package holds nine standalone tests in `
 Run all examples from the repository root:
 
 ```sh
-go -C test test -v ./examples
+go -C test test -v ./examples ./raft
 ```
 
 Run a single example by test name:
@@ -64,17 +64,18 @@ go -C test test -v -artifacts ./raft
 
 | Scenario | Test |
 | --- | --- |
-| Five-seed linearizability check under six network fault shapes, with a recovery check after `HealAll`. | [`TestLinearizable`](../test/raft/linearizability_test.go) |
+| Five-seed linearizability check under six network fault shapes, with a write and a read after the last `HealAll`. | [`TestLinearizable`](../test/raft/linearizability_test.go) |
 | Checker validation against two planted bugs (`ackBeforeCommit` and `readFromFollower`). | [`TestCheckerFindsMistakes`](../test/raft/linearizability_test.go) |
+| Retry of a committed write whose reply was lost, after another client has written the same key. | [`TestRetryAfterLostReply`](../test/raft/linearizability_test.go) |
 
-During each fault phase, `breakNetwork` picks from six network shapes at random intervals:
+During each fault phase, `breakNetwork` picks from six network shapes at random intervals. It waits for a leader before it applies a shape that targets one:
 
 - `PartitionHalves` splits the 5 servers into two disconnected groups.
 - `PartitionBridge` splits the servers into two groups joined by one bridge node.
 - `PartitionMajoritiesRing` connects the servers in a ring where each node sees a distinct majority.
 - `PartitionHalves` isolates the leader from the other 4 servers while clients still reach the leader.
 - `SetPartition` blocks one-way traffic from every other server into the leader.
-- `SetPartition` drops replies from the leader to every client.
+- `SetPartition` blocks traffic from the leader to every client. Open connections lose their replies, and new ones cannot be made.
 
 `TestCheckerFindsMistakes` plants two bugs in [`store_test.go`](../test/raft/store_test.go). `ackBeforeCommit` acknowledges a write on the leader before Raft commits the log entry. `readFromFollower` serves reads from any server without leader verification.
 

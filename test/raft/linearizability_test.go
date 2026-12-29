@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/anishathalye/porcupine"
-	"github.com/hashicorp/raft"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -67,31 +66,49 @@ func TestCheckerFindsMistakes(t *testing.T) {
 	}
 }
 
+// A client that gets no reply cannot know whether its write took effect, so it
+// sends the write again. The store must not run it twice: that would undo a
+// write that another client has made since.
+func TestRetryAfterLostReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		vnet, servers := startCluster(t, 1, noMistake)
+		leader := waitLeader(t, servers)
+		target := serverHost(leader)
+		alice, bob := vnet.Dialer(clientHost(0).String()), vnet.Dialer(clientHost(1).String())
+		first := request{ID: "alice-1", Key: "key", Write: true, Value: "first"}
+		second := request{ID: "bob-1", Key: "key", Write: true, Value: "second"}
+		read := request{Key: "key"}
+
+		// Only the direction of the reply is cut, and only once the connection is
+		// open, so the request still arrives.
+		conn, err := dial(alice, leader)
+		require.NoError(t, err)
+		vnet.SetPartition(target, alice.Addr(), true)
+		_, result := exchange(conn, first)
+		require.Equal(t, unknown, result)
+		vnet.HealAll()
+
+		value, result := send(bob, leader, read)
+		require.Equal(t, done, result)
+		require.Equal(t, "first", value, "the write without a reply was not committed")
+		_, result = send(bob, leader, second)
+		require.Equal(t, done, result)
+
+		_, result = send(alice, leader, first)
+		require.Equal(t, done, result)
+		value, result = send(bob, leader, read)
+		require.Equal(t, done, result)
+		assert.Equal(t, "second", value, "the retry ran the write again")
+	})
+}
+
 // simulate runs a cluster and its clients under random network faults and
 // returns what the clients saw.
 func simulate(t *testing.T, seed uint64, m mistake) (h *history) {
 	synctest.Test(t, func(t *testing.T) {
-		vnet := wiretest.NewNet(seed)
-		defer time.Sleep(time.Minute) // lets the goroutines of the transports end
-		defer vnet.Close()
-		vnet.SetStreamConfig(wiretest.StreamConfig{
-			MinDelay:  time.Millisecond,
-			MaxDelay:  20 * time.Millisecond,
-			MaxJitter: 5 * time.Millisecond,
-		})
-
 		h = &history{start: time.Now()}
-		servers := make([]*server, serverCount)
-		for i := range servers {
-			servers[i] = startServer(t, vnet, i, m)
-		}
-		defer func() {
-			for _, s := range servers {
-				assert.NoError(t, s.ln.Close())
-				assert.NoError(t, s.raft.Shutdown().Error())
-			}
-		}()
-		time.Sleep(5 * time.Second) // the first election
+		vnet, servers := startCluster(t, seed, m)
+		waitLeader(t, servers)
 
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
@@ -101,45 +118,55 @@ func simulate(t *testing.T, seed uint64, m mistake) (h *history) {
 		}
 
 		rng := rand.New(rand.NewPCG(seed, 0))
+		end := time.Now().Add(faultPhase)
 		pause := func(limit time.Duration) {
-			time.Sleep(500*time.Millisecond + time.Duration(rng.Int64N(int64(limit))))
+			d := 500*time.Millisecond + time.Duration(rng.Int64N(int64(limit)))
+			time.Sleep(min(d, time.Until(end)))
 		}
-		for start := time.Now(); time.Since(start) < faultPhase; {
+		for {
 			pause(3 * time.Second)
-			h.breakNetwork(vnet, rng, servers)
+			if !time.Now().Before(end) {
+				break
+			}
+			h.breakNetwork(t, vnet, rng, servers)
 			pause(6 * time.Second)
 			vnet.HealAll()
 		}
 
-		// A store that stops answering is linearizable too, so make sure that it
-		// works again after the faults.
-		time.Sleep(15 * time.Second)
-		before := h.succeeded()
-		time.Sleep(5 * time.Second)
-		assert.Greater(t, h.succeeded(), before, "no operation succeeds after the network has healed")
+		// A store that stops answering, or that only answers reads, is
+		// linearizable too, so make sure that both work again after the faults.
+		// The checker compares the value that is read.
+		probe := newClient(vnet, seed, clientCount)
+		assert.True(t, probe.do(h, request{ID: "recovery", Key: "recovery", Write: true, Value: "recovered"}, time.Now().Add(20*time.Second)),
+			"no write succeeds after the network has healed")
+		assert.True(t, probe.do(h, request{Key: "recovery"}, time.Now().Add(20*time.Second)),
+			"no read succeeds after the network has healed")
 
 		stop()
 		clients.Wait()
-		time.Sleep(30 * time.Second) // requests that clients gave up on
 	})
 	return h
 }
 
-// breakNetwork cuts connections in one of the shapes that Jepsen uses.
-func (h *history) breakNetwork(vnet *wiretest.Net, rng *rand.Rand, servers []*server) {
-	leader := max(0, slices.IndexFunc(servers, func(s *server) bool { return s.raft.State() == raft.Leader }))
+// breakNetwork cuts connections, mostly in the shapes that Jepsen uses.
+func (h *history) breakNetwork(t *testing.T, vnet *wiretest.Net, rng *rand.Rand, servers []*server) {
+	t.Helper()
 	order := rng.Perm(serverCount)
 	nodes := make([]net.Addr, serverCount)
 	for i, id := range order {
 		nodes[i] = serverHost(id)
 	}
-	others := make([]net.Addr, 0, serverCount-1)
-	for i := range serverCount {
-		if i != leader {
-			others = append(others, serverHost(i))
-		}
-	}
 	const middle = serverCount / 2
+	// The last fault may have left an election behind.
+	leaderAndOthers := func() (leader net.Addr, others []net.Addr) {
+		l := waitLeader(t, servers)
+		for i := range serverCount {
+			if i != l {
+				others = append(others, serverHost(i))
+			}
+		}
+		return serverHost(l), others
+	}
 
 	var fault string
 	switch rng.IntN(6) {
@@ -154,57 +181,73 @@ func (h *history) breakNetwork(vnet *wiretest.Net, rng *rand.Rand, servers []*se
 		vnet.PartitionMajoritiesRing(nodes...)
 	case 3:
 		fault = "leader alone" // clients still reach it
-		vnet.PartitionHalves([]net.Addr{serverHost(leader)}, others)
+		leader, others := leaderAndOthers()
+		vnet.PartitionHalves([]net.Addr{leader}, others)
 	case 4:
 		fault = "leader hears no server"
+		leader, others := leaderAndOthers()
 		for _, other := range others {
-			vnet.SetPartition(other, serverHost(leader), true)
+			vnet.SetPartition(other, leader, true)
 		}
 	case 5:
-		fault = "replies of the leader lost"
+		// Open connections lose their replies, and new ones cannot be made.
+		fault = "leader cannot reach clients"
+		leader, _ := leaderAndOthers()
 		for i := range clientCount {
-			vnet.SetPartition(serverHost(leader), clientHost(i), true)
+			vnet.SetPartition(leader, clientHost(i), true)
 		}
 	}
 	h.addFault(fault)
 }
 
-// runClient sends operations until ctx ends. Like a real client, it tries
-// another server when an operation fails.
-func runClient(ctx context.Context, vnet *wiretest.Net, seed uint64, client int, h *history) {
-	rng := rand.New(rand.NewPCG(seed, uint64(client+1)))
-	dialer := vnet.Dialer(clientHost(client).String())
-	target := rng.IntN(serverCount)
+// runClient sends operations until ctx ends.
+func runClient(ctx context.Context, vnet *wiretest.Net, seed uint64, id int, h *history) {
+	c := newClient(vnet, seed, id)
 	for n := 0; ctx.Err() == nil; n++ {
-		time.Sleep(time.Duration(rng.IntN(200)) * time.Millisecond)
+		time.Sleep(time.Duration(c.rng.IntN(200)) * time.Millisecond)
 		req := request{
-			ID:  fmt.Sprintf("%d-%d", client, n),
-			Key: fmt.Sprintf("key%d", rng.IntN(3)),
+			ID:  fmt.Sprintf("%d-%d", id, n),
+			Key: fmt.Sprintf("key%d", c.rng.IntN(3)),
 		}
-		if rng.IntN(2) == 0 {
+		if c.rng.IntN(2) == 0 {
 			req.Write, req.Value = true, req.ID // every write has its own value
 		}
-
-		call := h.now()
-		result, mayHaveRun := failed, false
-		var value string
-		for range 8 {
-			value, result = send(dialer, target, req)
-			if result == done {
-				break
-			}
-			mayHaveRun = mayHaveRun || result == unknown
-			target = rng.IntN(serverCount)
-			time.Sleep(time.Duration(rng.IntN(100)) * time.Millisecond)
-		}
-		switch {
-		case result == done:
-			h.add(client, req, call, h.now(), value)
-		case req.Write && mayHaveRun:
-			// It can still take effect at any time.
-			h.add(client, req, call, math.MaxInt64, value)
-		}
+		c.do(h, req, time.Now().Add(5*time.Second))
 	}
+}
+
+type client struct {
+	id     int
+	dialer *wiretest.Dialer
+	rng    *rand.Rand
+	target int // the server that answered last
+}
+
+func newClient(vnet *wiretest.Net, seed uint64, id int) *client {
+	rng := rand.New(rand.NewPCG(seed, uint64(id+1)))
+	return &client{id: id, dialer: vnet.Dialer(clientHost(id).String()), rng: rng, target: rng.IntN(serverCount)}
+}
+
+// do records req in h and reports whether it succeeded. Like a real client, it
+// tries other servers until deadline.
+func (c *client) do(h *history, req request, deadline time.Time) bool {
+	call := h.now()
+	mayHaveRun := false
+	for time.Now().Before(deadline) {
+		value, result := send(c.dialer, c.target, req)
+		if result == done {
+			h.add(c.id, req, call, h.now(), value)
+			return true
+		}
+		mayHaveRun = mayHaveRun || result == unknown
+		c.target = c.rng.IntN(serverCount)
+		time.Sleep(time.Duration(c.rng.IntN(100)) * time.Millisecond)
+	}
+	if req.Write && mayHaveRun {
+		// It can still take effect at any time.
+		h.add(c.id, req, call, math.MaxInt64, "")
+	}
+	return false
 }
 
 // history is the record of a simulation.
@@ -214,7 +257,6 @@ type history struct {
 	mu     sync.Mutex
 	last   int64
 	ops    []porcupine.Operation
-	done   int
 	faults []string
 	notes  []porcupine.Annotation
 }
@@ -231,16 +273,7 @@ func (h *history) now() int64 {
 func (h *history) add(client int, req request, call, end int64, value string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if end != math.MaxInt64 {
-		h.done++
-	}
 	h.ops = append(h.ops, porcupine.Operation{ClientId: client, Input: req, Call: call, Output: value, Return: end})
-}
-
-func (h *history) succeeded() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.done
 }
 
 func (h *history) addFault(name string) {

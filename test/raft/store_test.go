@@ -13,6 +13,7 @@ import (
 
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/raft"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/amikai/testkit/wiretest"
@@ -58,12 +59,21 @@ type reply struct {
 
 // send sends req to a server and returns its reply.
 func send(dialer *wiretest.Dialer, server int, req request) (value string, result outcome) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	conn, err := dialer.DialContext(ctx, "tcp", fmt.Sprintf("%v:%d", serverHost(server), storePort))
+	conn, err := dial(dialer, server)
 	if err != nil {
 		return "", failed
 	}
+	return exchange(conn, req)
+}
+
+func dial(dialer *wiretest.Dialer, server int) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	return dialer.DialContext(ctx, "tcp", fmt.Sprintf("%v:%d", serverHost(server), storePort))
+}
+
+// exchange sends req on conn, waits for the reply, and closes conn.
+func exchange(conn net.Conn, req request) (value string, result outcome) {
 	defer conn.Close()
 	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
 		return "", failed
@@ -73,6 +83,51 @@ func send(dialer *wiretest.Dialer, server int, req request) (value string, resul
 		return "", unknown
 	}
 	return r.Value, r.Outcome
+}
+
+// startCluster starts all servers in the current synctest bubble and stops them
+// when t ends.
+func startCluster(t *testing.T, seed uint64, m mistake) (*wiretest.Net, []*server) {
+	t.Helper()
+	vnet := wiretest.NewNet(seed)
+	vnet.SetStreamConfig(wiretest.StreamConfig{
+		MinDelay:  time.Millisecond,
+		MaxDelay:  20 * time.Millisecond,
+		MaxJitter: 5 * time.Millisecond,
+	})
+	servers := make([]*server, serverCount)
+	for i := range servers {
+		servers[i] = startServer(t, vnet, i, m)
+	}
+	t.Cleanup(func() {
+		time.Sleep(30 * time.Second) // requests that clients gave up on
+		for _, s := range servers {
+			assert.NoError(t, s.ln.Close())
+			assert.NoError(t, s.raft.Shutdown().Error())
+		}
+		assert.NoError(t, vnet.Close())
+		time.Sleep(time.Minute) // lets the goroutines of the transports end
+	})
+	return vnet, servers
+}
+
+// waitLeader returns the leader of the newest term. All servers must be
+// connected. An old leader can take a moment to notice that it was replaced.
+func waitLeader(t *testing.T, servers []*server) int {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		leader, newest := -1, uint64(0)
+		for i, s := range servers {
+			if term := s.raft.CurrentTerm(); s.raft.State() == raft.Leader && term > newest {
+				leader, newest = i, term
+			}
+		}
+		if leader >= 0 {
+			return leader
+		}
+	}
+	require.FailNow(t, "no leader within 30 seconds")
+	return -1
 }
 
 // server is one replica of the store.
