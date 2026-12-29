@@ -63,7 +63,6 @@ func runAWS(t *testing.T, f func(t *testing.T, srv *server, tm *transfermanager.
 // the caller gets an object that it did not ask for, without an error.
 // DownloadObject with the same input is the control.
 func TestAWSGetObjectIgnoresIfMatch(t *testing.T) {
-	skipAWSBug(t, "https://github.com/aws/aws-sdk-go-v2/issues/3729", "GetObject ignores IfMatch and returns an object with another ETag")
 	runAWS(t, func(t *testing.T, srv *server, tm *transfermanager.Client) {
 		srv.put("/bucket/o", content(1000, 1))
 		stale := aws.String(etag(content(1000, 0)))
@@ -125,7 +124,6 @@ func TestAWSGetObjectReadCountsBytesBehindHole(t *testing.T) {
 // something else: an empty object after a successful upload, and an object with
 // extra data in front after a failed one. UploadObject returns no error.
 func TestAWSUploadObjectReplacesBody(t *testing.T) {
-	skipAWSBug(t, "https://github.com/aws/aws-sdk-go-v2/issues/3728", "a second UploadObject with the same input and a rewound body stores a wrong object and returns nil")
 	for name, failFirst := range map[string]bool{"after a success": false, "after a failure": true} {
 		t.Run(name, func(t *testing.T) {
 			runAWS(t, func(t *testing.T, srv *server, tm *transfermanager.Client) {

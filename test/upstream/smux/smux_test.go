@@ -3,7 +3,6 @@ package smux_test
 import (
 	"encoding/binary"
 	"io"
-	"os"
 	"testing"
 	"time"
 
@@ -18,9 +17,6 @@ import (
 // that is blocked waiting for the session's sendLoop to flush on the underlying
 // connection.
 func TestSmuxCloseUnblocksWrite(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug: https://github.com/xtaci/smux/issues/127")
-	}
 	peer, conn := wiretest.NewPipePair()
 	defer peer.Close()
 
@@ -65,9 +61,6 @@ func TestSmuxCloseUnblocksWrite(t *testing.T) {
 // early." In smux v2, writeV2 returns (0, ErrConsumed) even after sending an
 // entire initial window of bytes on the wire.
 func TestSmuxWriteV2ErrConsumedReportsBytesWritten(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in xtaci/smux v1.5.63, not reported yet: v2 Stream.Write returns 0 instead of bytes already sent on ErrConsumed")
-	}
 	peer, conn := wiretest.NewPipePair()
 	defer peer.Close()
 
@@ -131,9 +124,6 @@ func TestSmuxWriteV2ErrConsumedReportsBytesWritten(t *testing.T) {
 // session settings." It checks KeepAliveInterval == 0 instead of <= 0, so a
 // negative interval passes VerifyConfig and panics inside time.NewTicker.
 func TestSmuxVerifyConfigRejectsNegativeKeepAlive(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in xtaci/smux v1.5.63, not reported yet: VerifyConfig accepts a negative KeepAliveInterval that panics in time.NewTicker")
-	}
 	cfg := smux.DefaultConfig()
 	cfg.KeepAliveInterval = -time.Second
 	assert.Error(t, smux.VerifyConfig(cfg))

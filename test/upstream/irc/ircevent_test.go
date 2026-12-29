@@ -20,7 +20,6 @@ import (
 // random between its end and the next message, so messages are dropped although the
 // server reads them. By chance all of them get through about once in 500 runs.
 func TestIRCEventDisconnectSendsBuffered(t *testing.T) {
-	skip(t, "https://github.com/thoj/go-ircevent/issues/149: Disconnect drops messages that are still buffered")
 	client, accepted := newClient(t)
 	require.NoError(t, client.Connect(client.Server))
 	server := <-accepted
@@ -82,7 +81,6 @@ func TestIRCEventReconnectClosesOldConn(t *testing.T) {
 // replaces them one after the other in the whole value, so the second half of an
 // escaped backslash is taken for the start of another escape.
 func TestIRCEventTagEscapes(t *testing.T) {
-	skip(t, "https://github.com/thoj/go-ircevent/issues/151: a message tag with an escaped backslash is decoded to other text")
 	client, accepted := newClient(t)
 	tag := make(chan string, 1)
 	client.AddCallback("PRIVMSG", func(e *irc.Event) { tag <- e.Tags["path"] })

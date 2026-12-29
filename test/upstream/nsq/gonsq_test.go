@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
-	"os"
 	"testing"
 	"time"
 
@@ -19,9 +18,6 @@ import (
 //
 // go-nsq needs a *net.TCPConn, so this test uses a real loopback connection.
 func TestGoNSQFailedConnectCloses(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug: https://github.com/nsqio/go-nsq/issues/381")
-	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer ln.Close()
