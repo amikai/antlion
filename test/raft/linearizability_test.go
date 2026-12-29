@@ -11,6 +11,7 @@ import (
 	"maps"
 	"math"
 	"math/rand/v2"
+	"net"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -127,41 +128,38 @@ func simulate(t *testing.T, seed uint64, m mistake) (h *history) {
 // breakNetwork cuts connections in one of the shapes that Jepsen uses.
 func (h *history) breakNetwork(vnet *wiretest.Net, rng *rand.Rand, servers []*server) {
 	leader := max(0, slices.IndexFunc(servers, func(s *server) bool { return s.raft.State() == raft.Leader }))
-	order := rng.Perm(serverCount) // position of each server
-	const middle = serverCount / 2
-	// keep cuts every link between servers for which connected is false.
-	keep := func(connected func(from, to int) bool) {
-		for from := range serverCount {
-			for to := range serverCount {
-				if from != to && !connected(from, to) {
-					vnet.SetPartition(serverHost(from), serverHost(to), true)
-				}
-			}
+	order := rng.Perm(serverCount)
+	nodes := make([]net.Addr, serverCount)
+	for i, id := range order {
+		nodes[i] = serverHost(id)
+	}
+	others := make([]net.Addr, 0, serverCount-1)
+	for i := range serverCount {
+		if i != leader {
+			others = append(others, serverHost(i))
 		}
 	}
+	const middle = serverCount / 2
 
 	var fault string
 	switch rng.IntN(6) {
 	case 0:
 		fault = "two halves"
-		keep(func(from, to int) bool { return (order[from] < middle) == (order[to] < middle) })
+		vnet.PartitionHalves(nodes[:middle], nodes[middle:])
 	case 1:
 		fault = "two halves with a bridge"
-		keep(func(from, to int) bool {
-			return order[from] == middle || order[to] == middle || (order[from] < middle) == (order[to] < middle)
-		})
+		vnet.PartitionBridge(nodes[middle], nodes[:middle], nodes[middle+1:])
 	case 2:
 		fault = "ring" // every server sees a majority, but no two see the same one
-		keep(func(from, to int) bool {
-			d := (order[from] - order[to] + serverCount) % serverCount
-			return min(d, serverCount-d) == 1
-		})
+		vnet.PartitionMajoritiesRing(nodes...)
 	case 3:
 		fault = "leader alone" // clients still reach it
-		keep(func(from, to int) bool { return from != leader && to != leader })
+		vnet.PartitionHalves([]net.Addr{serverHost(leader)}, others)
 	case 4:
 		fault = "leader hears no server"
-		keep(func(_, to int) bool { return to != leader })
+		for _, other := range others {
+			vnet.SetPartition(other, serverHost(leader), true)
+		}
 	case 5:
 		fault = "replies of the leader lost"
 		for i := range clientCount {
