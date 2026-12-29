@@ -4,7 +4,7 @@
 [![Latest Release](https://img.shields.io/github/v/release/amikai/testkit?style=flat-square)](https://github.com/amikai/testkit/releases/latest)
 [![Build Status](https://github.com/amikai/testkit/actions/workflows/main.yml/badge.svg?branch=main)](https://github.com/amikai/testkit/actions/workflows/main.yml)
 
-Deterministic virtual networking and fault injection for Go's `testing/synctest` ([`wiretest`](./wiretest)), plus 11 `httptest`-style network protocol test doubles. Testing third-party Go clients against it has turned up [216 bugs across 82 Go repositories](#bugs-found-in-real-go-clients).
+Deterministic virtual networking and fault injection for Go's `testing/synctest` ([`wiretest`](./wiretest)), plus 11 `httptest`-style network protocol test doubles. Testing third-party Go clients against it has turned up [219 bugs across 84 Go repositories](#bugs-found-in-real-go-clients).
 
 The root module requires Go 1.26+ and depends only on the Go standard library and `golang.org/x`. `wiretest` has zero external dependencies.
 
@@ -91,7 +91,7 @@ See the [wiretest package reference](https://pkg.go.dev/github.com/amikai/testki
 
 ## Bugs found in real Go clients
 
-Running third-party Go clients against `wiretest` and the protocol doubles has turned up **216 bugs across 82 Go repositories** (128 reported upstream). Every case is tracked in [`BUGS_FOUND.txt`](./BUGS_FOUND.txt) with regression tests in [`test/upstream`](./test/upstream) (open bugs stay skipped unless `TESTKIT_UPSTREAM_BUGS` is set).
+Running third-party Go clients against `wiretest` and the protocol doubles has turned up **219 bugs across 84 Go repositories** (131 reported upstream). Every case is tracked in [`BUGS_FOUND.txt`](./BUGS_FOUND.txt) with regression tests in [`test/upstream`](./test/upstream) (open bugs stay skipped unless `TESTKIT_UPSTREAM_BUGS` is set).
 
 Representative examples:
 
