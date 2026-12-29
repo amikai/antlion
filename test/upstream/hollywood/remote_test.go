@@ -116,7 +116,12 @@ func TestHollywoodRemoteUnencodableMessageReachesAnotherActor(t *testing.T) {
 	bank, notes := &inbox{}, &inbox{}
 	bankPID, notesPID := bank.spawn(to, "bank"), notes.spawn(to, "notes")
 
-	const n = 100
+	// Warm up the remote stream before bursting so bank and notes reliably
+	// share batches even under -race.
+	from.Send(bankPID, text("ready"))
+	require.Eventually(t, func() bool { return len(bank.all()) > 0 }, 10*time.Second, 10*time.Millisecond)
+
+	const n = 500
 	for range n {
 		from.Send(bankPID, text("pay"))
 		from.Send(notesPID, text("not UTF-8: \xff"))

@@ -13,6 +13,7 @@ import (
 	"ergo.services/ergo"
 	"ergo.services/ergo/gen"
 	"ergo.services/ergo/net/handshake"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -150,16 +151,23 @@ func (c *cluster) followers(n int) []int {
 	return found
 }
 
-// agreed reports whether one node leads and all nodes follow it.
-func (c *cluster) agreed() bool {
-	leaders := c.leaders()
-	if len(leaders) != 1 {
+// agreedLocked reports whether one node leads and all nodes follow it.
+// Caller must hold c.mu.
+func (c *cluster) agreedLocked() bool {
+	leaderIdx := -1
+	for i, leads := range c.leads {
+		if leads {
+			if leaderIdx != -1 {
+				return false
+			}
+			leaderIdx = i
+		}
+	}
+	if leaderIdx == -1 {
 		return false
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	for _, pid := range c.follow {
-		if pid.Node != c.names[leaders[0]] {
+		if pid.Node != c.names[leaderIdx] {
 			return false
 		}
 	}
@@ -168,16 +176,11 @@ func (c *cluster) agreed() bool {
 
 func (c *cluster) requireOneLeader(t *testing.T, when string) {
 	t.Helper()
-	ok := false
-	for range 200 {
-		if ok = c.agreed(); ok {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	require.True(t, ok, "%s: no single leader for all nodes after 10 seconds: leads %v, follows %v", when, c.leads, c.follow)
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		assert.True(ct, c.agreedLocked(), "%s: no single leader for all nodes after 10 seconds: leads %v, follows %v", when, c.leads, c.follow)
+	}, 10*time.Second, 50*time.Millisecond)
 }
 
 // link forwards connections to a node.
@@ -196,7 +199,7 @@ func newLink(t *testing.T, target string) *link {
 	require.NoError(t, err)
 	l := &link{ln: ln, target: target, open: make(chan struct{})}
 	close(l.open)
-	t.Cleanup(func() { ln.Close(); l.cut(false); l.heal() })
+	t.Cleanup(l.close)
 	go func() {
 		for {
 			client, err := ln.Accept()
@@ -213,8 +216,9 @@ func (l *link) port() uint16 { return uint16(l.ln.Addr().(*net.TCPAddr).Port) }
 
 func (l *link) forward(client net.Conn) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.down {
+	down := l.down
+	l.mu.Unlock()
+	if down {
 		client.Close()
 		return
 	}
@@ -223,7 +227,15 @@ func (l *link) forward(client net.Conn) {
 		client.Close()
 		return
 	}
+	l.mu.Lock()
+	if l.down {
+		l.mu.Unlock()
+		client.Close()
+		server.Close()
+		return
+	}
 	l.conns = append(l.conns, client, server)
+	l.mu.Unlock()
 	go l.copy(server, client)
 	go l.copy(client, server)
 }
@@ -254,7 +266,11 @@ func (l *link) cut(silent bool) {
 	defer l.mu.Unlock()
 	l.down = true
 	if silent {
-		l.open = make(chan struct{})
+		select {
+		case <-l.open:
+			l.open = make(chan struct{})
+		default:
+		}
 		return
 	}
 	for _, conn := range l.conns {
@@ -267,6 +283,22 @@ func (l *link) heal() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.down = false
+	select {
+	case <-l.open:
+	default:
+		close(l.open)
+	}
+}
+
+func (l *link) close() {
+	_ = l.ln.Close()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.down = true
+	for _, conn := range l.conns {
+		conn.Close()
+	}
+	l.conns = nil
 	select {
 	case <-l.open:
 	default:
@@ -345,10 +377,14 @@ func TestErgoLeaderKeepsLeadingWithoutQuorum(t *testing.T) {
 	for _, silent := range []bool{false, true} {
 		t.Run(fmt.Sprintf("silent=%v", silent), func(t *testing.T) {
 			c := startCluster(t, 5)
-			old := c.leaders()[0]
-			c.split([]int{old, c.followers(1)[0]}, silent)
-			time.Sleep(3 * time.Second) // ten election timeouts
 			leaders := c.leaders()
+			require.Len(t, leaders, 1)
+			followers := c.followers(1)
+			require.Len(t, followers, 1)
+			old := leaders[0]
+			c.split([]int{old, followers[0]}, silent)
+			time.Sleep(3 * time.Second) // ten election timeouts
+			leaders = c.leaders()
 			require.NotContains(t, leaders, old, "the old leader reaches 2 of 5 nodes, leaders are now %v", leaders)
 			require.Len(t, leaders, 1)
 		})

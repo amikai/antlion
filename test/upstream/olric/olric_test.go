@@ -66,6 +66,11 @@ func startNode(t *testing.T, configure func(*config.Config), peers ...*node) *no
 
 	db, err := olric.New(cfg)
 	require.NoError(t, err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = db.Shutdown(ctx)
+	})
 	failed := make(chan error, 1)
 	go func() { failed <- db.Start() }()
 	select {
@@ -75,11 +80,6 @@ func startNode(t *testing.T, configure func(*config.Config), peers ...*node) *no
 	case <-time.After(20 * time.Second):
 		require.FailNow(t, "node did not start in time")
 	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = db.Shutdown(ctx)
-	})
 	return &node{EmbeddedClient: db.NewEmbeddedClient(), db: db, addr: addr, gossipPort: cfg.MemberlistConfig.BindPort}
 }
 
@@ -179,6 +179,7 @@ func TestOlricUnlockAfterLease(t *testing.T) {
 	require.NoError(t, lock.Unlock(t.Context()))
 }
 
+// The documentation of Expire is: "Expire updates the expiry for the given key."
 // The embedded client has a second way to lose the value in Expire, at any
 // ReplicaCount: when another node owns the key, it forwards the call as a Put
 // without a value and without the expiry.
@@ -198,10 +199,11 @@ func TestOlricEmbeddedExpireKeepsValue(t *testing.T) {
 }
 
 // The README says of a partition whose data is still on a previous owner: "The
-// previous owners are only used for read and delete." After a node joins, it owns partitions whose data is still on the previous
-// owner, until the balancer moves it (every 15 seconds by default). Get asks the
-// previous owner too. Delete looks only at the new owner, finds nothing there,
-// and reports success. The balancer then moves the deleted keys in.
+// previous owners are only used for read and delete." After a node joins, it
+// owns partitions whose data is still on the previous owner, until the balancer
+// moves it (every 15 seconds by default). Get asks the previous owner too.
+// Delete looks only at the new owner, finds nothing there, and reports success.
+// The balancer then moves the deleted keys in.
 func TestOlricDeleteWhileRebalancing(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in olric-data/olric v0.8.1, not reported yet: Delete does nothing for keys that have not moved to their new owner yet")
@@ -213,6 +215,18 @@ func TestOlricDeleteWhileRebalancing(t *testing.T) {
 	putAll(t, dm)
 
 	startNode(t, configure, a)
+	require.Eventually(t, func() bool {
+		table, err := a.RoutingTable(t.Context())
+		if err != nil {
+			return false
+		}
+		for _, route := range table {
+			if len(route.PrimaryOwners) > 1 {
+				return true
+			}
+		}
+		return false
+	}, 20*time.Second, 20*time.Millisecond, "expected at least one partition awaiting rebalance")
 	for i := range keys {
 		_, err := dm.Delete(t.Context(), fmt.Sprint("key", i))
 		require.NoError(t, err)
@@ -309,6 +323,14 @@ func TestOlricWriteQuorumWithFrozenBackup(t *testing.T) {
 	require.NotEmpty(t, key)
 	require.NoError(t, dm.Put(t.Context(), key, "before"))
 
+	t.Cleanup(func() {
+		mu.Lock()
+		frozen = false
+		for _, conn := range conns {
+			conn.Stall(wiretest.DirInbound, false)
+		}
+		mu.Unlock()
+	})
 	mu.Lock()
 	frozen = true
 	for _, conn := range conns {

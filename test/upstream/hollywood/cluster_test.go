@@ -3,6 +3,7 @@
 package hollywood_test
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -84,6 +85,36 @@ func on(member string) cluster.ActivationConfig {
 	})
 }
 
+// openFDs returns the file descriptors currently open in this process.
+func openFDs() []int {
+	entries, err := os.ReadDir("/dev/fd")
+	if err == nil {
+		fds := make([]int, 0, len(entries))
+		for _, entry := range entries {
+			if fd, err := strconv.Atoi(entry.Name()); err == nil {
+				fds = append(fds, fd)
+			}
+		}
+		return fds
+	}
+	fds := make([]int, 4096)
+	for i := range fds {
+		fds[i] = i
+	}
+	return fds
+}
+
+func peerMatchesLoopbackPort(peer syscall.Sockaddr, port int) bool {
+	switch sa := peer.(type) {
+	case *syscall.SockaddrInet4:
+		return sa.Port == port && net.IP(sa.Addr[:]).IsLoopback()
+	case *syscall.SockaddrInet6:
+		return sa.Port == port && net.IP(sa.Addr[:]).IsLoopback()
+	default:
+		return false
+	}
+}
+
 // cutConnections breaks the open connections to addr once, as a firewall or a
 // short network failure does. New connections work.
 func cutConnections(t *testing.T, addr string) {
@@ -93,15 +124,18 @@ func cutConnections(t *testing.T, addr string) {
 	port, err := strconv.Atoi(portText)
 	require.NoError(t, err)
 	cut := 0
-	for fd := range 1024 {
+	for _, fd := range openFDs() {
 		peer, err := syscall.Getpeername(fd)
-		if err != nil {
+		if err != nil || !peerMatchesLoopbackPort(peer, port) {
 			continue
 		}
-		if in4, ok := peer.(*syscall.SockaddrInet4); ok && in4.Port == port {
-			require.NoError(t, syscall.Shutdown(fd, syscall.SHUT_RDWR))
-			cut++
+		if err := syscall.Shutdown(fd, syscall.SHUT_RDWR); err != nil {
+			if errors.Is(err, syscall.ENOTCONN) || errors.Is(err, syscall.EBADF) {
+				continue
+			}
+			require.NoError(t, err)
 		}
+		cut++
 	}
 	require.NotZero(t, cut, "no connection to %s", addr)
 }
@@ -120,7 +154,9 @@ func TestHollywoodClusterMemberIsLostAfterOneBrokenConnection(t *testing.T) {
 	}
 	nodes := startCluster(t, "A", "B", "C")
 	cutConnections(t, nodes[1].Address())
-	require.Eventually(t, func() bool { return !complete(nodes[:2]) }, 5*time.Second, time.Millisecond, "the cut had no effect")
+	// Let the broken connection propagate without requiring healthy B to be
+	// evicted, so an upstream fix that reconnects in place still passes.
+	time.Sleep(2 * time.Second)
 	require.Eventually(t, func() bool { return complete(nodes) }, 15*time.Second, 100*time.Millisecond,
 		"B runs and can be reached, but the others do not list it")
 }
@@ -175,6 +211,7 @@ func TestHollywoodClusterActivatesOneIDTwice(t *testing.T) {
 		wg.Go(func() { first = a.Activate("player", on("A").WithID(id)) })
 		wg.Go(func() { second = b.Activate("player", on("B").WithID(id)) })
 		wg.Wait()
+		require.True(t, first != nil || second != nil, "neither member activated %s", id)
 		if first != nil && second != nil {
 			require.Equal(t, first.String(), second.String(), "one ID, two actors")
 		}

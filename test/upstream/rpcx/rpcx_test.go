@@ -47,6 +47,7 @@ func newClient(t *testing.T, vnet *wiretest.Net, mode client.FailMode, addrs ...
 	client.ConnFactories["wire"] = func(_ *client.Client, _, addr string) (net.Conn, error) {
 		return vnet.DialFromContext(context.Background(), "tcp", "10.0.0.1:0", addr)
 	}
+	t.Cleanup(func() { delete(client.ConnFactories, "wire") })
 	var servers []*client.KVPair
 	for _, addr := range addrs {
 		servers = append(servers, &client.KVPair{Key: "wire@" + addr})
@@ -71,6 +72,7 @@ func TestRpcxCancelledCallLeavesOthersAlone(t *testing.T) {
 		defer srv.Close()
 		xc := newClient(t, vnet, client.Failover, addr1)
 		defer xc.Close()
+		defer time.Sleep(time.Minute) // let the server finish even if an assertion fails early
 
 		first := make(chan error, 1)
 		go func() { first <- xc.Call(context.Background(), "Echo", &Args{N: 1}, &Reply{}) }()
@@ -80,7 +82,6 @@ func TestRpcxCancelledCallLeavesOthersAlone(t *testing.T) {
 		cancel()
 		require.ErrorIs(t, xc.Call(cancelled, "Echo", &Args{N: 2}, &Reply{}), context.Canceled)
 		err := <-first
-		time.Sleep(time.Minute) // let the server finish
 		require.NoError(t, err)
 	})
 }
@@ -102,12 +103,15 @@ func TestRpcxFailbackupWithUnreachableBackup(t *testing.T) {
 		defer xc.Close()
 
 		defer time.Sleep(time.Second) // let the server finish
+		succeeded := 0
 		for range 4 {
 			var reply Reply
 			if err := xc.Call(t.Context(), "Echo", &Args{N: 7}, &reply); err == nil {
+				succeeded++
 				require.Equal(t, 7, reply.N, "Call reported success")
 			}
 		}
+		require.Positive(t, succeeded, "expected at least one successful call to the reachable server")
 	})
 }
 
