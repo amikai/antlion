@@ -1693,16 +1693,18 @@ type streamCutter interface {
 // Pass a [*net.TCPAddr], [*net.UDPAddr], or host:port [net.Addr] to match one
 // ip:port, or port 0 or [*net.IPAddr] to match all ports on that virtual IP.
 // When both endpoints match (for example on loopback), both are closed and the
-// stream is counted once. Unaccepted pending dials and connections still
-// running a [Net.SetOnAccept] or [StreamListener.SetOnAccept] hook are skipped.
-// When a stream uses a [FaultConn], closing the server side discards any staged
-// delay buffer and wakes blocked reads with [net.ErrClosed]. Only the matching
-// endpoint is closed, so active [Net.SetPartition], [Net.Isolate], or
-// [Net.Hold] rules still hide EOF until unblocked. To avoid a reconnect window,
-// call [Net.RefuseDials] before CloseConnections and wait for any in-flight
-// [Net.SetOnAccept] or [StreamListener.SetOnAccept] hooks to return first.
-// CloseConnections returns 0 when addrs is empty or n is closed, and panics if
-// any address is nil or invalid without closing any connection.
+// stream is counted once. Unaccepted pending dials and connections claimed by
+// [StreamListener.Accept] that have not finished accept finalization (including
+// an active [Net.SetOnAccept] or [StreamListener.SetOnAccept] hook) are
+// skipped. When a stream uses a [FaultConn], closing the server side discards
+// any staged delay buffer and wakes blocked reads with [net.ErrClosed]. Only
+// the matching endpoint is closed, so active [Net.SetPartition], [Net.Isolate],
+// or [Net.Hold] rules still hide EOF until unblocked. To avoid a reconnect
+// window, call [Net.RefuseDials] first, wait for any already-claimed
+// connections to finish [StreamListener.Accept] or the matching dial, and then
+// call CloseConnections. CloseConnections returns 0 when addrs is empty or n is
+// closed, and panics if any address is nil or invalid without closing any
+// connection.
 func (n *Net) CloseConnections(addrs ...net.Addr) int {
 	return n.cutConnections(false, addrs...)
 }
@@ -1710,13 +1712,14 @@ func (n *Net) CloseConnections(addrs ...net.Addr) int {
 // ResetConnections aborts the matching endpoint of each accepted TCP stream
 // touching any address in addrs with a TCP reset and returns the number of
 // affected streams. Address selection, loopback counting, skipping pending
-// dials and in-flight [Net.SetOnAccept] or [StreamListener.SetOnAccept] hooks,
+// dials and claimed connections not yet finalized by [StreamListener.Accept],
 // [FaultConn] forwarding, and partition/hold isolation match
 // [Net.CloseConnections]; an already-closed [FaultConn] is not converted to a
-// reset. To avoid a reconnect window, call [Net.RefuseDials] before
-// ResetConnections and wait for any in-flight accept hooks to return first.
-// ResetConnections returns 0 when addrs is empty or n is closed, and panics if
-// any address is nil or invalid without resetting any connection.
+// reset. To avoid a reconnect window, call [Net.RefuseDials] first, wait for
+// any already-claimed connections to finish [StreamListener.Accept] or the
+// matching dial, and then call ResetConnections. ResetConnections returns 0
+// when addrs is empty or n is closed, and panics if any address is nil or
+// invalid without resetting any connection.
 func (n *Net) ResetConnections(addrs ...net.Addr) int {
 	return n.cutConnections(true, addrs...)
 }
@@ -1777,9 +1780,10 @@ func (n *Net) cutConnections(reset bool, addrs ...net.Addr) int {
 // [StreamListener.Accept] (including one running a [Net.SetOnAccept] or
 // [StreamListener.SetOnAccept] hook) is not refused. Pass a [*net.TCPAddr],
 // [*net.UDPAddr], or host:port [net.Addr] to match one ip:port, or port 0 or
-// [*net.IPAddr] to match all ports on that virtual IP. Call RefuseDials before
-// [Net.CloseConnections] or [Net.ResetConnections] (after any in-flight accept
-// hooks return) to avoid a reconnect window.
+// [*net.IPAddr] to match all ports on that virtual IP. To avoid a reconnect
+// window, call RefuseDials first, wait for any already-claimed connections to
+// finish [StreamListener.Accept] or the matching dial, and then call
+// [Net.CloseConnections] or [Net.ResetConnections].
 // RefuseDials is orthogonal to [Net.SetPartition], [Net.Isolate], and
 // [Net.Hold]: active blockers take precedence so blocked dials wait (and count
 // as Partitioned or Held on timeout) until unblocked, and [Net.Heal],
@@ -3070,9 +3074,11 @@ func (l *StreamListener) Stats() StreamStats {
 }
 
 // Faults returns a copy of the [StreamFault] values recorded for accepted
-// connections. When a [Net.SetOnAccept] or [StreamListener.SetOnAccept] hook is
-// active, each entry records [FaultConn.Fault] when the hook returns (in hook
-// completion order if hooks run concurrently).
+// connections in recording order. When a [Net.SetOnAccept] or
+// [StreamListener.SetOnAccept] hook is active, each entry records the
+// snapshot of [FaultConn.Fault] taken after the hook returns; concurrent
+// [StreamListener.Accept] calls can record entries in a different order from
+// callback returns.
 func (l *StreamListener) Faults() []StreamFault {
 	l.mu.Lock()
 	defer l.mu.Unlock()

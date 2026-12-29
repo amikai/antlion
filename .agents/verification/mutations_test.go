@@ -83,6 +83,7 @@ var wire = []mutation{
 	{"on-accept-under-lock", "net.go", []edit{{"\t\t\t\t\tn.mu.Unlock()\n\t\t\t\t\tfault = runOnAcceptHook(hook, info, pd.accepted)\n\t\t\t\t\tn.mu.Lock()", "\t\t\t\t\tfault = runOnAcceptHook(hook, info, pd.accepted)"}}, "OnAcceptHookCalledOutsideNetMu", "OnAcceptHookOutsideNetMu"},
 	{"on-accept-under-listener-lock", "net.go", []edit{{"\t\t\t\t\tn.mu.Unlock()\n\t\t\t\t\tfault = runOnAcceptHook(hook, info, pd.accepted)\n\t\t\t\t\tn.mu.Lock()", "\t\t\t\t\tn.mu.Unlock()\n\t\t\t\t\tl.mu.Lock()\n\t\t\t\t\tfault = runOnAcceptHook(hook, info, pd.accepted)\n\t\t\t\t\tl.mu.Unlock()\n\t\t\t\t\tn.mu.Lock()"}}, "OnAcceptHookCalledOutsideNetMu", "OnAcceptHookOutsideNetMu"},
 	{"on-accept-no-srv-wrapped", "net.go", []edit{{"fc := WrapConn(pd.srvConn, fault)\n\t\t\t\t\tif st != nil {\n\t\t\t\t\t\tst.srvWrapped = fc\n\t\t\t\t\t}\n\t\t\t\t\tconn = fc\n\t\t\t\t\tinfo := ConnInfo{", "fc := WrapConn(pd.srvConn, fault)\n\t\t\t\t\tconn = fc\n\t\t\t\t\tinfo := ConnInfo{"}}, "OnAcceptHookSetsSrvWrapped", "OnAcceptHookOutsideNetMu"},
+	{"on-accept-close-skips-srv-wrapped", "net.go", []edit{{"\tfor _, st := range streams {\n\t\tif st.srvWrapped != nil {\n\t\t\t_ = st.srvWrapped.Close()\n\t\t}\n\t\t_ = st.srvConn.Close()", "\tfor _, st := range streams {\n\t\t_ = st.srvConn.Close()"}}, "OnAcceptHookSetsSrvWrapped", "OnAcceptHookOutsideNetMu"},
 }
 
 const ctxGuard = "if se.ctx.Err() != nil {\n\t\ts.mu.Unlock()\n\t\treturn sessionAborted\n\t}\n\trep, effect"

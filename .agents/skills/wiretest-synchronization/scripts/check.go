@@ -39,7 +39,7 @@ var coveredFiles = []coveredFile{
 	{path: "wiretest/packet.go", sha256: "ab3bb1d8e43688f2f39d4a6e188be1754a23e003f24542f42297d2aea248869c"},
 	{path: "wiretest/pipe.go", sha256: "7af450e9a2eba077f9a956c0b73771659f0c433844110b5ed428073af86e6119"},
 	{path: "wiretest/fault.go", sha256: "3bfbd6c552cd97c78dac59502acbb364979bb8719d985e977942acf29fae328a"},
-	{path: "wiretest/net.go", sha256: "94a7da494c17b840839a4625a7f63cdf721652ad4094f8a7ba5e5b7965c0507c"},
+	{path: "wiretest/net.go", sha256: "630de1dec2dd33badee06fd37b3b05f6120de74b3e72551254429a2f2f897553"},
 }
 
 type extractedFacts struct {
@@ -4437,11 +4437,38 @@ func checkOnAcceptHookSetsSrvWrapped(netFile *ast.File) bool {
 	sawWrap := false
 	for _, stmt := range branch.List {
 		if matchesNode(stmt, "n.mu.Unlock()") {
-			return sawWrap
+			break
 		}
 		if matchesNode(stmt, "if st != nil {\n\tst.srvWrapped = fc\n}") {
 			sawWrap = true
 		}
+	}
+	if !sawWrap {
+		return false
+	}
+
+	netCloseFn := findMethod(netFile, "Net", "Close")
+	if netCloseFn == nil || netCloseFn.Body == nil || blockHasDeferUnlock(netCloseFn.Body) {
+		return false
+	}
+	unlocked := false
+	for _, stmt := range netCloseFn.Body.List {
+		if isTopLevelSelectorCall(stmt, "mu", "Unlock") {
+			unlocked = true
+			continue
+		}
+		if !unlocked {
+			continue
+		}
+		rs, ok := stmt.(*ast.RangeStmt)
+		if !ok || !matchesNode(rs.X, "streams") || rs.Body == nil {
+			continue
+		}
+		return hasStmts(rs.Body,
+			"if st.srvWrapped != nil {\n\t_ = st.srvWrapped.Close()\n}",
+			"_ = st.srvConn.Close()",
+			"_ = st.cliConn.Close()",
+		)
 	}
 	return false
 }
