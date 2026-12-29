@@ -9,7 +9,7 @@ Checks the concurrent notification, generation-reset, out-of-order scanning, and
 
 ## Coverage and Sync Record
 
-The last confirmed sync commit is `49302f0`.
+Pinned LF-normalized SHA-256 digests for all 21 covered files live solely in `scripts/check.go` (`coveredFiles`), enforced in CI via `--strict-drift`. Advance them only after `model/WaitForNotification.tla` matches the updated Go critical sections and passes `--thorough`.
 
 - **Covered servers (12 servers across 11 protocol packages):**
   - Out-of-order `Seq` insertion (`seen[seq]` map, `after_select` `ctxErr` rescan):
@@ -27,29 +27,6 @@ The last confirmed sync commit is `49302f0`.
   - Append-only insertion (slice cursor `scannedIdx`, top-of-loop `before_lock` `ctxErr := ctx.Err()`):
     11. `snmptest.Agent` (`WaitForRequest`, `ResetRequests`, `Close`, `failServe`, `handleDatagram`, `broadcastLocked`, `waitChanLocked`)
     12. `snmptest.TrapReceiver` (`WaitFor`, `Reset`, `Close`, `failServe`, `recordTrap`, `broadcastLocked`, `waitChanLocked`)
-
-- **Pinned covered-file SHA-256 digests (LF-normalized, enforced via `--strict-drift`):**
-  - `dnstest/core.go`: `adb77cc5c5872790cf8c84354b717359ca04530db6ef072bd49b7e2eb1dc70ce`
-  - `dnstest/server.go`: `718c1ab7aed0c495c3b88d3187f0619a66c198a247b8b5bbbb0f36384a57a5f8`
-  - `modbustest/server.go`: `a3d67ba210dc373b8241ec19e0dd1c7795db39a29fbe5c253e5877b957e0f64e`
-  - `modbustest/server_core.go`: `56036cc3e4badc1505dd85d6df787d2f5e6a7768b010a8e2e337033c805ffd49`
-  - `netconftest/server.go`: `d820abb9973b9eb229a765b47adb806517fdbd2d35c5bb18db34d7c084c7563b`
-  - `netconftest/session.go`: `e69df866b5bfcfd8869a3be8bdf19db8aa01f15c1f462f612de105ecaf50d97a`
-  - `ntptest/server.go`: `a46f7db889461db35da6a21c7b55f077683c49e5746f91b4f116b5a633c8fffa`
-  - `ntptest/server_core.go`: `00f8879c6f43444e0df9dfb2145566ccdf9cbc356b5860d0a285174177c520fb`
-  - `radiustest/server.go`: `e55c1d4995d9ca49ce1268d26a3fa9d3723f790db33f77d8b09aeb5e6e8427ea`
-  - `radiustest/server_core.go`: `2e20a566fcb6a88c89e659edc67a5ce565cdea99b6de64241282d21b6c18bcc6`
-  - `restconftest/server.go`: `eb661c80c95add075ec68c3b16a6f8235d79fdab1fdea77c371bcb2d076f4219`
-  - `smtptest/server.go`: `6bb2ac64c5ea853f64a4bc9b467af2582346880d45ed641b5a1c8ad3c5d79449`
-  - `snmptest/agent.go`: `44a570b29b9f1e6b3eeee818ceb90112afce6b0515580c045990d88462c14d31`
-  - `snmptest/agent_core.go`: `eddc79522f28d57a72483ed3a09c1e5fd6b92dcbe48cfe56148a159fd11cf1b4`
-  - `snmptest/trap.go`: `c87bfba34ef8b870cedfedf53e9a5ec1f799a779be28f99f8a8c1b5bc9245579`
-  - `snmptest/trap_core.go`: `9ad25f5251eba21fdb67b03aaa7a77d83190f358aa603b2f9f5cde20adb378df`
-  - `sshtest/server.go`: `a049e7332f678e6cc20f20f6968d50d229d3d3953348a762ec87e98cddd1d299`
-  - `sshtest/session.go`: `dff6b51e01c5b9f5eb53f90ba21c3fcb5933b2b189aa6b1a842bc9395fae580e`
-  - `syslogtest/server.go`: `d16879a38f62fccc03d5659dedf47e5e55a4d896f50fd4420f2e41089222929e`
-  - `syslogtest/server_core.go`: `8c94e05c7344e96d110191b76321397a3255aa9fd083f57f3d6aab9f8256c072`
-  - `tacacstest/server.go`: `5460b3afb8118a622de32436e235d8601bbe53030f297a239faed5b5f4e747e8`
 
 Check whether covered files drifted from the pinned model digests (CI runs `--thorough --strict-drift`):
 
@@ -115,4 +92,4 @@ Both the default and thorough checks verify liveness under `SPECIFICATION WaitFo
 2. Check the `AST detail:` lines printed by `check.go` to see which of the 12 servers failed which fact.
 3. Reproduce the counterexample sequence against that server in a Go test (for example using `testing/synctest` or a deterministic hook in `<pkg>/wait_internal_test.go` or `<pkg>/server_test.go`).
 4. If the Go test reproduces a hung waiter, skipped post-reset record, skipped out-of-order record, or `ctx.Err()` beating an already-committed match, the bug is in product code. Fix the server implementation (do not weaken the model or facts).
-5. If an intentional refactor changed the Go syntax of an equivalent synchronization pattern (for example renaming a field or restructuring a helper) without weakening the guarantee, update `scripts/check.go` (and `model/WaitForNotification.tla` if the atomic steps changed), rerun `--thorough`, verify each mutated fact still triggers its expected TLC failure, and only then update the pinned SHA-256 digests in both `scripts/check.go` and `SKILL.md` so `--thorough --strict-drift` passes.
+5. If an intentional refactor changed the Go syntax of an equivalent synchronization pattern (for example renaming a field or restructuring a helper) without weakening the guarantee, update `scripts/check.go` (and `model/WaitForNotification.tla` if the atomic steps changed), rerun `--thorough`, verify each mutated fact still triggers its expected TLC failure, and only then update the pinned SHA-256 digests in `scripts/check.go` so `--thorough --strict-drift` passes.
