@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"pgregory.net/rapid"
@@ -149,7 +150,7 @@ func metaRunSMTPStream(tb metaSMTPTB, maxSize int64, chunks [][]byte) ([]byte, [
 			continue
 		}
 		if _, werr := cli.Write(chunk); werr != nil {
-			if errors.Is(werr, io.ErrClosedPipe) || errors.Is(werr, net.ErrClosed) {
+			if errors.Is(werr, syscall.EPIPE) || errors.Is(werr, io.ErrClosedPipe) || errors.Is(werr, net.ErrClosed) {
 				break
 			}
 			tb.Fatalf("Write: %v", werr)

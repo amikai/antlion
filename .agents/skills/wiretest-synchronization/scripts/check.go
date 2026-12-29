@@ -37,7 +37,7 @@ type coveredFile struct {
 
 var coveredFiles = []coveredFile{
 	{path: "wiretest/packet.go", sha256: "ab3bb1d8e43688f2f39d4a6e188be1754a23e003f24542f42297d2aea248869c"},
-	{path: "wiretest/pipe.go", sha256: "7af450e9a2eba077f9a956c0b73771659f0c433844110b5ed428073af86e6119"},
+	{path: "wiretest/pipe.go", sha256: "1889694366ae23753792a55076e44dcc800c2b45cab1ac7882f5d4ea702765c6"},
 	{path: "wiretest/fault.go", sha256: "3bfbd6c552cd97c78dac59502acbb364979bb8719d985e977942acf29fae328a"},
 	{path: "wiretest/net.go", sha256: "4953ae19488ce7ff2c1504aa6b5ab2bd857131625e7f1f9a602fadfbb2be58d3"},
 }
@@ -706,10 +706,11 @@ func checkLockHalvesOrder(pipeFile *ast.File) bool {
 	if !checkPairHalfOrders(pipeFile) {
 		return false
 	}
-	resetFn := findMethod(pipeFile, "PipeConn", "Reset")
-	setDlFn := findMethod(pipeFile, "PipeConn", "SetDeadline")
-	if resetFn == nil || setDlFn == nil || !blockCallsMethod(resetFn.Body, "lockHalves") || !blockCallsMethod(setDlFn.Body, "lockHalves") {
-		return false
+	for _, method := range []string{"Close", "Reset", "SetDeadline", "SetLinger"} {
+		m := findMethod(pipeFile, "PipeConn", method)
+		if m == nil || !blockCallsMethod(m.Body, "lockHalves") {
+			return false
+		}
 	}
 
 	fn := findMethod(pipeFile, "PipeConn", "lockHalves")
@@ -813,6 +814,9 @@ func checkPairHalfOrders(pipeFile *ast.File) bool {
 func checkCloseTrackerOutsideHalfMu(pipeFile, netFile *ast.File) bool {
 	closeReadFn := findMethod(pipeFile, "pipeHalf", "closeRead")
 	closeWriteFn := findMethod(pipeFile, "pipeHalf", "closeWrite")
+	closeReadLockedFn := findMethod(pipeFile, "pipeHalf", "closeReadLocked")
+	closeWriteLockedFn := findMethod(pipeFile, "pipeHalf", "closeWriteLocked")
+	closeFn := findMethod(pipeFile, "PipeConn", "Close")
 	resetFn := findMethod(pipeFile, "PipeConn", "Reset")
 	resetReadFn := findMethod(pipeFile, "pipeHalf", "resetReadLocked")
 	resetWriteFn := findMethod(pipeFile, "pipeHalf", "resetWriteLocked")
@@ -821,13 +825,13 @@ func checkCloseTrackerOutsideHalfMu(pipeFile, netFile *ast.File) bool {
 	if !checkSingleLockTrackerFire(closeReadFn) || !checkSingleLockTrackerFire(closeWriteFn) {
 		return false
 	}
-	if !checkDualLockTrackerFire(resetFn) {
+	if !checkDualLockTrackerFire(closeFn) || !checkDualLockTrackerFire(resetFn) {
 		return false
 	}
-	if resetReadFn == nil || resetWriteFn == nil ||
-		nodeCallsSelector(resetReadFn.Body, "tracker", "fire") ||
-		nodeCallsSelector(resetWriteFn.Body, "tracker", "fire") {
-		return false
+	for _, lockedFn := range []*ast.FuncDecl{closeReadLockedFn, closeWriteLockedFn, resetReadFn, resetWriteFn} {
+		if lockedFn == nil || nodeCallsSelector(lockedFn.Body, "tracker", "fire") {
+			return false
+		}
 	}
 	return checkNetCloseOutsideMu(netCloseFn)
 }
@@ -1097,21 +1101,27 @@ func netCloseUnclosedBody(lockedRegion *ast.BlockStmt) *ast.BlockStmt {
 func checkHalfCloseAndReset(pipeFile *ast.File) bool {
 	closeWriteFn := findMethod(pipeFile, "pipeHalf", "closeWrite")
 	closeReadFn := findMethod(pipeFile, "pipeHalf", "closeRead")
+	closeWriteLockedFn := findMethod(pipeFile, "pipeHalf", "closeWriteLocked")
+	closeReadLockedFn := findMethod(pipeFile, "pipeHalf", "closeReadLocked")
 	resetReadFn := findMethod(pipeFile, "pipeHalf", "resetReadLocked")
 	resetWriteFn := findMethod(pipeFile, "pipeHalf", "resetWriteLocked")
 	localErrFn := findMethod(pipeFile, "pipeHalf", "localReadErrLocked")
 	readFn := findMethod(pipeFile, "pipeHalf", "read")
 
-	if closeWriteFn == nil || closeWriteFn.Body == nil ||
-		blockClearsBufferField(closeWriteFn.Body, "buf") ||
-		!blockAssignsFieldBool(closeWriteFn.Body, "writeClosed", true) ||
-		!blockClosesChanField(closeWriteFn.Body, "writeClosedCh") {
+	if closeWriteFn == nil || !callsMethodUnderMu(closeWriteFn.Body, "closeWriteLocked") ||
+		closeReadFn == nil || !callsMethodUnderMu(closeReadFn.Body, "closeReadLocked") {
 		return false
 	}
-	if closeReadFn == nil || closeReadFn.Body == nil ||
-		!blockClearsBufferField(closeReadFn.Body, "buf") ||
-		!blockAssignsFieldBool(closeReadFn.Body, "readClosed", true) ||
-		!blockClosesChanField(closeReadFn.Body, "readClosedCh") {
+	if closeWriteLockedFn == nil || closeWriteLockedFn.Body == nil ||
+		blockClearsBufferField(closeWriteLockedFn.Body, "buf") ||
+		!blockAssignsFieldBool(closeWriteLockedFn.Body, "writeClosed", true) ||
+		!blockClosesChanField(closeWriteLockedFn.Body, "writeClosedCh") {
+		return false
+	}
+	if closeReadLockedFn == nil || closeReadLockedFn.Body == nil ||
+		!blockClearsBufferField(closeReadLockedFn.Body, "buf") ||
+		!blockAssignsFieldBool(closeReadLockedFn.Body, "readClosed", true) ||
+		!blockClosesChanField(closeReadLockedFn.Body, "readClosedCh") {
 		return false
 	}
 	if resetReadFn == nil || resetReadFn.Body == nil ||
@@ -1137,7 +1147,9 @@ func checkHalfCloseAndReset(pipeFile *ast.File) bool {
 func checkResetAfterCloseIsNoOp(pipeFile *ast.File) bool {
 	// Reset after a full local close must not discard what the peer can drain.
 	return methodHasStmts(pipeFile, "PipeConn", "Reset",
-		"if !c.r.readClosed || !c.w.writeClosed {\n\tf1 := c.r.resetReadLocked()\n\tf2 := c.w.resetWriteLocked()\n\tfire = f1 || f2\n}")
+		"if !c.r.readClosed || !c.w.writeClosed {\n\tf1 := c.r.resetReadLocked()\n\tf2 := c.w.resetWriteLocked()\n\tfire = f1 || f2\n}") &&
+		methodHasStmts(pipeFile, "PipeConn", "Close",
+			"if c.r.lingerZero && (!c.r.readClosed || !c.w.writeClosed) {\n\tf1 := c.r.resetReadLocked()\n\tf2 := c.w.resetWriteLocked()\n\tfire = f1 || f2\n} else if !c.r.lingerZero {\n\tf1 := c.r.closeReadLocked()\n\tf2 := c.w.closeWriteLocked()\n\tfire = f1 || f2\n}")
 }
 
 func checkLocalReadErrPrecedence(fn *ast.FuncDecl) bool {
@@ -1285,7 +1297,7 @@ func checkPartitionGatesPeerObs(pipeFile, netFile *ast.File) bool {
 	// An RST needs only the peer's direction, and a plain close needs both.
 	if !hasStmts(writeErrFn.Body,
 		"if h.writeClosed {\n\treturn net.ErrClosed\n}",
-		"if !h.revBlocked && h.readReset {\n\th.writeErr = syscall.ECONNRESET\n} else if !h.blocked && !h.revBlocked && h.readClosed {\n\th.writeErr = io.ErrClosedPipe\n}",
+		"if !h.revBlocked && h.readReset {\n\th.writeErr = syscall.ECONNRESET\n} else if !h.blocked && !h.revBlocked && h.readClosed {\n\th.writeErr = syscall.EPIPE\n}",
 		"if !h.writeDeadline.IsZero() && !time.Now().Before(h.writeDeadline) {\n\treturn os.ErrDeadlineExceeded\n}") {
 		return false
 	}
@@ -1770,11 +1782,17 @@ func checkStreamTeardownRegistry(pipeFile, netFile *ast.File) bool {
 	if trackerFn == nil || trackerFn.Body == nil || !blockCallsSelectorIntArg(trackerFn.Body, "rem", "Store", 4) {
 		return false
 	}
-	for _, method := range []string{"closeRead", "closeWrite", "resetReadLocked", "resetWriteLocked"} {
+	for _, method := range []string{"closeReadLocked", "closeWriteLocked", "resetReadLocked", "resetWriteLocked"} {
 		fn := findMethod(pipeFile, "pipeHalf", method)
 		if fn == nil || fn.Body == nil || !nodeCallsSelector(fn.Body, "tracker", "dec") {
 			return false
 		}
+	}
+	closeReadFn := findMethod(pipeFile, "pipeHalf", "closeRead")
+	closeWriteFn := findMethod(pipeFile, "pipeHalf", "closeWrite")
+	if closeReadFn == nil || !callsMethodUnderMu(closeReadFn.Body, "closeReadLocked") ||
+		closeWriteFn == nil || !callsMethodUnderMu(closeWriteFn.Body, "closeWriteLocked") {
+		return false
 	}
 
 	rmFn := findMethod(netFile, "Net", "removeStream")
