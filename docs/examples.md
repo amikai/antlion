@@ -24,7 +24,7 @@ These five examples run inside `testing/synctest` bubbles on `wiretest.Net`. Vir
 | --- | --- | --- |
 | Three-node `hashicorp/raft` snapshot sync and leader failover after partition. | [`TestRaftPartitionAndFailover`](../test/examples/raft_partition_test.go) | [hashicorp/raft#779](https://github.com/hashicorp/raft/issues/779) |
 | `client-go` leader election partition cutoff, delayed renew reply, and cancel release. | [`TestK8sLeaderElection`](../test/examples/k8s_leaderelection_test.go) | [kubernetes/kubernetes#145409](https://github.com/kubernetes/kubernetes/issues/145409) |
-| Three-agent `snmptest` and `gosnmp` gray failure failover, duplicate microburst, and partial heal ([diagram](./wiretest-gray-failure-flow.svg)). | [`TestSNMPGrayFailureMicroburstAndPartialHeal`](../test/examples/snmp_gray_failure_test.go) | None |
+| Three-agent `snmptest` and `gosnmp` gray failure failover, duplicate microburst, and partial heal ([diagram](./wiretest-gray-failure-flow.svg)). | [`TestSNMPGrayFailureMicroburstAndPartialHeal`](../test/examples/snmp_gray_failure_test.go) | N/A |
 | `pion/turn/v5` UDP relay outage and recovery across two minutes of virtual time. | [`TestTURNRelayOutageAndRecovery`](../test/examples/turn_relay_outage_test.go) | [pion/turn#641](https://github.com/pion/turn/issues/641) |
 | AWS SDK v2 `stscreds` refresh across a two-hour STS HTTP 500 outage and idle connection cleanup. | [`TestAWSSTSCredentialsSurviveOutage`](../test/examples/aws_sts_outage_test.go) | Unreported |
 
