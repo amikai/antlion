@@ -17,11 +17,12 @@ import (
 // at most once even when multiple selectors match or when both endpoints match
 // (such as loopback or same-host self-connections).
 //
-// Unaccepted pending dials are not counted. A stream remains counted after a
-// half-close or single-side close until both endpoints have closed (matching
-// [Net.CloseConnections]). Unlike [StreamStats], which records cumulative
-// counters such as Accepted and Dialed, ActiveConnections reports the current
-// count of live accepted streams.
+// Unaccepted pending dials and streams still running a [Net.SetOnAccept] or
+// [StreamListener.SetOnAccept] hook are not counted. A stream remains counted
+// after a half-close or single-side close until both endpoints have closed
+// (matching [Net.CloseConnections]). Unlike [StreamStats], which records
+// cumulative counters such as Accepted and Dialed, ActiveConnections reports
+// the current count of live accepted streams.
 //
 // ActiveConnections returns 0 when n is closed, and panics if any address is
 // nil or invalid, even when n is already closed.
