@@ -59,7 +59,7 @@ func TestKafkaPartitionAfterOutage(t *testing.T) {
 // partitions will be returned." Sarama ends a partition whose offset is out of range,
 // for example because the consumer fell behind the retention of the topic. The
 // subscriber starts again only when all of its partitions have ended, so one partition
-// of several stays silent for good, and no error is logged.
+// of several stays silent for good. The log only has an error about closing its consumer.
 func TestKafkaPartitionOffsetOutOfRange(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
