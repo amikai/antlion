@@ -75,7 +75,7 @@ During each fault phase, `breakNetwork` picks from six network shapes at random 
 - `PartitionMajoritiesRing` connects the servers in a ring where each node sees a distinct majority.
 - `PartitionHalves` isolates the leader from the other 4 servers while clients still reach the leader.
 - `SetPartition` blocks one-way traffic from every other server into the leader.
-- `SetPartition` blocks traffic from the leader to every client. Open connections lose their replies, and new ones cannot be made.
+- `SetPartition` blocks traffic from the leader to every client. Replies on open connections are blocked until the partition heals or the client times out, and new connections cannot be made.
 
 `TestCheckerFindsMistakes` plants two bugs in [`store_test.go`](../test/raft/store_test.go). `ackBeforeCommit` acknowledges a write on the leader before Raft commits the log entry. `readFromFollower` serves reads from any server without leader verification.
 

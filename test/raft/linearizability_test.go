@@ -84,7 +84,7 @@ func TestRetryAfterLostReply(t *testing.T) {
 		conn, err := dial(t.Context(), alice, leader)
 		require.NoError(t, err)
 		vnet.SetPartition(target, alice.Addr(), true)
-		_, result := exchange(conn, first)
+		_, result := exchange(t.Context(), conn, first)
 		require.Equal(t, unknown, result)
 		vnet.HealAll()
 
@@ -124,14 +124,18 @@ func simulate(t *testing.T, seed uint64, m mistake) (h *history) {
 		end := time.Now().Add(faultPhase)
 		pause := func(limit time.Duration) {
 			d := 500*time.Millisecond + time.Duration(rng.Int64N(int64(limit)))
-			time.Sleep(min(d, time.Until(end)))
+			if remaining := time.Until(end); remaining > 0 {
+				time.Sleep(min(d, remaining))
+			}
 		}
 		for {
 			pause(3 * time.Second)
 			if !time.Now().Before(end) {
 				break
 			}
-			h.breakNetwork(t, vnet, rng, servers)
+			if !h.breakNetwork(vnet, rng, servers, end) {
+				break
+			}
 			pause(6 * time.Second)
 			vnet.HealAll()
 			h.endFault()
@@ -149,9 +153,9 @@ func simulate(t *testing.T, seed uint64, m mistake) (h *history) {
 	return h
 }
 
-// breakNetwork cuts connections, mostly in the shapes that Jepsen uses.
-func (h *history) breakNetwork(t *testing.T, vnet *wiretest.Net, rng *rand.Rand, servers []*server) {
-	t.Helper()
+// breakNetwork cuts connections, mostly in the shapes that Jepsen uses. It
+// reports whether a fault was applied before end.
+func (h *history) breakNetwork(vnet *wiretest.Net, rng *rand.Rand, servers []*server, end time.Time) bool {
 	order := rng.Perm(serverCount)
 	nodes := make([]net.Addr, serverCount)
 	for i, id := range order {
@@ -159,14 +163,17 @@ func (h *history) breakNetwork(t *testing.T, vnet *wiretest.Net, rng *rand.Rand,
 	}
 	const middle = serverCount / 2
 	// The last fault may have left an election behind.
-	leaderAndOthers := func() (leader net.Addr, others []net.Addr) {
-		l := waitLeader(t, servers)
+	leaderAndOthers := func() (leader net.Addr, others []net.Addr, ok bool) {
+		l := waitLeaderUntil(servers, end)
+		if l < 0 || !time.Now().Before(end) {
+			return nil, nil, false
+		}
 		for i := range serverCount {
 			if i != l {
 				others = append(others, serverHost(i))
 			}
 		}
-		return serverHost(l), others
+		return serverHost(l), others, true
 	}
 
 	var fault string
@@ -182,23 +189,34 @@ func (h *history) breakNetwork(t *testing.T, vnet *wiretest.Net, rng *rand.Rand,
 		vnet.PartitionMajoritiesRing(nodes...)
 	case 3:
 		fault = "leader alone" // clients still reach it
-		leader, others := leaderAndOthers()
+		leader, others, ok := leaderAndOthers()
+		if !ok {
+			return false
+		}
 		vnet.PartitionHalves([]net.Addr{leader}, others)
 	case 4:
 		fault = "leader hears no server"
-		leader, others := leaderAndOthers()
+		leader, others, ok := leaderAndOthers()
+		if !ok {
+			return false
+		}
 		for _, other := range others {
 			vnet.SetPartition(other, leader, true)
 		}
 	case 5:
-		// Open connections lose their replies, and new ones cannot be made.
+		// Replies on open connections are blocked until the partition heals or
+		// the client times out, and new connections cannot be made.
 		fault = "leader cannot reach clients"
-		leader, _ := leaderAndOthers()
+		leader, _, ok := leaderAndOthers()
+		if !ok {
+			return false
+		}
 		for i := range clientCount {
 			vnet.SetPartition(leader, clientHost(i), true)
 		}
 	}
 	h.addFault(fault)
+	return true
 }
 
 // runClient sends operations until ctx ends.
@@ -236,9 +254,11 @@ func newClient(vnet *wiretest.Net, seed uint64, id int) *client {
 // do records req in h and reports whether it succeeded. Like a real client, it
 // tries other servers until deadline.
 func (c *client) do(ctx context.Context, h *history, req request, deadline time.Time) bool {
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
 	call := h.now()
 	mayHaveRun := false
-	for time.Now().Before(deadline) && ctx.Err() == nil {
+	for ctx.Err() == nil {
 		value, result := send(ctx, c.dialer, c.target, req)
 		if result == done {
 			h.add(c.id, req, call, h.now(), value)

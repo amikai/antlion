@@ -63,7 +63,7 @@ func send(ctx context.Context, dialer *wiretest.Dialer, server int, req request)
 	if err != nil {
 		return "", failed
 	}
-	return exchange(conn, req)
+	return exchange(ctx, conn, req)
 }
 
 func dial(ctx context.Context, dialer *wiretest.Dialer, server int) (net.Conn, error) {
@@ -73,9 +73,13 @@ func dial(ctx context.Context, dialer *wiretest.Dialer, server int) (net.Conn, e
 }
 
 // exchange sends req on conn, waits for the reply, and closes conn.
-func exchange(conn net.Conn, req request) (value string, result outcome) {
+func exchange(ctx context.Context, conn net.Conn, req request) (value string, result outcome) {
 	defer conn.Close()
-	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+	ioDeadline := time.Now().Add(3 * time.Second)
+	if d, ok := ctx.Deadline(); ok && d.Before(ioDeadline) {
+		ioDeadline = d
+	}
+	if err := conn.SetDeadline(ioDeadline); err != nil {
 		return "", failed
 	}
 	var r reply
@@ -114,7 +118,13 @@ func startCluster(t *testing.T, seed uint64, m mistake) (*wiretest.Net, []*serve
 // connected. An old leader can take a moment to notice that it was replaced.
 func waitLeader(t *testing.T, servers []*server) int {
 	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	leader := waitLeaderUntil(servers, time.Now().Add(30*time.Second))
+	require.GreaterOrEqual(t, leader, 0, "no leader within 30 seconds")
+	return leader
+}
+
+func waitLeaderUntil(servers []*server, deadline time.Time) int {
+	for {
 		leader, newest := -1, uint64(0)
 		for i, s := range servers {
 			if term := s.raft.CurrentTerm(); s.raft.State() == raft.Leader && term > newest {
@@ -124,9 +134,12 @@ func waitLeader(t *testing.T, servers []*server) int {
 		if leader >= 0 {
 			return leader
 		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return -1
+		}
+		time.Sleep(min(50*time.Millisecond, remaining))
 	}
-	require.FailNow(t, "no leader within 30 seconds")
-	return -1
 }
 
 // server is one replica of the store.
