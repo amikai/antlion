@@ -215,3 +215,6 @@
 2026-12-29  found@f739852                ergo-services/actor           https://github.com/ergo-services/ergo/issues/270         leader: nodes that were cut off for more than 5 seconds never join the election again
 2026-12-29  found@f739852                ergo-services/actor           https://github.com/ergo-services/ergo/issues/270         leader: 5 seconds after a partition both sides have a leader
 2026-12-29  found@f739852                ergo-services/actor           https://github.com/ergo-services/ergo/issues/271         leader: a cut-off leader keeps leading next to the new one while its connections look open
+2026-12-29  found@3f06758                aws/amazon-ssm-agent          https://github.com/aws/amazon-ssm-agent/issues/696       session input is processed twice when the connection breaks before its acknowledgement is sent
+2026-12-29  found@3f06758                aws/amazon-ssm-agent          https://github.com/aws/amazon-ssm-agent/issues/697       each control channel that breaks while the token is requested adds an endless reconnect loop
+2026-12-29  found@4169106                awslabs/soci-snapshotter      https://github.com/awslabs/soci-snapshotter/issues/2164  a lazy read fails when one connection breaks in the body of the reply, it is not retried
