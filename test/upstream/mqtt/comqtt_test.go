@@ -135,9 +135,6 @@ func TestComqttExpiryBehindReceiveMaximum(t *testing.T) {
 // The publisher sends the message again, as it must, and the broker confirms it as
 // a duplicate. Nobody ever gets the message.
 func TestComqttQoS2AfterBrokenConnection(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in wind-c/comqtt v2.6.8, https://github.com/wind-c/comqtt/issues/246: a QoS 2 message is confirmed but never delivered when the publisher's connection breaks before the PUBREC")
-	}
 	synctest.Test(t, func(t *testing.T) {
 		dial := comqttOnVirtualNetwork(t)
 		subscriber := connectV5(t, dial(), "subscriber", v5.Connect{KeepAlive: 60, CleanStart: true})

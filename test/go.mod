@@ -19,21 +19,21 @@ require (
 	github.com/apache/pulsar-client-go v0.21.0
 	github.com/appleboy/easyssh-proxy v1.5.4
 	github.com/at-wat/mqtt-go v0.19.6
-	github.com/aws/aws-sdk-go-v2 v1.51.2
-	github.com/aws/aws-sdk-go-v2/credentials v1.22.3
-	github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.6.10
+	github.com/aws/aws-sdk-go-v2 v1.51.3
+	github.com/aws/aws-sdk-go-v2/credentials v1.22.4
+	github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.6.11
 	github.com/aws/aws-sdk-go-v2/service/bedrockruntime v1.66.3
-	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.3
-	github.com/aws/aws-sdk-go-v2/service/sts v1.57.3
-	github.com/aws/smithy-go v1.32.0
+	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.4
+	github.com/aws/aws-sdk-go-v2/service/sts v1.57.4
+	github.com/aws/smithy-go v1.33.0
 	github.com/beevik/ntp v1.6.0
 	github.com/bradfitz/gomemcache v0.0.0-20260422231931-4d751bb6e37c
 	github.com/crewjam/rfc5424 v0.1.0
 	github.com/domodwyer/mailyak/v3 v3.6.2
 	github.com/eclipse/paho.golang v0.24.0
 	github.com/eclipse/paho.mqtt.golang v1.5.2
-	github.com/emersion/go-imap/v2 v2.0.0-beta.10
-	github.com/emersion/go-milter v0.5.0
+	github.com/emersion/go-imap/v2 v2.0.0-beta.10.0.20261226183124-e02f382b6521
+	github.com/emersion/go-milter v0.5.2-0.20261226155052-df73ece98040
 	github.com/emersion/go-sasl v0.0.0-20241020182733-b788ff22d5a6
 	github.com/emersion/go-smtp v0.26.0
 	github.com/emiago/sipgo v1.7.6
@@ -72,7 +72,7 @@ require (
 	github.com/multiformats/go-multiaddr v0.16.1
 	github.com/nats-io/nats.go v1.56.0
 	github.com/netascode/go-restconf v0.1.18
-	github.com/nsqio/go-nsq v1.1.0
+	github.com/nsqio/go-nsq v1.1.1-0.20261228032327-6b0b19ff9792
 	github.com/nwaples/tacplus v0.0.3
 	github.com/percipia/eslgo v1.5.4
 	github.com/pin/tftp/v3 v3.2.0
@@ -97,18 +97,18 @@ require (
 	github.com/sirupsen/logrus v1.10.2
 	github.com/sourcegraph/jsonrpc2 v0.2.5
 	github.com/stretchr/testify v1.12.1
-	github.com/things-go/go-socks5 v0.1.4
-	github.com/thoj/go-ircevent v0.0.0-20261108162044-6fe0dcc50272
+	github.com/things-go/go-socks5 v0.1.5-0.20261229080406-7a75f18e6654
+	github.com/thoj/go-ircevent v0.0.0-20261229041716-88e3b0f3d016
 	github.com/tmaxmax/go-sse v0.12.0
 	github.com/twmb/franz-go v1.22.5
 	github.com/twmb/franz-go/pkg/kfake v0.0.0-20261223045904-d440928ec96b
 	github.com/txthinking/socks5 v0.0.0-20260601051520-339b044ab0eb
 	github.com/wagslane/go-rabbitmq v0.16.1
-	github.com/wind-c/comqtt/v2 v2.6.8
+	github.com/wind-c/comqtt/v2 v2.6.9-0.20261229015121-ecb999943f11
 	github.com/wneessen/go-mail v0.8.3-0.20261224121044-d81a168d63ab
 	github.com/wxccs/radius v1.1.0
 	github.com/xhit/go-simple-mail/v2 v2.17.0
-	github.com/xtaci/smux v1.5.63
+	github.com/xtaci/smux v1.5.65-0.20261229141818-23f85b8c4563
 	go.etcd.io/etcd/api/v3 v3.7.5
 	go.etcd.io/etcd/client/v3 v3.7.5
 	go.mongodb.org/mongo-driver/v2 v2.11.0
@@ -142,14 +142,14 @@ require (
 	github.com/andybalholm/brotli v1.3.0 // indirect
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
 	github.com/ardielle/ardielle-go v1.5.2 // indirect
-	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.8.2 // indirect
-	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.20 // indirect
-	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.20 // indirect
-	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.20 // indirect
-	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.32 // indirect
-	github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.21 // indirect
-	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.20 // indirect
-	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.21.2 // indirect
+	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.8.3 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.21 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.21 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.21 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.33 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.22 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.21 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.21.3 // indirect
 	github.com/benbjohnson/clock v1.3.5 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bits-and-blooms/bitset v1.12.0 // indirect
@@ -276,7 +276,7 @@ require (
 	github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2 // indirect
 	github.com/prometheus/client_model v0.6.3 // indirect
 	github.com/prometheus/procfs v0.23.0 // indirect
-	github.com/puzpuzpuz/xsync/v4 v4.5.1 // indirect
+	github.com/puzpuzpuz/xsync/v4 v4.5.2 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/quic-go/quic-go v0.67.0 // indirect
 	github.com/rcrowley/go-metrics v0.0.0-20250401214520-65e299d6c5c9 // indirect
@@ -301,7 +301,7 @@ require (
 	github.com/xdg-go/scram v1.4.0 // indirect
 	github.com/xdg-go/stringprep v1.0.4 // indirect
 	github.com/xhit/go-str2duration/v2 v2.1.0 // indirect
-	github.com/xtaci/xlib-go v1.0.0 // indirect
+	github.com/xtaci/xlib-go v1.0.10-0.20261224205032-a2d9abc2c24c // indirect
 	github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78 // indirect
 	github.com/yuin/gopher-lua v1.1.1 // indirect
 	github.com/zeebo/xxh3 v1.1.0 // indirect

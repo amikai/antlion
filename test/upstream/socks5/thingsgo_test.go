@@ -19,9 +19,6 @@ import (
 // A SOCKS UDP reply names the host it came from (RFC 1928 section 7). A client
 // that talks to two IPv6 hosts must be able to tell their replies apart.
 func TestThingsGoUDPReplySource(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug: https://github.com/things-go/go-socks5/issues/154")
-	}
 	first := netip.MustParseAddrPort("[2001:db8::1]:53")
 	second := netip.MustParseAddrPort("[2001:db8::2]:53")
 	n := wiretest.NewNet(1)
