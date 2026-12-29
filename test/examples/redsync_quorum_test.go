@@ -6,6 +6,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -99,19 +100,18 @@ func redsyncNewMutex(t *testing.T, vnet *wiretest.Net, host string, nodes []stri
 
 func redsyncServeMiniredis(t *testing.T, ln net.Listener, srv *server.Server) {
 	t.Helper()
-	done := make(chan struct{})
+	var wg sync.WaitGroup
 	t.Cleanup(func() {
 		_ = ln.Close()
-		<-done
+		wg.Wait()
 	})
-	go func() {
-		defer close(done)
+	wg.Go(func() {
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			go func() {
+			wg.Go(func() {
 				defer conn.Close()
 				br := bufio.NewReader(conn)
 				peer := server.NewPeer(bufio.NewWriter(conn))
@@ -123,9 +123,9 @@ func redsyncServeMiniredis(t *testing.T, ln net.Listener, srv *server.Server) {
 					srv.Dispatch(peer, cmd)
 					peer.Flush()
 				}
-			}()
+			})
 		}
-	}()
+	})
 }
 
 func redsyncReadRESP(br *bufio.Reader) ([]string, error) {

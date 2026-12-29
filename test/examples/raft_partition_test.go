@@ -57,9 +57,9 @@ func TestRaftPartitionAndFailover(t *testing.T) {
 		require.Zero(t, servers[2].AppliedIndex())
 
 		vnet.Rejoin(raftHost(3))
-		for start := time.Now(); servers[2].AppliedIndex() < snapIndex && time.Since(start) < time.Minute; time.Sleep(100 * time.Millisecond) {
-		}
-		require.GreaterOrEqual(t, servers[2].AppliedIndex(), snapIndex)
+		require.Eventually(t, func() bool {
+			return servers[2].AppliedIndex() >= snapIndex
+		}, time.Minute, 100*time.Millisecond)
 
 		vnet.Isolate(raftHost(leader + 1))
 		rest := []*raft.Raft{servers[1-leader], servers[2]}
