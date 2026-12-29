@@ -52,6 +52,19 @@
 // connections and refuse or re-allow TCP dials for selected hosts or endpoints
 // independently of holds and partitions.
 //
+// # Reproducible event order
+//
+// A seed fixes the faults, not the order in which goroutines run. Links have no
+// delay by default, so under [testing/synctest] a request, its reply, and the
+// next request can all happen at the same virtual instant. The Go scheduler
+// then decides which goroutine runs first, and the order can differ between
+// runs with the same seed.
+//
+// If a test passes on some runs and fails on others, set a small
+// [StreamConfig.MinDelay] or [PacketConfig.MinDelay], such as one millisecond.
+// Events then get different virtual times, and the virtual clock orders them.
+// Goroutines that wake at the same virtual time still run in any order.
+//
 // # Bubble creation rules
 //
 // Every transport, [Net] switch, and fault wrapper also runs outside a bubble

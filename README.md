@@ -14,7 +14,7 @@ The root module requires Go 1.26+ and depends only on the Go standard library an
 
 - **Millisecond tests.** Virtual time skips idle waits, so 30-second timeouts, multi-minute outages, and retry backoffs finish in milliseconds without containers or `time.Sleep`.
 - **Drop-in wiring.** Pass `Net.Dialer` or `Net.DialContext` to standard-library or third-party Go clients with no production code changes.
-- **Deterministic replay.** One seed reproduces partitions, gray failures, microbursts, packet loss, and bimodal tail latency on every run.
+- **Seeded faults.** One seed gives each client the same packet loss, gray failures, and bimodal tail latency on every run. The seed does not fix the order in which goroutines run. Give links a small delay when a test depends on what arrives first ([details](https://pkg.go.dev/github.com/amikai/testkit/wiretest#hdr-Reproducible_event_order)).
 
 ```go
 synctest.Test(t, func(t *testing.T) {
