@@ -282,6 +282,10 @@ synctest.Test(t, func(t *testing.T) {
 })
 ```
 
+## Examples
+
+See [`docs/examples.md`](./docs/examples.md) for a curated index of nine standalone tests in [`test/examples/`](./test/examples). Each file runs a real Go client or server library against `wiretest` or a protocol test double. Run the suite with `go -C test test -v ./examples`.
+
 ## Verification
 
 CI verifies `testkit` itself across four layers (details in [`.agents/verification/README.md`](./.agents/verification/README.md)):
