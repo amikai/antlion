@@ -373,7 +373,7 @@ func main() {
 
 func run() int {
 	thorough := flag.Bool("thorough", false, "run MaxRecords=3, MaxResets=2 thorough sweep instead of fast default check")
-	strictDrift := flag.Bool("strict-drift", false, "exit non-zero if covered Go files or SKILL.md drift from pinned SHA-256 digests")
+	strictDrift := flag.Bool("strict-drift", false, "exit non-zero if covered Go files drift from pinned SHA-256 digests")
 	exportDir := flag.String("export-dir", "", "optional scratch directory outside the repo to stage TLA+ files")
 	workers := flag.Int("workers", min(max(runtime.NumCPU()/2, 1), 4), "number of TLC worker threads")
 	flag.Parse()
@@ -383,7 +383,7 @@ func run() int {
 		return failf("resolve paths: %v", err)
 	}
 
-	driftReport, err := checkCoveredDigests(repoRoot, skillDir, *strictDrift)
+	driftReport, err := checkCoveredDigests(repoRoot, *strictDrift)
 	if err != nil {
 		return failf("check covered digests: %v", err)
 	}
@@ -520,16 +520,8 @@ func resolvePaths() (repoRoot, skillDir string, err error) {
 	return repoRoot, skillDir, nil
 }
 
-func checkCoveredDigests(repoRoot, skillDir string, strict bool) (string, error) {
-	skillPath := filepath.Join(skillDir, "SKILL.md")
-	skillRaw, err := os.ReadFile(skillPath)
-	if err != nil {
-		return "", fmt.Errorf("read %s: %w", skillPath, err)
-	}
-	skillText := string(skillRaw)
-
+func checkCoveredDigests(repoRoot string, strict bool) (string, error) {
 	var changed []string
-	var skillMissing []string
 	current := make([]coveredFile, 0, len(coveredFiles))
 
 	for _, cf := range coveredFiles {
@@ -544,25 +536,17 @@ func checkCoveredDigests(repoRoot, skillDir string, strict bool) (string, error)
 		if got != cf.sha256 {
 			changed = append(changed, fmt.Sprintf("%s (pinned %s, current %s)", cf.path, cf.sha256[:12], got[:12]))
 		}
-		if !strings.Contains(skillText, cf.sha256) {
-			skillMissing = append(skillMissing, fmt.Sprintf("%s (%s)", cf.path, cf.sha256[:12]))
-		}
 	}
 
-	if len(changed) == 0 && len(skillMissing) == 0 {
-		fmt.Printf("Drift check: all %d covered files and SKILL.md match pinned SHA-256 digests.\n", len(coveredFiles))
+	if len(changed) == 0 {
+		fmt.Printf("Drift check: all %d covered files match pinned SHA-256 digests.\n", len(coveredFiles))
 		return "", nil
 	}
 
 	var b strings.Builder
-	if len(changed) > 0 {
-		fmt.Fprintf(&b, "  Covered Go files changed: %s\n", strings.Join(changed, ", "))
-	}
-	if len(skillMissing) > 0 {
-		fmt.Fprintf(&b, "  SKILL.md missing pinned SHA-256 digest for: %s\n", strings.Join(skillMissing, ", "))
-	}
+	fmt.Fprintf(&b, "  Covered Go files changed: %s\n", strings.Join(changed, ", "))
 	fmt.Fprintf(&b, "  Confirm WaitForNotification.tla describes every modified path, rerun --thorough,\n")
-	fmt.Fprintf(&b, "  and update the pinned digests in both scripts/check.go and SKILL.md:\n")
+	fmt.Fprintf(&b, "  and update the pinned digests in scripts/check.go:\n")
 	for _, cf := range current {
 		fmt.Fprintf(&b, "    %s: %s\n", cf.path, cf.sha256)
 	}
