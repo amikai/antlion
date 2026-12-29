@@ -37,6 +37,10 @@ This example wraps a `wiretest.Net` TCP connection inside `testing/synctest` to 
 | --- | --- | --- |
 | `sourcegraph/jsonrpc2` framing over normal and 1-byte segmented TCP streams. | [`TestJSONRPCSegmentedStream`](../test/examples/jsonrpc_segmentation_test.go) | [sourcegraph/jsonrpc2#109](https://github.com/sourcegraph/jsonrpc2/issues/109) |
 
+## `net.Conn` conformance
+
+[Finding `net.Conn` bugs with `wiretest` and `nettest`](./nettest.md) goes through four bugs in `zgrab2`, `bfe` and `mihomo`, from easy to hard. Its tests show open bugs, so they are in [`test/upstream/netconn`](../test/upstream/netconn) and are skipped by default.
+
 ## Protocol test doubles
 
 These two examples run real third-party clients against standalone protocol test doubles on loopback ports.
