@@ -169,7 +169,7 @@ func readWithin(conn net.Conn, limit time.Duration) (data string, took time.Dura
 //
 // Found by nettest: PastTimeout.
 func TestZgrab2SetDeadline(t *testing.T) {
-	skipUnlessUpstreamBugs(t, "in zmap/zgrab2 v1.0.0, not reported yet: TimeoutConnection.SetDeadline has no effect")
+	skipUnlessUpstreamBugs(t, "in zmap/zgrab2 v1.0.0, https://github.com/zmap/zgrab2/issues/811: TimeoutConnection.SetDeadline has no effect")
 	synctest.Test(t, func(t *testing.T) {
 		_, client, _ := newConns(t, wiretest.StreamConfig{})
 		conn := zgrab2.NewTimeoutConnection(t.Context(), client, 0, 30*time.Second, 0, 1<<20)

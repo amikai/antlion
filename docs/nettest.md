@@ -52,7 +52,7 @@ A failed check is a lead and not yet a bug. Read the documentation of the librar
 
 ## Easy: a deadline that does nothing
 
-[`TestZgrab2SetDeadline`](../test/upstream/netconn/netconn_test.go), not reported yet.
+[`TestZgrab2SetDeadline`](../test/upstream/netconn/netconn_test.go), reported as [zmap/zgrab2#811](https://github.com/zmap/zgrab2/issues/811).
 
 `PastTimeout` sets a deadline in the past and expects `Write` to fail. With `zgrab2` it succeeds. `SetDeadline` passes the deadline to the connection below, and the next `Read` or `Write` replaces it with one made from `ReadTimeout` or `WriteTimeout`.
 
@@ -110,6 +110,8 @@ Then ask what else the missing method breaks. mihomo puts `deadline.Conn` around
 | `SetDeadline` | `message authentication failed`, and the connection is lost |
 
 `nettest` finds the missing method. The exact moment comes from `wiretest`.
+
+Before you report such a finding, look for a caller. We found no feature of mihomo that calls `SetDeadline` on this type, so the bug is real but we know of no configuration that triggers it.
 
 ## Running the tests
 
