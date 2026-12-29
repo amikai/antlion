@@ -27,7 +27,7 @@ These six examples run inside `testing/synctest` bubbles on `wiretest.Net`. Virt
 | Three-node `redsync` and `miniredis` quorum locking with a slow node and node partitions. | [`TestRedsyncQuorumSlowNodeAndPartition`](../test/examples/redsync_quorum_test.go) | [go-redsync/redsync#278](https://github.com/go-redsync/redsync/issues/278) |
 | Three-agent `snmptest` and `gosnmp` gray failure failover, duplicate microburst, and partial heal ([diagram](./wiretest-gray-failure-flow.svg)). | [`TestSNMPGrayFailureMicroburstAndPartialHeal`](../test/examples/snmp_gray_failure_test.go) | N/A |
 | `pion/turn/v5` UDP relay outage and recovery across two minutes of virtual time. | [`TestTURNRelayOutageAndRecovery`](../test/examples/turn_relay_outage_test.go) | [pion/turn#641](https://github.com/pion/turn/issues/641) |
-| AWS SDK v2 `stscreds` refresh across a two-hour STS HTTP 500 outage and idle connection cleanup. | [`TestAWSSTSCredentialsSurviveOutage`](../test/examples/aws_sts_outage_test.go) | Unreported |
+| AWS SDK v2 `stscreds` refresh across a two-hour STS HTTP 500 outage and idle connection cleanup. | [`TestAWSSTSCredentialsSurviveOutage`](../test/examples/aws_sts_outage_test.go) | [aws/aws-sdk-go-v2#3736](https://github.com/aws/aws-sdk-go-v2/issues/3736) |
 
 ## Stream segmentation
 

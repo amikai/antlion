@@ -90,7 +90,7 @@ func answerChunks(t *testing.T, w http.ResponseWriter, r *http.Request) {
 // returns the error, as the control with InvokeModel shows. An application hits
 // it when its credentials cannot be fetched, or with an invalid input.
 func TestAWSBidirectionalStreamHangsWithoutCredentials(t *testing.T) {
-	skipBidirectionalBug(t, notReported, "InvokeModelWithBidirectionalStream never returns if the credentials cannot be retrieved")
+	skipBidirectionalBug(t, "https://github.com/aws/aws-sdk-go-v2/issues/3734", "InvokeModelWithBidirectionalStream never returns if the credentials cannot be retrieved")
 	errNoCredentials := errors.New("no credentials")
 	client, closeAll := bidirectionalClient(http.NotFound, func(context.Context) (aws.Credentials, error) {
 		return aws.Credentials{}, errNoCredentials
@@ -124,7 +124,7 @@ func TestAWSBidirectionalStreamHangsWithoutCredentials(t *testing.T) {
 // The documentation of Send says: "Send writes the event to the stream blocking
 // until the event is written."
 func TestAWSBidirectionalStreamBreaksAfterRetry(t *testing.T) {
-	skipBidirectionalBug(t, notReported, "after a retry, Send of a bidirectional stream writes to the closed pipe of the first attempt")
+	skipBidirectionalBug(t, "https://github.com/aws/aws-sdk-go-v2/issues/3735", "after a retry, Send of a bidirectional stream writes to the closed pipe of the first attempt")
 	for _, test := range []struct {
 		name     string
 		failures int32

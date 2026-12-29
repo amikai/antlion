@@ -19,10 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// notReported stands in for the link of a bug that has no upstream issue yet.
-const notReported = "not reported yet"
-
-// skipUpstreamBug takes the link of the upstream issue, or notReported.
+// skipUpstreamBug takes the link of the upstream issue.
 func skipUpstreamBug(t *testing.T, issue, symptom string) {
 	t.Helper()
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
@@ -54,7 +51,7 @@ func assumeRoleReply(key int32) string {
 // before the credentials expire, each call joins that refresh and fails, although
 // the credentials are still valid and STS answers other requests again.
 func TestAWSCredentialsStuckBehindOneSilentReply(t *testing.T) {
-	skipUpstreamBug(t, notReported, "one STS request without an answer blocks the refresh of the credentials forever")
+	skipUpstreamBug(t, "https://github.com/aws/aws-sdk-go-v2/issues/3736", "one STS request without an answer blocks the refresh of the credentials forever")
 	for _, test := range []struct {
 		name   string
 		outage http.HandlerFunc
