@@ -4,82 +4,90 @@
 [![Latest Release](https://img.shields.io/github/v/release/amikai/testkit?style=flat-square)](https://github.com/amikai/testkit/releases/latest)
 [![Build Status](https://github.com/amikai/testkit/actions/workflows/main.yml/badge.svg?branch=main)](https://github.com/amikai/testkit/actions/workflows/main.yml)
 
-Deterministic virtual networking and fault injection for Go's `testing/synctest` ([`wiretest`](./wiretest)), plus 11 `httptest`-style network protocol test doubles.
+Deterministic virtual networking and fault injection for Go's `testing/synctest` ([`wiretest`](./wiretest)), plus 11 `httptest`-style network protocol test doubles. Testing third-party Go clients against it has turned up [216 bugs across 82 Go repositories](#bugs-found-in-real-go-clients).
 
-The root module requires Go 1.26+ and depends only on the Go standard library and `golang.org/x`. `wiretest` itself has zero external dependencies.
+The root module requires Go 1.26+ and depends only on the Go standard library and `golang.org/x`. `wiretest` has zero external dependencies.
+
+## Install
+
+```sh
+go get github.com/amikai/testkit
+```
 
 ## Deterministic virtual network (`wiretest`)
 
 [`wiretest`](./wiretest) replaces OS sockets with in-memory TCP and UDP transports built for `testing/synctest`:
 
 - **Millisecond tests.** Virtual time skips idle waits, so 30-second timeouts, multi-minute outages, and retry backoffs finish in milliseconds without containers or `time.Sleep`.
-- **Drop-in wiring.** Pass `Net.Dialer` or `Net.DialContext` to standard-library or third-party Go clients with no production code changes.
-- **Seeded faults.** One seed gives each client the same packet loss, gray failures, and bimodal tail latency on every run. The seed does not fix the order in which goroutines run. Give links a small delay when a test depends on what arrives first ([details](https://pkg.go.dev/github.com/amikai/testkit/wiretest#hdr-Reproducible_event_order)).
+- **Drop-in wiring.** Pass `Dialer.DialContext` or `Net.DialContext` to standard-library or third-party Go clients with no production code changes.
+- **Seeded faults.** One seed gives each client the same packet loss, gray failures, and bimodal tail latency on every run. The seed does not fix goroutine scheduling order. Give links a small delay when a test depends on what arrives first ([details](https://pkg.go.dev/github.com/amikai/testkit/wiretest#hdr-Reproducible_event_order)).
 
 ```go
-synctest.Test(t, func(t *testing.T) {
-	vnet := wiretest.NewNet(42)
-	defer vnet.Close()
+func TestClientOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		vnet := wiretest.NewNet(42)
+		defer vnet.Close()
 
-	// Seeded stream delay, segmentation, and bimodal p95 tail spikes.
-	vnet.SetStreamConfig(wiretest.StreamConfig{
-		MinDelay:   2 * time.Millisecond,
-		TailRate:   0.05,
-		TailDelay:  100 * time.Millisecond,
-		MaxSegment: 64,
+		vnet.SetStreamConfig(wiretest.StreamConfig{
+			MinDelay:   2 * time.Millisecond,
+			TailRate:   0.05,
+			TailDelay:  100 * time.Millisecond,
+			MaxSegment: 64,
+		})
+
+		ln := vnet.MustListen("tcp", "10.0.0.1:8080")
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})}
+		go srv.Serve(ln)
+		defer srv.Close()
+
+		dialer := vnet.Dialer("10.0.0.10")
+		client := &http.Client{
+			Transport: &http.Transport{DialContext: dialer.DialContext},
+			Timeout:   5 * time.Second,
+		}
+		defer client.CloseIdleConnections()
+
+		// Healthy request succeeds.
+		resp, err := client.Get("http://10.0.0.1:8080/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+
+		// Isolate the client: the 5s timeout finishes in milliseconds.
+		vnet.Isolate(dialer.Addr())
+		if _, err := client.Get("http://10.0.0.1:8080/"); err == nil {
+			t.Fatal("expected error while isolated")
+		}
+
+		// Heal the partition and the next request succeeds.
+		vnet.HealAll()
+		resp, err = client.Get("http://10.0.0.1:8080/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
 	})
-
-	// Bind a virtual listener and dial from a fixed virtual host IP.
-	ln := vnet.MustListen("tcp", "10.0.0.1:8080")
-	defer ln.Close()
-
-	client := vnet.Dialer("10.0.0.10")
-	tr := &http.Transport{DialContext: client.DialContext}
-	defer tr.CloseIdleConnections()
-
-	// Stall one directed path, flush queued traffic in a burst, then blackhole and heal.
-	vnet.Hold(client.Addr(), ln.Addr())
-	vnet.Release(client.Addr(), ln.Addr())
-	vnet.Isolate(client.Addr())
-	vnet.HealAll()
-})
-```
-
-For single-link tests without a full virtual switch, wrap point-to-point endpoints directly with `NewPacketPair`, `NewPipeListener`, `WrapPacketConn`, and `WrapListener`:
-
-```go
-srvConn, cliConn := wiretest.NewPacketPair(12301, 12302)
-defer cliConn.Close()
-pconn := wiretest.WrapPacketConn(srvConn, wiretest.PacketFault{
-	DropFirst: 1,
-	Delay:     50 * time.Millisecond,
-	TailRate:  0.1,
-	TailDelay: 200 * time.Millisecond,
-})
-defer pconn.Close()
-
-ln := wiretest.WrapListener(wiretest.NewPipeListener(), wiretest.StreamFault{
-	Delay:      20 * time.Millisecond,
-	MaxSegment: 8,
-})
-defer ln.Close()
+}
 ```
 
 ### What `wiretest` simulates
 
-| Capability | APIs |
-| --- | --- |
-| Multi-endpoint IPv4 and IPv6 switch | `NewNet(seed)`, `Listen`, `MustListen`, `ListenPacket`, `MustListenPacket`, `DialContext`, `DialFromContext`, `Dialer(host)`, `SetResolver` |
-| Directed partitions, drops, and gray failures | `SetPartition`, `Isolate`, `PartitionHalves`, `PartitionBridge`, `PartitionMajoritiesRing`, `Rejoin`, partial `Heal`, `HealAll`, `CloseConnections`, `ResetConnections`, `RefuseDials`, `AllowDials`, `SetLinkPacketConfig`, `SetLinkStreamConfig` |
-| Microbursts and stalled links | `Hold`, `Release`, `ReleaseAll`, `HeldPackets` |
-| Per-packet UDP fault hooks | `SetOnPacket` (`PacketInfo`, `PacketAction`: `Drop`, `Hold`, `Delay`, `Truncate`, `Corrupt`, `Replace`, `Duplicate`) |
-| Per-connection TCP accept fault hooks | `SetOnAccept`, `StreamListener.SetOnAccept` (`ConnInfo`, `FaultConn.Fault`, `FaultConn.SetFault`) |
-| Seeded packet and stream faults | `Delay`, `Jitter`, `TailRate`, `TailDelay`, `DropRate`, `DupRate`, `TruncateRate`, `CorruptRate`, `MaxSegment`, `DisconnectAfterBytes`, `ResetRate` |
-| Point-to-point wrappers | `NewPacketPair`, `NewPipeListener`, `WrapPacketConn`, `WrapConn` (`Fail`, `Stall`, `DropNext`, `Reset` via `Reset`/`SetLinger(0)`), `WrapListener` |
+- **Multi-endpoint IPv4 and IPv6 switch.** Virtual TCP and UDP endpoints with fixed host dialers and custom DNS resolution.
+- **Directed partitions, drops, and gray failures.** Asymmetric or group partitions (halves, bridges, majority rings), selective or full healing, connection closes and resets, dial refusal, and per-path fault overrides for switch-wide settings.
+- **Microbursts and stalled links.** Pause traffic on directed paths and flush queued packets in bursts. Released UDP packets start their full flight delay at release time, and healing clears partitions and isolations while leaving holds in place.
+- **Per-packet UDP fault hooks.** Drop, hold, delay, truncate, corrupt, replace, or duplicate individual datagrams.
+- **Per-connection TCP accept fault hooks.** Rewrite faults or apply live controls to selected accepted connections.
+- **Seeded packet and stream faults.** Delay, jitter, bimodal tail latency, loss, duplication, truncation, corruption, stream segmentation, mid-connection disconnects, and TCP resets.
+- **Point-to-point wrappers.** Wrap virtual or real sockets directly for single-link faults (fail, stall, drop next reply, or reset) without a full switch.
 
-`SetLinkPacketConfig` and `SetLinkStreamConfig` override switch-wide settings on one directed path. `Hold` stalls traffic until `Release` or `ReleaseAll`, and each released UDP packet starts its full flight delay at release time. `Heal` and `HealAll` clear partitions and isolations while leaving holds in place.
+See the [wiretest package reference](https://pkg.go.dev/github.com/amikai/testkit/wiretest) for the full API and single-link wrapper examples.
 
 ![UDP packet routing through wiretest.Net and a three-agent SNMP failover test](docs/wiretest-gray-failure-flow.svg)
+
+*Three-agent SNMP failover test in [`test/examples/snmp_gray_failure_test.go`](./test/examples/snmp_gray_failure_test.go).*
 
 ## Bugs found in real Go clients
 
@@ -99,17 +107,17 @@ Each protocol package follows `net/http/httptest`. `New*(t)` binds loopback port
 
 | Package | Protocol | Capabilities |
 | --- | --- | --- |
-| [`dnstest`](./dnstest) | DNS (UDP, TCP, DoT, DoH) | Dual UDP+TCP on one port (`TC=1` fallback), DoT, RFC 8484 DoH (`HTTPClient`), mTLS, A/AAAA/CNAME/PTR/NS/TXT/MX/SRV/SOA/CAA/SVCB/HTTPS, EDNS0, `Resolver`, `WaitForQuery` |
-| [`modbustest`](./modbustest) | Modbus TCP and MBAPS | MBAP over TCP, TLS 1.2+, and mTLS (`CertRole` OID), FC `0x01`-`0x06`/`0x0F`/`0x10`/`0x16`/`0x17`, MEI Device ID, per-unit gateway tables, 32/64-bit `WordOrder` codecs, `WaitForRequest` |
-| [`netconftest`](./netconftest) | NETCONF over SSH | base:1.0 and 1.1 framing, running/candidate/startup datastores, confirmed commit and rollback, locks, notifications, RPC fault hooks, `WaitForRPC` |
-| [`ntptest`](./ntptest) | NTP v1-v4 (UDP) | Clock offset and time jump, propagation delay, symmetric auth (MD5/SHA-1/SHA-2/AES-CMAC), crypto-NAK, Kiss-o'-Death, `WaitForRequest` |
-| [`radiustest`](./radiustest) | RADIUS (UDP, TCP, RadSec TLS) | PAP, CHAP, MS-CHAPv2, Accounting, RFC 5176 CoA and Disconnect, RFC 6614 RadSec TLS/mTLS, `Status-Server`, `Message-Authenticator`, `WaitForRequest` |
-| [`restconftest`](./restconftest) | RESTCONF (HTTP, HTTPS, mTLS) | `http.Handler` shell wrapping any external YANG handler, 10 MiB body cap, Basic/Bearer/RFC 8040 mTLS auth, streaming `http.Flusher`, fault hooks, `WaitForRequest` |
-| [`smtptest`](./smtptest) | SMTP and ESMTP | Plaintext, STARTTLS, implicit TLS and mTLS, `PIPELINING`, `8BITMIME`, `SMTPUTF8`, `CHUNKING`/`BDAT`, PLAIN/LOGIN/CRAM-MD5 AUTH, failure transcripts, `WaitFor` |
-| [`snmptest`](./snmptest) | SNMP v1, v2c, and v3 (UDP) | Agent (`Get`, `GetNext`, `GetBulk`, `Set`, `WaitForRequest`), trap and inform receiver (`WaitFor`), USM auth (MD5/SHA-1/SHA-2) and priv (DES/AES-128/192/256) |
-| [`sshtest`](./sshtest) | SSH CLI device | Canned output per line, privileged CLI modes with prompts and enable password, shell and exec with exit status, echo control, chunked replies and disconnect hooks, `WaitForCommand` |
-| [`syslogtest`](./syslogtest) | Syslog (UDP, TCP, TLS) | RFC 5424 and RFC 3164 collector, TLS and mTLS, auto-framing, preserves `ParseErr` on malformed frames, `WaitFor` |
-| [`tacacstest`](./tacacstest) | TACACS+ (TCP and TLS 1.3) | RFC 8907 and RFC 9887 TLS 1.3 and mTLS, MD5 obfuscation, single-connect, Authen (ASCII/PAP/CHAP/Enable), Author, Acct, `WaitForRequest` |
+| [`dnstest`](./dnstest) | DNS (UDP, TCP, DoT, DoH) | Dual UDP and TCP on one port with truncation fallback, DoT, RFC 8484 DoH, mTLS, 12 record types, and EDNS0 |
+| [`modbustest`](./modbustest) | Modbus TCP and MBAPS | MBAP over TCP, TLS 1.2+, and mTLS, standard coil and register function codes, MEI Device ID, per-unit gateway tables, and 32/64-bit word-order codecs |
+| [`netconftest`](./netconftest) | NETCONF over SSH | base:1.0 and 1.1 framing, running, candidate, and startup datastores, confirmed commit and rollback, locks, notifications, and RPC fault hooks |
+| [`ntptest`](./ntptest) | NTP v1-v4 (UDP) | Clock offset and time jump, propagation delay, symmetric auth (MD5, SHA-1, SHA-2, AES-CMAC), crypto-NAK, and Kiss-o'-Death |
+| [`radiustest`](./radiustest) | RADIUS (UDP, TCP, RadSec TLS) | PAP, CHAP, MS-CHAPv2, Accounting, RFC 5176 CoA and Disconnect, RFC 6614 RadSec TLS and mTLS, Status-Server, and Message-Authenticator |
+| [`restconftest`](./restconftest) | RESTCONF (HTTP, HTTPS, mTLS) | HTTP handler wrapper for any external YANG handler, 10 MiB body cap, Basic, Bearer, and RFC 8040 mTLS auth, streaming flushes, and fault hooks |
+| [`smtptest`](./smtptest) | SMTP and ESMTP | Plaintext, STARTTLS, implicit TLS and mTLS, pipelining, 8-bit MIME, UTF-8 addresses, chunking, PLAIN, LOGIN, and CRAM-MD5 auth, and failure transcripts |
+| [`snmptest`](./snmptest) | SNMP v1, v2c, and v3 (UDP) | Agent (Get, GetNext, GetBulk, and Set), trap and inform receiver, and USM auth (MD5, SHA-1, SHA-2) and privacy (DES, AES-128, AES-192, and AES-256) |
+| [`sshtest`](./sshtest) | SSH CLI device | Canned output per line, privileged CLI modes with prompts and enable password, shell and exec with exit status, echo control, chunked replies, and disconnect hooks |
+| [`syslogtest`](./syslogtest) | Syslog (UDP, TCP, TLS) | RFC 5424 and RFC 3164 collector, TLS and mTLS, auto-framing, and preserved parse errors on malformed frames |
+| [`tacacstest`](./tacacstest) | TACACS+ (TCP and TLS 1.3) | RFC 8907 and RFC 9887 TLS 1.3 and mTLS, MD5 obfuscation, single-connect, and Authen (ASCII, PAP, CHAP, Enable), Author, and Acct |
 
 ### Quick start
 
@@ -142,120 +150,7 @@ trap, err := recv.WaitFor(ctx, func(tr snmptest.Trap) bool {
 })
 ```
 
-<details>
-<summary>More protocol quick starts (modbustest, netconftest, ntptest, radiustest, restconftest, smtptest, sshtest, syslogtest, tacacstest)</summary>
-
-#### `modbustest`
-
-```go
-srv := modbustest.NewServer(t) // or NewTLSServer / NewMTLSServer for MBAPS
-regs := modbustest.Float32Registers(modbustest.BigEndian, 24.5)
-srv.SetHoldingRegisters(100, regs[:]...)
-// Point your Modbus TCP client at srv.Addr, then:
-
-req, err := srv.WaitForRequest(ctx, func(r modbustest.RecordedRequest) bool {
-	return r.Request.Function == modbustest.FuncWriteMultipleRegisters
-})
-```
-
-#### `netconftest`
-
-```go
-srv := netconftest.NewServer(t)
-srv.SetUser("admin", "admin")
-srv.SetConfig(netconftest.Running, `<system xmlns="urn:example:sys"><hostname>r1</hostname></system>`)
-// Dial srv.Addr over SSH with srv.ClientConfig("admin", "admin"), then:
-
-rpc, err := srv.WaitForRPC(ctx, func(r netconftest.RPC) bool {
-	return r.Operation == "edit-config"
-})
-```
-
-#### `ntptest`
-
-```go
-srv := ntptest.NewServer(t)
-srv.SetOffset(5 * time.Second)
-// Point your NTP client at srv.Addr and assert it measures +5s.
-```
-
-#### `radiustest`
-
-```go
-srv := radiustest.NewServer(t, "testing123")
-srv.SetUser("alice", "s3cr3t",
-	radiustest.StringAttr(radiustest.AttrFilterID, "admins"),
-)
-// Point your RADIUS client at srv.Addr with shared secret "testing123".
-```
-
-#### `restconftest`
-
-```go
-srv := restconftest.NewTLSServer(t, myYANGHandler) // or NewServer / NewMTLSServer
-srv.SetToken("secret-token")
-
-client := srv.Client() // trusts the generated loopback certificate
-// Send requests to srv.URL + "/restconf/data/...", then:
-req, err := srv.WaitForRequest(ctx, func(r restconftest.RecordedRequest) bool {
-	return r.Method == "PATCH"
-})
-```
-
-#### `smtptest`
-
-```go
-srv := smtptest.NewServer(t) // or NewSTARTTLSServer / NewTLSServer
-srv.SetUser("alice", "s3cret")
-// Send mail via srv.Addr, then wait without time.Sleep:
-
-msg, err := srv.WaitFor(ctx, func(m smtptest.Message) bool {
-	return slices.Contains(m.To, "bob@example.com")
-})
-```
-
-#### `sshtest`
-
-```go
-srv := sshtest.NewServer(t)
-srv.SetModes([]sshtest.Mode{
-	{Name: "exec", Prompt: "r1>", Next: map[string]string{"enable": "privileged"}},
-	{Name: "privileged", Prompt: "r1#", Password: "s3cret",
-		Next: map[string]string{"configure terminal": "config"}},
-	{Name: "config", Prompt: "r1(config)#", Next: map[string]string{"end": "privileged"}},
-})
-srv.SetUser("admin", "admin")
-srv.SetOutput("show version", "Version 17.9")
-// Point your SSH CLI client at srv.Addr, then:
-
-cmd, err := srv.WaitForCommand(ctx, func(c sshtest.Command) bool {
-	return c.Mode == "config" && c.Line == "hostname r2"
-})
-```
-
-#### `syslogtest`
-
-```go
-srv := syslogtest.NewUDPServer(t) // or NewTCPServer / NewTLSServer
-msg, err := srv.WaitFor(ctx, func(m syslogtest.Message) bool {
-	return m.MsgID == "AUTH_LOGIN"
-})
-```
-
-#### `tacacstest`
-
-```go
-srv := tacacstest.NewServer(t, "testing123") // or NewTLSServer(t) for RFC 9887 TLS 1.3
-srv.SetUser("alice", "s3cr3t", "service=shell", "cmd=show", "priv-lvl=15")
-srv.SetEnablePassword("enablepw")
-// Point your TACACS+ client at srv.Addr with shared secret "testing123", then:
-
-req, err := srv.WaitForRequest(ctx, func(r tacacstest.RecordedRequest) bool {
-	return r.User == "alice" && r.Authenticated
-})
-```
-
-</details>
+Runnable GoDoc examples for every package live in each package's `example_test.go` and on [pkg.go.dev](https://pkg.go.dev/github.com/amikai/testkit).
 
 ### Combining protocol doubles with `wiretest`
 
@@ -285,16 +180,19 @@ synctest.Test(t, func(t *testing.T) {
 
 ## Examples
 
-[`docs/examples.md`](./docs/examples.md) indexes two example suites under `test/`:
-
-- **Standalone protocol and fault tests.** [`test/examples/`](./test/examples) holds nine standalone tests that run real Go client and server libraries against `wiretest` or a protocol test double. Run the suite with `go -C test test -v ./examples`.
+- **Standalone protocol and fault tests.** [`test/examples/`](./test/examples) holds nine standalone tests (indexed in [`docs/examples.md`](./docs/examples.md)) that run real Go client and server libraries against `wiretest` or a protocol test double. Run the suite with `go -C test test -v ./examples`.
 - **Jepsen-style Raft linearizability suite.** [`test/raft/`](./test/raft) runs a 5-node `hashicorp/raft` key-value store on `wiretest.Net` inside `testing/synctest` and checks histories with Porcupine. Run the suite with `go -C test test -v ./raft`.
+- **Finding `net.Conn` bugs.** [`docs/nettest.md`](./docs/nettest.md) walks through four real bugs found by pairing `wiretest` with `golang.org/x/net/nettest`.
 
 ## Verification
 
-CI verifies `testkit` itself across four layers (details in [`.agents/verification/README.md`](./.agents/verification/README.md)):
+CI verifies `testkit` across four layers (full matrix and commands in [`.agents/verification/README.md`](./.agents/verification/README.md)):
 
-- **Formal models in CI.** 8 TLA+ specifications (39 state invariants, 8 conditional liveness properties, 1 action property, and bounded NETCONF trace replay) plus a FizzBee model (10 assertions) with Go model-based tests against real `wiretest.Net` instances inside `testing/synctest`.
-- **Model-to-code drift checks.** AST fact extraction and weekly mutation suites verify that breaking lock-order, wakeup, or teardown guards fails TLC or `fizzbee-mbt`.
-- **Concurrency and fuzzing.** Every PR runs `-race`, `go-deadlock` lock-order checks, `rapid` property suites, `testing/synctest` deterministic simulation tests, and differential fuzzers.
+- **Formal models.** 8 TLA+ specifications and a FizzBee model with Go model-based tests run against real `wiretest.Net` instances inside `testing/synctest`.
+- **Model-to-code drift checks.** AST fact extraction runs on every PR, and weekly mutation suites verify that breaking lock-order, wakeup, or teardown guards fails TLC or `fizzbee-mbt`.
+- **Concurrency and fuzzing.** Every PR runs `-race`, `go-deadlock` lock-order checks, `rapid` property tests, and `testing/synctest` simulations. Fuzz targets run weekly and on manual dispatch in [`.github/workflows/fuzz.yml`](./.github/workflows/fuzz.yml).
 - **Real client interop.** The isolated [`test/`](./test) module tests the protocol doubles against real clients and tools (`openssh`, `swaks`, `msmtp`, `chrony`, `freeradius`, `syslog-ng`, `net-snmp`, `ncclient`, `bind9`, and third-party Go client libraries).
+
+## License
+
+MIT. See [LICENSE](./LICENSE).
