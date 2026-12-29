@@ -26,9 +26,21 @@ type member struct {
 	follow *gen.PID
 }
 
+// join tells a member to join its peers, as the README of the actor shows it.
+// Joining makes all members known to each other. With Options.Bootstrap alone a
+// member knows only those that led or campaigned.
+type join struct{}
+
 func (m *member) Init(...any) (leader.Options, error) {
 	// All timeouts and MinClusterSize (3) keep their defaults.
-	return leader.Options{ClusterID: "test", Bootstrap: m.peers}, nil
+	return leader.Options{ClusterID: "test"}, m.Send(m.PID(), join{})
+}
+
+func (m *member) HandleMessage(gen.PID, any) error {
+	for _, peer := range m.peers {
+		m.Join(peer)
+	}
+	return nil
 }
 
 func (m *member) HandleBecomeLeader() error {
