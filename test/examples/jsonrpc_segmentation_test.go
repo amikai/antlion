@@ -16,21 +16,29 @@ func TestJSONRPCSegmentedStream(t *testing.T) {
 		t.Run(fmt.Sprintf("MaxSegment=%d", segment), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				vnet := wiretest.NewNet(1)
-				defer vnet.Close()
 
 				ln := vnet.MustListen("tcp", "10.0.0.1:7000")
 				done := make(chan struct{})
+				var serverErr error
 				go func() {
 					defer close(done)
 					conn, err := ln.Accept()
 					if err != nil {
+						serverErr = err
 						return
 					}
 					defer conn.Close()
 					for id := range 3 {
 						body := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":"ok"}`, id)
-						_, _ = fmt.Fprintf(conn, "Content-Length: %d\r\n\r\n%s", len(body), body)
+						if _, err := fmt.Fprintf(conn, "Content-Length: %d\r\n\r\n%s", len(body), body); err != nil {
+							serverErr = err
+							return
+						}
 					}
+				}()
+				defer func() {
+					_ = vnet.Close()
+					<-done
 				}()
 
 				conn, err := vnet.Dial("tcp", "10.0.0.1:7000")
@@ -42,8 +50,11 @@ func TestJSONRPCSegmentedStream(t *testing.T) {
 					var resp jsonrpc2.Response
 					require.NoError(t, jsonrpc2.VSCodeObjectCodec{}.ReadObject(r, &resp), "message %d", id)
 					require.Equal(t, id, resp.ID.Num)
+					require.NotNil(t, resp.Result)
+					require.JSONEq(t, `"ok"`, string(*resp.Result))
 				}
 				<-done
+				require.NoError(t, serverErr)
 			})
 		})
 	}

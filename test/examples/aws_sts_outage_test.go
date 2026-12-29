@@ -18,35 +18,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const (
-	stsServerAddr   = "10.0.1.1:80"
-	stsCredLifetime = time.Hour
-)
-
-func stsAssumeRoleReply(key int32) string {
-	return fmt.Sprintf(`<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials>`+
-		`<AccessKeyId>KEY%d</AccessKeyId><SecretAccessKey>secret</SecretAccessKey><SessionToken>token</SessionToken>`+
-		`<Expiration>%s</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`,
-		key, time.Now().Add(stsCredLifetime).UTC().Format(time.RFC3339))
-}
-
 func TestAWSSTSCredentialsSurviveOutage(t *testing.T) {
+	const (
+		serverAddr   = "10.0.1.1:80"
+		credLifetime = time.Hour
+	)
+
 	synctest.Test(t, func(t *testing.T) {
 		vnet := wiretest.NewNet(1)
 		defer vnet.Close()
 
 		start := time.Now()
-		var requests atomic.Int32
+		var requests, outageResponses atomic.Int32
 		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			n := requests.Add(1)
 			_, _ = io.Copy(io.Discard, r.Body)
-			if since := time.Since(start); since > time.Minute && since < stsCredLifetime-10*time.Minute {
+			if since := time.Since(start); since > time.Minute && since < credLifetime-10*time.Minute {
+				outageResponses.Add(1)
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
-			_, _ = io.WriteString(w, stsAssumeRoleReply(n))
+			_, _ = io.WriteString(w, stsAssumeRoleReply(n, time.Now().Add(credLifetime)))
 		})}
-		ln := vnet.MustListen("tcp", stsServerAddr)
+		ln := vnet.MustListen("tcp", serverAddr)
 		serveDone := make(chan struct{})
 		go func() {
 			defer close(serveDone)
@@ -58,8 +52,9 @@ func TestAWSSTSCredentialsSurviveOutage(t *testing.T) {
 		}()
 
 		transport := &http.Transport{DialContext: vnet.Dialer("10.0.0.1").DialContext}
+		defer transport.CloseIdleConnections()
 		client := sts.New(sts.Options{
-			BaseEndpoint: aws.String("http://" + stsServerAddr),
+			BaseEndpoint: aws.String("http://" + serverAddr),
 			Region:       "us-east-1",
 			HTTPClient:   &http.Client{Transport: transport},
 			Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
@@ -77,16 +72,19 @@ func TestAWSSTSCredentialsSurviveOutage(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "KEY1", initial.AccessKeyID)
 
-		time.Sleep(stsCredLifetime - 14*time.Minute - time.Since(start))
+		time.Sleep(credLifetime - 14*time.Minute - time.Since(start))
 		duringOutage, err := retrieve()
 		require.NoError(t, err)
 		require.Equal(t, "KEY1", duringOutage.AccessKeyID)
+		require.GreaterOrEqual(t, outageResponses.Load(), int32(1))
 
-		time.Sleep(stsCredLifetime - 30*time.Second - time.Since(start))
-		_, err = retrieve()
+		time.Sleep(credLifetime - 30*time.Second - time.Since(start))
+		recovered, err := retrieve()
 		require.NoError(t, err)
+		assert.NotEmpty(t, recovered.AccessKeyID)
+		assert.False(t, recovered.Expired())
 
-		time.Sleep(2*stsCredLifetime - time.Since(start))
+		time.Sleep(2*credLifetime - time.Since(start))
 		refreshed, err := retrieve()
 		require.NoError(t, err)
 		assert.False(t, refreshed.Expired())
@@ -97,4 +95,11 @@ func TestAWSSTSCredentialsSurviveOutage(t *testing.T) {
 		synctest.Wait()
 		assert.Zero(t, vnet.ActiveConnections())
 	})
+}
+
+func stsAssumeRoleReply(key int32, expiration time.Time) string {
+	return fmt.Sprintf(`<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials>`+
+		`<AccessKeyId>KEY%d</AccessKeyId><SecretAccessKey>secret</SecretAccessKey><SessionToken>token</SessionToken>`+
+		`<Expiration>%s</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`,
+		key, expiration.UTC().Format(time.RFC3339))
 }

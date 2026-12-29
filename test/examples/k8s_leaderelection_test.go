@@ -29,16 +29,134 @@ import (
 
 const (
 	k8sServerAddr    = "10.0.1.1:80"
-	k8sHostA         = "10.0.0.1"
 	k8sLeaseDuration = 15 * time.Second
 	k8sRenewDeadline = 10 * time.Second
 	k8sRetryPeriod   = 2 * time.Second
 )
 
-var (
-	k8sServerHost    = &net.IPAddr{IP: net.ParseIP("10.0.1.1")}
-	k8sLeaseResource = schema.GroupResource{Group: "coordination.k8s.io", Resource: "leases"}
-)
+func TestK8sLeaderElection(t *testing.T) {
+	const hostA = "10.0.0.1"
+
+	t.Run("PartitionCutOff", func(t *testing.T) {
+		k8sRun(t, func(t *testing.T, vnet *wiretest.Net, api *k8sAPIServer) {
+			d := vnet.Dialer(hostA)
+			a := k8sStartElector(t, d, false)
+			<-a.started
+			time.Sleep(time.Minute + k8sRetryPeriod/2)
+
+			vnet.Isolate(d.Addr())
+			led := (<-a.stopped).Sub(api.lastWrite("a"))
+			vnet.HealAll()
+			<-a.returned
+
+			assert.Equal(t, k8sRetryPeriod+k8sRenewDeadline, led)
+		})
+	})
+
+	t.Run("DelayedRenewReply", func(t *testing.T) {
+		k8sRun(t, func(t *testing.T, vnet *wiretest.Net, api *k8sAPIServer) {
+			const replyDelay = 2 * time.Second
+			serverHost := &net.IPAddr{IP: net.ParseIP("10.0.1.1")}
+			d := vnet.Dialer(hostA)
+			a := k8sStartElector(t, d, false)
+			<-a.started
+			time.Sleep(time.Minute + k8sRetryPeriod/2)
+
+			renewed := make(chan struct{})
+			api.onNextWrite(func() {
+				vnet.Hold(serverHost, d.Addr())
+				close(renewed)
+			})
+			<-renewed
+			time.Sleep(replyDelay)
+			vnet.Release(serverHost, d.Addr())
+			synctest.Wait()
+
+			vnet.Isolate(d.Addr())
+			led := (<-a.stopped).Sub(api.lastWrite("a"))
+			vnet.HealAll()
+			<-a.returned
+
+			assert.Equal(t, replyDelay+k8sRetryPeriod+k8sRenewDeadline, led)
+			assert.Less(t, led, k8sLeaseDuration)
+		})
+	})
+
+	t.Run("ReleaseOnCancel", func(t *testing.T) {
+		k8sRun(t, func(t *testing.T, vnet *wiretest.Net, api *k8sAPIServer) {
+			a := k8sStartElector(t, vnet.Dialer(hostA), true)
+			<-a.started
+			time.Sleep(time.Minute)
+
+			a.cancel()
+			<-a.returned
+			assert.Empty(t, api.holder("job"))
+		})
+	})
+}
+
+func k8sRun(t *testing.T, f func(t *testing.T, vnet *wiretest.Net, api *k8sAPIServer)) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		vnet := wiretest.NewNet(1)
+		t.Cleanup(func() { _ = vnet.Close() })
+		api, stop := k8sStartServer(vnet.MustListen("tcp", k8sServerAddr))
+		t.Cleanup(stop)
+		f(t, vnet, api)
+	})
+}
+
+type k8sElector struct {
+	cancel   context.CancelFunc
+	started  chan struct{}
+	stopped  chan time.Time
+	returned chan struct{}
+}
+
+func k8sStartElector(t *testing.T, d *wiretest.Dialer, releaseOnCancel bool) *k8sElector {
+	t.Helper()
+	transport := &http.Transport{DialContext: d.DialContext}
+	t.Cleanup(transport.CloseIdleConnections)
+	client, err := kubernetes.NewForConfig(&rest.Config{
+		Host:          "http://" + k8sServerAddr,
+		ContentConfig: rest.ContentConfig{ContentType: "application/json"},
+		Transport:     transport,
+	})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(klog.NewContext(t.Context(), klog.Logger{}))
+	e := &k8sElector{
+		cancel:   cancel,
+		started:  make(chan struct{}),
+		stopped:  make(chan time.Time, 1),
+		returned: make(chan struct{}),
+	}
+	le, err := leaderelection.NewLeaderElector(leaderelection.LeaderElectionConfig{
+		Lock: &resourcelock.LeaseLock{
+			LeaseMeta:  metav1.ObjectMeta{Namespace: "default", Name: "job"},
+			Client:     client.CoordinationV1(),
+			LockConfig: resourcelock.ResourceLockConfig{Identity: "a"},
+		},
+		LeaseDuration:   k8sLeaseDuration,
+		RenewDeadline:   k8sRenewDeadline,
+		RetryPeriod:     k8sRetryPeriod,
+		ReleaseOnCancel: releaseOnCancel,
+		Callbacks: leaderelection.LeaderCallbacks{
+			OnStartedLeading: func(context.Context) { close(e.started) },
+			OnStoppedLeading: func() { e.stopped <- time.Now() },
+		},
+	})
+	require.NoError(t, err)
+	go func() {
+		defer close(e.returned)
+		le.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-e.returned
+	})
+	return e
+}
 
 type k8sAPIServer struct {
 	mu     sync.Mutex
@@ -77,6 +195,7 @@ func (s *k8sAPIServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *k8sAPIServer) handle(r *http.Request) (*coordinationv1.Lease, *apierrors.StatusError) {
+	leaseResource := schema.GroupResource{Group: "coordination.k8s.io", Resource: "leases"}
 	_, name, _ := strings.Cut(r.URL.Path, "/leases")
 	name = strings.TrimPrefix(name, "/")
 	var sent coordinationv1.Lease
@@ -93,18 +212,18 @@ func (s *k8sAPIServer) handle(r *http.Request) (*coordinationv1.Lease, *apierror
 	switch r.Method {
 	case http.MethodPost:
 		if stored != nil {
-			return nil, apierrors.NewAlreadyExists(k8sLeaseResource, name)
+			return nil, apierrors.NewAlreadyExists(leaseResource, name)
 		}
 	case http.MethodPut:
 		if stored == nil {
-			return nil, apierrors.NewNotFound(k8sLeaseResource, name)
+			return nil, apierrors.NewNotFound(leaseResource, name)
 		}
 		if sent.ResourceVersion != stored.ResourceVersion {
-			return nil, apierrors.NewConflict(k8sLeaseResource, name, nil)
+			return nil, apierrors.NewConflict(leaseResource, name, nil)
 		}
 	default:
 		if stored == nil {
-			return nil, apierrors.NewNotFound(k8sLeaseResource, name)
+			return nil, apierrors.NewNotFound(leaseResource, name)
 		}
 		return stored, nil
 	}
@@ -143,117 +262,4 @@ func (s *k8sAPIServer) lastWrite(identity string) time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.wrote[identity]
-}
-
-type k8sElector struct {
-	cancel   context.CancelFunc
-	started  chan struct{}
-	stopped  chan time.Time
-	returned chan struct{}
-}
-
-func k8sRun(t *testing.T, f func(t *testing.T, vnet *wiretest.Net, api *k8sAPIServer)) {
-	t.Helper()
-	synctest.Test(t, func(t *testing.T) {
-		vnet := wiretest.NewNet(1)
-		defer vnet.Close()
-		api, stop := k8sStartServer(vnet.MustListen("tcp", k8sServerAddr))
-		defer stop()
-		f(t, vnet, api)
-	})
-}
-
-func k8sStartElector(t *testing.T, d *wiretest.Dialer, releaseOnCancel bool) *k8sElector {
-	t.Helper()
-	client, err := kubernetes.NewForConfig(&rest.Config{
-		Host:          "http://" + k8sServerAddr,
-		ContentConfig: rest.ContentConfig{ContentType: "application/json"},
-		Dial:          d.DialContext,
-	})
-	require.NoError(t, err)
-
-	ctx, cancel := context.WithCancel(klog.NewContext(t.Context(), klog.Logger{}))
-	e := &k8sElector{
-		cancel:   cancel,
-		started:  make(chan struct{}),
-		stopped:  make(chan time.Time, 1),
-		returned: make(chan struct{}),
-	}
-	le, err := leaderelection.NewLeaderElector(leaderelection.LeaderElectionConfig{
-		Lock: &resourcelock.LeaseLock{
-			LeaseMeta:  metav1.ObjectMeta{Namespace: "default", Name: "job"},
-			Client:     client.CoordinationV1(),
-			LockConfig: resourcelock.ResourceLockConfig{Identity: "a"},
-		},
-		LeaseDuration:   k8sLeaseDuration,
-		RenewDeadline:   k8sRenewDeadline,
-		RetryPeriod:     k8sRetryPeriod,
-		ReleaseOnCancel: releaseOnCancel,
-		Callbacks: leaderelection.LeaderCallbacks{
-			OnStartedLeading: func(context.Context) { close(e.started) },
-			OnStoppedLeading: func() { e.stopped <- time.Now() },
-		},
-	})
-	require.NoError(t, err)
-	go func() {
-		defer close(e.returned)
-		le.Run(ctx)
-	}()
-	return e
-}
-
-func TestK8sLeaderElection(t *testing.T) {
-	t.Run("PartitionCutOff", func(t *testing.T) {
-		k8sRun(t, func(t *testing.T, vnet *wiretest.Net, api *k8sAPIServer) {
-			d := vnet.Dialer(k8sHostA)
-			a := k8sStartElector(t, d, false)
-			<-a.started
-			time.Sleep(time.Minute + k8sRetryPeriod/2)
-
-			vnet.Isolate(d.Addr())
-			led := (<-a.stopped).Sub(api.lastWrite("a"))
-			vnet.HealAll()
-			<-a.returned
-
-			assert.Equal(t, k8sRetryPeriod+k8sRenewDeadline, led)
-		})
-	})
-
-	t.Run("DelayedRenewReply", func(t *testing.T) {
-		k8sRun(t, func(t *testing.T, vnet *wiretest.Net, api *k8sAPIServer) {
-			d := vnet.Dialer(k8sHostA)
-			a := k8sStartElector(t, d, false)
-			<-a.started
-			time.Sleep(time.Minute + k8sRetryPeriod/2)
-
-			renewed := make(chan struct{})
-			api.onNextWrite(func() {
-				vnet.Hold(k8sServerHost, d.Addr())
-				close(renewed)
-			})
-			<-renewed
-			time.Sleep(2 * time.Second)
-			vnet.Release(k8sServerHost, d.Addr())
-			synctest.Wait()
-
-			vnet.Isolate(d.Addr())
-			led := (<-a.stopped).Sub(api.lastWrite("a"))
-			vnet.HealAll()
-			<-a.returned
-
-			assert.Less(t, led, k8sLeaseDuration)
-		})
-	})
-
-	t.Run("ReleaseOnCancel", func(t *testing.T) {
-		k8sRun(t, func(t *testing.T, vnet *wiretest.Net, api *k8sAPIServer) {
-			a := k8sStartElector(t, vnet.Dialer(k8sHostA), true)
-			<-a.started
-			time.Sleep(time.Minute)
-
-			a.cancel()
-			<-a.returned
-			assert.Empty(t, api.holder("job"))
-		})
-	})
 }

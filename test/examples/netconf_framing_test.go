@@ -14,12 +14,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const netconfDoubleHashCfg = `<interfaces xmlns="urn:example:interfaces"><interface><name>eth0</name><description>` + "\n##\nuplink" + `</description></interface></interfaces>`
-
 func TestNetconfV1Dot1DoubleHashLine(t *testing.T) {
+	const doubleHashCfg = `<interfaces xmlns="urn:example:interfaces"><interface><name>eth0</name><description>` + "\n##\nuplink" + `</description></interface></interfaces>`
+
 	srv := netconftest.NewServer(t)
 	srv.SetUser("admin", "s3cret")
-	srv.SetConfig(netconftest.Running, netconfDoubleHashCfg)
+	srv.SetConfig(netconftest.Running, doubleHashCfg)
 
 	host, p, err := net.SplitHostPort(srv.Addr)
 	require.NoError(t, err)
@@ -43,5 +43,5 @@ func TestNetconfV1Dot1DoubleHashLine(t *testing.T) {
 	r, err := d.GetConfig("running")
 	require.NoError(t, err)
 	require.NoError(t, r.Failed)
-	assert.Contains(t, r.Result, netconfDoubleHashCfg)
+	assert.Contains(t, r.Result, doubleHashCfg)
 }

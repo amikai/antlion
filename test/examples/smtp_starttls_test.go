@@ -9,35 +9,23 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/smtptest"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	gomail "github.com/wneessen/go-mail"
 )
 
-const (
-	smtpUser   = "alice"
-	smtpPass   = "s3cret"
-	smtpSender = "sender@example.com"
-	smtpRcpt   = "rcpt@example.com"
-	smtpBody   = "hello\r\n.leading dot\r\n"
-)
-
-var smtpFixedDate = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-
-func smtpNewGoMailMsg(t *testing.T, to ...string) *gomail.Msg {
-	t.Helper()
-	m := gomail.NewMsg()
-	require.NoError(t, m.From(smtpSender))
-	require.NoError(t, m.To(to...))
-	m.Subject("from go-mail")
-	m.SetDateWithValue(smtpFixedDate)
-	m.SetMessageIDWithValue("go-mail@example.com")
-	m.SetBodyString(gomail.TypeTextPlain, smtpBody)
-	return m
-}
-
 func TestSMTPConcurrentSTARTTLS(t *testing.T) {
+	const (
+		user    = "alice"
+		pass    = "s3cret"
+		sender  = "sender@example.com"
+		rcpt    = "rcpt@example.com"
+		body    = "hello\r\n.leading dot\r\n"
+		workers = 4
+	)
+
 	srv := smtptest.NewSTARTTLSServer(t)
-	srv.SetUser(smtpUser, smtpPass)
+	srv.SetUser(user, pass)
 
 	host, p, err := net.SplitHostPort(srv.Addr)
 	require.NoError(t, err)
@@ -46,18 +34,17 @@ func TestSMTPConcurrentSTARTTLS(t *testing.T) {
 
 	client, err := gomail.NewClient(host,
 		gomail.WithPort(port),
-		gomail.WithUsername(smtpUser),
-		gomail.WithPassword(smtpPass),
+		gomail.WithUsername(user),
+		gomail.WithPassword(pass),
 		gomail.WithTLSPolicy(gomail.TLSMandatory),
 		gomail.WithTLSConfig(srv.ClientTLSConfig()),
 		gomail.WithOpportunisticSMTPAuth(gomail.SMTPAuthSCRAMSHA256),
 	)
 	require.NoError(t, err)
 
-	const workers = 4
 	msgs := make([]*gomail.Msg, workers)
 	for i := range workers {
-		msgs[i] = smtpNewGoMailMsg(t, smtpRcpt)
+		msgs[i] = smtpNewGoMailMsg(t, sender, rcpt, body)
 	}
 
 	errs := make([]error, workers)
@@ -78,4 +65,21 @@ func TestSMTPConcurrentSTARTTLS(t *testing.T) {
 	received, err := srv.Wait(ctx, workers)
 	require.NoError(t, err)
 	require.Len(t, received, workers)
+	for _, msg := range received {
+		assert.Equal(t, sender, msg.From)
+		assert.Equal(t, []string{rcpt}, msg.To)
+		assert.Contains(t, string(msg.Data), "\r\n.leading dot\r\n")
+	}
+}
+
+func smtpNewGoMailMsg(t *testing.T, from, to, body string) *gomail.Msg {
+	t.Helper()
+	m := gomail.NewMsg()
+	require.NoError(t, m.From(from))
+	require.NoError(t, m.To(to))
+	m.Subject("from go-mail")
+	m.SetDateWithValue(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	m.SetMessageIDWithValue("go-mail@example.com")
+	m.SetBodyString(gomail.TypeTextPlain, body)
+	return m
 }
