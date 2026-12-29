@@ -2068,20 +2068,21 @@ func (n *Net) syncActiveStreamsLocked() {
 		st.srvToCli.setBlocked(toCli, toSrv)
 	}
 	n.syncPendingDialsLocked(n.blockedDials)
-	for _, ln := range valuesByAddr(n.tcpListeners) {
+	listeners := valuesByAddr(n.tcpListeners)
+	for _, ln := range listeners {
 		n.syncPendingDialsLocked(ln.pending)
 	}
-	n.refusePendingDialsLocked()
+	n.refusePendingDialsLocked(listeners)
 	n.syncPendingDialsLocked(n.refusedDials)
 	n.refusedDials = n.refusedDials.refuseLocked()
 }
 
-func (n *Net) refusePendingDialsLocked() {
+func (n *Net) refusePendingDialsLocked(listeners []*StreamListener) {
 	if len(n.refused) == 0 {
 		return
 	}
 	n.refuseMatchingDialsLocked(n.blockedDials)
-	for _, ln := range valuesByAddr(n.tcpListeners) {
+	for _, ln := range listeners {
 		n.refuseMatchingDialsLocked(ln.pending)
 	}
 }

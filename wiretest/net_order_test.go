@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net"
 	"net/netip"
 	"slices"
 	"testing"
@@ -85,5 +86,56 @@ func TestNetWakeOrderIsStable(t *testing.T) {
 	}
 	if !slices.Equal(endpoints, wantAPs) {
 		t.Errorf("UDP endpoint order = %v, want %v", endpoints, wantAPs)
+	}
+}
+
+func TestNetCutConnectionsOrderIsStable(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cut  func(*Net, ...net.Addr) int
+	}{
+		{name: "CloseConnections", cut: (*Net).CloseConnections},
+		{name: "ResetConnections", cut: (*Net).ResetConnections},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := NewNet(1)
+			defer n.Close()
+
+			const count = 20
+			srvAP := netip.AddrPortFrom(netip.MustParseAddr("10.0.0.1"), 80)
+			cliHost := netip.MustParseAddr("10.0.1.1")
+			var got, want []uint16
+			n.mu.Lock()
+			for i := count; i > 0; i-- {
+				cliAP := netip.AddrPortFrom(cliHost, uint16(1000+i))
+				port := cliAP.Port()
+				var srv, cli *PipeConn
+				srv, cli = newAddressedPipePair(DefaultPipeBufferSize, tcpAddrFromAddrPort(srvAP), tcpAddrFromAddrPort(cliAP), func() {
+					got = append(got, port)
+					n.removeStream(srv, cliAP)
+				})
+				n.streams[srv] = &activeStream{
+					accepted: true,
+					dialedAP: cliAP,
+					cliAP:    cliAP,
+					srvAP:    srvAP,
+					cliToSrv: cli.w,
+					srvToCli: srv.w,
+					srvConn:  srv,
+					cliConn:  cli,
+				}
+				n.tcpClientPorts[cliAP] = true
+				want = append(want, port)
+			}
+			n.mu.Unlock()
+			slices.Reverse(want)
+
+			if nCut := tc.cut(n, &net.IPAddr{IP: net.ParseIP("10.0.0.1")}, &net.IPAddr{IP: net.ParseIP("10.0.1.1")}); nCut != count {
+				t.Fatalf("%s cut %d connections, want %d", tc.name, nCut, count)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("%s teardown order = %v, want %v", tc.name, got, want)
+			}
+		})
 	}
 }

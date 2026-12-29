@@ -39,7 +39,7 @@ var coveredFiles = []coveredFile{
 	{path: "wiretest/packet.go", sha256: "ab3bb1d8e43688f2f39d4a6e188be1754a23e003f24542f42297d2aea248869c"},
 	{path: "wiretest/pipe.go", sha256: "7af450e9a2eba077f9a956c0b73771659f0c433844110b5ed428073af86e6119"},
 	{path: "wiretest/fault.go", sha256: "3bfbd6c552cd97c78dac59502acbb364979bb8719d985e977942acf29fae328a"},
-	{path: "wiretest/net.go", sha256: "ccf521fccedc2bec6db0929fe1dfe0f56ca3e13b20bfc2108f73ad6d81a9abbb"},
+	{path: "wiretest/net.go", sha256: "4953ae19488ce7ff2c1504aa6b5ab2bd857131625e7f1f9a602fadfbb2be58d3"},
 }
 
 type extractedFacts struct {
@@ -1498,7 +1498,8 @@ func checkBlockWakesPendingDial(netFile *ast.File) bool {
 	dial := findMethod(netFile, "Net", "dialTCP")
 	return dial != nil && checkValuesByAddrCoversAll(netFile) &&
 		methodHasStmts(netFile, "Net", "syncActiveStreamsLocked",
-			"for _, ln := range valuesByAddr(n.tcpListeners) {\n\tn.syncPendingDialsLocked(ln.pending)\n}") &&
+			"listeners := valuesByAddr(n.tcpListeners)",
+			"for _, ln := range listeners {\n\tn.syncPendingDialsLocked(ln.pending)\n}") &&
 		hasStmts(dialSyncLoop(netFile),
 			"part := n.isPartitionedLocked(pd.cliAP, pd.srvAP) || n.isPartitionedLocked(pd.srvAP, pd.cliAP)",
 			"held := n.isHeldLocked(pd.cliAP, pd.srvAP) || n.isHeldLocked(pd.srvAP, pd.cliAP)",
@@ -3928,14 +3929,15 @@ func checkRefuseClearsUnblockedDialsUnderLock(netFile *ast.File) bool {
 	}
 	if !methodHasStmts(netFile, "Net", "syncActiveStreamsLocked",
 		"n.syncPendingDialsLocked(n.blockedDials)",
-		"for _, ln := range valuesByAddr(n.tcpListeners) {\n\tn.syncPendingDialsLocked(ln.pending)\n}",
-		"n.refusePendingDialsLocked()",
+		"listeners := valuesByAddr(n.tcpListeners)",
+		"for _, ln := range listeners {\n\tn.syncPendingDialsLocked(ln.pending)\n}",
+		"n.refusePendingDialsLocked(listeners)",
 	) {
 		return false
 	}
 	if !methodHasStmts(netFile, "Net", "refusePendingDialsLocked",
 		"n.refuseMatchingDialsLocked(n.blockedDials)",
-		"for _, ln := range valuesByAddr(n.tcpListeners) {\n\tn.refuseMatchingDialsLocked(ln.pending)\n}",
+		"for _, ln := range listeners {\n\tn.refuseMatchingDialsLocked(ln.pending)\n}",
 	) {
 		return false
 	}
