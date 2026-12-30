@@ -298,7 +298,7 @@ func TestSyncReconnects(t *testing.T) {
 // syncer has acknowledged an event: the failed ACK ends the stream.
 func TestSemiSyncReconnects(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in go-mysql-org/go-mysql v1.17.1, not reported yet: a semi-sync ACK on a broken connection ends the stream instead of reconnecting")
+		t.Skip("upstream bug in go-mysql-org/go-mysql v1.17.1, https://github.com/go-mysql-org/go-mysql/issues/1310: a semi-sync ACK on a broken connection ends the stream instead of reconnecting")
 	}
 	n, err := syncOverReset(t, true)
 	require.Equal(t, 6, n, "transactions received; the stream ended with: %v", err)

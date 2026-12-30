@@ -220,4 +220,4 @@
 2026-12-29  found@4169106                awslabs/soci-snapshotter      https://github.com/awslabs/soci-snapshotter/issues/2164  a lazy read fails when one connection breaks in the body of the reply, it is not retried
 2026-12-29  found@c2870d3                go-mysql-org/go-mysql         https://github.com/go-mysql-org/go-mysql/issues/1308     a reconnect during StartBackup overwrites the start of the backup file, without an error
 2026-12-29  found@c2870d3                go-mysql-org/go-mysql         https://github.com/go-mysql-org/go-mysql/issues/1309     StartBackup writes heartbeat events to the backup file, mysqlbinlog cannot read it
-2026-12-29  found@c2870d3                go-mysql-org/go-mysql         to be reported                                           a semi-sync ACK on a broken connection ends the stream instead of reconnecting
+2026-12-29  found@c2870d3                go-mysql-org/go-mysql         https://github.com/go-mysql-org/go-mysql/issues/1310     a semi-sync ACK on a broken connection ends the stream instead of reconnecting
