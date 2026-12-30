@@ -346,3 +346,43 @@ func TestPacketConnDialContextHermeticOpError(t *testing.T) {
 	var nilCtx context.Context
 	_, _ = srv.DialContext(nilCtx, "udp", srv.LocalAddr().String())
 }
+
+func TestPacketConnPostCloseSetDeadline(t *testing.T) {
+	srv, cli := NewPacketPair(20031, 20032)
+	defer srv.Close()
+
+	localAddr := cli.LocalAddr()
+	if err := srv.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatalf("SetDeadline after peer Close = %v, want nil", err)
+	}
+	if err := cli.SetReadDeadline(time.Time{}); err != nil {
+		t.Fatalf("SetReadDeadline after peer Close = %v, want nil", err)
+	}
+	if err := cli.SetWriteDeadline(time.Time{}); err != nil {
+		t.Fatalf("SetWriteDeadline after peer Close = %v, want nil", err)
+	}
+
+	if err := cli.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range []struct {
+		name string
+		err  error
+	}{
+		{"SetDeadline", cli.SetDeadline(time.Now().Add(time.Second))},
+		{"SetReadDeadline", cli.SetReadDeadline(time.Time{})},
+		{"SetWriteDeadline", cli.SetWriteDeadline(time.Time{})},
+	} {
+		var opErr *net.OpError
+		if !errors.Is(call.err, net.ErrClosed) || !errors.As(call.err, &opErr) {
+			t.Fatalf("%s after Close = %#v, want *net.OpError wrapping net.ErrClosed", call.name, call.err)
+		}
+		if opErr.Op != "set" || opErr.Net != "udp" || opErr.Source != nil || opErr.Addr.String() != localAddr.String() {
+			t.Fatalf("%s OpError = {Op:%q Net:%q Source:%v Addr:%v}, want {Op:\"set\" Net:\"udp\" Source:nil Addr:%v}",
+				call.name, opErr.Op, opErr.Net, opErr.Source, opErr.Addr, localAddr)
+		}
+	}
+}

@@ -398,23 +398,32 @@ func (m *packetConnMachine) SetDeadline(rt *rapid.T) {
 	}
 
 	e := m.ends[idx]
+	checkErr := func(name string, err error) bool {
+		if e.closed {
+			if !errors.Is(err, net.ErrClosed) {
+				rt.Fatalf("%s after close = %v, want net.ErrClosed", name, err)
+			}
+			return false
+		}
+		if err != nil {
+			rt.Fatalf("%s error: %v", name, err)
+		}
+		return true
+	}
 	switch which {
 	case 0:
-		if err := e.conn.SetReadDeadline(dl); err != nil {
-			rt.Fatalf("SetReadDeadline error: %v", err)
+		if checkErr("SetReadDeadline", e.conn.SetReadDeadline(dl)) {
+			e.readDeadline = dl
 		}
-		e.readDeadline = dl
 	case 1:
-		if err := e.conn.SetWriteDeadline(dl); err != nil {
-			rt.Fatalf("SetWriteDeadline error: %v", err)
+		if checkErr("SetWriteDeadline", e.conn.SetWriteDeadline(dl)) {
+			e.writeDeadline = dl
 		}
-		e.writeDeadline = dl
 	case 2:
-		if err := e.conn.SetDeadline(dl); err != nil {
-			rt.Fatalf("SetDeadline error: %v", err)
+		if checkErr("SetDeadline", e.conn.SetDeadline(dl)) {
+			e.readDeadline = dl
+			e.writeDeadline = dl
 		}
-		e.readDeadline = dl
-		e.writeDeadline = dl
 	}
 	m.settleBlockedWrites(rt)
 }
@@ -870,7 +879,14 @@ func (m *faultPacketConnMachine) SetFault(rt *rapid.T) {
 
 func (m *faultPacketConnMachine) SetReadDeadline(rt *rapid.T) {
 	dl := drawDeadline(rt, "readDl")
-	if err := m.fpc.SetReadDeadline(dl); err != nil {
+	err := m.fpc.SetReadDeadline(dl)
+	if m.state != stateOpen {
+		if !errors.Is(err, net.ErrClosed) {
+			rt.Fatalf("SetReadDeadline in state %d = %v, want net.ErrClosed", m.state, err)
+		}
+		return
+	}
+	if err != nil {
 		rt.Fatalf("SetReadDeadline: %v", err)
 	}
 	m.readDeadline = dl
@@ -878,7 +894,14 @@ func (m *faultPacketConnMachine) SetReadDeadline(rt *rapid.T) {
 
 func (m *faultPacketConnMachine) SetWriteDeadline(rt *rapid.T) {
 	dl := drawDeadline(rt, "writeDl")
-	if err := m.fpc.SetWriteDeadline(dl); err != nil {
+	err := m.fpc.SetWriteDeadline(dl)
+	if m.state != stateOpen {
+		if !errors.Is(err, net.ErrClosed) {
+			rt.Fatalf("SetWriteDeadline in state %d = %v, want net.ErrClosed", m.state, err)
+		}
+		return
+	}
+	if err != nil {
 		rt.Fatalf("SetWriteDeadline: %v", err)
 	}
 	m.writeDeadline = dl

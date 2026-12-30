@@ -3386,3 +3386,307 @@ func TestNetTailConfigValidationPanics(t *testing.T) {
 		})
 	}
 }
+
+func TestStreamListenerSetDeadline(t *testing.T) {
+	t.Run("StandalonePastClearFutureAndPostClose", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ln := wiretest.NewStreamListener(11, wiretest.StreamConfig{})
+			defer ln.Close()
+
+			dialDone := make(chan net.Conn, 1)
+			go func() {
+				c, err := ln.DialContext(t.Context(), "pipe", "")
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				dialDone <- c
+			}()
+			synctest.Wait()
+
+			if err := ln.SetDeadline(time.Now().Add(-time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ln.Accept(); !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("Accept err = %v, want os.ErrDeadlineExceeded", err)
+			}
+			select {
+			case c := <-dialDone:
+				_ = c.Close()
+				t.Fatal("standalone dial was consumed despite past accept deadline")
+			default:
+			}
+			if err := ln.SetDeadline(time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			srv, err := ln.Accept()
+			if err != nil {
+				t.Fatalf("Accept after clear: %v", err)
+			}
+			cli := <-dialDone
+			_ = srv.Close()
+			_ = cli.Close()
+
+			start := time.Now()
+			if err := ln.SetDeadline(start.Add(25 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ln.Accept(); !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("Accept future err = %v, want os.ErrDeadlineExceeded", err)
+			}
+			if got := time.Since(start); got != 25*time.Millisecond {
+				t.Fatalf("elapsed = %v, want 25ms", got)
+			}
+
+			if err := ln.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := ln.SetDeadline(time.Now().Add(time.Second)); !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("SetDeadline after Close = %#v, want net.ErrClosed", err)
+			}
+		})
+	})
+
+	t.Run("NetPastDeadlineLeavesDialQueuedAndBlockedDialUntouched", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(901)
+			defer vnet.Close()
+			ln := vnet.MustListen("tcp", "127.0.0.1:45001")
+			defer ln.Close()
+
+			dialDone := make(chan net.Conn, 1)
+			go func() {
+				c, err := vnet.DialContext(t.Context(), "tcp", "127.0.0.1:45001")
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				dialDone <- c
+			}()
+			synctest.Wait()
+
+			if err := ln.SetDeadline(time.Now().Add(-time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			_, err := ln.Accept()
+			var opErr *net.OpError
+			if !errors.Is(err, os.ErrDeadlineExceeded) || !errors.As(err, &opErr) || opErr.Op != "accept" || opErr.Net != "tcp" {
+				t.Fatalf("Accept err = %#v, want *net.OpError{Op:\"accept\", Net:\"tcp\", Err:os.ErrDeadlineExceeded}", err)
+			}
+			select {
+			case c := <-dialDone:
+				_ = c.Close()
+				t.Fatal("queued dial was consumed despite past accept deadline")
+			default:
+			}
+
+			vnet.Isolate(&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 45001})
+			if _, err := ln.Accept(); !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("Accept while isolated err = %v, want os.ErrDeadlineExceeded", err)
+			}
+			if st := vnet.StreamStats(); st.Partitioned != 0 || st.Held != 0 || st.Dialed != 0 || st.Accepted != 0 {
+				t.Fatalf("StreamStats mutated on accept timeout: %+v", st)
+			}
+			vnet.HealAll()
+
+			if err := ln.SetDeadline(time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			srv, err := ln.Accept()
+			if err != nil {
+				t.Fatalf("Accept after heal and clear: %v", err)
+			}
+			cli := <-dialDone
+			_ = srv.Close()
+			_ = cli.Close()
+		})
+	})
+
+	t.Run("NetFutureDeadlineShortenExtendClear", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(902)
+			defer vnet.Close()
+			ln := vnet.MustListen("tcp", "127.0.0.1:45002")
+			defer ln.Close()
+
+			start := time.Now()
+			if err := ln.SetDeadline(start.Add(100 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			errCh := make(chan error, 1)
+			go func() {
+				_, err := ln.Accept()
+				errCh <- err
+			}()
+			synctest.Wait()
+
+			if err := ln.SetDeadline(start.Add(200 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			time.Sleep(140 * time.Millisecond)
+			synctest.Wait()
+			select {
+			case err := <-errCh:
+				t.Fatalf("Accept returned early after extend: %v", err)
+			default:
+			}
+
+			if err := ln.SetDeadline(start.Add(160 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-errCh; !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("Accept err = %v, want os.ErrDeadlineExceeded", err)
+			}
+			if got := time.Since(start); got != 160*time.Millisecond {
+				t.Fatalf("elapsed = %v, want 160ms", got)
+			}
+
+			if err := ln.SetDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			accCh := make(chan net.Conn, 1)
+			go func() {
+				c, err := ln.Accept()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				accCh <- c
+			}()
+			synctest.Wait()
+			if err := ln.SetDeadline(time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			time.Sleep(100 * time.Millisecond)
+			synctest.Wait()
+			select {
+			case c := <-accCh:
+				_ = c.Close()
+				t.Fatal("Accept returned despite cleared deadline")
+			default:
+			}
+			cli, err := vnet.DialContext(t.Context(), "tcp", "127.0.0.1:45002")
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := <-accCh
+			_ = srv.Close()
+			_ = cli.Close()
+		})
+	})
+
+	t.Run("SetOnAcceptNotInvokedOnTimeoutAndReentrantSetDeadline", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(903)
+			defer vnet.Close()
+			ln := vnet.MustListen("tcp", "127.0.0.1:45003")
+			defer ln.Close()
+
+			var calls atomic.Int32
+			ln.SetOnAccept(func(info wiretest.ConnInfo) {
+				calls.Add(1)
+				if err := ln.SetDeadline(time.Now().Add(-time.Second)); err != nil {
+					t.Errorf("reentrant SetDeadline: %v", err)
+				}
+			})
+
+			if err := ln.SetDeadline(time.Now().Add(-time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ln.Accept(); !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("Accept err = %v, want os.ErrDeadlineExceeded", err)
+			}
+			if got := calls.Load(); got != 0 {
+				t.Fatalf("onAccept called %d times on timeout, want 0", got)
+			}
+
+			if err := ln.SetDeadline(time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			cliCh := make(chan net.Conn, 1)
+			go func() {
+				c, err := vnet.DialContext(t.Context(), "tcp", "127.0.0.1:45003")
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				cliCh <- c
+			}()
+			srv, err := ln.Accept()
+			if err != nil {
+				t.Fatalf("Accept: %v", err)
+			}
+			cli := <-cliCh
+			_ = srv.Close()
+			_ = cli.Close()
+			if got := calls.Load(); got != 1 {
+				t.Fatalf("onAccept calls = %d, want 1", got)
+			}
+			if _, err := ln.Accept(); !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("next Accept after reentrant past deadline = %v, want os.ErrDeadlineExceeded", err)
+			}
+		})
+	})
+
+	t.Run("PostCloseAndPostNetCloseSetDeadline", func(t *testing.T) {
+		vnet1 := wiretest.NewNet(904)
+		defer vnet1.Close()
+		ln1 := vnet1.MustListen("tcp", "127.0.0.1:45004")
+		if err := ln1.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := ln1.SetDeadline(time.Now().Add(time.Second)); !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("SetDeadline after StreamListener.Close = %#v, want net.ErrClosed", err)
+		}
+
+		vnet2 := wiretest.NewNet(905)
+		ln2 := vnet2.MustListen("tcp", "127.0.0.1:45005")
+		if err := vnet2.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err2 := ln2.SetDeadline(time.Now().Add(time.Second)); !errors.Is(err2, net.ErrClosed) {
+			t.Fatalf("SetDeadline after Net.Close = %#v, want net.ErrClosed", err2)
+		}
+	})
+
+	t.Run("ConcurrentRaceStress", func(t *testing.T) {
+		vnet := wiretest.NewNet(906)
+		defer vnet.Close()
+		ln := vnet.MustListen("tcp", "127.0.0.1:45006")
+		defer ln.Close()
+
+		var wg sync.WaitGroup
+		stop := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_ = ln.SetDeadline(time.Now().Add(2 * time.Millisecond))
+					_ = ln.SetDeadline(time.Time{})
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				_ = ln.SetDeadline(time.Now().Add(time.Millisecond))
+				c, err := ln.Accept()
+				if err == nil {
+					_ = c.Close()
+				} else if !errors.Is(err, os.ErrDeadlineExceeded) && !errors.Is(err, net.ErrClosed) {
+					t.Errorf("unexpected Accept err: %v", err)
+				}
+			}
+		}()
+		time.Sleep(10 * time.Millisecond)
+		close(stop)
+		_ = ln.Close()
+		wg.Wait()
+	})
+}

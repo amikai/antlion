@@ -608,17 +608,29 @@ func runPacketConnOracle(actions []pktAction) error {
 				}
 
 			case pktOpSetReadDL:
-				readDL = resolveDeadline(act.dlMode, act.dur)
-				req(srv.SetReadDeadline(readDL) == nil, "step %d: SetReadDeadline failed", step)
-				if pendR != nil && dlExpired(readDL) {
-					drainPendR(step, "dl-unblocked read", os.ErrDeadlineExceeded)
+				dl := resolveDeadline(act.dlMode, act.dur)
+				err := srv.SetReadDeadline(dl)
+				if srvClosed {
+					req(errors.Is(err, net.ErrClosed), "step %d: SetReadDeadline after close = %v, want net.ErrClosed", step, err)
+				} else {
+					req(err == nil, "step %d: SetReadDeadline failed: %v", step, err)
+					readDL = dl
+					if pendR != nil && dlExpired(readDL) {
+						drainPendR(step, "dl-unblocked read", os.ErrDeadlineExceeded)
+					}
 				}
 
 			case pktOpSetWriteDL:
-				writeDL = resolveDeadline(act.dlMode, act.dur)
-				req(cli.SetWriteDeadline(writeDL) == nil, "step %d: SetWriteDeadline failed", step)
-				if pendW != nil && dlExpired(writeDL) {
-					drainPendW(step, "dl-unblocked write", os.ErrDeadlineExceeded)
+				dl := resolveDeadline(act.dlMode, act.dur)
+				err := cli.SetWriteDeadline(dl)
+				if cliClosed {
+					req(errors.Is(err, net.ErrClosed), "step %d: SetWriteDeadline after close = %v, want net.ErrClosed", step, err)
+				} else {
+					req(err == nil, "step %d: SetWriteDeadline failed: %v", step, err)
+					writeDL = dl
+					if pendW != nil && dlExpired(writeDL) {
+						drainPendW(step, "dl-unblocked write", os.ErrDeadlineExceeded)
+					}
 				}
 
 			case pktOpSleep:
@@ -927,6 +939,17 @@ func runFaultPacketConnOracle(actions []fpktAction, exact bool) (fpktTrace, erro
 		}()
 
 		var m fpktModel
+		checkSetDLErr := func(step int, label string, err error) {
+			if exact {
+				if m.underlyingClosed {
+					req(errors.Is(err, net.ErrClosed), "step %d: %s after close = %v", step, label, err)
+				} else {
+					req(err == nil, "step %d: %s: %v", step, label, err)
+				}
+			} else if err != nil {
+				req(errors.Is(err, net.ErrClosed), "step %d: %s: %v", step, label, err)
+			}
+		}
 		inSeq, outSeq := 0, 0
 		for step, act := range actions {
 			switch act.kind {
@@ -946,7 +969,11 @@ func runFaultPacketConnOracle(actions []fpktAction, exact bool) (fpktTrace, erro
 				effDL, tempDL := m.readDL, m.readDL.IsZero()
 				if tempDL {
 					effDL = time.Now().Add(max(act.readWindow, time.Millisecond))
-					req(faulty.SetReadDeadline(effDL) == nil, "step %d: temp SetReadDeadline", step)
+					dlErr := faulty.SetReadDeadline(effDL)
+					checkSetDLErr(step, "temp SetReadDeadline", dlErr)
+					if dlErr != nil {
+						tempDL = false
+					}
 				}
 				var wantBytes []byte
 				var wantErr error
@@ -962,7 +989,7 @@ func runFaultPacketConnOracle(actions []fpktAction, exact bool) (fpktTrace, erro
 				n, _, err := faulty.ReadFrom(buf)
 				gotTime := time.Now()
 				if tempDL {
-					req(faulty.SetReadDeadline(time.Time{}) == nil, "step %d: clear temp SetReadDeadline", step)
+					checkSetDLErr(step, "clear temp SetReadDeadline", faulty.SetReadDeadline(time.Time{}))
 				}
 				trace.steps = append(trace.steps, stepTrace{step, n, slices.Clone(buf[:n]), classifyErr(err), gotTime.Sub(epoch)})
 				if exact {
@@ -1008,12 +1035,20 @@ func runFaultPacketConnOracle(actions []fpktAction, exact bool) (fpktTrace, erro
 				m.fault, m.inDropped, m.outDropped, m.delivered = act.fault, 0, 0, 0
 
 			case fpktOpSetReadDL:
-				m.readDL = resolveDeadline(act.dlMode, act.dur)
-				req(faulty.SetReadDeadline(m.readDL) == nil, "step %d: SetReadDeadline", step)
+				dl := resolveDeadline(act.dlMode, act.dur)
+				dlErr := faulty.SetReadDeadline(dl)
+				checkSetDLErr(step, "SetReadDeadline", dlErr)
+				if dlErr == nil {
+					m.readDL = dl
+				}
 
 			case fpktOpSetWriteDL:
-				m.writeDL = resolveDeadline(act.dlMode, act.dur)
-				req(faulty.SetWriteDeadline(m.writeDL) == nil, "step %d: SetWriteDeadline", step)
+				dl := resolveDeadline(act.dlMode, act.dur)
+				dlErr := faulty.SetWriteDeadline(dl)
+				checkSetDLErr(step, "SetWriteDeadline", dlErr)
+				if dlErr == nil {
+					m.writeDL = dl
+				}
 
 			case fpktOpSleep:
 				time.Sleep(act.dur)

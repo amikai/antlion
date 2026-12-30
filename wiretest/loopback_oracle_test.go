@@ -1,6 +1,7 @@
 package wiretest_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -106,7 +107,6 @@ func compareStreamTraces(t *testing.T, oracleName string, want []streamStepObs, 
 type streamBackend struct {
 	name        string
 	isFaultWrap bool
-	hasLinger   bool
 	openPair    func(t *testing.T) (srv, cli net.Conn)
 }
 
@@ -181,15 +181,13 @@ func openNetTCPPair(t *testing.T) (*wiretest.PipeConn, *wiretest.PipeConn) {
 func streamOracleBackends() []streamBackend {
 	return []streamBackend{
 		{
-			name:      "OSLoopbackTCP",
-			hasLinger: true,
+			name: "OSLoopbackTCP",
 			openPair: func(t *testing.T) (net.Conn, net.Conn) {
 				return openOSLoopbackTCPPair(t)
 			},
 		},
 		{
-			name:      "PipePair",
-			hasLinger: true,
+			name: "PipePair",
 			openPair: func(t *testing.T) (net.Conn, net.Conn) {
 				srv, cli := wiretest.NewPipePair()
 				t.Cleanup(func() {
@@ -200,8 +198,7 @@ func streamOracleBackends() []streamBackend {
 			},
 		},
 		{
-			name:      "NetTCP",
-			hasLinger: true,
+			name: "NetTCP",
 			openPair: func(t *testing.T) (net.Conn, net.Conn) {
 				return openNetTCPPair(t)
 			},
@@ -333,16 +330,14 @@ func TestLoopbackOracleStream(t *testing.T) {
 	type halfReadCloser interface{ CloseRead() error }
 	type halfWriteCloser interface{ CloseWrite() error }
 	type lingerSetter interface{ SetLinger(int) error }
-	type resetter interface{ Reset() error }
 
 	scripts := []struct {
-		name           string
-		requiresLinger bool
-		run            func(t *testing.T, b streamBackend, srv, cli net.Conn) []streamStepObs
+		name string
+		run  func(t *testing.T, srv, cli net.Conn) []streamStepObs
 	}{
 		{
 			name: "FullDuplexMultiChunkFIFOAndCleanCloseEOF",
-			run: func(t *testing.T, _ streamBackend, srv, cli net.Conn) []streamStepObs {
+			run: func(t *testing.T, srv, cli net.Conn) []streamStepObs {
 				var trace []streamStepObs
 				for i, chunk := range []string{"alpha-", "bravo-", "charlie"} {
 					recordWrite(t, &trace, fmt.Sprintf("cli.Write[%d]", i), cli, chunk, false)
@@ -363,7 +358,7 @@ func TestLoopbackOracleStream(t *testing.T) {
 		},
 		{
 			name: "HalfCloseWriteDrainsAndPreservesReverseDirection",
-			run: func(t *testing.T, _ streamBackend, srv, cli net.Conn) []streamStepObs {
+			run: func(t *testing.T, srv, cli net.Conn) []streamStepObs {
 				var trace []streamStepObs
 				recordWrite(t, &trace, "cli.WriteBeforeFIN", cli, "request-payload", false)
 				recordErrStep(t, &trace, "cli.CloseWrite", cli.(halfWriteCloser).CloseWrite())
@@ -385,7 +380,7 @@ func TestLoopbackOracleStream(t *testing.T) {
 		},
 		{
 			name: "HalfCloseReadKeepsDeadlinesAndOutboundWritesOpen",
-			run: func(t *testing.T, _ streamBackend, srv, cli net.Conn) []streamStepObs {
+			run: func(t *testing.T, srv, cli net.Conn) []streamStepObs {
 				var trace []streamStepObs
 				recordErrStep(t, &trace, "cli.CloseRead", cli.(halfReadCloser).CloseRead())
 
@@ -401,7 +396,7 @@ func TestLoopbackOracleStream(t *testing.T) {
 		},
 		{
 			name: "PastDeadlinesDirectionIndependenceAndClearRecovery",
-			run: func(t *testing.T, _ streamBackend, srv, cli net.Conn) []streamStepObs {
+			run: func(t *testing.T, srv, cli net.Conn) []streamStepObs {
 				var trace []streamStepObs
 				past := time.Now().Add(-time.Second)
 
@@ -430,7 +425,7 @@ func TestLoopbackOracleStream(t *testing.T) {
 		},
 		{
 			name: "PostCloseOperationsReturnOpErrorWrappingErrClosed",
-			run: func(t *testing.T, _ streamBackend, _, cli net.Conn) []streamStepObs {
+			run: func(t *testing.T, _, cli net.Conn) []streamStepObs {
 				var trace []streamStepObs
 				recordErrStep(t, &trace, "cli.Close", cli.Close())
 				recordSingleRead(t, &trace, "cli.ReadAfterClose", cli, 8, false)
@@ -442,9 +437,8 @@ func TestLoopbackOracleStream(t *testing.T) {
 			},
 		},
 		{
-			name:           "PostCloseSetLingerReturnsOpErrorWrappingErrClosed",
-			requiresLinger: true,
-			run: func(t *testing.T, _ streamBackend, _, cli net.Conn) []streamStepObs {
+			name: "PostCloseSetLingerReturnsOpErrorWrappingErrClosed",
+			run: func(t *testing.T, _, cli net.Conn) []streamStepObs {
 				var trace []streamStepObs
 				recordErrStep(t, &trace, "cli.Close", cli.Close())
 				recordErrStep(t, &trace, "cli.SetLingerZeroAfterClose", cli.(lingerSetter).SetLinger(0))
@@ -454,7 +448,7 @@ func TestLoopbackOracleStream(t *testing.T) {
 		},
 		{
 			name: "SteadyStateEPIPEAfterPeerClose",
-			run: func(t *testing.T, _ streamBackend, srv, cli net.Conn) []streamStepObs {
+			run: func(t *testing.T, srv, cli net.Conn) []streamStepObs {
 				var trace []streamStepObs
 				recordWrite(t, &trace, "srv.WriteBeforeClose", srv, "fin-data", false)
 				recordErrStep(t, &trace, "srv.Close", srv.Close())
@@ -469,24 +463,18 @@ func TestLoopbackOracleStream(t *testing.T) {
 		},
 		{
 			name: "AbortiveResetDeliversPeerECONNRESETAndBrokenWrite",
-			run: func(t *testing.T, b streamBackend, srv, cli net.Conn) []streamStepObs {
+			run: func(t *testing.T, srv, cli net.Conn) []streamStepObs {
 				var trace []streamStepObs
-				if b.hasLinger {
-					recordErrStep(t, &trace, "srv.AbortPrep", srv.(lingerSetter).SetLinger(0))
-					recordErrStep(t, &trace, "srv.AbortExec", srv.Close())
-				} else {
-					recordErrStep(t, &trace, "srv.AbortPrep", nil)
-					recordErrStep(t, &trace, "srv.AbortExec", srv.(resetter).Reset())
-				}
+				recordErrStep(t, &trace, "srv.AbortPrep", srv.(lingerSetter).SetLinger(0))
+				recordErrStep(t, &trace, "srv.AbortExec", srv.Close())
 				recordSingleRead(t, &trace, "cli.ReadAfterPeerRST", cli, 16, true)
 				recordWrite(t, &trace, "cli.WriteAfterPeerRST", cli, "after-rst", true)
 				return trace
 			},
 		},
 		{
-			name:           "SetLingerZeroRevertedToNegativeOrPositiveSendsGracefulFIN",
-			requiresLinger: true,
-			run: func(t *testing.T, _ streamBackend, srv, cli net.Conn) []streamStepObs {
+			name: "SetLingerZeroRevertedToNegativeOrPositiveSendsGracefulFIN",
+			run: func(t *testing.T, srv, cli net.Conn) []streamStepObs {
 				var trace []streamStepObs
 				ls := srv.(lingerSetter)
 				recordErrStep(t, &trace, "srv.SetLinger(0)", ls.SetLinger(0))
@@ -510,11 +498,8 @@ func TestLoopbackOracleStream(t *testing.T) {
 				faultOracle []streamStepObs
 			)
 			for _, b := range backends {
-				if sc.requiresLinger && !b.hasLinger {
-					continue
-				}
 				srv, cli := b.openPair(t)
-				got := sc.run(t, b, srv, cli)
+				got := sc.run(t, srv, cli)
 				switch b.name {
 				case "OSLoopbackTCP":
 					rawOracle = got
@@ -1231,6 +1216,18 @@ func TestLoopbackOracleUDP(t *testing.T) {
 					N:    wn,
 					Err:  normalizeOracleErr(t, "cli.WriteToAfterClose", werr, false),
 				})
+				trace = append(trace, packetStepObs{
+					Step: "cli.SetDeadlineAfterClose",
+					Err:  normalizeOracleErr(t, "cli.SetDeadlineAfterClose", cli.SetDeadline(time.Now().Add(time.Second)), false),
+				})
+				trace = append(trace, packetStepObs{
+					Step: "cli.SetReadDeadlineAfterClose",
+					Err:  normalizeOracleErr(t, "cli.SetReadDeadlineAfterClose", cli.SetReadDeadline(time.Time{}), false),
+				})
+				trace = append(trace, packetStepObs{
+					Step: "cli.SetWriteDeadlineAfterClose",
+					Err:  normalizeOracleErr(t, "cli.SetWriteDeadlineAfterClose", cli.SetWriteDeadline(time.Time{}), false),
+				})
 				return trace
 			},
 		},
@@ -1248,6 +1245,18 @@ func TestLoopbackOracleUDP(t *testing.T) {
 					Step: "cli.WriteAfterClose",
 					N:    wn,
 					Err:  normalizeOracleErr(t, "cli.WriteAfterClose", werr, false),
+				})
+				trace = append(trace, packetStepObs{
+					Step: "cli.SetDeadlineAfterClose",
+					Err:  normalizeOracleErr(t, "cli.SetDeadlineAfterClose", cli.SetDeadline(time.Now().Add(time.Second)), false),
+				})
+				trace = append(trace, packetStepObs{
+					Step: "cli.SetReadDeadlineAfterClose",
+					Err:  normalizeOracleErr(t, "cli.SetReadDeadlineAfterClose", cli.SetReadDeadline(time.Time{}), false),
+				})
+				trace = append(trace, packetStepObs{
+					Step: "cli.SetWriteDeadlineAfterClose",
+					Err:  normalizeOracleErr(t, "cli.SetWriteDeadlineAfterClose", cli.SetWriteDeadline(time.Time{}), false),
 				})
 				return trace
 			},
@@ -1288,15 +1297,12 @@ func TestLoopbackOracleUDP(t *testing.T) {
 	}
 }
 
-// TestLoopbackOracleUDPPostCloseSetDeadlineBoundary documents the current
-// post-Close deadline setter difference between OS *net.UDPConn sockets (which
-// return *net.OpError{Op:"set", Err:net.ErrClosed}) and in-memory
-// wiretest.PacketEndpoint / wiretest.PacketConn endpoints (which return nil).
 func TestLoopbackOracleUDPPostCloseSetDeadlineBoundary(t *testing.T) {
-	checkSetters := func(t *testing.T, label string, pc net.PacketConn, wantClosedErr bool) {
+	checkSetters := func(t *testing.T, label string, pc net.PacketConn, closeFn func() error) {
 		t.Helper()
-		if err := pc.Close(); err != nil {
-			t.Fatalf("%s Close: %v", label, err)
+		localAddr := pc.LocalAddr()
+		if err := closeFn(); err != nil {
+			t.Fatalf("%s close: %v", label, err)
 		}
 		dl := time.Now().Add(time.Second)
 		for _, call := range []struct {
@@ -1307,34 +1313,263 @@ func TestLoopbackOracleUDPPostCloseSetDeadlineBoundary(t *testing.T) {
 			{"SetReadDeadline", pc.SetReadDeadline(time.Time{})},
 			{"SetWriteDeadline", pc.SetWriteDeadline(time.Time{})},
 		} {
-			if wantClosedErr {
-				var opErr *net.OpError
-				if !errors.Is(call.err, net.ErrClosed) || !errors.As(call.err, &opErr) || opErr.Op != "set" {
-					t.Fatalf("%s %s after Close = %#v, want *net.OpError{Op:\"set\", Err:net.ErrClosed}", label, call.name, call.err)
-				}
-			} else if call.err != nil {
-				t.Fatalf("%s %s after Close = %v, want nil", label, call.name, call.err)
+			var opErr *net.OpError
+			if !errors.Is(call.err, net.ErrClosed) || !errors.As(call.err, &opErr) {
+				t.Fatalf("%s %s after Close = %#v, want *net.OpError wrapping net.ErrClosed", label, call.name, call.err)
+			}
+			if opErr.Op != "set" || opErr.Net != "udp" || opErr.Source != nil || !addrEqual(opErr.Addr, localAddr) {
+				t.Fatalf("%s %s OpError = {Op:%q Net:%q Source:%v Addr:%v}, want {Op:\"set\" Net:\"udp\" Source:nil Addr:%v}",
+					label, call.name, opErr.Op, opErr.Net, opErr.Source, opErr.Addr, localAddr)
 			}
 		}
 	}
 
-	osSrv, osCli := openOSUDPUnconnected(t)
-	_ = osSrv.Close()
-	checkSetters(t, "OSLoopbackUDP", osCli, true)
+	t.Run("OSLoopbackUDP", func(t *testing.T) {
+		osSrv, osCli := openOSUDPUnconnected(t)
+		_ = osSrv.Close()
+		checkSetters(t, "OSLoopbackUDP", osCli, osCli.Close)
+	})
 
-	osWrapSrv, osWrapCli := openOSUDPUnconnected(t)
-	_ = osWrapSrv.Close()
-	checkSetters(t, "FaultPacketConnOSLoopback", wiretest.WrapPacketConn(osWrapCli, wiretest.PacketFault{}), true)
+	t.Run("FaultPacketConnOSLoopback", func(t *testing.T) {
+		osWrapSrv, osWrapCli := openOSUDPUnconnected(t)
+		_ = osWrapSrv.Close()
+		f := wiretest.WrapPacketConn(osWrapCli, wiretest.PacketFault{})
+		checkSetters(t, "FaultPacketConnOSLoopback", f, f.Close)
+	})
 
-	vnet := wiretest.NewNet(20261234)
-	t.Cleanup(func() { _ = vnet.Close() })
-	ep := vnet.MustListenPacket("udp", "127.0.0.1:9102")
-	checkSetters(t, "PacketEndpoint", ep, false)
+	t.Run("PacketEndpointUnconnected", func(t *testing.T) {
+		vnet := wiretest.NewNet(20261234)
+		t.Cleanup(func() { _ = vnet.Close() })
+		ep := vnet.MustListenPacket("udp", "127.0.0.1:9102")
+		checkSetters(t, "PacketEndpointUnconnected", ep, ep.Close)
+	})
 
-	epWrap := vnet.MustListenPacket("udp", "127.0.0.1:9103")
-	checkSetters(t, "FaultPacketConnNet", wiretest.WrapPacketConn(epWrap, wiretest.PacketFault{}), false)
+	t.Run("PacketEndpointConnected", func(t *testing.T) {
+		vnet := wiretest.NewNet(20261235)
+		t.Cleanup(func() { _ = vnet.Close() })
+		srv := vnet.MustListenPacket("udp", "127.0.0.1:9102")
+		t.Cleanup(func() { _ = srv.Close() })
+		cliConn, err := vnet.Dial("udp", "127.0.0.1:9102")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ep := cliConn.(*wiretest.PacketEndpoint)
+		checkSetters(t, "PacketEndpointConnected", ep, ep.Close)
+	})
 
-	pairA, pairB := wiretest.NewPacketPair(9104, 9105)
-	t.Cleanup(func() { _ = pairB.Close() })
-	checkSetters(t, "PacketConn", pairA, false)
+	t.Run("PacketEndpointAfterNetClose", func(t *testing.T) {
+		vnet := wiretest.NewNet(20261236)
+		ep := vnet.MustListenPacket("udp", "127.0.0.1:9102")
+		checkSetters(t, "PacketEndpointAfterNetClose", ep, vnet.Close)
+	})
+
+	t.Run("FaultPacketConnNet", func(t *testing.T) {
+		vnet := wiretest.NewNet(20261237)
+		t.Cleanup(func() { _ = vnet.Close() })
+		epWrap := vnet.MustListenPacket("udp", "127.0.0.1:9103")
+		f := wiretest.WrapPacketConn(epWrap, wiretest.PacketFault{})
+		checkSetters(t, "FaultPacketConnNet", f, f.Close)
+	})
+
+	t.Run("PacketConn", func(t *testing.T) {
+		pairA, pairB := wiretest.NewPacketPair(9104, 9105)
+		t.Cleanup(func() { _ = pairB.Close() })
+		checkSetters(t, "PacketConn", pairA, pairA.Close)
+	})
+
+	t.Run("FaultPacketConnPair", func(t *testing.T) {
+		pairA, pairB := wiretest.NewPacketPair(9106, 9107)
+		t.Cleanup(func() { _ = pairB.Close() })
+		f := wiretest.WrapPacketConn(pairA, wiretest.PacketFault{})
+		checkSetters(t, "FaultPacketConnPair", f, f.Close)
+	})
+}
+
+func TestLoopbackOracleListenerSetDeadline(t *testing.T) {
+	type deadlineListener interface {
+		net.Listener
+		SetDeadline(time.Time) error
+	}
+	type listenerBackend struct {
+		name string
+		open func(t *testing.T) (ln deadlineListener, dial func(ctx context.Context) (net.Conn, error))
+	}
+
+	openTCP := func(t *testing.T) (*net.TCPListener, func(ctx context.Context) (net.Conn, error)) {
+		t.Helper()
+		ln, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+		if err != nil {
+			t.Fatalf("ListenTCP: %v", err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		addr := ln.Addr().String()
+		return ln, func(ctx context.Context) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", addr)
+		}
+	}
+
+	openNetStream := func(t *testing.T) (*wiretest.StreamListener, func(ctx context.Context) (net.Conn, error)) {
+		t.Helper()
+		vnet := wiretest.NewNet(20261240)
+		t.Cleanup(func() { _ = vnet.Close() })
+		ln := vnet.MustListen("tcp", "127.0.0.1:9200")
+		t.Cleanup(func() { _ = ln.Close() })
+		return ln, func(ctx context.Context) (net.Conn, error) {
+			return vnet.DialContext(ctx, "tcp", "127.0.0.1:9200")
+		}
+	}
+
+	backends := []listenerBackend{
+		{
+			name: "OSLoopbackTCPListener",
+			open: func(t *testing.T) (deadlineListener, func(ctx context.Context) (net.Conn, error)) {
+				return openTCP(t)
+			},
+		},
+		{
+			name: "PipeListener",
+			open: func(t *testing.T) (deadlineListener, func(ctx context.Context) (net.Conn, error)) {
+				ln := wiretest.NewPipeListener()
+				t.Cleanup(func() { _ = ln.Close() })
+				return ln, func(ctx context.Context) (net.Conn, error) {
+					return ln.DialContext(ctx, "pipe", "")
+				}
+			},
+		},
+		{
+			name: "StandaloneStreamListener",
+			open: func(t *testing.T) (deadlineListener, func(ctx context.Context) (net.Conn, error)) {
+				ln := wiretest.NewStreamListener(1, wiretest.StreamConfig{})
+				t.Cleanup(func() { _ = ln.Close() })
+				return ln, func(ctx context.Context) (net.Conn, error) {
+					return ln.DialContext(ctx, "pipe", "")
+				}
+			},
+		},
+		{
+			name: "NetStreamListener",
+			open: func(t *testing.T) (deadlineListener, func(ctx context.Context) (net.Conn, error)) {
+				return openNetStream(t)
+			},
+		},
+		{
+			name: "FaultListenerOSLoopback",
+			open: func(t *testing.T) (deadlineListener, func(ctx context.Context) (net.Conn, error)) {
+				raw, dial := openTCP(t)
+				fl := wiretest.WrapListener(raw, wiretest.StreamFault{})
+				t.Cleanup(func() { _ = fl.Close() })
+				return fl, dial
+			},
+		},
+		{
+			name: "FaultListenerPipe",
+			open: func(t *testing.T) (deadlineListener, func(ctx context.Context) (net.Conn, error)) {
+				raw := wiretest.NewPipeListener()
+				fl := wiretest.WrapListener(raw, wiretest.StreamFault{})
+				t.Cleanup(func() { _ = fl.Close() })
+				return fl, func(ctx context.Context) (net.Conn, error) {
+					return fl.DialContext(ctx, "pipe", "")
+				}
+			},
+		},
+		{
+			name: "FaultListenerNetStream",
+			open: func(t *testing.T) (deadlineListener, func(ctx context.Context) (net.Conn, error)) {
+				raw, dial := openNetStream(t)
+				fl := wiretest.WrapListener(raw, wiretest.StreamFault{})
+				t.Cleanup(func() { _ = fl.Close() })
+				return fl, dial
+			},
+		},
+	}
+
+	assertAcceptTimeout := func(t *testing.T, err error) {
+		t.Helper()
+		var opErr *net.OpError
+		var netErr net.Error
+		if !errors.Is(err, os.ErrDeadlineExceeded) || !errors.As(err, &opErr) || opErr.Op != "accept" || !errors.As(err, &netErr) || !netErr.Timeout() {
+			t.Fatalf("Accept err = %#v, want timeout *net.OpError{Op:\"accept\", Err:os.ErrDeadlineExceeded}", err)
+		}
+	}
+
+	for _, b := range backends {
+		t.Run(b.name, func(t *testing.T) {
+			t.Run("PastDeadlineClearAndRecoverAccept", func(t *testing.T) {
+				ln, dial := b.open(t)
+				if err := ln.SetDeadline(time.Now().Add(-time.Second)); err != nil {
+					t.Fatalf("SetDeadline(past): %v", err)
+				}
+				if c, err := ln.Accept(); c != nil || err == nil {
+					if c != nil {
+						_ = c.Close()
+					}
+					t.Fatalf("Accept with past deadline = (%v, %v), want timeout", c, err)
+				} else {
+					assertAcceptTimeout(t, err)
+				}
+
+				if err := ln.SetDeadline(time.Time{}); err != nil {
+					t.Fatalf("SetDeadline(zero): %v", err)
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				defer cancel()
+				stopClose := context.AfterFunc(ctx, func() { _ = ln.Close() })
+				defer stopClose()
+				cliCh := make(chan net.Conn, 1)
+				errCh := make(chan error, 1)
+				go func() {
+					c, err := dial(ctx)
+					if err != nil {
+						_ = ln.Close()
+						errCh <- err
+						return
+					}
+					cliCh <- c
+				}()
+				srv, err := ln.Accept()
+				stopClose()
+				if err != nil {
+					select {
+					case derr := <-errCh:
+						t.Fatalf("dial failed (%v) and Accept returned %v", derr, err)
+					default:
+						t.Fatalf("Accept after clearing deadline: %v", err)
+					}
+				}
+				defer srv.Close()
+				select {
+				case cli := <-cliCh:
+					_ = cli.Close()
+				case derr := <-errCh:
+					t.Fatalf("dial failed: %v", derr)
+				}
+			})
+
+			t.Run("FutureDeadlineWakesAccept", func(t *testing.T) {
+				ln, _ := b.open(t)
+				if err := ln.SetDeadline(time.Now().Add(25 * time.Millisecond)); err != nil {
+					t.Fatalf("SetDeadline(future): %v", err)
+				}
+				c, err := ln.Accept()
+				if c != nil {
+					_ = c.Close()
+					t.Fatalf("Accept unexpectedly succeeded: %v", c)
+				}
+				assertAcceptTimeout(t, err)
+			})
+
+			t.Run("PostCloseSetDeadline", func(t *testing.T) {
+				ln, _ := b.open(t)
+				if err := ln.Close(); err != nil {
+					t.Fatalf("Close: %v", err)
+				}
+				obs := normalizeOracleErr(t, "SetDeadlineAfterClose", ln.SetDeadline(time.Now().Add(time.Second)), false)
+				want := oracleErrObs{Class: errClassClosed}
+				if obs != want {
+					t.Fatalf("SetDeadline after Close obs = %+v, want %+v", obs, want)
+				}
+			})
+		})
+	}
 }

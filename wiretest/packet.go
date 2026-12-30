@@ -206,8 +206,16 @@ func (c *PacketConn) Close() error {
 	return nil
 }
 
+func (c *PacketConn) setClosedErr() error {
+	return &net.OpError{Op: "set", Net: "udp", Source: nil, Addr: cloneUDPAddr(c.localAddr), Err: net.ErrClosed}
+}
+
 func (c *PacketConn) SetDeadline(t time.Time) error {
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return c.setClosedErr()
+	}
 	c.readDeadline, c.writeDeadline = t, t
 	notifyChan(&c.readWake)
 	notifyChan(&c.writeWake)
@@ -217,6 +225,10 @@ func (c *PacketConn) SetDeadline(t time.Time) error {
 
 func (c *PacketConn) SetReadDeadline(t time.Time) error {
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return c.setClosedErr()
+	}
 	c.readDeadline = t
 	notifyChan(&c.readWake)
 	c.mu.Unlock()
@@ -225,6 +237,10 @@ func (c *PacketConn) SetReadDeadline(t time.Time) error {
 
 func (c *PacketConn) SetWriteDeadline(t time.Time) error {
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return c.setClosedErr()
+	}
 	c.writeDeadline = t
 	notifyChan(&c.writeWake)
 	c.mu.Unlock()

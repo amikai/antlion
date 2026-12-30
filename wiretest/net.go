@@ -2777,10 +2777,16 @@ func (e *PacketEndpoint) closeLocked() {
 	}
 }
 
-// SetDeadline sets both the read and write deadlines on e.
+// SetDeadline sets both the read and write deadlines on e. After
+// [PacketEndpoint.Close] or [Net.Close], it leaves deadlines unchanged and
+// returns a [*net.OpError] wrapping [net.ErrClosed].
 func (e *PacketEndpoint) SetDeadline(t time.Time) error {
 	vn := e.net
 	vn.mu.Lock()
+	if e.closed || vn.closed {
+		vn.mu.Unlock()
+		return &net.OpError{Op: "set", Net: "udp", Source: nil, Addr: cloneUDPAddr(e.localAddr), Err: net.ErrClosed}
+	}
 	e.readDeadline = t
 	e.writeDeadline = t
 	notifyChan(&e.readWake)
@@ -2788,20 +2794,32 @@ func (e *PacketEndpoint) SetDeadline(t time.Time) error {
 	return nil
 }
 
-// SetReadDeadline sets the deadline for pending and future reads on e.
+// SetReadDeadline sets the deadline for pending and future reads on e. After
+// [PacketEndpoint.Close] or [Net.Close], it leaves the deadline unchanged and
+// returns a [*net.OpError] wrapping [net.ErrClosed].
 func (e *PacketEndpoint) SetReadDeadline(t time.Time) error {
 	vn := e.net
 	vn.mu.Lock()
+	if e.closed || vn.closed {
+		vn.mu.Unlock()
+		return &net.OpError{Op: "set", Net: "udp", Source: nil, Addr: cloneUDPAddr(e.localAddr), Err: net.ErrClosed}
+	}
 	e.readDeadline = t
 	notifyChan(&e.readWake)
 	vn.mu.Unlock()
 	return nil
 }
 
-// SetWriteDeadline sets the deadline for future writes on e.
+// SetWriteDeadline sets the deadline for future writes on e. After
+// [PacketEndpoint.Close] or [Net.Close], it leaves the deadline unchanged and
+// returns a [*net.OpError] wrapping [net.ErrClosed].
 func (e *PacketEndpoint) SetWriteDeadline(t time.Time) error {
 	vn := e.net
 	vn.mu.Lock()
+	if e.closed || vn.closed {
+		vn.mu.Unlock()
+		return &net.OpError{Op: "set", Net: "udp", Source: nil, Addr: cloneUDPAddr(e.localAddr), Err: net.ErrClosed}
+	}
 	e.writeDeadline = t
 	vn.mu.Unlock()
 	return nil
@@ -2817,8 +2835,9 @@ type StreamListener struct {
 	tcpAddr *net.TCPAddr
 	seed    uint64
 
-	pending    tcpDialQueue
-	acceptWake chan struct{}
+	pending        tcpDialQueue
+	acceptWake     chan struct{}
+	acceptDeadline time.Time
 
 	mu               lock.Mutex
 	cfg              StreamConfig
@@ -2957,6 +2976,11 @@ func (l *StreamListener) acceptFromNet() (net.Conn, error) {
 			n.mu.Unlock()
 			return nil, net.ErrClosed
 		}
+		dl := l.acceptDeadline
+		if !dl.IsZero() && !time.Now().Before(dl) {
+			n.mu.Unlock()
+			return nil, &net.OpError{Op: "accept", Net: "tcp", Addr: cloneTCPAddr(l.tcpAddr), Err: os.ErrDeadlineExceeded}
+		}
 		for i, pd := range l.pending {
 			if pd.ended() {
 				continue
@@ -3013,13 +3037,38 @@ func (l *StreamListener) acceptFromNet() (net.Conn, error) {
 		netClosed := n.closedCh
 		n.mu.Unlock()
 
+		var (
+			timer  *time.Timer
+			timerC <-chan time.Time
+		)
+		if !dl.IsZero() {
+			wait := time.Until(dl)
+			if wait <= 0 {
+				continue
+			}
+			timer = time.NewTimer(wait)
+			timerC = timer.C
+		}
 		select {
 		case <-acceptWake:
+			if timer != nil {
+				timer.Stop()
+			}
 		case <-partWake:
+			if timer != nil {
+				timer.Stop()
+			}
 		case <-lnClosed:
+			if timer != nil {
+				timer.Stop()
+			}
 			return nil, net.ErrClosed
 		case <-netClosed:
+			if timer != nil {
+				timer.Stop()
+			}
 			return nil, net.ErrClosed
+		case <-timerC:
 		}
 	}
 }
@@ -3197,6 +3246,26 @@ func (l *StreamListener) Close() error {
 	}
 	l.mu.Unlock()
 	return err
+}
+
+// SetDeadline sets the deadline associated with the listener. A zero time value
+// disables the deadline. For a standalone listener it forwards to the
+// underlying [PipeListener]. After [StreamListener.Close] or [Net.Close], it
+// returns [net.ErrClosed].
+func (l *StreamListener) SetDeadline(t time.Time) error {
+	if l.net == nil {
+		return l.pipe.SetDeadline(t)
+	}
+	n := l.net
+	n.mu.Lock()
+	if n.closed || l.isClosed() {
+		n.mu.Unlock()
+		return net.ErrClosed
+	}
+	l.acceptDeadline = t
+	notifyChan(&l.acceptWake)
+	n.mu.Unlock()
+	return nil
 }
 
 // Addr returns a cloned [*net.TCPAddr] when bound on a [Net], or the underlying

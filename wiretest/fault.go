@@ -1008,6 +1008,7 @@ type FaultConn struct {
 	writeFault       dirFault
 	disconnectReset  bool
 	closeMu          lock.Mutex
+	lingerMu         lock.ChanMutex
 	closeInFlight    chan struct{}
 	closedUnderlying bool
 	closeErr         error
@@ -1034,6 +1035,7 @@ func wrapConn(c net.Conn, fault StreamFault, baseStream uint64) *FaultConn {
 		inRNG:      newRNG(fault.Seed, baseStream),
 		outRNG:     newRNG(fault.Seed, baseStream+1),
 		baseStream: baseStream,
+		lingerMu:   lock.NewChanMutex(),
 	}
 }
 
@@ -1288,6 +1290,8 @@ func (f *FaultConn) runTeardown(inFlight chan struct{}, useReset, allowFallback 
 		close(inFlight)
 		f.closeMu.Unlock()
 	}()
+	f.lingerMu.Lock()
+	defer f.lingerMu.Unlock()
 	if useReset && hasReset {
 		var unsupported bool
 		unsupported, err = resetFn()
@@ -1680,6 +1684,20 @@ func (f *FaultConn) CloseWrite() error {
 	return nil
 }
 
+// SetLinger forwards linger configuration to the underlying [net.Conn] when
+// supported, or returns [errors.ErrUnsupported]. It serializes with underlying
+// teardown so a concurrent SetLinger cannot overwrite SetLinger(0) before
+// Close runs during a fallback reset.
+func (f *FaultConn) SetLinger(sec int) error {
+	lc, ok := f.c.(lingerConn)
+	if !ok {
+		return fmt.Errorf("wiretest: underlying conn does not support SetLinger: %w", errors.ErrUnsupported)
+	}
+	f.lingerMu.Lock()
+	defer f.lingerMu.Unlock()
+	return lc.SetLinger(sec)
+}
+
 // SetReadBufferSize forwards dynamic read-buffer sizing to the underlying
 // [net.Conn] when supported, or returns [errors.ErrUnsupported].
 func (f *FaultConn) SetReadBufferSize(size int) error {
@@ -1716,6 +1734,10 @@ func (f *FaultConn) SetWriteDeadline(t time.Time) error {
 
 type contextDialer interface {
 	DialContext(ctx context.Context, network, address string) (net.Conn, error)
+}
+
+type deadlineListener interface {
+	SetDeadline(time.Time) error
 }
 
 // FaultListener wraps a net.Listener and wraps each accepted net.Conn in a
@@ -1772,6 +1794,16 @@ func (l *FaultListener) Accept() (net.Conn, error) {
 	l.connSeq++
 	l.mu.Unlock()
 	return wrapConn(c, fault, baseStream), nil
+}
+
+// SetDeadline forwards the accept deadline to the underlying [net.Listener]
+// when supported, or returns [errors.ErrUnsupported].
+func (l *FaultListener) SetDeadline(t time.Time) error {
+	dl, ok := l.ln.(deadlineListener)
+	if !ok {
+		return fmt.Errorf("wiretest: underlying listener does not support SetDeadline: %w", errors.ErrUnsupported)
+	}
+	return dl.SetDeadline(t)
 }
 
 // Close closes the underlying Listener at most once. Close is safe to call

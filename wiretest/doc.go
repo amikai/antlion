@@ -91,4 +91,38 @@
 // this lock pattern during its handshake. Enable outbound delay on a
 // [FaultConn] with [FaultConn.SetFault] after the handshake settles, or use
 // [DirInbound] instead.
+//
+// # Differences from OS sockets
+//
+// Virtual transports align with OS loopback sockets ([*net.TCPConn],
+// [*net.UDPConn], and [*net.TCPListener]) on observable Go contracts that
+// callers branch on, including deadlines, peer half-close draining, error
+// classes, and [PipeConn.SetLinger]. Where kernel scheduling, asynchronous
+// packet timing, or hidden socket buffers would make [testing/synctest] runs
+// nondeterministic, wiretest chooses synchronous, predictable semantics instead.
+// OS file-descriptor APIs such as File and SyscallConn are omitted. Buffer
+// sizing is exposed explicitly through [PipeConn.SetReadBufferSize],
+// [PipeListener.SetReadBufferSize], and [PacketConfig.QueueCap]. On [Net],
+// [StreamListener.Accept] timeout errors report "tcp" and [PacketEndpoint]
+// deadline setter errors report "udp" in [*net.OpError.Net] rather than
+// family-specific names (tcp4, tcp6, udp4, or udp6).
+//
+// Three TCP behaviors intentionally differ from OS sockets:
+//
+//   - Local half-close errors. After [PipeConn.CloseRead] or
+//     [FaultConn.CloseRead], subsequent local Read calls return [net.ErrClosed]
+//     instead of [io.EOF]. After [PipeConn.CloseWrite] or
+//     [FaultConn.CloseWrite], subsequent local Write calls return
+//     [net.ErrClosed] instead of [syscall.EPIPE]. This rule applies to
+//     [FaultConn] even when it wraps a real [*net.TCPConn].
+//   - First write after peer close. Once the peer closes its read half, the
+//     first subsequent [PipeConn.Write] immediately returns [syscall.EPIPE].
+//     An OS TCP socket in CLOSE_WAIT accepts the initial probe write and
+//     reports [syscall.EPIPE] only after the peer kernel's asynchronous RST
+//     arrives.
+//   - Close with unread inbound bytes. [PipeConn.Close] sends a graceful FIN
+//     even when unread bytes remain in the local receive buffer, so outbound
+//     bytes already written still drain before [io.EOF]. An OS TCP socket emits
+//     RST in that state. Call [PipeConn.SetLinger] with 0 before Close, or call
+//     [PipeConn.Reset] or [FaultConn.Reset], to deliver [syscall.ECONNRESET].
 package wiretest

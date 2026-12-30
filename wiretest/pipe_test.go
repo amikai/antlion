@@ -2685,3 +2685,232 @@ func TestPipeConnSetLinger(t *testing.T) {
 		})
 	})
 }
+
+func TestPipeListenerSetDeadline(t *testing.T) {
+	t.Run("PastDeadlineDoesNotConsumePendingDialAndClearRecovers", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ln := wiretest.NewPipeListener()
+			defer ln.Close()
+
+			dialDone := make(chan net.Conn, 1)
+			go func() {
+				c, err := ln.DialContext(t.Context(), "pipe", "")
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				dialDone <- c
+			}()
+			synctest.Wait()
+
+			if err := ln.SetDeadline(time.Now().Add(-time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			_, err := ln.Accept()
+			var opErr *net.OpError
+			if !errors.Is(err, os.ErrDeadlineExceeded) || !errors.As(err, &opErr) || opErr.Op != "accept" || opErr.Net != "pipe" {
+				t.Fatalf("Accept with past deadline = %#v, want *net.OpError{Op:\"accept\", Net:\"pipe\", Err:os.ErrDeadlineExceeded}", err)
+			}
+			select {
+			case c := <-dialDone:
+				_ = c.Close()
+				t.Fatal("pending dial was consumed despite past accept deadline")
+			default:
+			}
+
+			if err := ln.SetDeadline(time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			srv, err := ln.Accept()
+			if err != nil {
+				t.Fatalf("Accept after clearing deadline: %v", err)
+			}
+			cli := <-dialDone
+			_ = srv.Close()
+			_ = cli.Close()
+		})
+	})
+
+	t.Run("FutureDeadlineShortenExtendClear", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ln := wiretest.NewPipeListener()
+			defer ln.Close()
+
+			start := time.Now()
+			if err := ln.SetDeadline(start.Add(100 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			errCh := make(chan error, 1)
+			go func() {
+				_, err := ln.Accept()
+				errCh <- err
+			}()
+			synctest.Wait()
+
+			if err := ln.SetDeadline(start.Add(200 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			time.Sleep(150 * time.Millisecond)
+			synctest.Wait()
+			select {
+			case err := <-errCh:
+				t.Fatalf("Accept returned early after extending deadline: %v", err)
+			default:
+			}
+
+			if err := ln.SetDeadline(start.Add(170 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			err := <-errCh
+			if !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("Accept err = %v, want os.ErrDeadlineExceeded", err)
+			}
+			if got := time.Since(start); got != 170*time.Millisecond {
+				t.Fatalf("elapsed = %v, want 170ms", got)
+			}
+
+			if err := ln.SetDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			accCh := make(chan net.Conn, 1)
+			go func() {
+				c, err := ln.Accept()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				accCh <- c
+			}()
+			synctest.Wait()
+			if err := ln.SetDeadline(time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			time.Sleep(100 * time.Millisecond)
+			synctest.Wait()
+			select {
+			case c := <-accCh:
+				_ = c.Close()
+				t.Fatal("Accept returned despite cleared deadline")
+			default:
+			}
+			cli, err := ln.DialContext(t.Context(), "pipe", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := <-accCh
+			_ = srv.Close()
+			_ = cli.Close()
+		})
+	})
+
+	t.Run("CloseBeatsExpiredDeadlineAndPostCloseSetDeadline", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ln := wiretest.NewPipeListener()
+			if err := ln.SetDeadline(time.Now().Add(-time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if err := ln.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ln.Accept(); !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("Accept after Close with expired deadline = %v, want net.ErrClosed", err)
+			}
+			if err := ln.SetDeadline(time.Now().Add(time.Second)); !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("SetDeadline after Close = %#v, want net.ErrClosed", err)
+			}
+		})
+	})
+
+	t.Run("DialAfterExpiredDeadlineNeverAccepted", func(t *testing.T) {
+		ln := wiretest.NewPipeListener()
+		defer ln.Close()
+
+		for i := range 200 {
+			if err := ln.SetDeadline(time.Time{}); err != nil {
+				t.Fatalf("iter %d clear deadline: %v", i, err)
+			}
+			accRes := make(chan struct {
+				c   net.Conn
+				err error
+			}, 1)
+			go func() {
+				c, err := ln.Accept()
+				accRes <- struct {
+					c   net.Conn
+					err error
+				}{c, err}
+			}()
+
+			if err := ln.SetDeadline(time.Now().Add(-time.Second)); err != nil {
+				t.Fatalf("iter %d SetDeadline(past): %v", i, err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			dialDone := make(chan struct {
+				c   net.Conn
+				err error
+			}, 1)
+			go func() {
+				c, err := ln.DialContext(ctx, "pipe", "")
+				dialDone <- struct {
+					c   net.Conn
+					err error
+				}{c, err}
+			}()
+
+			res := <-accRes
+			cancel()
+			dres := <-dialDone
+			if res.c != nil {
+				_ = res.c.Close()
+			}
+			if dres.c != nil {
+				_ = dres.c.Close()
+			}
+			if !errors.Is(res.err, os.ErrDeadlineExceeded) {
+				t.Fatalf("iter %d Accept after SetDeadline(past) = (%v, %v), want os.ErrDeadlineExceeded", i, res.c, res.err)
+			}
+			if dres.err == nil {
+				t.Fatalf("iter %d DialContext succeeded despite expired accept deadline", i)
+			}
+		}
+	})
+
+	t.Run("ConcurrentRaceStress", func(t *testing.T) {
+		ln := wiretest.NewPipeListener()
+		defer ln.Close()
+
+		var wg sync.WaitGroup
+		stop := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_ = ln.SetDeadline(time.Now().Add(2 * time.Millisecond))
+					_ = ln.SetDeadline(time.Time{})
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				_ = ln.SetDeadline(time.Now().Add(time.Millisecond))
+				c, err := ln.Accept()
+				if err == nil {
+					_ = c.Close()
+				} else if !errors.Is(err, os.ErrDeadlineExceeded) && !errors.Is(err, net.ErrClosed) {
+					t.Errorf("unexpected Accept err: %v", err)
+				}
+			}
+		}()
+		time.Sleep(10 * time.Millisecond)
+		close(stop)
+		_ = ln.Close()
+		wg.Wait()
+	})
+}
