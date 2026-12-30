@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"syscall"
@@ -14,6 +14,7 @@ import (
 
 	"github.com/amikai/testkit/internal/lock"
 	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/internal/faultstate"
 )
 
 // TransferInfo describes one non-empty Read or Write call on a wrapped [Conn].
@@ -139,27 +140,49 @@ func TransferCustom(
 	}
 }
 
-var errGateProbe = errors.New("explore: gate probe")
+func sameError(a, b error) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	return va.Type() == vb.Type() && va.Comparable() && vb.Comparable() && va.Equal(vb)
+}
 
-func (f TransferFault) execute(c *Conn, isRead bool, dir wiretest.Direction, buf []byte) (int, error) {
+func (f TransferFault) eligibleFor(dirSnap faultstate.DirSnapshot) bool {
 	switch f.kind {
 	case transferDrop:
-		c.fc.DropNext(dir, f.action)
-		defer c.fc.DropNext(dir, wiretest.DropNone)
-		n, err := c.rawIO(isRead, buf)
-		if isRead {
-			if f.action == wiretest.DropReset && errors.Is(err, syscall.ECONNRESET) {
-				c.markDisconnected()
-			} else if f.action == wiretest.DropClose && errors.Is(err, io.EOF) {
-				c.fc.Fail(wiretest.DirInbound, errGateProbe)
-				_, probeErr := c.fc.Read(nil)
-				c.fc.Fail(wiretest.DirInbound, c.injectedReadErr)
-				if errors.Is(probeErr, wiretest.ErrDisconnected) {
-					c.markDisconnected()
-				}
-			}
+		return !dirSnap.Failing && dirSnap.PendingDrop == 0
+	case transferFail:
+		return !(dirSnap.Failing && sameError(dirSnap.FailErr, f.err))
+	case transferStall:
+		return !dirSnap.Stalled
+	case transferPartialReset, transferCustom:
+		return true
+	default:
+		return false
+	}
+}
+
+func eligibleTransferNames(faults []TransferFault, dirSnap faultstate.DirSnapshot) []string {
+	var out []string
+	for _, f := range faults {
+		if f.eligibleFor(dirSnap) {
+			out = append(out, f.name)
 		}
-		return n, err
+	}
+	return out
+}
+
+func (f TransferFault) execute(c *Conn, isRead bool, dir wiretest.Direction, buf []byte, pending *pendingPoint) (int, error) {
+	switch f.kind {
+	case transferDrop:
+		token, consumed := faultstate.ArmDrop(c.fc, isRead, uint8(f.action))
+		if pending != nil {
+			pending.consumed = consumed
+			c.x.iter.registerPendingDrop(pending)
+		}
+		defer c.x.finishPendingDrop(pending, c.fc, isRead, token)
+		return c.rawIO(isRead, buf)
 	case transferPartialReset:
 		var n int
 		var ioErr error
@@ -173,20 +196,14 @@ func (f TransferFault) execute(c *Conn, isRead bool, dir wiretest.Direction, buf
 		if teardownErr != nil {
 			return n, teardownErr
 		}
-		if gateErr := c.dirErr(isRead); gateErr != nil {
+		if gateErr := c.gate.dirErr(isRead); gateErr != nil {
 			return n, gateErr
 		}
 		return n, wiretest.ErrDisconnected
 	case transferStall:
-		if isRead {
-			c.injectedReadErr = nil
-		}
 		c.fc.Stall(dir, true)
 		return c.rawIO(isRead, buf)
 	case transferFail:
-		if isRead {
-			c.injectedReadErr = f.err
-		}
 		c.fc.Fail(dir, f.err)
 		return c.rawIO(isRead, buf)
 	case transferCustom:
@@ -277,18 +294,7 @@ const (
 	connDisconnected
 )
 
-// Conn wraps a [*wiretest.FaultConn] to explore per-Write and per-Read faults
-// while forwarding CloseRead, CloseWrite, Reset, and SetReadBufferSize.
-type Conn struct {
-	x               *T
-	fc              *wiretest.FaultConn
-	writeSite       string
-	readSite        string
-	cfg             *streamConfig
-	writeAt         atomic.Uint64
-	readAt          atomic.Uint64
-	injectedReadErr error
-
+type connGate struct {
 	mu            lock.Mutex
 	state         connGateState
 	closedCh      chan struct{}
@@ -298,14 +304,46 @@ type Conn struct {
 	closingWrite  int
 	readClosedCh  chan struct{}
 	writeClosedCh chan struct{}
-	readDeadline  time.Time
-	writeDeadline time.Time
 	readWake      chan struct{}
 	writeWake     chan struct{}
 	readBusy      bool
 	writeBusy     bool
 	readFree      chan struct{}
 	writeFree     chan struct{}
+}
+
+func newConnGate(closed bool) *connGate {
+	g := &connGate{
+		closedCh:      make(chan struct{}),
+		readClosedCh:  make(chan struct{}),
+		writeClosedCh: make(chan struct{}),
+		readWake:      make(chan struct{}),
+		writeWake:     make(chan struct{}),
+		readFree:      make(chan struct{}),
+		writeFree:     make(chan struct{}),
+	}
+	if closed {
+		g.state = connClosed
+		g.readClosed = true
+		g.writeClosed = true
+		close(g.closedCh)
+		close(g.readClosedCh)
+		close(g.writeClosedCh)
+	}
+	return g
+}
+
+// Conn wraps a [*wiretest.FaultConn] to explore per-Write and per-Read faults
+// while forwarding CloseRead, CloseWrite, Reset, and SetReadBufferSize.
+type Conn struct {
+	x         *T
+	fc        *wiretest.FaultConn
+	gate      *connGate
+	writeSite string
+	readSite  string
+	cfg       *streamConfig
+	writeAt   atomic.Uint64
+	readAt    atomic.Uint64
 }
 
 var _ net.Conn = (*Conn)(nil)
@@ -315,10 +353,6 @@ var _ net.Conn = (*Conn)(nil)
 // reuses its underlying [*wiretest.FaultConn] directly so [T.DropReplyConn] and
 // [T.HookAccept] controls target the same connection.
 func (x *T) WrapConn(c net.Conn, site string, opts ...StreamOption) *Conn {
-	return x.wrapConn(c, site, false, opts...)
-}
-
-func (x *T) wrapConn(c net.Conn, site string, fromListenerAccept bool, opts ...StreamOption) *Conn {
 	if c == nil {
 		panic("explore: nil net.Conn in WrapConn")
 	}
@@ -328,7 +362,6 @@ func (x *T) wrapConn(c net.Conn, site string, fromListenerAccept bool, opts ...S
 	cfg := newStreamConfig(opts)
 
 	var fc *wiretest.FaultConn
-	_, alreadyExploreConn := c.(*Conn)
 	switch v := c.(type) {
 	case *Conn:
 		fc = v.fc
@@ -337,7 +370,7 @@ func (x *T) wrapConn(c net.Conn, site string, fromListenerAccept bool, opts ...S
 	default:
 		fc = wiretest.WrapConn(c, wiretest.StreamFault{})
 	}
-	x.iter.registerWrappedConn(fc, fromListenerAccept && !alreadyExploreConn)
+	gate := x.iter.registerWrappedConn(fc)
 
 	writeSite := site
 	readSite := site
@@ -346,36 +379,13 @@ func (x *T) wrapConn(c net.Conn, site string, fromListenerAccept bool, opts ...S
 		readSite = site + ":read"
 	}
 
-	closedCh := make(chan struct{})
-	readClosedCh := make(chan struct{})
-	writeClosedCh := make(chan struct{})
-	state := connOpen
-	var readClosed, writeClosed bool
-	if x.iter.isConnClosed(fc) {
-		state = connClosed
-		readClosed = true
-		writeClosed = true
-		close(closedCh)
-		close(readClosedCh)
-		close(writeClosedCh)
-	}
-
 	return &Conn{
-		x:             x,
-		fc:            fc,
-		writeSite:     writeSite,
-		readSite:      readSite,
-		cfg:           cfg,
-		state:         state,
-		closedCh:      closedCh,
-		readClosed:    readClosed,
-		writeClosed:   writeClosed,
-		readClosedCh:  readClosedCh,
-		writeClosedCh: writeClosedCh,
-		readWake:      make(chan struct{}),
-		writeWake:     make(chan struct{}),
-		readFree:      make(chan struct{}),
-		writeFree:     make(chan struct{}),
+		x:         x,
+		fc:        fc,
+		gate:      gate,
+		writeSite: writeSite,
+		readSite:  readSite,
+		cfg:       cfg,
 	}
 }
 
@@ -384,7 +394,7 @@ func notifyExploreChan(ch *chan struct{}) {
 	*ch = make(chan struct{})
 }
 
-func waitExploreDeadline(dl time.Time, ch1, ch2, ch3, ch4 <-chan struct{}) {
+func waitExploreDeadline(dl time.Time, ch1, ch2, ch3, ch4, ch5, ch6, ch7 <-chan struct{}) {
 	var timerC <-chan time.Time
 	if !dl.IsZero() {
 		wait := time.Until(dl)
@@ -400,12 +410,15 @@ func waitExploreDeadline(dl time.Time, ch1, ch2, ch3, ch4 <-chan struct{}) {
 	case <-ch2:
 	case <-ch3:
 	case <-ch4:
+	case <-ch5:
+	case <-ch6:
+	case <-ch7:
 	case <-timerC:
 	}
 }
 
-func (c *Conn) stateErrLocked() error {
-	switch c.state {
+func (g *connGate) stateErrLocked() error {
+	switch g.state {
 	case connClosed:
 		return net.ErrClosed
 	case connDisconnected:
@@ -415,132 +428,216 @@ func (c *Conn) stateErrLocked() error {
 	}
 }
 
-func (c *Conn) dirStateErrLocked(isRead bool) error {
-	if err := c.stateErrLocked(); err != nil {
+func (g *connGate) dirStateErrLocked(isRead bool) error {
+	if err := g.stateErrLocked(); err != nil {
 		return err
 	}
-	if isRead && c.readClosed || !isRead && c.writeClosed {
+	if isRead && g.readClosed || !isRead && g.writeClosed {
 		return net.ErrClosed
 	}
 	return nil
 }
 
-func (c *Conn) dirErr(isRead bool) error {
-	c.mu.Lock()
-	err := c.dirStateErrLocked(isRead)
-	c.mu.Unlock()
+func (g *connGate) dirErr(isRead bool) error {
+	g.mu.Lock()
+	err := g.dirStateErrLocked(isRead)
+	g.mu.Unlock()
 	return err
 }
 
-func (c *Conn) checkLocked(isRead bool) error {
-	if err := c.dirStateErrLocked(isRead); err != nil {
-		return err
-	}
-	dl := c.writeDeadline
-	if isRead {
-		dl = c.readDeadline
-	}
-	if !dl.IsZero() && !time.Now().Before(dl) {
-		return os.ErrDeadlineExceeded
-	}
-	return nil
-}
-
-func (c *Conn) closeReadLocked() {
-	if !c.readClosed {
-		c.readClosed = true
-		close(c.readClosedCh)
+func (g *connGate) closeReadLocked() {
+	if !g.readClosed {
+		g.readClosed = true
+		close(g.readClosedCh)
 	}
 }
 
-func (c *Conn) closeWriteLocked() {
-	if !c.writeClosed {
-		c.writeClosed = true
-		close(c.writeClosedCh)
+func (g *connGate) closeWriteLocked() {
+	if !g.writeClosed {
+		g.writeClosed = true
+		close(g.writeClosedCh)
 	}
 }
 
-func (c *Conn) closeLocked() {
-	if c.state == connOpen {
-		close(c.closedCh)
+func (g *connGate) closeLocked() {
+	if g.state == connOpen {
+		close(g.closedCh)
 	}
-	c.state = connClosed
-	c.closeReadLocked()
-	c.closeWriteLocked()
+	g.state = connClosed
+	g.closeReadLocked()
+	g.closeWriteLocked()
 }
 
-func (c *Conn) acquireDir(isRead bool) error {
-	for {
-		c.mu.Lock()
-		if err := c.checkLocked(isRead); err != nil {
-			c.mu.Unlock()
-			return err
+func (g *connGate) disconnectLocked() bool {
+	if g.state != connOpen {
+		return false
+	}
+	g.state = connDisconnected
+	close(g.closedCh)
+	return true
+}
+
+func (g *connGate) markClosed() {
+	g.mu.Lock()
+	g.closeLocked()
+	g.mu.Unlock()
+}
+
+func (g *connGate) markDisconnected() {
+	g.mu.Lock()
+	g.disconnectLocked()
+	g.mu.Unlock()
+}
+
+func (g *connGate) markClosedFromIO(fc *wiretest.FaultConn, iter *iterState, isRead bool) {
+	var fullClose bool
+	g.mu.Lock()
+	if isRead && (g.readClosed || g.closingRead > 0) {
+		g.closeReadLocked()
+	} else if !isRead && (g.writeClosed || g.closingWrite > 0) {
+		g.closeWriteLocked()
+	} else {
+		g.closeLocked()
+		fullClose = true
+	}
+	g.mu.Unlock()
+	if fullClose {
+		iter.markConnClosed(fc)
+	}
+}
+
+func (g *connGate) syncFromSnapshot(fc *wiretest.FaultConn, iter *iterState, snap faultstate.ConnSnapshot) {
+	var markClosed, untrack bool
+	g.mu.Lock()
+	switch snap.Gate {
+	case faultstate.GateClosed:
+		if g.state != connClosed {
+			g.closeLocked()
+			markClosed = true
 		}
-		busy := &c.writeBusy
-		free := &c.writeFree
-		dl := c.writeDeadline
-		wake := c.writeWake
-		dirClosedCh := c.writeClosedCh
+	case faultstate.GateDisconnected:
+		if g.state == connOpen && g.disconnectLocked() {
+			untrack = true
+		}
+	}
+	if snap.Read.Closed {
+		g.closeReadLocked()
+	}
+	if snap.Write.Closed {
+		g.closeWriteLocked()
+	}
+	g.mu.Unlock()
+
+	if markClosed {
+		iter.markConnClosed(fc)
+	} else if untrack {
+		iter.untrackConn(fc)
+	}
+}
+
+func (g *connGate) acquireDir(fc *wiretest.FaultConn, iter *iterState, isRead bool) (faultstate.ConnSnapshot, error) {
+	for {
+		snap, ok := faultstate.InspectConn(fc)
+		if ok {
+			g.syncFromSnapshot(fc, iter, snap)
+		}
+
+		g.mu.Lock()
+		if err := g.dirStateErrLocked(isRead); err != nil {
+			g.mu.Unlock()
+			return snap, err
+		}
+		var dl time.Time
 		if isRead {
-			busy = &c.readBusy
-			free = &c.readFree
-			dl = c.readDeadline
-			wake = c.readWake
-			dirClosedCh = c.readClosedCh
+			dl = snap.Read.Deadline
+		} else {
+			dl = snap.Write.Deadline
+		}
+		if !dl.IsZero() && !time.Now().Before(dl) {
+			g.mu.Unlock()
+			return snap, os.ErrDeadlineExceeded
+		}
+		busy := &g.writeBusy
+		free := &g.writeFree
+		wake := g.writeWake
+		dirClosedCh := g.writeClosedCh
+		if isRead {
+			busy = &g.readBusy
+			free = &g.readFree
+			wake = g.readWake
+			dirClosedCh = g.readClosedCh
 		}
 		if !*busy {
 			*busy = true
-			c.mu.Unlock()
-			return nil
+			g.mu.Unlock()
+			if refreshed, ok := faultstate.InspectConn(fc); ok {
+				g.syncFromSnapshot(fc, iter, refreshed)
+				if err := g.dirErr(isRead); err != nil {
+					g.releaseDir(isRead)
+					return refreshed, err
+				}
+				rdl := refreshed.Write.Deadline
+				if isRead {
+					rdl = refreshed.Read.Deadline
+				}
+				if !rdl.IsZero() && !time.Now().Before(rdl) {
+					g.releaseDir(isRead)
+					return refreshed, os.ErrDeadlineExceeded
+				}
+				return refreshed, nil
+			}
+			return snap, nil
 		}
 		freeCh := *free
-		closedCh := c.closedCh
-		c.mu.Unlock()
+		closedCh := g.closedCh
+		g.mu.Unlock()
 
-		waitExploreDeadline(dl, closedCh, dirClosedCh, freeCh, wake)
+		var fcWake, fcClosedCh, fcDirClosedCh <-chan struct{}
+		if refreshed, ok := faultstate.InspectConn(fc); ok {
+			g.syncFromSnapshot(fc, iter, refreshed)
+			if err := g.dirErr(isRead); err != nil {
+				return refreshed, err
+			}
+			fcClosedCh = refreshed.ClosedCh
+			if isRead {
+				dl = refreshed.Read.Deadline
+				fcWake = refreshed.Read.Wake
+				fcDirClosedCh = refreshed.Read.ClosedCh
+			} else {
+				dl = refreshed.Write.Deadline
+				fcWake = refreshed.Write.Wake
+				fcDirClosedCh = refreshed.Write.ClosedCh
+			}
+			if !dl.IsZero() && !time.Now().Before(dl) {
+				return refreshed, os.ErrDeadlineExceeded
+			}
+		}
+
+		waitExploreDeadline(dl, closedCh, dirClosedCh, freeCh, wake, fcWake, fcClosedCh, fcDirClosedCh)
 	}
 }
 
-func (c *Conn) releaseDir(isRead bool) {
-	c.mu.Lock()
+func (g *connGate) releaseDir(isRead bool) {
+	g.mu.Lock()
 	if isRead {
-		c.readBusy = false
-		notifyExploreChan(&c.readFree)
+		g.readBusy = false
+		notifyExploreChan(&g.readFree)
 	} else {
-		c.writeBusy = false
-		notifyExploreChan(&c.writeFree)
+		g.writeBusy = false
+		notifyExploreChan(&g.writeFree)
 	}
-	c.mu.Unlock()
+	g.mu.Unlock()
 }
 
 func (c *Conn) markDisconnected() {
-	c.mu.Lock()
-	if c.state == connOpen {
-		c.state = connDisconnected
-		close(c.closedCh)
-	}
-	c.mu.Unlock()
+	c.gate.markDisconnected()
 	c.x.iter.untrackConn(c.fc)
 }
 
-func (c *Conn) markClosedFromIO(isRead bool) {
-	var fullClose bool
-	c.mu.Lock()
-	if isRead && (c.readClosed || c.closingRead > 0) {
-		c.closeReadLocked()
-	} else if !isRead && (c.writeClosed || c.closingWrite > 0) {
-		c.closeWriteLocked()
-	} else {
-		c.closeLocked()
-		fullClose = true
-	}
-	c.mu.Unlock()
-	if fullClose {
-		c.x.iter.markConnClosed(c.fc)
-	}
-}
-
 func (c *Conn) rawIO(isRead bool, buf []byte) (int, error) {
+	beforeSnap, hasSnap := faultstate.InspectConn(c.fc)
+	wasFailing := hasSnap && ((isRead && beforeSnap.Read.Failing) || (!isRead && beforeSnap.Write.Failing))
+
 	var n int
 	var err error
 	if isRead {
@@ -548,15 +645,24 @@ func (c *Conn) rawIO(isRead bool, buf []byte) (int, error) {
 	} else {
 		n, err = c.fc.Write(buf)
 	}
-	if err != nil {
+
+	afterSnap, hasAfter := faultstate.InspectConn(c.fc)
+	if hasAfter {
+		c.gate.syncFromSnapshot(c.fc, c.x.iter, afterSnap)
+	}
+	afterFailing := hasAfter && ((isRead && afterSnap.Read.Failing) || (!isRead && afterSnap.Write.Failing))
+
+	if err != nil && !wasFailing && !afterFailing {
 		if errors.Is(err, wiretest.ErrDisconnected) {
 			c.markDisconnected()
 		} else if errors.Is(err, net.ErrClosed) {
-			c.markClosedFromIO(isRead)
+			c.gate.markClosedFromIO(c.fc, c.x.iter, isRead)
 		}
 	}
+
 	if n == 0 && err != nil {
-		if gateErr := c.dirErr(isRead); gateErr != nil {
+		gateErr := c.gate.dirErr(isRead)
+		if errors.Is(gateErr, net.ErrClosed) || (hasSnap && beforeSnap.Gate == faultstate.GateDisconnected && gateErr != nil) {
 			return 0, gateErr
 		}
 	}
@@ -565,10 +671,7 @@ func (c *Conn) rawIO(isRead bool, buf []byte) (int, error) {
 
 func (c *Conn) teardownPartialReset() error {
 	c.markDisconnected()
-	rErr := c.fc.Reset()
-	if errors.Is(rErr, errors.ErrUnsupported) {
-		rErr = c.fc.Close()
-	}
+	rErr := faultstate.DisconnectReset(c.fc)
 	if rErr != nil && !errors.Is(rErr, net.ErrClosed) {
 		return rErr
 	}
@@ -577,44 +680,54 @@ func (c *Conn) teardownPartialReset() error {
 
 func (c *Conn) transfer(isRead bool, buf []byte) (int, error) {
 	if len(buf) == 0 {
-		if err := c.dirErr(isRead); err != nil {
+		if snap, ok := faultstate.InspectConn(c.fc); ok {
+			c.gate.syncFromSnapshot(c.fc, c.x.iter, snap)
+		}
+		if err := c.gate.dirErr(isRead); err != nil {
 			return 0, err
 		}
 		return c.rawIO(isRead, buf)
 	}
-	if err := c.acquireDir(isRead); err != nil {
+	snap, err := c.gate.acquireDir(c.fc, c.x.iter, isRead)
+	if err != nil {
 		return 0, err
 	}
-	defer c.releaseDir(isRead)
+	defer c.gate.releaseDir(isRead)
 
 	if !isRead {
 		if act, ok := c.x.iter.popQueuedConnDrop(c.fc); ok {
 			c.x.bumpProgress()
-			c.fc.DropNext(wiretest.DirOutbound, act)
-			defer c.fc.DropNext(wiretest.DirOutbound, wiretest.DropNone)
+			token, _ := faultstate.ArmDrop(c.fc, false, uint8(act))
+			defer faultstate.ClearDropIfToken(c.fc, false, token)
 			return c.rawIO(false, buf)
 		}
 	}
 
 	var (
 		site    string
+		faults  []TransferFault
 		names   []string
 		byName  map[string]TransferFault
 		counter *atomic.Uint64
 		dir     wiretest.Direction
+		dirSnap faultstate.DirSnapshot
 	)
 	if isRead {
 		site = c.readSite
+		faults = c.cfg.readFaults
 		names = c.cfg.readNames
 		byName = c.cfg.readByName
 		counter = &c.readAt
 		dir = wiretest.DirInbound
+		dirSnap = snap.Read
 	} else {
 		site = c.writeSite
+		faults = c.cfg.writeFaults
 		names = c.cfg.writeNames
 		byName = c.cfg.writeByName
 		counter = &c.writeAt
 		dir = wiretest.DirOutbound
+		dirSnap = snap.Write
 	}
 
 	if len(names) == 0 {
@@ -637,13 +750,30 @@ func (c *Conn) transfer(isRead bool, buf []byte) (int, error) {
 		if !c.cfg.filter(info) {
 			return c.rawIO(isRead, buf)
 		}
+		if refreshed, ok := faultstate.InspectConn(c.fc); ok {
+			c.gate.syncFromSnapshot(c.fc, c.x.iter, refreshed)
+			if err := c.gate.dirErr(isRead); err != nil {
+				return 0, err
+			}
+			if isRead {
+				dirSnap = refreshed.Read
+			} else {
+				dirSnap = refreshed.Write
+			}
+			if !dirSnap.Deadline.IsZero() && !time.Now().Before(dirSnap.Deadline) {
+				return 0, os.ErrDeadlineExceeded
+			}
+		}
 	}
 
-	act := c.x.Point(site, names...)
+	eligible := eligibleTransferNames(faults, dirSnap)
+	act, pending := c.x.prepareTransferPoint(site, names, eligible, func(name string) bool {
+		return byName[name].kind == transferDrop
+	})
 	if act == "" {
 		return c.rawIO(isRead, buf)
 	}
-	return byName[act].execute(c, isRead, dir, buf)
+	return byName[act].execute(c, isRead, dir, buf, pending)
 }
 
 // FaultConn returns the underlying [*wiretest.FaultConn].
@@ -660,16 +790,16 @@ func (c *Conn) Read(b []byte) (int, error) {
 // Write writes p to the underlying [*wiretest.FaultConn], evaluating any
 // configured [WithWriteFaults] on non-empty writes unless an armed one-shot
 // [T.DropReplyConn], [T.DropReplyAddr], or [AcceptDropOutbound] drop is already
-// pending on this connection.
+// pending on this connection. A queued or migrated reply drop is owned by the
+// next non-empty Write attempt and disarmed if that Write fails before
+// consuming the drop.
 func (c *Conn) Write(p []byte) (int, error) {
 	return c.transfer(false, p)
 }
 
 // Close closes the underlying connection and removes it from live reply-drop tracking.
 func (c *Conn) Close() error {
-	c.mu.Lock()
-	c.closeLocked()
-	c.mu.Unlock()
+	c.gate.markClosed()
 	c.x.iter.markConnClosed(c.fc)
 	return c.fc.Close()
 }
@@ -681,44 +811,42 @@ func (c *Conn) Reset() error {
 	if err != nil && errors.Is(err, errors.ErrUnsupported) {
 		return err
 	}
-	c.mu.Lock()
-	c.closeLocked()
-	c.mu.Unlock()
+	c.gate.markClosed()
 	c.x.iter.markConnClosed(c.fc)
 	return err
 }
 
 // CloseRead half-closes the read side of the underlying [*wiretest.FaultConn].
 func (c *Conn) CloseRead() error {
-	c.mu.Lock()
-	c.closingRead++
-	c.mu.Unlock()
+	c.gate.mu.Lock()
+	c.gate.closingRead++
+	c.gate.mu.Unlock()
 
 	err := c.fc.CloseRead()
 
-	c.mu.Lock()
-	c.closingRead--
+	c.gate.mu.Lock()
+	c.gate.closingRead--
 	if err == nil {
-		c.closeReadLocked()
+		c.gate.closeReadLocked()
 	}
-	c.mu.Unlock()
+	c.gate.mu.Unlock()
 	return err
 }
 
 // CloseWrite half-closes the write side of the underlying [*wiretest.FaultConn].
 func (c *Conn) CloseWrite() error {
-	c.mu.Lock()
-	c.closingWrite++
-	c.mu.Unlock()
+	c.gate.mu.Lock()
+	c.gate.closingWrite++
+	c.gate.mu.Unlock()
 
 	err := c.fc.CloseWrite()
 
-	c.mu.Lock()
-	c.closingWrite--
+	c.gate.mu.Lock()
+	c.gate.closingWrite--
 	if err == nil {
-		c.closeWriteLocked()
+		c.gate.closeWriteLocked()
 	}
-	c.mu.Unlock()
+	c.gate.mu.Unlock()
 	return err
 }
 
@@ -742,12 +870,10 @@ func (c *Conn) SetDeadline(t time.Time) error {
 	if err := c.fc.SetDeadline(t); err != nil {
 		return err
 	}
-	c.mu.Lock()
-	c.readDeadline = t
-	c.writeDeadline = t
-	notifyExploreChan(&c.readWake)
-	notifyExploreChan(&c.writeWake)
-	c.mu.Unlock()
+	c.gate.mu.Lock()
+	notifyExploreChan(&c.gate.readWake)
+	notifyExploreChan(&c.gate.writeWake)
+	c.gate.mu.Unlock()
 	return nil
 }
 
@@ -756,10 +882,9 @@ func (c *Conn) SetReadDeadline(t time.Time) error {
 	if err := c.fc.SetReadDeadline(t); err != nil {
 		return err
 	}
-	c.mu.Lock()
-	c.readDeadline = t
-	notifyExploreChan(&c.readWake)
-	c.mu.Unlock()
+	c.gate.mu.Lock()
+	notifyExploreChan(&c.gate.readWake)
+	c.gate.mu.Unlock()
 	return nil
 }
 
@@ -768,10 +893,9 @@ func (c *Conn) SetWriteDeadline(t time.Time) error {
 	if err := c.fc.SetWriteDeadline(t); err != nil {
 		return err
 	}
-	c.mu.Lock()
-	c.writeDeadline = t
-	notifyExploreChan(&c.writeWake)
-	c.mu.Unlock()
+	c.gate.mu.Lock()
+	notifyExploreChan(&c.gate.writeWake)
+	c.gate.mu.Unlock()
 	return nil
 }
 
@@ -816,7 +940,7 @@ func (l *Listener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	wrapped := l.x.wrapConn(raw, l.site, true, l.opts...)
+	wrapped := l.x.WrapConn(raw, l.site, l.opts...)
 	l.x.iter.trackConn(wrapped.RemoteAddr(), wrapped.FaultConn())
 	return wrapped, nil
 }

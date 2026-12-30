@@ -141,6 +141,7 @@ func (o *OpScope) FailBefore() bool {
 	target := stepTarget{site: o.site, at: o.at}
 
 	iter.mu.Lock()
+	iter.resolvePendingDropsLocked()
 	if o.beforeCalled {
 		iter.mu.Unlock()
 		panic("explore: OpScope.FailBefore called more than once")
@@ -180,6 +181,7 @@ func (o *OpScope) FailAfter() bool {
 	target := stepTarget{site: o.site, at: o.at}
 
 	iter.mu.Lock()
+	iter.resolvePendingDropsLocked()
 	if o.abortedBefore {
 		iter.mu.Unlock()
 		panic("explore: OpScope.FailAfter called after FailBefore returned true")
