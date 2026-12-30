@@ -252,3 +252,5 @@
 2026-12-30  found@4122ed2                jpillora/chisel               https://github.com/jpillora/chisel/issues/639            SSH_TIMEOUT has no effect: a server that goes silent in the SSH handshake blocks the client for good
 2026-12-30  found@4122ed2                jpillora/chisel               to be reported                                           a silent SOCKS proxy blocks the client for good, WS_TIMEOUT covers only HTTP CONNECT proxies
 2026-12-30  found@4122ed2                jpillora/chisel               to be reported                                           reverse remotes keep listening and serving after an embedded server was closed
+2026-12-30  found@ffbcb41                fatedier/frp                  https://github.com/fatedier/frp/issues/5810              one server plugin call that times out leaves the proxy dead until frpc restarts
+2026-12-30  found@ffbcb41                fatedier/frp                  https://github.com/fatedier/frp/issues/5811              a download that pauses for over 5 minutes ends early with a clean end of file (tcpMux)
