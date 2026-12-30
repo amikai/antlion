@@ -87,7 +87,7 @@ func TestRedisRefusedClaims(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.pending >= batch && os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-				t.Skip("upstream bug in ThreeDotsLabs/watermill-redisstream v1.4.5, not reported yet: a new subscriber reads nothing while ShouldClaimPendingMessage refuses a full page of pending messages")
+				t.Skip("upstream bug in ThreeDotsLabs/watermill-redisstream v1.4.5, https://github.com/ThreeDotsLabs/watermill/issues/732: a new subscriber reads nothing while ShouldClaimPendingMessage refuses a full page of pending messages")
 			}
 			testRedis(t, func(t *testing.T, vnet *wiretest.Net) {
 				client := redisClient(vnet.Dialer("10.0.0.1"))

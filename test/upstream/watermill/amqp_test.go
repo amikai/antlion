@@ -114,7 +114,7 @@ func TestAMQPSubscribeContextCancel(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.held > 0 && os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-				t.Skip("upstream bug in ThreeDotsLabs/watermill-amqp v3.1.0, not reported yet: a subscription that holds a message ignores its cancelled context")
+				t.Skip("upstream bug in ThreeDotsLabs/watermill-amqp v3.1.0, https://github.com/ThreeDotsLabs/watermill/issues/730: a subscription that holds a message ignores its cancelled context")
 			}
 			synctest.Test(t, func(t *testing.T) {
 				broker := newAMQPBroker(t)

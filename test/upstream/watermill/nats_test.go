@@ -36,7 +36,7 @@ func TestJetStreamContextCancelWithBacklog(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.backlog > 1 && os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-				t.Skip("upstream bug in ThreeDotsLabs/watermill-nats v2.2.0, not reported yet: cancelling the context of a jetstream subscription with buffered messages panics with a send on a closed channel")
+				t.Skip("upstream bug in ThreeDotsLabs/watermill-nats v2.2.0, https://github.com/ThreeDotsLabs/watermill/issues/731: cancelling the context of a jetstream subscription with buffered messages panics with a send on a closed channel")
 			}
 			url := startNATS(t, "topic")
 			nc, err := nats.Connect(url)
