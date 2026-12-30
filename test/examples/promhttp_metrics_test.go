@@ -16,7 +16,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/prometheus/client_golang/prometheus/testutil"
-	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -24,272 +23,222 @@ import (
 const (
 	promPrimaryAddr = "10.0.1.1:8080"
 	promBackupAddr  = "10.0.1.2:8080"
-	promClientIP    = "10.0.0.10"
 )
 
 func TestPromHTTPFailoverMetricsAndTailLatency(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		vnet := wiretest.NewNet(1)
-		defer vnet.Close()
+		t.Cleanup(func() { _ = vnet.Close() })
 
-		var primaryFail503 atomic.Bool
-		primaryStop := promStartServer(vnet, promPrimaryAddr, func(w http.ResponseWriter, r *http.Request) {
-			if primaryFail503.Load() {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = io.WriteString(w, "primary unavailable\n")
+		var primaryDown atomic.Bool
+		primary := promStartServer(t, vnet, promPrimaryAddr, func(w http.ResponseWriter, r *http.Request) {
+			if primaryDown.Load() {
+				http.Error(w, "primary unavailable", http.StatusServiceUnavailable)
 				return
 			}
 			_, _ = io.WriteString(w, "primary-ok")
 		})
-		defer primaryStop()
-
-		backupStop := promStartServer(vnet, promBackupAddr, func(w http.ResponseWriter, r *http.Request) {
+		backup := promStartServer(t, vnet, promBackupAddr, func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, "backup-ok")
 		})
-		defer backupStop()
+		fc := newPromFailoverClient(t, vnet)
 
-		clientHost := &net.IPAddr{IP: net.ParseIP(promClientIP)}
-		primaryHost := &net.IPAddr{IP: net.ParseIP("10.0.1.1")}
-		backupHost := &net.IPAddr{IP: net.ParseIP("10.0.1.2")}
+		link := func(cfg wiretest.StreamConfig) {
+			cfg.MinDelay = 5 * time.Millisecond
+			cfg.Direction = wiretest.DirOutbound
+			vnet.SetLinkStreamConfig(fc.addr, primary, cfg)
+		}
+		link(wiretest.StreamConfig{})
+		vnet.SetLinkStreamConfig(fc.addr, backup, wiretest.StreamConfig{MinDelay: 5 * time.Millisecond, Direction: wiretest.DirOutbound})
 
-		vnet.SetLinkStreamConfig(clientHost, primaryHost, wiretest.StreamConfig{
-			MinDelay:  5 * time.Millisecond,
-			Direction: wiretest.DirOutbound,
-		})
-		vnet.SetLinkStreamConfig(clientHost, backupHost, wiretest.StreamConfig{
-			MinDelay:  5 * time.Millisecond,
-			Direction: wiretest.DirOutbound,
-		})
+		assert.Equal(t, "primary-ok", fc.mustGet(t))
 
-		fc := newPromFailoverClient(vnet, false)
-		defer fc.transport.CloseIdleConnections()
-
-		body, err := fc.get(t.Context(), "/health")
-		require.NoError(t, err)
-		assert.Equal(t, "primary-ok", body)
-
-		fc.transport.CloseIdleConnections()
-		synctest.Wait()
-		vnet.SetLinkStreamConfig(clientHost, primaryHost, wiretest.StreamConfig{
-			MinDelay:  5 * time.Millisecond,
-			TailRate:  1.0,
-			TailDelay: 500 * time.Millisecond,
-			Direction: wiretest.DirOutbound,
-		})
-
+		fc.closeIdle()
+		link(wiretest.StreamConfig{TailRate: 1, TailDelay: 500 * time.Millisecond})
 		start := time.Now()
-		body, err = fc.get(t.Context(), "/health")
-		require.NoError(t, err)
-		assert.Equal(t, "primary-ok", body)
-		assert.InDelta(t, 0.505, time.Since(start).Seconds(), 0.05)
+		assert.Equal(t, "primary-ok", fc.mustGet(t))
+		assert.Equal(t, 505*time.Millisecond, time.Since(start))
 
-		vnet.SetLinkStreamConfig(clientHost, primaryHost, wiretest.StreamConfig{
-			MinDelay:  5 * time.Millisecond,
-			Direction: wiretest.DirOutbound,
-		})
-		fc.transport.CloseIdleConnections()
-		synctest.Wait()
+		fc.closeIdle()
+		link(wiretest.StreamConfig{})
+		primaryDown.Store(true)
+		assert.Equal(t, "backup-ok", fc.mustGet(t))
 
-		primaryFail503.Store(true)
-		body, err = fc.get(t.Context(), "/health")
-		require.NoError(t, err)
-		assert.Equal(t, "backup-ok", body)
-
-		primaryFail503.Store(false)
-		fc.transport.CloseIdleConnections()
-		time.Sleep(10 * time.Millisecond)
-		vnet.Isolate(primaryHost)
+		primaryDown.Store(false)
+		fc.closeIdle()
+		vnet.Isolate(primary)
 		start = time.Now()
-		body, err = fc.get(t.Context(), "/health")
-		require.NoError(t, err)
-		assert.Equal(t, "backup-ok", body)
+		assert.Equal(t, "backup-ok", fc.mustGet(t))
 		assert.GreaterOrEqual(t, time.Since(start), 2*time.Second)
 
-		expected := `
-# HELP http_client_failovers_total Failovers from primary to backup upstream.
+		require.NoError(t, testutil.GatherAndCompare(fc.registry, strings.NewReader(`
+# HELP http_client_failovers_total Failovers from primary to backup.
 # TYPE http_client_failovers_total counter
 http_client_failovers_total 2
-# HELP http_client_in_flight_requests In-flight HTTP client RoundTrip calls.
+# HELP http_client_got_conn_total Connections handed to requests.
+# TYPE http_client_got_conn_total counter
+http_client_got_conn_total 5
+# HELP http_client_in_flight_requests In-flight RoundTrip calls.
 # TYPE http_client_in_flight_requests gauge
 http_client_in_flight_requests 0
-# HELP http_client_requests_total Completed HTTP client responses by status code and method.
+# HELP http_client_put_idle_conn_total Connections returned to the idle pool.
+# TYPE http_client_put_idle_conn_total counter
+http_client_put_idle_conn_total 5
+# HELP http_client_request_duration_seconds RoundTrip latency.
+# TYPE http_client_request_duration_seconds histogram
+http_client_request_duration_seconds_bucket{code="200",method="get",le="0.05"} 3
+http_client_request_duration_seconds_bucket{code="200",method="get",le="0.25"} 3
+http_client_request_duration_seconds_bucket{code="200",method="get",le="1"} 4
+http_client_request_duration_seconds_bucket{code="200",method="get",le="5"} 4
+http_client_request_duration_seconds_bucket{code="200",method="get",le="+Inf"} 4
+http_client_request_duration_seconds_sum{code="200",method="get"} 0.52
+http_client_request_duration_seconds_count{code="200",method="get"} 4
+http_client_request_duration_seconds_bucket{code="503",method="get",le="0.05"} 1
+http_client_request_duration_seconds_bucket{code="503",method="get",le="0.25"} 1
+http_client_request_duration_seconds_bucket{code="503",method="get",le="1"} 1
+http_client_request_duration_seconds_bucket{code="503",method="get",le="5"} 1
+http_client_request_duration_seconds_bucket{code="503",method="get",le="+Inf"} 1
+http_client_request_duration_seconds_sum{code="503",method="get"} 0.005
+http_client_request_duration_seconds_count{code="503",method="get"} 1
+# HELP http_client_requests_total Responses by status code and method.
 # TYPE http_client_requests_total counter
 http_client_requests_total{code="200",method="get"} 4
 http_client_requests_total{code="503",method="get"} 1
-`
-		require.NoError(t, testutil.GatherAndCompare(
-			fc.registry,
-			strings.NewReader(expected),
-			"http_client_failovers_total",
-			"http_client_in_flight_requests",
-			"http_client_requests_total",
-		))
-
-		buckets := promHistogramBuckets(t, fc.registry, "http_client_request_duration_seconds", "200", "get")
-		assert.Equal(t, uint64(3), buckets[0.05])
-		assert.Equal(t, uint64(3), buckets[0.25])
-		assert.Equal(t, uint64(4), buckets[1.0])
-		assert.Equal(t, uint64(4), buckets[5.0])
+`)))
 
 		vnet.HealAll()
-		fc.transport.CloseIdleConnections()
-		time.Sleep(10 * time.Millisecond)
+		fc.closeIdle()
 		assert.Zero(t, vnet.ActiveConnections())
-		assert.Equal(t, 5.0, testutil.ToFloat64(fc.gotConn))
-		assert.Equal(t, 5.0, testutil.ToFloat64(fc.putIdleConn))
 	})
 }
 
 func TestPromHTTPDetectsUnclosedErrorBodyLeak(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		vnet := wiretest.NewNet(1)
-		defer vnet.Close()
+		t.Cleanup(func() { _ = vnet.Close() })
 
-		primaryStop := promStartServer(vnet, promPrimaryAddr, func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = io.WriteString(w, strings.Repeat("error-payload-", 64))
+		primary := promStartServer(t, vnet, promPrimaryAddr, func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, strings.Repeat("error-payload-", 64), http.StatusServiceUnavailable)
 		})
-		defer primaryStop()
-
-		backupStop := promStartServer(vnet, promBackupAddr, func(w http.ResponseWriter, r *http.Request) {
+		backup := promStartServer(t, vnet, promBackupAddr, func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, "backup-ok")
 		})
-		defer backupStop()
+		fc := newPromFailoverClient(t, vnet)
+		fc.leakErrBody = true
 
-		primaryHost := &net.IPAddr{IP: net.ParseIP("10.0.1.1")}
-		backupHost := &net.IPAddr{IP: net.ParseIP("10.0.1.2")}
+		assert.Equal(t, "backup-ok", fc.mustGet(t))
+		fc.closeIdle()
 
-		fc := newPromFailoverClient(vnet, true)
-		defer fc.transport.CloseIdleConnections()
-
-		body, err := fc.get(t.Context(), "/items")
-		require.NoError(t, err)
-		assert.Equal(t, "backup-ok", body)
-
-		fc.transport.CloseIdleConnections()
-		synctest.Wait()
-
-		// InstrumentRoundTripperInFlight decrements when RoundTrip returns headers, so inFlight alone drops to 0 while Trace and wiretest expose the leaked 503 body connection.
-		assert.Equal(t, 0.0, testutil.ToFloat64(fc.inFlight))
+		// InstrumentRoundTripperInFlight decrements when RoundTrip returns headers, so the gauge cannot see a body that is never closed.
+		assert.Zero(t, testutil.ToFloat64(fc.inFlight))
 		assert.Equal(t, 2.0, testutil.ToFloat64(fc.gotConn))
 		assert.Equal(t, 1.0, testutil.ToFloat64(fc.putIdleConn))
-		assert.Equal(t, 1, vnet.ActiveConnections(primaryHost))
-		assert.Equal(t, 0, vnet.ActiveConnections(backupHost))
+		assert.Equal(t, 1, vnet.ActiveConnections(primary))
+		assert.Zero(t, vnet.ActiveConnections(backup))
 	})
 }
 
 type promFailoverClient struct {
+	addr        net.Addr
 	registry    *prometheus.Registry
 	transport   *http.Transport
-	httpClient  *http.Client
+	client      *http.Client
 	inFlight    prometheus.Gauge
-	requests    *prometheus.CounterVec
-	durations   *prometheus.HistogramVec
 	failovers   prometheus.Counter
 	gotConn     prometheus.Counter
 	putIdleConn prometheus.Counter
 	leakErrBody bool
 }
 
-func newPromFailoverClient(vnet *wiretest.Net, leakErrorBody bool) *promFailoverClient {
-	reg := prometheus.NewRegistry()
-	inFlight := prometheus.NewGauge(prometheus.GaugeOpts{
-		Name: "http_client_in_flight_requests",
-		Help: "In-flight HTTP client RoundTrip calls.",
-	})
-	requests := prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "http_client_requests_total",
-		Help: "Completed HTTP client responses by status code and method.",
-	}, []string{"code", "method"})
+func newPromFailoverClient(t *testing.T, vnet *wiretest.Net) *promFailoverClient {
+	t.Helper()
+	inFlight := prometheus.NewGauge(prometheus.GaugeOpts{Name: "http_client_in_flight_requests", Help: "In-flight RoundTrip calls."})
+	requests := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "http_client_requests_total", Help: "Responses by status code and method."}, []string{"code", "method"})
 	durations := prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "http_client_request_duration_seconds",
-		Help:    "HTTP client RoundTrip latency distribution.",
-		Buckets: []float64{0.05, 0.25, 1.0, 5.0},
+		Help:    "RoundTrip latency.",
+		Buckets: []float64{0.05, 0.25, 1, 5},
 	}, []string{"code", "method"})
-	failovers := prometheus.NewCounter(prometheus.CounterOpts{
-		Name: "http_client_failovers_total",
-		Help: "Failovers from primary to backup upstream.",
-	})
-	gotConn := prometheus.NewCounter(prometheus.CounterOpts{
-		Name: "http_client_got_conn_total",
-		Help: "Connections acquired by HTTP requests.",
-	})
-	putIdleConn := prometheus.NewCounter(prometheus.CounterOpts{
-		Name: "http_client_put_idle_conn_total",
-		Help: "Connections returned cleanly to the HTTP idle pool.",
-	})
+	failovers := prometheus.NewCounter(prometheus.CounterOpts{Name: "http_client_failovers_total", Help: "Failovers from primary to backup."})
+	gotConn := prometheus.NewCounter(prometheus.CounterOpts{Name: "http_client_got_conn_total", Help: "Connections handed to requests."})
+	putIdleConn := prometheus.NewCounter(prometheus.CounterOpts{Name: "http_client_put_idle_conn_total", Help: "Connections returned to the idle pool."})
+	reg := prometheus.NewRegistry()
 	reg.MustRegister(inFlight, requests, durations, failovers, gotConn, putIdleConn)
 
-	dialer := vnet.Dialer(promClientIP)
+	dialer := vnet.Dialer("10.0.0.10")
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			dialCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			defer cancel()
-			return dialer.DialContext(dialCtx, network, addr)
+			return dialer.DialContext(ctx, network, addr)
 		},
 		ResponseHeaderTimeout: 2 * time.Second,
 	}
-	trace := &promhttp.InstrumentTrace{
+	t.Cleanup(transport.CloseIdleConnections)
+
+	var rt http.RoundTripper = transport
+	rt = promhttp.InstrumentRoundTripperTrace(&promhttp.InstrumentTrace{
 		GotConn:     func(float64) { gotConn.Inc() },
 		PutIdleConn: func(float64) { putIdleConn.Inc() },
-	}
-	var rt http.RoundTripper = transport
-	rt = promhttp.InstrumentRoundTripperTrace(trace, rt)
+	}, rt)
 	rt = promhttp.InstrumentRoundTripperDuration(durations, rt)
 	rt = promhttp.InstrumentRoundTripperCounter(requests, rt)
 	rt = promhttp.InstrumentRoundTripperInFlight(inFlight, rt)
 
 	return &promFailoverClient{
+		addr:        dialer.Addr(),
 		registry:    reg,
 		transport:   transport,
-		httpClient:  &http.Client{Transport: rt},
+		client:      &http.Client{Transport: rt},
 		inFlight:    inFlight,
-		requests:    requests,
-		durations:   durations,
 		failovers:   failovers,
 		gotConn:     gotConn,
 		putIdleConn: putIdleConn,
-		leakErrBody: leakErrorBody,
 	}
 }
 
-func (c *promFailoverClient) get(ctx context.Context, path string) (string, error) {
-	body, status, err := c.doAttempt(ctx, "http://"+promPrimaryAddr+path)
-	if err == nil && status < 500 {
-		return body, nil
+func (c *promFailoverClient) mustGet(t *testing.T) string {
+	t.Helper()
+	body, err := c.attempt(t.Context(), promPrimaryAddr)
+	if err == nil {
+		return body
 	}
 	c.failovers.Inc()
-	body, status, err = c.doAttempt(ctx, "http://"+promBackupAddr+path)
+	body, err = c.attempt(t.Context(), promBackupAddr)
+	require.NoError(t, err)
+	return body
+}
+
+func (c *promFailoverClient) attempt(ctx context.Context, addr string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/", nil)
 	if err != nil {
 		return "", err
 	}
-	if status >= 500 {
-		return "", fmt.Errorf("backup status %d", status)
-	}
-	return body, nil
-}
-
-func (c *promFailoverClient) doAttempt(ctx context.Context, url string) (string, int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	resp, err := c.client.Do(req)
 	if err != nil {
-		return "", 0, err
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return "", 0, err
+		return "", err
 	}
 	if resp.StatusCode >= 500 && c.leakErrBody {
-		return "", resp.StatusCode, nil
+		return "", fmt.Errorf("status %d", resp.StatusCode)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", resp.StatusCode, err
+		return "", err
 	}
-	return string(data), resp.StatusCode, nil
+	if resp.StatusCode >= 500 {
+		return "", fmt.Errorf("status %d", resp.StatusCode)
+	}
+	return string(data), nil
 }
 
-func promStartServer(vnet *wiretest.Net, addr string, handler http.HandlerFunc) func() {
+func (c *promFailoverClient) closeIdle() {
+	c.transport.CloseIdleConnections()
+	time.Sleep(10 * time.Millisecond)
+}
+
+func promStartServer(t *testing.T, vnet *wiretest.Net, addr string, handler http.HandlerFunc) net.Addr {
+	t.Helper()
 	ln := vnet.MustListen("tcp", addr)
 	srv := &http.Server{Handler: handler}
 	done := make(chan struct{})
@@ -297,45 +246,9 @@ func promStartServer(vnet *wiretest.Net, addr string, handler http.HandlerFunc) 
 		defer close(done)
 		_ = srv.Serve(ln)
 	}()
-	return func() {
+	t.Cleanup(func() {
 		_ = srv.Close()
 		<-done
-	}
-}
-
-func promHistogramBuckets(
-	t *testing.T,
-	gatherer prometheus.Gatherer,
-	metricName, code, method string,
-) map[float64]uint64 {
-	t.Helper()
-	families, err := gatherer.Gather()
-	require.NoError(t, err)
-	for _, fam := range families {
-		if fam.GetName() != metricName {
-			continue
-		}
-		for _, m := range fam.GetMetric() {
-			if !promHasLabels(m, map[string]string{"code": code, "method": method}) {
-				continue
-			}
-			out := make(map[float64]uint64, len(m.GetHistogram().GetBucket()))
-			for _, b := range m.GetHistogram().GetBucket() {
-				out[b.GetUpperBound()] = b.GetCumulativeCount()
-			}
-			return out
-		}
-	}
-	t.Fatalf("histogram %s{code=%q,method=%q} not found", metricName, code, method)
-	return nil
-}
-
-func promHasLabels(m *dto.Metric, want map[string]string) bool {
-	matched := 0
-	for _, lp := range m.GetLabel() {
-		if v, ok := want[lp.GetName()]; ok && v == lp.GetValue() {
-			matched++
-		}
-	}
-	return matched == len(want)
+	})
+	return ln.Addr()
 }
