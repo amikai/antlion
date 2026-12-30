@@ -817,44 +817,45 @@ type envRestore struct {
 }
 
 type iterState struct {
-	mu           lock.Mutex
-	runIdx       int
-	plan         Plan
-	maxFaults    int
-	maxPerSite   uint64
-	isReplay     bool
-	targets      map[stepTarget]string
-	fired        map[stepTarget]bool
-	siteCounts   map[string]uint64
-	openBefore   map[string][]*OpScope
-	discovered   []Step
-	preFirst     []Step
-	preFirstSeen map[Step]bool
-	faultPoints  uint64
-	seq          int
-	allTrace     []TraceEvent
-	injected     []TraceEvent
-	pendingDrops []*pendingPoint
-	helperPCs    map[uintptr]struct{}
-	helperNames  map[string]struct{}
-	logs         []string
-	cleanups     []func()
-	tempDirs     []string
-	artifactDir  string
-	envRestores  []envRestore
-	origWD       string
-	hostRetired  bool
-	bubbleTag    string
-	finished     bool
-	onStall      []func()
-	stallCbDone  <-chan struct{}
-	failures     []Failure
-	stagedTrue   map[string]int
-	startTime    time.Time
-	progressSeq  atomic.Uint64
-	stallCh      chan stallNotification
-	failed       atomic.Bool
-	skipped      atomic.Bool
+	mu             lock.Mutex
+	runIdx         int
+	plan           Plan
+	maxFaults      int
+	maxPerSite     uint64
+	isReplay       bool
+	targets        map[stepTarget]string
+	fired          map[stepTarget]bool
+	siteCounts     map[string]uint64
+	openBefore     map[string][]*OpScope
+	discovered     []Step
+	preFirst       []Step
+	preFirstSeen   map[Step]bool
+	faultPoints    uint64
+	seq            int
+	recentPass     []TraceEvent
+	recentPassHead int
+	injected       []TraceEvent
+	pendingDrops   []*pendingPoint
+	helperPCs      map[uintptr]struct{}
+	helperNames    map[string]struct{}
+	logs           []string
+	cleanups       []func()
+	tempDirs       []string
+	artifactDir    string
+	envRestores    []envRestore
+	origWD         string
+	hostRetired    bool
+	bubbleTag      string
+	finished       bool
+	onStall        []func()
+	stallCbDone    <-chan struct{}
+	failures       []Failure
+	stagedTrue     map[string]int
+	startTime      time.Time
+	progressSeq    atomic.Uint64
+	stallCh        chan stallNotification
+	failed         atomic.Bool
+	skipped        atomic.Bool
 
 	netMu            lock.Mutex
 	nets             map[*wiretest.Net]*netBinding
@@ -967,22 +968,30 @@ func (s *iterState) stallCallbackDone() (<-chan struct{}, Failure) {
 }
 
 func (s *iterState) compactTraceLocked() []TraceEvent {
-	if len(s.allTrace) <= maxRecentPassTrace+len(s.injected) {
-		return slices.Clone(s.allTrace)
+	nInj := len(s.injected)
+	nPass := len(s.recentPass)
+	if nInj == 0 && nPass == 0 {
+		return nil
 	}
-	keepPass := maxRecentPassTrace
-	var tail []TraceEvent
-	for i := len(s.allTrace) - 1; i >= 0; i-- {
-		ev := s.allTrace[i]
-		if ev.Injected {
-			tail = append(tail, ev)
-		} else if keepPass > 0 {
-			keepPass--
-			tail = append(tail, ev)
+	out := make([]TraceEvent, 0, nInj+nPass)
+	i, j := 0, 0
+	for i < nInj && j < nPass {
+		passEv := s.recentPass[(s.recentPassHead+j)%nPass]
+		if s.injected[i].Seq < passEv.Seq {
+			out = append(out, s.injected[i])
+			i++
+		} else {
+			out = append(out, passEv)
+			j++
 		}
 	}
-	slices.Reverse(tail)
-	return tail
+	if i < nInj {
+		out = append(out, s.injected[i:]...)
+	}
+	for ; j < nPass; j++ {
+		out = append(out, s.recentPass[(s.recentPassHead+j)%nPass])
+	}
+	return out
 }
 
 func (s *iterState) recordFailure(kind FailureKind, msg, file string, line int, stack string) {
@@ -1548,12 +1557,11 @@ func (s *iterState) recordInjectedLocked(target stepTarget, action string, frame
 		Func:     frame.Function,
 	}
 	s.injected = append(s.injected, ev)
-	s.allTrace = append(s.allTrace, ev)
 }
 
 func (s *iterState) recordPassLocked(target stepTarget, frame runtime.Frame, elapsed time.Duration) {
 	s.seq++
-	s.allTrace = append(s.allTrace, TraceEvent{
+	ev := TraceEvent{
 		Seq:      s.seq,
 		Elapsed:  elapsed,
 		Site:     target.site,
@@ -1563,7 +1571,13 @@ func (s *iterState) recordPassLocked(target stepTarget, frame runtime.Frame, ela
 		File:     frame.File,
 		Line:     frame.Line,
 		Func:     frame.Function,
-	})
+	}
+	if len(s.recentPass) < maxRecentPassTrace {
+		s.recentPass = append(s.recentPass, ev)
+		return
+	}
+	s.recentPass[s.recentPassHead] = ev
+	s.recentPassHead = (s.recentPassHead + 1) % maxRecentPassTrace
 }
 
 func (s *iterState) proposeLocked(target stepTarget, actions []string) {
