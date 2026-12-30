@@ -165,7 +165,6 @@ func runDNSDST(t *testing.T, seed uint64, steps int) dnsSimResult {
 			MinDisconnectByte: 3,
 			MaxDisconnectByte: 600,
 			ResetRate:         0.50,
-			Direction:         wiretest.DirInbound,
 		})
 
 		udpConn := vnet.MustListenPacket("udp", "127.0.0.1:5300")
@@ -406,7 +405,6 @@ func runDNSDST(t *testing.T, seed uint64, steps int) dnsSimResult {
 			MinSegment:     16,
 			MaxSegment:     96,
 			DisconnectRate: 0,
-			Direction:      wiretest.DirInbound,
 		})
 		activeGen += 10
 		applyZoneGeneration(activeGen)
@@ -515,7 +513,6 @@ func TestDSTDNSChaos(t *testing.T) {
 				MinDisconnectByte: 3,
 				MaxDisconnectByte: 80,
 				ResetRate:         0.50,
-				Direction:         wiretest.DirInbound,
 			})
 
 			udpConn := vnet.MustListenPacket("udp", "127.0.0.1:5300")
@@ -560,7 +557,6 @@ func TestDSTDNSChaos(t *testing.T) {
 									MaxDelay:   2 * time.Millisecond,
 									MinSegment: 8,
 									MaxSegment: 64,
-									Direction:  wiretest.DirInbound,
 								})
 							}
 							_, _ = ep.Write(qWire)
@@ -620,7 +616,6 @@ func TestDSTDNSChaos(t *testing.T) {
 				MaxDelay:   2 * time.Millisecond,
 				MinSegment: 5,
 				MaxSegment: 24,
-				Direction:  wiretest.DirInbound,
 			})
 
 			dnsUDP := vnet.MustListenPacket("udp", "127.0.0.1:5300")

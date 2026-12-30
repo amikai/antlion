@@ -42,7 +42,6 @@ func TestStreamListenerStandaloneOnAccept(t *testing.T) {
 				MinDisconnectByte: 4,
 				MaxDisconnectByte: 4,
 				ResetRate:         1,
-				Direction:         wiretest.DirOutbound,
 			})
 			defer ln.Close()
 
@@ -87,8 +86,8 @@ func TestStreamListenerStandaloneOnAccept(t *testing.T) {
 			ln.SetConfig(wiretest.StreamConfig{})
 			ln.SetOnAccept(nil)
 			s3, c3 := acceptStandalonePair(t, ln)
-			if _, ok := s3.(*wiretest.PipeConn); !ok {
-				t.Fatalf("s3 type = %T, want *wiretest.PipeConn", s3)
+			if _, ok := s3.(*wiretest.StreamConn); !ok {
+				t.Fatalf("s3 type = %T, want *wiretest.StreamConn", s3)
 			}
 			s3.Close()
 			c3.Close()
@@ -152,8 +151,8 @@ func TestStreamListenerStandaloneOnAccept(t *testing.T) {
 			}
 			defer srv.Close()
 
-			if _, ok := srv.(*wiretest.FaultConn); !ok {
-				t.Fatalf("srv type = %T, want *wiretest.FaultConn", srv)
+			if _, ok := srv.(*wiretest.StreamConn); !ok {
+				t.Fatalf("srv type = %T, want *wiretest.StreamConn", srv)
 			}
 			if _, err := cli.Write([]byte("01234567")); err != nil {
 				t.Fatalf("cli Write: %v", err)
@@ -288,16 +287,16 @@ func TestOnAcceptClosedAndBypassAndStatsConsistency(t *testing.T) {
 			calls.Add(1)
 		})
 		s1, c1 := acceptDialPair(t, vnet, ln, "", "10.0.1.1:8080")
-		if _, ok := s1.(*wiretest.FaultConn); !ok {
-			t.Fatalf("s1 type = %T, want *wiretest.FaultConn while hook set", s1)
+		if _, ok := s1.(*wiretest.StreamConn); !ok {
+			t.Fatalf("s1 type = %T, want *wiretest.StreamConn while hook set", s1)
 		}
 		s1.Close()
 		c1.Close()
 
 		vnet.SetOnAccept(nil)
 		s2, c2 := acceptDialPair(t, vnet, ln, "", "10.0.1.1:8080")
-		if _, ok := s2.(*wiretest.PipeConn); !ok {
-			t.Fatalf("s2 type = %T, want *wiretest.PipeConn after SetOnAccept(nil)", s2)
+		if _, ok := s2.(*wiretest.StreamConn); !ok {
+			t.Fatalf("s2 type = %T, want *wiretest.StreamConn after SetOnAccept(nil)", s2)
 		}
 		s2.Close()
 		c2.Close()

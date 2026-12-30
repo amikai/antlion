@@ -123,8 +123,8 @@ func runNwaplesBidirectionalRoundtrip(t *testing.T, cur *tacFuzzCursor, secret s
 	}
 	mux := cur.u8()&1 != 0
 
-	srvConns := make(chan *wiretest.PipeConn, 8)
-	var allConns []*wiretest.PipeConn
+	srvConns := make(chan *wiretest.StreamConn, 8)
+	var allConns []*wiretest.StreamConn
 	defer func() {
 		for _, c := range allConns {
 			_ = c.Close()
@@ -201,8 +201,8 @@ func runNwaplesBidirectionalRoundtrip(t *testing.T, cur *tacFuzzCursor, secret s
 
 	errCh := make(chan error, 1)
 	go func() {
-		var activeConn *wiretest.PipeConn
-		nextPacket := func() (*wiretest.PipeConn, tacacstest.Header, []byte, []byte, error) {
+		var activeConn *wiretest.StreamConn
+		nextPacket := func() (*wiretest.StreamConn, tacacstest.Header, []byte, []byte, error) {
 			for {
 				if activeConn == nil {
 					select {

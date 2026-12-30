@@ -350,7 +350,7 @@ func ExampleWrapConn_syslogTCPDisconnect() {
 	// frame2 disconnected: true
 }
 
-func ExamplePipeConn_Reset() {
+func ExampleStreamConn_Reset() {
 	srv, cli := wiretest.NewPipePair()
 	defer srv.Close()
 	defer cli.Close()

@@ -21,7 +21,7 @@ import (
 
 	"github.com/amikai/testkit/internal/lock"
 	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/internal/faultstate"
+	"github.com/amikai/testkit/wiretest/internal/streamctl"
 )
 
 const (
@@ -860,12 +860,12 @@ type iterState struct {
 	netMu            lock.Mutex
 	nets             map[*wiretest.Net]*netBinding
 	listeners        map[*wiretest.StreamListener]*listenerBinding
-	connsByAddr      map[netip.AddrPort][]*wiretest.FaultConn
-	connsByRaw       map[string][]*wiretest.FaultConn
+	connsByAddr      map[netip.AddrPort][]wiretest.FaultControl
+	connsByRaw       map[string][]wiretest.FaultControl
 	dropPacket       map[netip.AddrPort]int
-	connDrops        map[*wiretest.FaultConn]*connDropState
-	connGates        map[*wiretest.FaultConn]*connGate
-	closedFaultConns map[*wiretest.FaultConn]bool
+	connDrops        map[wiretest.FaultControl]*connDropState
+	connGates        map[wiretest.FaultControl]*connGate
+	closedFaultConns map[wiretest.FaultControl]bool
 }
 
 func newIterState(runIdx int, plan Plan, isReplay bool, cfg *config) *iterState {
@@ -889,12 +889,12 @@ func newIterState(runIdx int, plan Plan, isReplay bool, cfg *config) *iterState 
 		stallCh:          make(chan stallNotification, 1),
 		nets:             make(map[*wiretest.Net]*netBinding),
 		listeners:        make(map[*wiretest.StreamListener]*listenerBinding),
-		connsByAddr:      make(map[netip.AddrPort][]*wiretest.FaultConn),
-		connsByRaw:       make(map[string][]*wiretest.FaultConn),
+		connsByAddr:      make(map[netip.AddrPort][]wiretest.FaultControl),
+		connsByRaw:       make(map[string][]wiretest.FaultControl),
 		dropPacket:       make(map[netip.AddrPort]int),
-		connDrops:        make(map[*wiretest.FaultConn]*connDropState),
-		connGates:        make(map[*wiretest.FaultConn]*connGate),
-		closedFaultConns: make(map[*wiretest.FaultConn]bool),
+		connDrops:        make(map[wiretest.FaultControl]*connDropState),
+		connGates:        make(map[wiretest.FaultControl]*connGate),
+		closedFaultConns: make(map[wiretest.FaultControl]bool),
 	}
 }
 
@@ -1514,8 +1514,8 @@ func (x *T) prepareTransferPoint(
 	return "", nil
 }
 
-func (x *T) finishPendingDrop(p *pendingPoint, fc *wiretest.FaultConn, isRead bool, token uint64) {
-	faultstate.ClearDropIfToken(fc, isRead, token)
+func (x *T) finishPendingDrop(p *pendingPoint, b streamctl.Backend, isRead bool, token uint64) {
+	b.ClearDropIfToken(isRead, token)
 	if p == nil {
 		return
 	}

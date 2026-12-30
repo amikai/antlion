@@ -896,7 +896,7 @@ func TestPacketAcceptStreamAndDialFaultVariants(t *testing.T) {
 						explore.TransferPartialReset(2),
 						explore.TransferStall(),
 						explore.TransferFail("boom", customErr),
-						explore.TransferCustom("custom-write", func(fc *wiretest.FaultConn, _ []byte, _ wiretest.Direction) (int, error) {
+						explore.TransferCustom("custom-write", func(fc wiretest.FaultControl, _ []byte, _ wiretest.Direction) (int, error) {
 							_ = fc.Reset()
 							return 0, wiretest.ErrDisconnected
 						}),
@@ -1292,7 +1292,7 @@ func TestDropReplyQueuesOnWrappedConnAndRejectsUnwrappedOverlap(t *testing.T) {
 		if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureAssertion {
 			t.Fatalf("overlapping unwrapped DropReplyConn err = %v, want FailureAssertion", err)
 		}
-		if !strings.Contains(expErr.Error(), "second outbound reply drop armed on unwrapped FaultConn") {
+		if !strings.Contains(expErr.Error(), "second outbound reply drop armed on unwrapped FaultControl") {
 			t.Fatalf("unexpected error message:\n%s", expErr.Error())
 		}
 	})

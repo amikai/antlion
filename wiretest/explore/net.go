@@ -9,7 +9,7 @@ import (
 
 	"github.com/amikai/testkit/internal/lock"
 	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/internal/faultstate"
+	"github.com/amikai/testkit/wiretest/internal/streamctl"
 )
 
 // PacketFault defines a named UDP [wiretest.PacketAction] fault candidate for
@@ -614,9 +614,9 @@ func (x *T) HookListenerAccept(ln *wiretest.StreamListener, opts ...AcceptOption
 	b.mu.Unlock()
 }
 
-// ConnFor returns the newest tracked server [*wiretest.FaultConn] accepted for
-// client, if any.
-func (x *T) ConnFor(client netip.AddrPort) (*wiretest.FaultConn, bool) {
+// ConnFor returns the newest tracked server [wiretest.FaultControl] accepted
+// for client, if any.
+func (x *T) ConnFor(client netip.AddrPort) (wiretest.FaultControl, bool) {
 	return x.iter.connForAddrPort(normalizeAddrPort(client))
 }
 
@@ -700,7 +700,7 @@ func normalizeAddrPort(ap netip.AddrPort) netip.AddrPort {
 	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
 }
 
-func (s *iterState) trackConn(clientAddr net.Addr, fc *wiretest.FaultConn) {
+func (s *iterState) trackConn(clientAddr net.Addr, fc wiretest.FaultControl) {
 	if fc == nil || clientAddr == nil {
 		return
 	}
@@ -730,7 +730,7 @@ type connDropState struct {
 	queue           []wiretest.DropAction
 }
 
-func (s *iterState) ensureConnDropLocked(fc *wiretest.FaultConn) *connDropState {
+func (s *iterState) ensureConnDropLocked(fc wiretest.FaultControl) *connDropState {
 	st := s.connDrops[fc]
 	if st == nil {
 		st = &connDropState{}
@@ -739,7 +739,7 @@ func (s *iterState) ensureConnDropLocked(fc *wiretest.FaultConn) *connDropState 
 	return st
 }
 
-func (s *iterState) registerWrappedConn(fc *wiretest.FaultConn) *connGate {
+func (s *iterState) registerWrappedConn(fc wiretest.FaultControl, b streamctl.Backend) *connGate {
 	if fc == nil {
 		return nil
 	}
@@ -749,7 +749,7 @@ func (s *iterState) registerWrappedConn(fc *wiretest.FaultConn) *connGate {
 	st := s.ensureConnDropLocked(fc)
 	st.wrapCount++
 	if st.wrapCount == 1 && st.unwrappedAction != wiretest.DropNone {
-		if faultstate.TakeOutboundDrop(fc, uint8(st.unwrappedAction)) {
+		if b.TakeOutboundDrop(uint8(st.unwrappedAction)) {
 			st.queue = append(st.queue, st.unwrappedAction)
 		}
 		st.unwrappedAction = wiretest.DropNone
@@ -763,7 +763,7 @@ func (s *iterState) registerWrappedConn(fc *wiretest.FaultConn) *connGate {
 	return gate
 }
 
-func (s *iterState) untrackConnLocked(fc *wiretest.FaultConn) {
+func (s *iterState) untrackConnLocked(fc wiretest.FaultControl) {
 	delete(s.connDrops, fc)
 	for ap, list := range s.connsByAddr {
 		next := removeConn(list, fc)
@@ -783,7 +783,7 @@ func (s *iterState) untrackConnLocked(fc *wiretest.FaultConn) {
 	}
 }
 
-func (s *iterState) untrackConn(fc *wiretest.FaultConn) {
+func (s *iterState) untrackConn(fc wiretest.FaultControl) {
 	if fc == nil {
 		return
 	}
@@ -792,7 +792,7 @@ func (s *iterState) untrackConn(fc *wiretest.FaultConn) {
 	s.netMu.Unlock()
 }
 
-func (s *iterState) markConnClosed(fc *wiretest.FaultConn) {
+func (s *iterState) markConnClosed(fc wiretest.FaultControl) {
 	if fc == nil {
 		return
 	}
@@ -806,10 +806,10 @@ func (s *iterState) markConnClosed(fc *wiretest.FaultConn) {
 	}
 }
 
-func (s *iterState) connForAddrPort(ap netip.AddrPort) (*wiretest.FaultConn, bool) {
+func (s *iterState) connForAddrPort(ap netip.AddrPort) (wiretest.FaultControl, bool) {
 	s.netMu.Lock()
 	list := s.connsByAddr[ap]
-	var fc *wiretest.FaultConn
+	var fc wiretest.FaultControl
 	if len(list) > 0 {
 		fc = list[len(list)-1]
 	}
@@ -817,10 +817,10 @@ func (s *iterState) connForAddrPort(ap netip.AddrPort) (*wiretest.FaultConn, boo
 	return fc, fc != nil
 }
 
-func (s *iterState) connForRaw(raw string) (*wiretest.FaultConn, bool) {
+func (s *iterState) connForRaw(raw string) (wiretest.FaultControl, bool) {
 	s.netMu.Lock()
 	list := s.connsByRaw[raw]
-	var fc *wiretest.FaultConn
+	var fc wiretest.FaultControl
 	if len(list) > 0 {
 		fc = list[len(list)-1]
 	}
@@ -828,7 +828,7 @@ func (s *iterState) connForRaw(raw string) (*wiretest.FaultConn, bool) {
 	return fc, fc != nil
 }
 
-func (x *T) armConnDrop(fc *wiretest.FaultConn, action wiretest.DropAction) {
+func (x *T) armConnDrop(fc wiretest.FaultControl, action wiretest.DropAction) {
 	x.Helper()
 	if fc == nil || action == wiretest.DropNone {
 		return
@@ -852,11 +852,11 @@ func (x *T) armConnDrop(fc *wiretest.FaultConn, action wiretest.DropAction) {
 	}()
 
 	if overlap {
-		x.Fatalf("explore: second outbound reply drop armed on unwrapped FaultConn (unwrapped connections support at most one outbound drop per connection lifetime; wrap with T.WrapListener or T.WrapConn for persistent connections or multiple drops)")
+		x.Fatalf("explore: second outbound reply drop armed on unwrapped FaultControl (unwrapped connections support at most one outbound drop per connection lifetime; wrap with T.WrapListener or T.WrapConn for persistent connections or multiple drops)")
 	}
 }
 
-func (s *iterState) popQueuedConnDrop(fc *wiretest.FaultConn) (wiretest.DropAction, bool) {
+func (s *iterState) popQueuedConnDrop(fc wiretest.FaultControl) (wiretest.DropAction, bool) {
 	if fc == nil {
 		return wiretest.DropNone, false
 	}
@@ -891,12 +891,12 @@ func (s *iterState) consumeArmedPacketDrop(to netip.AddrPort) bool {
 	return n > 0
 }
 
-func appendUniqueLIFO(list []*wiretest.FaultConn, fc *wiretest.FaultConn) []*wiretest.FaultConn {
+func appendUniqueLIFO(list []wiretest.FaultControl, fc wiretest.FaultControl) []wiretest.FaultControl {
 	list = removeConn(list, fc)
 	return append(list, fc)
 }
 
-func removeConn(list []*wiretest.FaultConn, target *wiretest.FaultConn) []*wiretest.FaultConn {
+func removeConn(list []wiretest.FaultControl, target wiretest.FaultControl) []wiretest.FaultControl {
 	idx := slices.Index(list, target)
 	if idx < 0 {
 		return list

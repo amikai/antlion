@@ -137,7 +137,7 @@ func TestNetPerLinkPacketAndStreamGrayFailure(t *testing.T) {
 		serve(tcpPrimary, "primary-stream-payload")
 		serve(tcpSecondary, "secondary-stream-payload")
 
-		vnet.SetLinkStreamConfig(hostA, tcpPrimary.Addr(), wiretest.StreamConfig{
+		vnet.SetLinkStreamConfig(tcpPrimary.Addr(), hostA, wiretest.StreamConfig{
 			MinDelay:          30 * time.Millisecond,
 			MaxDelay:          30 * time.Millisecond,
 			MinSegment:        3,
@@ -146,7 +146,6 @@ func TestNetPerLinkPacketAndStreamGrayFailure(t *testing.T) {
 			MinDisconnectByte: 6,
 			MaxDisconnectByte: 6,
 			ResetRate:         1.0,
-			Direction:         wiretest.DirOutbound,
 			ReadBufferSize:    32,
 		})
 
@@ -168,8 +167,8 @@ func TestNetPerLinkPacketAndStreamGrayFailure(t *testing.T) {
 		}
 		degData, degErr := io.ReadAll(degConn)
 		_ = degConn.Close()
-		if !errors.Is(degErr, syscall.ECONNRESET) || time.Since(degStart) < 60*time.Millisecond {
-			t.Fatalf("degraded TCP = (%q, err=%v, elapsed=%v), want ECONNRESET after >=60ms", degData, degErr, time.Since(degStart))
+		if !errors.Is(degErr, syscall.ECONNRESET) || time.Since(degStart) < 30*time.Millisecond {
+			t.Fatalf("degraded TCP = (%q, err=%v, elapsed=%v), want ECONNRESET after >=30ms", degData, degErr, time.Since(degStart))
 		}
 
 		failStart := time.Now()
@@ -183,9 +182,9 @@ func TestNetPerLinkPacketAndStreamGrayFailure(t *testing.T) {
 			t.Fatalf("failover TCP = (%q, %v, elapsed=%v)", secData, err, time.Since(failStart))
 		}
 
-		// SetLinkStreamConfig and ClearLinkStreamConfig apply to future accepted
-		// connections without mutating already-accepted connections.
-		vnet.ClearLinkStreamConfig(hostA, tcpPrimary.Addr())
+		// SetLinkStreamConfig and ClearLinkStreamConfig apply immediately to
+		// existing connections as well as future accepted connections.
+		vnet.ClearLinkStreamConfig(tcpPrimary.Addr(), hostA)
 		echoLn := vnet.MustListen("tcp", "10.0.1.1:8081")
 		echoSrvCh := make(chan net.Conn, 2)
 		wg.Go(func() {
@@ -203,10 +202,9 @@ func TestNetPerLinkPacketAndStreamGrayFailure(t *testing.T) {
 		}
 		existingSrv := <-echoSrvCh
 
-		vnet.SetLinkStreamConfig(existingCli.LocalAddr(), echoLn.Addr(), wiretest.StreamConfig{
-			MinDelay:  time.Second,
-			MaxDelay:  time.Second,
-			Direction: wiretest.DirOutbound,
+		vnet.SetLinkStreamConfig(echoLn.Addr(), existingCli.LocalAddr(), wiretest.StreamConfig{
+			MinDelay: time.Second,
+			MaxDelay: time.Second,
 		})
 		existWriteStart := time.Now()
 		if _, err := io.WriteString(existingSrv, "fast"); err != nil {
@@ -216,23 +214,22 @@ func TestNetPerLinkPacketAndStreamGrayFailure(t *testing.T) {
 		if _, err := io.ReadFull(existingCli, existBuf[:]); err != nil || string(existBuf[:]) != "fast" {
 			t.Fatalf("existing conn read = (%q, %v)", existBuf, err)
 		}
-		if elapsed := time.Since(existWriteStart); elapsed != 0 {
-			t.Fatalf("existing conn write took %v after SetLinkStreamConfig, want 0", elapsed)
+		if elapsed := time.Since(existWriteStart); elapsed != time.Second {
+			t.Fatalf("existing conn write took %v after SetLinkStreamConfig, want 1s", elapsed)
 		}
+		vnet.ClearLinkStreamConfig(echoLn.Addr(), existingCli.LocalAddr())
 		_ = existingCli.Close()
 		_ = existingSrv.Close()
 
-		vnet.SetLinkStreamConfig(hostA, echoLn.Addr(), wiretest.StreamConfig{
-			MinDelay:  250 * time.Millisecond,
-			MaxDelay:  250 * time.Millisecond,
-			Direction: wiretest.DirOutbound,
+		vnet.SetLinkStreamConfig(echoLn.Addr(), hostA, wiretest.StreamConfig{
+			MinDelay: 250 * time.Millisecond,
+			MaxDelay: 250 * time.Millisecond,
 		})
 		futureCli, err := vnet.DialFromContext(t.Context(), "tcp", "10.0.0.1:0", echoLn.Addr().String())
 		if err != nil {
 			t.Fatal(err)
 		}
 		futureSrv := <-echoSrvCh
-		vnet.ClearLinkStreamConfig(hostA, echoLn.Addr())
 		futureWriteStart := time.Now()
 		wg.Go(func() { _, _ = io.WriteString(futureSrv, "slow") })
 		if _, err := io.ReadFull(futureCli, existBuf[:]); err != nil || string(existBuf[:]) != "slow" {
@@ -241,6 +238,7 @@ func TestNetPerLinkPacketAndStreamGrayFailure(t *testing.T) {
 		if elapsed := time.Since(futureWriteStart); elapsed != 250*time.Millisecond {
 			t.Fatalf("future conn write took %v, want 250ms", elapsed)
 		}
+		vnet.ClearLinkStreamConfig(echoLn.Addr(), hostA)
 		_ = futureCli.Close()
 		_ = futureSrv.Close()
 		_ = echoLn.Close()
@@ -774,7 +772,12 @@ func TestNetPendingDialKeepsStreamConfig(t *testing.T) {
 		defer n.Close()
 		ln := n.MustListen("tcp", "10.0.0.2:8080")
 		host := &net.IPAddr{IP: net.ParseIP("10.0.0.1")}
-		n.SetLinkStreamConfig(host, ln.Addr(), wiretest.StreamConfig{ReadBufferSize: 1, MinDelay: time.Second})
+		n.SetLinkStreamConfig(host, ln.Addr(), wiretest.StreamConfig{
+			ReadBufferSize: 1,
+			MinDelay:       time.Second,
+			MinSegment:     3,
+			MaxSegment:     3,
+		})
 		var client net.Conn
 		var dialErr error
 		done := make(chan struct{})
@@ -783,6 +786,9 @@ func TestNetPendingDialKeepsStreamConfig(t *testing.T) {
 			client, dialErr = n.DialFromContext(t.Context(), "tcp", "10.0.0.1:0", ln.Addr().String())
 		}()
 		synctest.Wait() // The pipe exists and the dial is waiting for Accept.
+		// Clearing the link config immediately updates continuous physical
+		// parameters (ReadBufferSize and MinDelay) on the pending stream while
+		// preserving the dial-time one-shot fault (MaxSegment=3).
 		n.ClearLinkStreamConfig(host, ln.Addr())
 		server, err := ln.Accept()
 		if err != nil {
@@ -794,14 +800,20 @@ func TestNetPendingDialKeepsStreamConfig(t *testing.T) {
 			t.Fatal(dialErr)
 		}
 		defer client.Close()
-		if err := client.SetWriteDeadline(time.Now().Add(time.Millisecond)); err != nil {
-			t.Fatal(err)
+		start := time.Now()
+		if written, err := client.Write([]byte("abcdef")); written != 6 || err != nil {
+			t.Fatalf("write = (%d, %v), want (6, nil) after ClearLinkStreamConfig restored ReadBufferSize", written, err)
 		}
-		if written, err := client.Write([]byte("ab")); written != 1 || !errors.Is(err, os.ErrDeadlineExceeded) {
-			t.Fatalf("write = (%d, %v), want one byte before timeout", written, err)
+		var buf [6]byte
+		n1, err := server.Read(buf[:])
+		if err != nil || n1 != 3 || string(buf[:n1]) != "abc" {
+			t.Fatalf("first read = (%d, %q, %v), want (3, \"abc\", nil) preserving dial-time MaxSegment=3", n1, buf[:n1], err)
 		}
-		if got := ln.Faults()[0].Delay; got != time.Second {
-			t.Fatalf("delay = %v, want dial-time delay of 1s", got)
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Fatalf("elapsed = %v, want 0 after ClearLinkStreamConfig cleared MinDelay", elapsed)
+		}
+		if got := ln.Faults()[0].MaxSegment; got != 3 {
+			t.Fatalf("MaxSegment = %d, want dial-time one-shot 3", got)
 		}
 	})
 }
@@ -1126,15 +1138,14 @@ func TestNetIsolationTimingInFlightUDPAndStagedTCP(t *testing.T) {
 		})
 	})
 
-	t.Run("StagedTCP", func(t *testing.T) {
+	t.Run("InFlightTCP", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			vnet := wiretest.NewNet(32)
 			defer vnet.Close()
 
 			vnet.SetStreamConfig(wiretest.StreamConfig{
-				MinDelay:  50 * time.Millisecond,
-				MaxDelay:  50 * time.Millisecond,
-				Direction: wiretest.DirInbound,
+				MinDelay: 50 * time.Millisecond,
+				MaxDelay: 50 * time.Millisecond,
 			})
 			ln := vnet.MustListen("tcp", "10.0.0.2:8090")
 
@@ -1164,26 +1175,17 @@ func TestNetIsolationTimingInFlightUDPAndStagedTCP(t *testing.T) {
 			}
 			buf := make([]byte, 16)
 			if n, err := srv.Read(buf); n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
-				t.Fatalf("staging Read = (%d, %v), want (0, os.ErrDeadlineExceeded)", n, err)
-			}
-			if err := srv.SetReadDeadline(time.Time{}); err != nil {
-				t.Fatalf("clear SetReadDeadline: %v", err)
+				t.Fatalf("pre-arrival Read = (%d, %v), want (0, os.ErrDeadlineExceeded)", n, err)
 			}
 
+			// Isolate at t=10ms while "first" is still in flight (deliverAt=50ms).
+			// Isolation blackholes inflight bytes until Rejoin.
 			vnet.Isolate(ln.Addr())
 			if _, err := io.WriteString(cli, "second"); err != nil {
 				t.Fatalf("cli.Write second: %v", err)
 			}
 
-			n, err := srv.Read(buf)
-			if err != nil || string(buf[:n]) != "first" {
-				t.Fatalf("staged Read after Isolate = (%q, %v), want (\"first\", nil)", buf[:n], err)
-			}
-			if elapsed := time.Since(start); elapsed != 50*time.Millisecond {
-				t.Fatalf("staged Read elapsed = %v, want 50ms", elapsed)
-			}
-
-			if err := srv.SetReadDeadline(time.Now().Add(20 * time.Millisecond)); err != nil {
+			if err := srv.SetReadDeadline(time.Now().Add(60 * time.Millisecond)); err != nil {
 				t.Fatalf("SetReadDeadline while isolated: %v", err)
 			}
 			if n, err := srv.Read(buf); n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
@@ -1193,14 +1195,15 @@ func TestNetIsolationTimingInFlightUDPAndStagedTCP(t *testing.T) {
 				t.Fatalf("clear SetReadDeadline before Rejoin: %v", err)
 			}
 
+			// At t=70ms both "first" (50ms) and "second" (60ms) are already due
+			// once Rejoin lifts the blackhole.
 			rejoinAt := time.Now()
 			vnet.Rejoin(ln.Addr())
-			n, err = srv.Read(buf)
-			if err != nil || string(buf[:n]) != "second" {
-				t.Fatalf("Read after Rejoin = (%q, %v), want (\"second\", nil)", buf[:n], err)
+			if _, err := io.ReadFull(srv, buf[:len("firstsecond")]); err != nil || string(buf[:len("firstsecond")]) != "firstsecond" {
+				t.Fatalf("Read after Rejoin = (%q, %v), want (\"firstsecond\", nil)", buf[:len("firstsecond")], err)
 			}
-			if elapsed := time.Since(rejoinAt); elapsed != 50*time.Millisecond {
-				t.Fatalf("Read after Rejoin elapsed = %v, want 50ms", elapsed)
+			if elapsed := time.Since(rejoinAt); elapsed != 0 {
+				t.Fatalf("Read after Rejoin elapsed = %v, want 0", elapsed)
 			}
 		})
 	})
@@ -1515,7 +1518,7 @@ func TestNetDialTCPDeadlineBeforeNetClose(t *testing.T) {
 
 // dialNetPair returns the two ends of one TCP connection between 10.0.0.1 and
 // 10.0.0.2 on a new Net.
-func dialNetPair(t *testing.T, cfg wiretest.StreamConfig) (vnet *wiretest.Net, srv, cli *wiretest.PipeConn) {
+func dialNetPair(t *testing.T, cfg wiretest.StreamConfig) (vnet *wiretest.Net, srv, cli *wiretest.StreamConn) {
 	t.Helper()
 	vnet = wiretest.NewNet(1)
 	t.Cleanup(func() { _ = vnet.Close() })
@@ -1533,7 +1536,7 @@ func dialNetPair(t *testing.T, cfg wiretest.StreamConfig) (vnet *wiretest.Net, s
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
-	return vnet, (<-accepted).(*wiretest.PipeConn), c.(*wiretest.PipeConn)
+	return vnet, (<-accepted).(*wiretest.StreamConn), c.(*wiretest.StreamConn)
 }
 
 // checkConnErrs sets a deadline a second ahead and checks what a one-byte Read

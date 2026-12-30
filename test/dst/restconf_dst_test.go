@@ -62,7 +62,7 @@ type restconfDSTClient struct {
 	useBearer  bool
 	useXML     bool
 	rng        *rand.Rand
-	rawPipe    *wiretest.PipeConn
+	rawPipe    *wiretest.StreamConn
 	conn       net.Conn
 	br         *bufio.Reader
 	opSeq      int
@@ -331,7 +331,6 @@ func runRestconfDST(t *testing.T, seed uint64, steps int) restconfSimResult {
 			MinDisconnectByte: 8,
 			MaxDisconnectByte: 512,
 			ResetRate:         0.50,
-			Direction:         wiretest.DirInbound,
 		})
 
 		var currentGen atomic.Int64
@@ -409,7 +408,7 @@ func runRestconfDST(t *testing.T, seed uint64, steps int) restconfSimResult {
 				if err != nil {
 					return nil, nil, false
 				}
-				c.rawPipe, _ = raw.(*wiretest.PipeConn)
+				c.rawPipe, _ = raw.(*wiretest.StreamConn)
 				c.conn = raw
 				c.br = bufio.NewReader(raw)
 				synctest.Wait()
@@ -419,7 +418,7 @@ func runRestconfDST(t *testing.T, seed uint64, steps int) restconfSimResult {
 			if err != nil {
 				return nil, nil, false
 			}
-			c.rawPipe, _ = raw.(*wiretest.PipeConn)
+			c.rawPipe, _ = raw.(*wiretest.StreamConn)
 			_ = raw.SetDeadline(time.Now().Add(2 * time.Second))
 			tc := tls.Client(raw, &tls.Config{
 				RootCAs:          pool,
@@ -710,7 +709,6 @@ func runRestconfDST(t *testing.T, seed uint64, steps int) restconfSimResult {
 			MinSegment:     16,
 			MaxSegment:     96,
 			DisconnectRate: 0,
-			Direction:      wiretest.DirInbound,
 		})
 		activeGen += 10
 		applyGeneration(activeGen)
@@ -823,7 +821,6 @@ func TestDSTRestconfChaos(t *testing.T) {
 				MinDisconnectByte: 12,
 				MaxDisconnectByte: 280,
 				ResetRate:         0.50,
-				Direction:         wiretest.DirInbound,
 			})
 			defer ln.Close()
 
@@ -860,7 +857,6 @@ func TestDSTRestconfChaos(t *testing.T) {
 						MinSegment:     16,
 						MaxSegment:     96,
 						DisconnectRate: 0,
-						Direction:      wiretest.DirInbound,
 					})
 				}
 			}

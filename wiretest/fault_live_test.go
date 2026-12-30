@@ -408,7 +408,7 @@ func TestFaultConnSetLingerSerializedWithReset(t *testing.T) {
 
 type delayedCloseLingerConn struct {
 	net.Conn
-	pipe     *wiretest.PipeConn
+	pipe     *wiretest.StreamConn
 	entered  chan struct{}
 	closeDur time.Duration
 }

@@ -157,7 +157,6 @@ func runModbusNetChaos(t *testing.T, seed uint64, steps int) modbusDSTResult {
 			MinDisconnectByte: 3,
 			MaxDisconnectByte: 240,
 			ResetRate:         0.50,
-			Direction:         wiretest.DirInbound,
 		})
 
 		tcpLn := vnet.MustListen("tcp", "127.0.0.1:5020")
@@ -341,7 +340,6 @@ func runModbusNetChaos(t *testing.T, seed uint64, steps int) modbusDSTResult {
 			MaxDelay:   2 * time.Millisecond,
 			MinSegment: 16,
 			MaxSegment: 96,
-			Direction:  wiretest.DirInbound,
 		})
 		time.Sleep(20 * time.Millisecond)
 		synctest.Wait()
@@ -480,7 +478,7 @@ func TestSynctestTLSCloseWithFullOutboundBufferZeroVirtualTime(t *testing.T) {
 		if err := tc2.HandshakeContext(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if err := raw2.(*wiretest.PipeConn).SetReadBufferSize(0); err != nil {
+		if err := raw2.(*wiretest.StreamConn).SetReadBufferSize(0); err != nil {
 			t.Fatal(err)
 		}
 
@@ -493,7 +491,7 @@ func TestSynctestTLSCloseWithFullOutboundBufferZeroVirtualTime(t *testing.T) {
 		if err := tc3.HandshakeContext(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if err := raw3.(*wiretest.PipeConn).SetReadBufferSize(0); err != nil {
+		if err := raw3.(*wiretest.StreamConn).SetReadBufferSize(0); err != nil {
 			t.Fatal(err)
 		}
 		closeReq, err := (Frame{

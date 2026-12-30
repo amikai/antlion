@@ -100,7 +100,6 @@ func runTACACSDST(t *testing.T, seed uint64, steps int) tacacsSimResult {
 			MinDisconnectByte: 4,
 			MaxDisconnectByte: 420,
 			ResetRate:         0.50,
-			Direction:         wiretest.DirInbound,
 		})
 
 		tcpLn := vnet.MustListen("tcp", "127.0.0.1:4900")
@@ -379,7 +378,6 @@ func runTACACSDST(t *testing.T, seed uint64, steps int) tacacsSimResult {
 			MinSegment:     16,
 			MaxSegment:     96,
 			DisconnectRate: 0,
-			Direction:      wiretest.DirInbound,
 		})
 		activeGen += 10
 		applyGeneration(activeGen)
@@ -453,7 +451,6 @@ func TestDSTTACACSChaos(t *testing.T) {
 				MinDisconnectByte: 5,
 				MaxDisconnectByte: 120,
 				ResetRate:         0.50,
-				Direction:         wiretest.DirInbound,
 			})
 			defer ln.Close()
 
@@ -479,7 +476,6 @@ func TestDSTTACACSChaos(t *testing.T) {
 									MaxDelay:   2 * time.Millisecond,
 									MinSegment: 8,
 									MaxSegment: 64,
-									Direction:  wiretest.DirInbound,
 								})
 							}
 							c, err := ln.DialContext(context.Background(), "tcp", srv.Addr)

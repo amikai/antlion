@@ -223,7 +223,7 @@ func TestNetActiveConnectionsLifecycleAndCloseSemantics(t *testing.T) {
 
 			// Half-close and client close first.
 			srv1, cli1 := acceptDialPair(t, vnet, ln, "10.0.0.1:41001", "10.0.1.1:8080")
-			pc := cli1.(*wiretest.PipeConn)
+			pc := cli1.(*wiretest.StreamConn)
 			if err := pc.CloseWrite(); err != nil {
 				t.Fatalf("cli1 CloseWrite: %v", err)
 			}
@@ -270,14 +270,13 @@ func TestNetActiveConnectionsLifecycleAndCloseSemantics(t *testing.T) {
 				t.Fatalf("after peer cli3.Close = %d, want 0", got)
 			}
 
-			// FaultConn-wrapped listener stream.
+			// Faulted listener stream returns unified *StreamConn.
 			ln.SetConfig(wiretest.StreamConfig{
-				MinDelay:  time.Millisecond,
-				Direction: wiretest.DirInbound,
+				MinDelay: time.Millisecond,
 			})
 			srv4, cli4 := acceptDialPair(t, vnet, ln, "10.0.0.4:41004", "10.0.1.1:8080")
-			if _, ok := srv4.(*wiretest.FaultConn); !ok {
-				t.Fatalf("srv4 type = %T, want *wiretest.FaultConn", srv4)
+			if _, ok := srv4.(*wiretest.StreamConn); !ok {
+				t.Fatalf("srv4 type = %T, want *wiretest.StreamConn", srv4)
 			}
 			srv4.Close()
 			if got := vnet.ActiveConnections(); got != 1 {

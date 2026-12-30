@@ -146,7 +146,6 @@ func TestNetOnAcceptFaultOnlyNthConnection(t *testing.T) {
 				MinDisconnectByte: 2,
 				MaxDisconnectByte: 2,
 				ResetRate:         1,
-				Direction:         wiretest.DirOutbound,
 			})
 			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
 
@@ -368,12 +367,11 @@ func TestNetOnAcceptLinkStreamConfigOverride(t *testing.T) {
 			MaxSegment: 1,
 		})
 		ln := vnet.MustListen("tcp", "10.0.1.1:8080")
-		vnet.SetLinkStreamConfig(ipAddr("10.0.0.1"), tcpAddr(t, "10.0.1.1:8080"), wiretest.StreamConfig{
+		vnet.SetLinkStreamConfig(tcpAddr(t, "10.0.1.1:8080"), ipAddr("10.0.0.1"), wiretest.StreamConfig{
 			MinDelay:   25 * time.Millisecond,
 			MaxDelay:   25 * time.Millisecond,
 			MinSegment: 7,
 			MaxSegment: 7,
-			Direction:  wiretest.DirOutbound,
 		})
 
 		var observed wiretest.StreamFault
@@ -438,7 +436,7 @@ func TestNetOnAcceptLiveFaultConnControls(t *testing.T) {
 			defer vnet.Close()
 			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
 
-			retainedCh := make(chan *wiretest.FaultConn, 1)
+			retainedCh := make(chan *wiretest.StreamConn, 1)
 			ln.SetOnAccept(func(info wiretest.ConnInfo) {
 				retainedCh <- info.Conn
 			})
@@ -511,20 +509,20 @@ func TestNetOnAcceptReentrancy(t *testing.T) {
 }
 
 func TestNetOnAcceptCloseAndCutWhileHookBlocked(t *testing.T) {
-	t.Run("Net.Close closes mid-hook FaultConn immediately", func(t *testing.T) {
+	t.Run("Net.Close closes mid-hook StreamConn immediately", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			vnet := wiretest.NewNet(41)
 			defer vnet.Close()
 			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
 			ln.SetConfig(wiretest.StreamConfig{
-				MinDelay:  time.Minute,
-				Direction: wiretest.DirOutbound,
+				MinDelay: time.Minute,
 			})
 
 			entered := make(chan struct{})
 			release := make(chan struct{})
 			writeErrCh := make(chan error, 1)
 			ln.SetOnAccept(func(info wiretest.ConnInfo) {
+				info.Conn.Stall(wiretest.DirOutbound, true)
 				go func() {
 					_, err := info.Conn.Write([]byte("delayed"))
 					writeErrCh <- err

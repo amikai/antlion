@@ -157,7 +157,6 @@ func runSSHDST(t *testing.T, seed uint64, steps int) sshSimResult {
 			MinDisconnectByte: 1800,
 			MaxDisconnectByte: 4200,
 			ResetRate:         0.50,
-			Direction:         wiretest.DirInbound,
 		})
 
 		const srvBind = "10.0.0.1:2222"
@@ -480,7 +479,6 @@ func runSSHDST(t *testing.T, seed uint64, steps int) sshSimResult {
 			MinSegment:     64,
 			MaxSegment:     256,
 			DisconnectRate: 0,
-			Direction:      wiretest.DirInbound,
 		})
 		time.Sleep(20 * time.Millisecond)
 		synctest.Wait()
@@ -518,16 +516,25 @@ func runSSHDST(t *testing.T, seed uint64, steps int) sshSimResult {
 		}
 
 		cmds := srv.Commands()
-		for i, cmd := range cmds {
+		// Concurrent SSH sessions unblocked by HealAll/Rejoin can allocate
+		// Command.Seq before running their hook outside s.mu and record in
+		// swapped order; verify exact 1..N Seq coverage and arrival order.
+		bySeq := slices.Clone(cmds)
+		slices.SortFunc(bySeq, func(a, b sshtest.Command) int {
+			return cmp.Compare(a.Seq, b.Seq)
+		})
+		for i, cmd := range bySeq {
 			if cmd.Seq != i+1 {
-				t.Fatalf("Commands()[%d].Seq = %d, want %d", i, cmd.Seq, i+1)
+				t.Fatalf("sorted Commands()[%d].Seq = %d, want %d", i, cmd.Seq, i+1)
 			}
-			if cmd.ReceivedAt.IsZero() || (i > 0 && cmd.ReceivedAt.Before(cmds[i-1].ReceivedAt)) {
-				t.Fatalf("Commands()[%d].ReceivedAt = %v out of order", i, cmd.ReceivedAt)
+			if cmd.ReceivedAt.IsZero() || (i > 0 && cmd.ReceivedAt.Before(bySeq[i-1].ReceivedAt)) {
+				t.Fatalf("sorted Commands()[%d].ReceivedAt = %v out of order", i, cmd.ReceivedAt)
 			}
 			if strings.Contains(cmd.Line, "s3cret") || strings.Contains(cmd.Line, "bad-pw") || strings.Contains(cmd.Line, "wrong-secret") {
 				t.Fatalf("enable password leaked into recorded Commands()[%d]: %+v", i, cmd)
 			}
+		}
+		for i := range cmds {
 			cmds[i].ReceivedAt = time.Time{}
 		}
 
@@ -607,7 +614,6 @@ func TestDSTSSHChaos(t *testing.T) {
 				MinDisconnectByte: 1800,
 				MaxDisconnectByte: 4200,
 				ResetRate:         0.50,
-				Direction:         wiretest.DirInbound,
 			})
 
 			ln := vnet.MustListen("tcp", "10.0.0.1:2222")
@@ -642,7 +648,6 @@ func TestDSTSSHChaos(t *testing.T) {
 								MaxDelay:   2 * time.Millisecond,
 								MinSegment: 16,
 								MaxSegment: 128,
-								Direction:  wiretest.DirInbound,
 							})
 						}
 						raw, err := vnet.DialFromContext(context.Background(), "tcp", clientIP, srv.Addr)

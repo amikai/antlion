@@ -720,8 +720,8 @@ func TestStreamListenerZeroFaultBypassesFaultConn(t *testing.T) {
 		}
 
 		srvZero, cliZero := acceptOne()
-		if _, ok := srvZero.(*wiretest.PipeConn); !ok {
-			t.Fatalf("zero-fault Accept returned %T, want *wiretest.PipeConn", srvZero)
+		if _, ok := srvZero.(*wiretest.StreamConn); !ok {
+			t.Fatalf("zero-fault Accept returned %T, want *wiretest.StreamConn", srvZero)
 		}
 		if _, err := cliZero.Write([]byte("0123456789")); err != nil {
 			t.Fatalf("cliZero.Write: %v", err)
@@ -743,8 +743,8 @@ func TestStreamListenerZeroFaultBypassesFaultConn(t *testing.T) {
 
 		ln.SetConfig(wiretest.StreamConfig{MaxSegment: 4})
 		srvSeg, cliSeg := acceptOne()
-		if _, ok := srvSeg.(*wiretest.FaultConn); !ok {
-			t.Fatalf("segmented Accept returned %T, want *wiretest.FaultConn", srvSeg)
+		if _, ok := srvSeg.(*wiretest.StreamConn); !ok {
+			t.Fatalf("segmented Accept returned %T, want *wiretest.StreamConn", srvSeg)
 		}
 		if _, err := cliSeg.Write([]byte("0123456789")); err != nil {
 			t.Fatalf("cliSeg.Write: %v", err)
@@ -1437,7 +1437,6 @@ var cutoffStreamConfig = wiretest.StreamConfig{
 	DisconnectRate:    1,
 	MinDisconnectByte: 1,
 	MaxDisconnectByte: 5000,
-	Direction:         wiretest.DirInbound,
 }
 
 func TestNetSeedTCPFaultsIgnoreDialOrder(t *testing.T) {
@@ -1876,7 +1875,6 @@ func runNetDeterminismWorkload(t *testing.T, seed uint64, prog []byte) netReplay
 						MinDisconnectByte: 6,
 						MaxDisconnectByte: 24,
 						ResetRate:         0.50,
-						Direction:         wiretest.Direction(nextByte() % 3),
 					})
 				case 3:
 					host := &net.IPAddr{IP: net.ParseIP("10.0.0.1")}
@@ -3138,8 +3136,8 @@ func TestNetStreamTailLatencyAndClamping(t *testing.T) {
 			} {
 				ln.SetConfig(disabledCfg)
 				sc, cc := acceptPair()
-				if _, ok := sc.(*wiretest.PipeConn); !ok {
-					t.Fatalf("cfg %+v returned %T, want *wiretest.PipeConn", disabledCfg, sc)
+				if _, ok := sc.(*wiretest.StreamConn); !ok {
+					t.Fatalf("cfg %+v returned %T, want *wiretest.StreamConn", disabledCfg, sc)
 				}
 				_ = sc.Close()
 				_ = cc.Close()
@@ -3154,13 +3152,12 @@ func TestNetStreamTailLatencyAndClamping(t *testing.T) {
 			ln.SetConfig(wiretest.StreamConfig{
 				TailRate:  0.25,
 				TailDelay: 80 * time.Millisecond,
-				Direction: wiretest.DirOutbound,
 			})
 			sc, cc := acceptPair()
 			defer sc.Close()
 			defer cc.Close()
-			if _, ok := sc.(*wiretest.FaultConn); !ok {
-				t.Fatalf("tail-only Accept returned %T, want *wiretest.FaultConn", sc)
+			if _, ok := sc.(*wiretest.StreamConn); !ok {
+				t.Fatalf("tail-only Accept returned %T, want *wiretest.StreamConn", sc)
 			}
 			if st := ln.Stats(); st.Accepted != 3 || st.DelayedConns != 1 {
 				t.Fatalf("tail-only listener stats = %+v, want Accepted=3 DelayedConns=1", st)
@@ -3176,10 +3173,10 @@ func TestNetStreamTailLatencyAndClamping(t *testing.T) {
 				if _, err := sc.Write([]byte{byte(i)}); err != nil {
 					t.Fatalf("sc.Write[%d]: %v", i, err)
 				}
-				d := time.Since(start)
 				if _, err := io.ReadFull(cc, buf[:]); err != nil {
 					t.Fatalf("cc.Read[%d]: %v", i, err)
 				}
+				d := time.Since(start)
 				switch d {
 				case 0:
 					baseHits++
@@ -3206,7 +3203,6 @@ func TestNetStreamTailLatencyAndClamping(t *testing.T) {
 					MaxDelay:  5 * time.Millisecond,
 					TailRate:  tailRate,
 					TailDelay: 50 * time.Millisecond,
-					Direction: wiretest.DirOutbound,
 				})
 				ln := vnet.MustListen("tcp", "127.0.0.1:43002")
 				srvCh := make(chan net.Conn, 1)
@@ -3230,10 +3226,10 @@ func TestNetStreamTailLatencyAndClamping(t *testing.T) {
 					if _, err := sc.Write([]byte("a")); err != nil {
 						t.Fatalf("Write: %v", err)
 					}
-					out = append(out, time.Since(start))
 					if _, err := io.ReadFull(cc, buf[:]); err != nil {
 						t.Fatalf("Read: %v", err)
 					}
+					out = append(out, time.Since(start))
 				}
 			})
 			return out
