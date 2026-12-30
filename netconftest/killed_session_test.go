@@ -21,6 +21,8 @@ type pauseableConn struct {
 	paused chan struct{}
 }
 
+// PauseReads holds back everything the peer sends from now on, whether or not
+// the server is already waiting in Read.
 func (c *pauseableConn) PauseReads() {
 	c.mu.Lock()
 	if c.paused == nil {
@@ -40,13 +42,14 @@ func (c *pauseableConn) ResumeReads() {
 }
 
 func (c *pauseableConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
 	c.mu.Lock()
 	ch := c.paused
 	c.mu.Unlock()
 	if ch != nil {
 		<-ch
 	}
-	return c.Conn.Read(p)
+	return n, err
 }
 
 type captureFirstListener struct {
@@ -127,13 +130,9 @@ func TestSessionKilledBeforeHelloIsNeverServed(t *testing.T) {
 		helloBuf = append(helloBuf, b)
 	}
 
-	// Arm Read pause, then send a dummy channel request whose reply proves the
-	// server's SSH mux exited its prior Conn.Read and is now blocked on pc.paused.
+	// Send client hello + RPC, which stay in flight while server Reads are paused.
 	pc.PauseReads()
 	defer pc.ResumeReads()
-	_, _ = chA.SendRequest("noop", true, nil)
-
-	// Send client hello + RPC into the TCP buffer (in flight while server Read is paused).
 	if _, err := chA.Write([]byte(`<hello xmlns="` + baseNS + `"><capabilities><capability>` + netconftest.CapBase10 + `</capability></capabilities></hello>]]>]]>` +
 		`<rpc xmlns="` + baseNS + `" message-id="dead-1"><edit-config><target><running/></target><config/></edit-config></rpc>]]>]]>`)); err != nil {
 		t.Fatal(err)
@@ -182,14 +181,11 @@ func TestKilledSessionDoesNotServeBufferedRPC(t *testing.T) {
 
 	a := open(t, srv)
 	pc := <-ready
-	// Ensure hello is fully processed and conn1's SSH mux is back in Read.
-	a.rpc(`<get/>`).data(t)
+	a.rpc(`<get/>`).data(t) // the hello is fully processed
 
-	// Pause reads, send a harmless <get/> to advance the mux out of its current
-	// Read into the paused Read, wait for that <get/> reply, then send <edit-config/>.
+	// Send an RPC that stays in flight while server Reads are paused.
 	pc.PauseReads()
-	a.rpc(`<get/>`).data(t) // unblocks prior Conn.Read; mux's next Conn.Read now blocks on pc.paused!
-
+	defer pc.ResumeReads()
 	a.send(`<rpc xmlns="` + baseNS + `" message-id="dead-edit"><edit-config><target><running/></target><config/></edit-config></rpc>`)
 
 	b := open(t, srv)
