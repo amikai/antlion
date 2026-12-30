@@ -622,19 +622,23 @@ func (x *T) ConnFor(client netip.AddrPort) (*wiretest.FaultConn, bool) {
 
 // DropReplyConn arms fc.DropNext([wiretest.DirOutbound], action) on the live
 // server [*wiretest.FaultConn] accepted for client. If [T.WrapConn] or
-// [T.WrapListener] also wraps that connection, the armed outbound write is not
-// double-counted as a [Conn.Write] fault site. Unwrapped [*wiretest.FaultConn]
-// connections support at most one armed outbound drop per connection lifetime.
-// Wrap persistent connections with [T.WrapListener] or [T.WrapConn] when
-// exploring [wiretest.DropSilent] retries or queuing multiple reply drops.
-// DropReplyConn fails the iteration via [T.Fatalf] if action is
-// [wiretest.DropNone], no connection is tracked for client, or a second drop is
-// armed on an unwrapped connection.
+// [T.WrapListener] wraps that connection, any queued or migrated outbound reply
+// drop is owned by the next non-empty [Conn.Write] attempt (without counting
+// that write as a separate [Conn.Write] fault site) and is disarmed if that
+// write fails before consuming the drop so later retries are not dropped.
+// Unwrapped [*wiretest.FaultConn] connections support at most one armed
+// outbound drop per connection lifetime. Wrap persistent connections with
+// [T.WrapListener] or [T.WrapConn] when exploring [wiretest.DropSilent] retries
+// or queuing multiple reply drops. DropReplyConn fails the iteration via
+// [T.Fatalf] if action is [wiretest.DropNone], no connection is tracked for
+// client, or a second drop is armed on an unwrapped connection. It panics if
+// action is not a valid [wiretest.DropAction].
 func (x *T) DropReplyConn(client netip.AddrPort, action wiretest.DropAction) {
 	x.Helper()
 	if action == wiretest.DropNone {
 		x.Fatalf("explore: DropReplyConn requires a non-zero DropAction")
 	}
+	_ = dropActionToken(action)
 	norm := normalizeAddrPort(client)
 	fc, ok := x.iter.connForAddrPort(norm)
 	if !ok {
@@ -645,16 +649,19 @@ func (x *T) DropReplyConn(client netip.AddrPort, action wiretest.DropAction) {
 
 // DropReplyAddr parses clientAddr ("host:port", or a non-IP endpoint key such
 // as "pipe" on a wrapped [wiretest.PipeListener]) and arms a one-shot outbound
-// drop on the tracked server [*wiretest.FaultConn]. Unwrapped
+// drop on the tracked server [*wiretest.FaultConn]. On wrapped connections, the
+// queued or migrated drop is owned by the next non-empty [Conn.Write] attempt
+// and disarmed if that write fails before consuming it. Unwrapped
 // [*wiretest.FaultConn] connections support at most one armed outbound drop per
 // connection lifetime. Wrap persistent connections with [T.WrapListener] or
 // [T.WrapConn] when exploring [wiretest.DropSilent] retries or queuing multiple
-// reply drops.
+// reply drops. It panics if action is not a valid [wiretest.DropAction].
 func (x *T) DropReplyAddr(clientAddr string, action wiretest.DropAction) {
 	x.Helper()
 	if action == wiretest.DropNone {
 		x.Fatalf("explore: DropReplyAddr requires a non-zero DropAction")
 	}
+	_ = dropActionToken(action)
 	if ap, err := netip.ParseAddrPort(clientAddr); err == nil {
 		x.DropReplyConn(ap, action)
 		return
@@ -826,18 +833,23 @@ func (x *T) armConnDrop(fc *wiretest.FaultConn, action wiretest.DropAction) {
 	if fc == nil || action == wiretest.DropNone {
 		return
 	}
+	_ = dropActionToken(action)
+
 	var overlap bool
-	x.iter.netMu.Lock()
-	st := x.iter.ensureConnDropLocked(fc)
-	if st.wrapCount > 0 {
-		st.queue = append(st.queue, action)
-	} else if st.unwrappedAction != wiretest.DropNone {
-		overlap = true
-	} else {
-		st.unwrappedAction = action
-		fc.DropNext(wiretest.DirOutbound, action)
-	}
-	x.iter.netMu.Unlock()
+	func() {
+		x.iter.netMu.Lock()
+		defer x.iter.netMu.Unlock()
+
+		st := x.iter.ensureConnDropLocked(fc)
+		if st.wrapCount > 0 {
+			st.queue = append(st.queue, action)
+		} else if st.unwrappedAction != wiretest.DropNone {
+			overlap = true
+		} else {
+			fc.DropNext(wiretest.DirOutbound, action)
+			st.unwrappedAction = action
+		}
+	}()
 
 	if overlap {
 		x.Fatalf("explore: second outbound reply drop armed on unwrapped FaultConn (unwrapped connections support at most one outbound drop per connection lifetime; wrap with T.WrapListener or T.WrapConn for persistent connections or multiple drops)")

@@ -2,6 +2,7 @@ package explore
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -1418,8 +1419,7 @@ type pendingPoint struct {
 	action   string
 	frame    runtime.Frame
 	elapsed  time.Duration
-	fc       *wiretest.FaultConn
-	isRead   bool
+	consumed *atomic.Bool
 	resolved bool
 }
 
@@ -1441,18 +1441,7 @@ func (s *iterState) resolvePendingDropsLocked() {
 		if p.resolved {
 			continue
 		}
-		snap, ok := faultstate.InspectConn(p.fc)
-		if !ok {
-			kept = append(kept, p)
-			continue
-		}
-		var pendingDrop uint8
-		if p.isRead {
-			pendingDrop = snap.Read.PendingDrop
-		} else {
-			pendingDrop = snap.Write.PendingDrop
-		}
-		if pendingDrop == 0 {
+		if p.consumed != nil && p.consumed.Load() {
 			p.resolved = true
 			s.recordInjectedLocked(p.target, p.action, p.frame, p.elapsed)
 			continue
@@ -1516,19 +1505,18 @@ func (x *T) prepareTransferPoint(
 	return "", nil
 }
 
-func (x *T) finishPendingDrop(p *pendingPoint, fc *wiretest.FaultConn, isRead bool) {
+func (x *T) finishPendingDrop(p *pendingPoint, fc *wiretest.FaultConn, isRead bool, token uint64) {
+	faultstate.ClearDropIfToken(fc, isRead, token)
 	if p == nil {
-		_ = faultstate.ClearDrop(fc, isRead)
 		return
 	}
 	x.iter.mu.Lock()
-	unconsumed := faultstate.ClearDrop(fc, isRead)
 	if !p.resolved {
 		p.resolved = true
 		if idx := slices.Index(x.iter.pendingDrops, p); idx >= 0 {
 			x.iter.pendingDrops = slices.Delete(x.iter.pendingDrops, idx, idx+1)
 		}
-		if !unconsumed {
+		if p.consumed != nil && p.consumed.Load() {
 			x.iter.recordInjectedLocked(p.target, p.action, p.frame, p.elapsed)
 		} else {
 			x.iter.recordPassLocked(p.target, p.frame, p.elapsed)
@@ -1816,14 +1804,33 @@ func (x *T) Skipped() bool {
 // TempDir creates a per-iteration temporary directory removed automatically
 // after the iteration completes.
 func (x *T) TempDir() string {
+	x.bumpProgress()
+	frame := x.caller(false)
+
+	x.hostGuard.mu.Lock()
+	defer x.hostGuard.mu.Unlock()
+
+	x.iter.mu.Lock()
+	retired := x.iter.hostRetired
+	x.iter.mu.Unlock()
+	if retired {
+		runtime.Goexit()
+	}
+
 	dir, err := os.MkdirTemp("", "wiretest-explore-*")
 	if err != nil {
-		x.Fatalf("TempDir: %v", err)
+		x.iter.recordFailure(FailureAssertion, fmt.Sprintf("TempDir: %v", err), frame.File, frame.Line, "")
+		runtime.Goexit()
 	}
 	x.iter.mu.Lock()
 	x.iter.tempDirs = append(x.iter.tempDirs, dir)
 	x.iter.mu.Unlock()
 	return dir
+}
+
+func testingArtifactsEnabled() bool {
+	fl := flag.Lookup("test.artifacts")
+	return fl != nil && fl.Value.String() == "true"
 }
 
 // ArtifactDir returns a per-iteration directory in which the test can store
@@ -1849,34 +1856,45 @@ func (x *T) ArtifactDir() string {
 
 	base := x.hostGuard.artifactBase
 	if base == "" {
-		var outerBase string
-		returned := false
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					panic(r)
-				}
-				if !returned {
-					x.iter.recordFailure(
-						FailureAssertion,
-						"ArtifactDir: outer *testing.T failed to create artifact directory",
-						frame.File,
-						frame.Line,
-						"",
-					)
-				}
+		if testingArtifactsEnabled() {
+			var outerBase string
+			returned := false
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						panic(r)
+					}
+					if !returned {
+						x.iter.recordFailure(
+							FailureAssertion,
+							"ArtifactDir: outer *testing.T failed to create artifact directory",
+							frame.File,
+							frame.Line,
+							"",
+						)
+					}
+				}()
+				outerBase = x.outerT.ArtifactDir()
+				returned = true
 			}()
-			outerBase = x.outerT.ArtifactDir()
-			returned = true
-		}()
 
-		checkBase, err := os.MkdirTemp(outerBase, "explore-*")
-		if err != nil {
-			x.iter.recordFailure(FailureAssertion, fmt.Sprintf("ArtifactDir: %v", err), frame.File, frame.Line, "")
-			runtime.Goexit()
+			checkBase, err := os.MkdirTemp(outerBase, "explore-*")
+			if err != nil {
+				x.iter.recordFailure(FailureAssertion, fmt.Sprintf("ArtifactDir: %v", err), frame.File, frame.Line, "")
+				runtime.Goexit()
+			}
+			x.hostGuard.artifactBase = checkBase
+			base = checkBase
+		} else {
+			checkBase, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "wiretest-explore-artifact-*")
+			if err != nil {
+				x.iter.recordFailure(FailureAssertion, fmt.Sprintf("ArtifactDir: %v", err), frame.File, frame.Line, "")
+				runtime.Goexit()
+			}
+			x.outerT.Cleanup(func() { _ = os.RemoveAll(checkBase) })
+			x.hostGuard.artifactBase = checkBase
+			base = checkBase
 		}
-		x.hostGuard.artifactBase = checkBase
-		base = checkBase
 	}
 
 	sub := filepath.Join(base, fmt.Sprintf("run-%d", x.runIdx))

@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"os"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -966,9 +967,32 @@ const (
 )
 
 type dirFault struct {
-	mode dirMode
-	err  error
-	drop DropAction
+	mode         dirMode
+	err          error
+	drop         DropAction
+	nextToken    uint64
+	dropToken    uint64
+	dropConsumed *atomic.Bool
+}
+
+func (df *dirFault) setDrop(action DropAction, consumed *atomic.Bool) uint64 {
+	df.drop = action
+	df.dropConsumed = consumed
+	if action == DropNone {
+		df.dropToken = 0
+		return 0
+	}
+	df.nextToken++
+	df.dropToken = df.nextToken
+	return df.dropToken
+}
+
+func (df *dirFault) markDropConsumed() {
+	df.dropToken = 0
+	if df.dropConsumed != nil {
+		df.dropConsumed.Store(true)
+		df.dropConsumed = nil
+	}
 }
 
 // FaultConn wraps a net.Conn with deterministic stream faults.
@@ -1219,10 +1243,10 @@ func (f *FaultConn) DropNext(dir Direction, action DropAction) {
 	}
 	f.mu.Lock()
 	if dir.inbound() {
-		f.readFault.drop = action
+		f.readFault.setDrop(action, nil)
 	}
 	if dir.outbound() {
-		f.writeFault.drop = action
+		f.writeFault.setDrop(action, nil)
 	}
 	f.mu.Unlock()
 }
@@ -1354,6 +1378,7 @@ func (f *FaultConn) Read(b []byte) (int, error) {
 		if len(f.pending) > 0 {
 			if drop != DropNone && len(b) > 0 {
 				f.readFault.drop = DropNone
+				f.readFault.markDropConsumed()
 				if drop == DropSilent {
 					err := f.pendingErr
 					f.pending = nil
@@ -1413,6 +1438,7 @@ func (f *FaultConn) Read(b []byte) (int, error) {
 		if f.readFault.drop != DropNone && len(b) > 0 && n > 0 {
 			action := f.readFault.drop
 			f.readFault.drop = DropNone
+			f.readFault.markDropConsumed()
 			clear(readBuf[:n])
 			if action == DropSilent {
 				f.mu.Unlock()
@@ -1486,6 +1512,7 @@ func (f *FaultConn) Write(p []byte) (int, error) {
 		if f.writeFault.drop != DropNone && remaining > 0 {
 			action := f.writeFault.drop
 			f.writeFault.drop = DropNone
+			f.writeFault.markDropConsumed()
 			if action == DropSilent {
 				f.mu.Unlock()
 				return len(p), nil

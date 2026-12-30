@@ -778,9 +778,13 @@ func TestHostStateGuardInvalidCallsConcurrencyFDCountAndArtifactDir(t *testing.T
 
 func TestArtifactDirGoexitReleasesHostLockAndRecordsFailure(t *testing.T) {
 	if os.Getenv("WIRETEST_EXPLORE_ARTIFACT_GOEXIT_HELPER") == "1" {
-		missing := os.Getenv("WIRETEST_EXPLORE_ARTIFACT_MISSING_DIR")
+		artifactsRoot := os.Getenv("WIRETEST_EXPLORE_ARTIFACTS_ROOT")
+		if err := os.Chmod(artifactsRoot, 0o555); err != nil {
+			t.Fatalf("Chmod: %v", err)
+		}
+		defer func() { _ = os.Chmod(artifactsRoot, 0o755) }()
+
 		_, err := explore.Check(t, func(x *explore.T) {
-			x.Setenv("GOTMPDIR", missing)
 			_ = x.ArtifactDir()
 		}, explore.WithStallTimeout(30*time.Millisecond), explore.WithAllowNoFaults())
 
@@ -793,22 +797,51 @@ func TestArtifactDirGoexitReleasesHostLockAndRecordsFailure(t *testing.T) {
 		return
 	}
 
-	missing := filepath.Join(t.TempDir(), "does-not-exist", "gotmpdir")
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
+	t.Run("default_artifacts_failure_does_not_fail_outer_t", func(st *testing.T) {
+		missing := filepath.Join(st.TempDir(), "does-not-exist", "gotmpdir")
+		_, err := explore.Check(st, func(x *explore.T) {
+			x.Setenv("GOTMPDIR", missing)
+			_ = x.ArtifactDir()
+		}, explore.WithStallTimeout(30*time.Millisecond), explore.WithAllowNoFaults())
 
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.v", "-test.run=^TestArtifactDirGoexitReleasesHostLockAndRecordsFailure$")
-	cmd.Env = append(os.Environ(),
-		"WIRETEST_EXPLORE_ARTIFACT_GOEXIT_HELPER=1",
-		"WIRETEST_EXPLORE_ARTIFACT_MISSING_DIR="+missing,
-	)
-	out, err := cmd.CombinedOutput()
-	if ctx.Err() != nil {
-		t.Fatalf("subprocess timed out (hostGuard.mu deadlock):\n%s", string(out))
-	}
-	if !strings.Contains(string(out), "CHECK_RECORDED_ASSERTION") {
-		t.Fatalf("subprocess did not record FailureAssertion (err=%v):\n%s", err, string(out))
-	}
+		var expErr *explore.Error
+		if st.Failed() || !errors.As(err, &expErr) || len(expErr.Failures) == 0 || expErr.Failures[0].Kind != explore.FailureAssertion {
+			st.Fatalf("st.Failed()=%v, err=%v; want st.Failed()=false and FailureAssertion", st.Failed(), err)
+		}
+	})
+
+	t.Run("artifacts_flag_goexit_releases_host_lock_and_records_assertion", func(st *testing.T) {
+		if os.Geteuid() == 0 {
+			st.Skip("root ignores read-only directory permissions")
+		}
+		outDir := st.TempDir()
+		artifactsRoot := filepath.Join(outDir, "_artifacts")
+		if err := os.MkdirAll(artifactsRoot, 0o755); err != nil {
+			st.Fatalf("MkdirAll: %v", err)
+		}
+		defer func() { _ = os.Chmod(artifactsRoot, 0o755) }()
+
+		ctx, cancel := context.WithTimeout(st.Context(), 3*time.Second)
+		defer cancel()
+
+		cmd := exec.CommandContext(ctx, os.Args[0],
+			"-test.v",
+			"-test.artifacts",
+			"-test.outputdir="+outDir,
+			"-test.run=^TestArtifactDirGoexitReleasesHostLockAndRecordsFailure$",
+		)
+		cmd.Env = append(os.Environ(),
+			"WIRETEST_EXPLORE_ARTIFACT_GOEXIT_HELPER=1",
+			"WIRETEST_EXPLORE_ARTIFACTS_ROOT="+artifactsRoot,
+		)
+		out, err := cmd.CombinedOutput()
+		if ctx.Err() != nil {
+			st.Fatalf("subprocess timed out (hostGuard.mu deadlock):\n%s", string(out))
+		}
+		if !strings.Contains(string(out), "CHECK_RECORDED_ASSERTION") {
+			st.Fatalf("subprocess did not record FailureAssertion (err=%v):\n%s", err, string(out))
+		}
+	})
 }
 
 func TestAbandonedStalledIterationCannotMutateProcessState(t *testing.T) {
@@ -818,6 +851,7 @@ func TestAbandonedStalledIterationCannotMutateProcessState(t *testing.T) {
 		t.Fatalf("Getwd: %v", err)
 	}
 	lateDir := t.TempDir()
+	secondTmpDir := t.TempDir()
 	unblock := make(chan struct{})
 	cleanupDone := make(chan struct{})
 
@@ -832,9 +866,11 @@ func TestAbandonedStalledIterationCannotMutateProcessState(t *testing.T) {
 				defer close(cleanupDone)
 				x.Setenv(envKey, "late")
 				x.Chdir(lateDir)
+				_ = x.TempDir()
 			})
 			<-unblock
 		case "unblock-second":
+			x.Setenv("TMPDIR", secondTmpDir)
 			close(unblock)
 			<-cleanupDone
 			secondSawEnv, secondHadEnv = os.LookupEnv(envKey)
@@ -858,5 +894,12 @@ func TestAbandonedStalledIterationCannotMutateProcessState(t *testing.T) {
 	}
 	if afterWD, wdErr := os.Getwd(); wdErr != nil || afterWD != origWD {
 		t.Fatalf("caller after Check observed cwd (%q, %v), want %q", afterWD, wdErr, origWD)
+	}
+	entries, rErr := os.ReadDir(secondTmpDir)
+	if rErr != nil {
+		t.Fatalf("ReadDir(%s): %v", secondTmpDir, rErr)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("retired iteration TempDir leaked %d entries into second iteration TMPDIR: %v", len(entries), entries)
 	}
 }
