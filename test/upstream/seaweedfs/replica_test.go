@@ -181,7 +181,7 @@ func (c *cluster) read(host string) string {
 }
 
 // The wiki, Replication: "all the writes are strongly consistent and all N replica
-// should be successful." Optimization: "To update, send another POST request with
+// should be successful." Blob-Store-Architecture: "To update, send another POST request with
 // updated blob content."
 //
 // The volume server that gets a write stores it and sends it to the replicas at the
