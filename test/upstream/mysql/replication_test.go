@@ -223,7 +223,7 @@ func TestBackupHealthy(t *testing.T) {
 // and mysqlbinlog cannot read the file.
 func TestBackupSurvivesReconnect(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in go-mysql-org/go-mysql v1.17.1, not reported yet: a reconnect during StartBackup overwrites the start of the backup file")
+		t.Skip("upstream bug in go-mysql-org/go-mysql v1.17.1, https://github.com/go-mysql-org/go-mysql/issues/1308: a reconnect during StartBackup overwrites the start of the backup file")
 	}
 	requireBinlog(t, backup(t, true, false))
 }
@@ -233,7 +233,7 @@ func TestBackupSurvivesReconnect(t *testing.T) {
 // the file, which mysqlbinlog then cannot read.
 func TestBackupLeavesOutHeartbeats(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in go-mysql-org/go-mysql v1.17.1, not reported yet: StartBackup writes heartbeat events to the backup file")
+		t.Skip("upstream bug in go-mysql-org/go-mysql v1.17.1, https://github.com/go-mysql-org/go-mysql/issues/1309: StartBackup writes heartbeat events to the backup file")
 	}
 	requireBinlog(t, backup(t, false, true))
 }
