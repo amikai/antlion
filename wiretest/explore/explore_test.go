@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -912,4 +913,159 @@ func TestAbandonedStalledIterationCannotMutateProcessState(t *testing.T) {
 	if lateArtifactReturned {
 		t.Fatal("retired iteration ArtifactDir returned cached path instead of exiting")
 	}
+}
+
+func TestBoundedPassTraceRetention(t *testing.T) {
+	t.Run("heap_retention_stays_bounded_during_iteration", func(st *testing.T) {
+		const (
+			warmupPasses     = 512
+			measuredPasses   = 30_000
+			maxRetainedBytes = 512 << 10
+		)
+
+		var beforeAlloc, afterAlloc uint64
+		explore.Replay(st, "none", func(x *explore.T) {
+			for range warmupPasses {
+				_ = x.Fault("pass")
+			}
+			runtime.GC()
+			runtime.GC()
+			var before runtime.MemStats
+			runtime.ReadMemStats(&before)
+			beforeAlloc = before.HeapAlloc
+
+			for range measuredPasses {
+				_ = x.Fault("pass")
+			}
+			runtime.GC()
+			runtime.GC()
+			var after runtime.MemStats
+			runtime.ReadMemStats(&after)
+			afterAlloc = after.HeapAlloc
+		}, explore.WithRealTime())
+
+		var retained uint64
+		if afterAlloc > beforeAlloc {
+			retained = afterAlloc - beforeAlloc
+		}
+		if retained > maxRetainedBytes {
+			st.Fatalf("live heap grew by %d bytes across %d pass events (before=%d, after=%d), want <= %d bytes",
+				retained, measuredPasses, beforeAlloc, afterAlloc, maxRetainedBytes)
+		}
+	})
+
+	t.Run("trace_preserves_all_injected_and_last_256_passes", func(st *testing.T) {
+		const passCap = 256
+
+		cases := []struct {
+			name     string
+			total    int
+			injected []int
+		}{
+			{
+				name:  "empty",
+				total: 0,
+			},
+			{
+				name:  "passes_only_wrapped",
+				total: passCap + 50,
+			},
+			{
+				name:     "injected_only",
+				total:    2,
+				injected: []int{1, 2},
+			},
+			{
+				name:     "below_cap_mixed",
+				total:    12,
+				injected: []int{1, 7},
+			},
+			{
+				name:     "exact_cap_mixed",
+				total:    passCap + 3,
+				injected: []int{1, 130, passCap + 3},
+			},
+			{
+				name:     "one_over_cap_evicts_first_pass",
+				total:    passCap + 1 + 2,
+				injected: []int{1, passCap + 3},
+			},
+			{
+				name:     "high_throughput_10k_mixed",
+				total:    10_300,
+				injected: []int{1, 100, 10_100, 10_250, 10_300},
+			},
+		}
+
+		for _, tc := range cases {
+			st.Run(tc.name, func(t *testing.T) {
+				planStr := "none"
+				if len(tc.injected) > 0 {
+					parts := make([]string, len(tc.injected))
+					for i, at := range tc.injected {
+						parts[i] = "op@" + strconv.Itoa(at) + "=fault"
+					}
+					planStr = strings.Join(parts, ",")
+				}
+
+				_, err := explore.Check(t, func(x *explore.T) {
+					for range tc.total {
+						_ = x.Fault("op")
+					}
+					x.Fatal("inspect trace")
+				}, explore.WithReplay(planStr), explore.WithRealTime())
+
+				var expErr *explore.Error
+				if !errors.As(err, &expErr) || len(expErr.Failures) != 1 {
+					t.Fatalf("Check err = %v, want *explore.Error with 1 failure", err)
+				}
+				got := expErr.Failures[0].Trace
+
+				injectedSet := make(map[int]bool, len(tc.injected))
+				for _, at := range tc.injected {
+					injectedSet[at] = true
+				}
+				var allPasses []int
+				for at := 1; at <= tc.total; at++ {
+					if !injectedSet[at] {
+						allPasses = append(allPasses, at)
+					}
+				}
+				keepPassFrom := 0
+				if len(allPasses) > passCap {
+					keepPassFrom = len(allPasses) - passCap
+				}
+				keptPasses := make(map[int]bool, len(allPasses)-keepPassFrom)
+				for _, at := range allPasses[keepPassFrom:] {
+					keptPasses[at] = true
+				}
+
+				type wantEvent struct {
+					seq      int
+					at       uint64
+					injected bool
+					action   string
+				}
+				var want []wantEvent
+				for at := 1; at <= tc.total; at++ {
+					if injectedSet[at] {
+						want = append(want, wantEvent{seq: at, at: uint64(at), injected: true, action: "fault"})
+					} else if keptPasses[at] {
+						want = append(want, wantEvent{seq: at, at: uint64(at), injected: false, action: "pass"})
+					}
+				}
+
+				if len(got) != len(want) {
+					t.Fatalf("len(Trace) = %d, want %d", len(got), len(want))
+				}
+				for i, w := range want {
+					ev := got[i]
+					if ev.Seq != w.seq || ev.At != w.at || ev.Injected != w.injected || ev.Action != w.action {
+						t.Fatalf("Trace[%d] = {Seq:%d At:%d Injected:%v Action:%q}, want %+v",
+							i, ev.Seq, ev.At, ev.Injected, ev.Action, w)
+					}
+				}
+			})
+		}
+	})
 }
