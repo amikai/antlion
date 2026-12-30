@@ -247,3 +247,5 @@
 2026-12-29  found@9b9a458                ThreeDotsLabs/watermill-redisstream  https://github.com/ThreeDotsLabs/watermill/issues/732  a new subscriber reads nothing while ShouldClaimPendingMessage refuses a full page of pending messages
 2026-12-30  found@522e017                syncthing/syncthing           to be reported                                           a file that replaced a directory is deleted without a conflict copy or an archived version when the directory is deleted elsewhere
 2026-12-30  found@522e017                syncthing/syncthing           to be reported                                           a receive-only folder stays out of sync when a directory that holds a local addition is deleted elsewhere
+2026-12-30  found@ffbcb41                fatedier/frp                  to be reported                                           one server plugin call that times out leaves the proxy dead until frpc restarts
+2026-12-30  found@ffbcb41                fatedier/frp                  to be reported                                           a download that pauses for over 5 minutes ends early with a clean end of file (tcpMux)
