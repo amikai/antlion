@@ -1,0 +1,11 @@
+package explore_test
+
+import (
+	"testing"
+
+	"github.com/amikai/testkit/internal/leaktest"
+)
+
+func TestMain(m *testing.M) {
+	leaktest.VerifyMain(m)
+}
