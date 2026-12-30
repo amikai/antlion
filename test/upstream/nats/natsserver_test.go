@@ -81,7 +81,7 @@ func storedMessages(t *testing.T, js jetstream.JetStream, stream string) []strin
 // messages p.a, p.b and p.c are gone for good.
 func TestNATSServerLosesMessagesWithinLimitsAfterKill(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in nats-io/nats-server v2.15.4, not reported yet: after kill -9, a stream with MaxMsgs and MaxMsgsPerSubject loses confirmed messages that are within both limits")
+		t.Skip("upstream bug in nats-io/nats-server v2.15.4, https://github.com/nats-io/nats-server/issues/9139: after kill -9, a stream with MaxMsgs and MaxMsgsPerSubject loses confirmed messages that are within both limits")
 	}
 	store := t.TempDir()
 	s := startNATSServer(t, natsserver.Options{Port: natsserver.RANDOM_PORT, StoreDir: store})
@@ -111,7 +111,7 @@ func TestNATSServerLosesMessagesWithinLimitsAfterKill(t *testing.T) {
 // on the main branch (2.16).
 func TestNATSServerSourcesMessagesTwiceAfterLeaderChange(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in nats-io/nats-server v2.15.4 with js_snapshot_sources (the default on main), not reported yet: a replica that restarts and becomes the leader copies messages from a source a second time")
+		t.Skip("upstream bug in nats-io/nats-server v2.15.4 with js_snapshot_sources (the default on main), https://github.com/nats-io/nats-server/issues/9140: a replica that restarts and becomes the leader copies messages from a source a second time")
 	}
 	const before, after = 10, 100
 	names := []string{"n0", "n1", "n2"}
