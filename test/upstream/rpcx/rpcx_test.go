@@ -91,9 +91,6 @@ func TestRpcxCancelledCallLeavesOthersAlone(t *testing.T) {
 // When the other server cannot be reached, Call returns at once with no error
 // and an empty reply, without waiting for the first server.
 func TestRpcxFailbackupWithUnreachableBackup(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in smallnest/rpcx v1.9.4, https://github.com/smallnest/rpcx/issues/948: Failbackup reports success with an empty reply when the second server is down")
-	}
 	synctest.Test(t, func(t *testing.T) {
 		vnet := wiretest.NewNet(1)
 		defer vnet.Close()
