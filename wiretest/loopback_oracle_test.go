@@ -933,7 +933,7 @@ func packetOracleBackends() []packetBackend {
 	}
 }
 
-func AddrEqual(a, b net.Addr) bool {
+func addrEqual(a, b net.Addr) bool {
 	return a != nil && b != nil && a.Network() == b.Network() && a.String() == b.String()
 }
 
@@ -973,7 +973,7 @@ func TestLoopbackOracleUDP(t *testing.T) {
 						Step:        step,
 						N:           n,
 						Payload:     string(buf[:n]),
-						FromMatches: AddrEqual(from, cli.LocalAddr()),
+						FromMatches: addrEqual(from, cli.LocalAddr()),
 						Err:         normalizeOracleErr(t, step, err, false),
 					})
 				}
@@ -1004,7 +1004,7 @@ func TestLoopbackOracleUDP(t *testing.T) {
 					if rerr1 != nil && !errors.Is(rerr1, wsaEMSGSIZE) {
 						t.Fatalf("srv.ReadFromTruncated: unexpected error %T (%v)", rerr1, rerr1)
 					}
-					if rerr1 == nil && !AddrEqual(from1, cli.LocalAddr()) {
+					if rerr1 == nil && !addrEqual(from1, cli.LocalAddr()) {
 						t.Fatalf("srv.ReadFromTruncated: from = %v, want %v", from1, cli.LocalAddr())
 					}
 					trace = append(trace, packetStepObs{
@@ -1017,7 +1017,7 @@ func TestLoopbackOracleUDP(t *testing.T) {
 						Step:        "srv.ReadFromTruncated",
 						N:           rn1,
 						Payload:     string(shortBuf[:rn1]),
-						FromMatches: AddrEqual(from1, cli.LocalAddr()),
+						FromMatches: addrEqual(from1, cli.LocalAddr()),
 						Err:         normalizeOracleErr(t, "srv.ReadFromTruncated", rerr1, false),
 					})
 				}
@@ -1028,7 +1028,7 @@ func TestLoopbackOracleUDP(t *testing.T) {
 					Step:        "srv.ReadFromFollowing",
 					N:           rn2,
 					Payload:     string(nextBuf[:rn2]),
-					FromMatches: AddrEqual(from2, cli.LocalAddr()),
+					FromMatches: addrEqual(from2, cli.LocalAddr()),
 					Err:         normalizeOracleErr(t, "srv.ReadFromFollowing", rerr2, false),
 				})
 				return trace
@@ -1043,7 +1043,7 @@ func TestLoopbackOracleUDP(t *testing.T) {
 				trace = append(trace, packetStepObs{
 					Step:        "cli.RemoteAddr",
 					HasRemote:   rem != nil,
-					RemoteMatch: AddrEqual(rem, srv.LocalAddr()),
+					RemoteMatch: addrEqual(rem, srv.LocalAddr()),
 				})
 
 				wn, werr := cli.Write([]byte("ping"))
@@ -1063,7 +1063,7 @@ func TestLoopbackOracleUDP(t *testing.T) {
 					Step:        "srv.ReadFrom",
 					N:           rn,
 					Payload:     string(buf[:rn]),
-					FromMatches: AddrEqual(from, cli.LocalAddr()),
+					FromMatches: addrEqual(from, cli.LocalAddr()),
 					Err:         normalizeOracleErr(t, "srv.ReadFrom", rerr, false),
 				})
 
@@ -1129,6 +1129,10 @@ func TestLoopbackOracleUDP(t *testing.T) {
 					FromMatches: from != nil,
 					Err:         normalizeOracleErr(t, "srv.ReadFromExpired", rerr, false),
 				})
+				trace = append(trace, packetStepObs{
+					Step: "srv.SetReadDeadline(zero)",
+					Err:  normalizeOracleErr(t, "srv.SetReadDeadline(zero)", srv.SetReadDeadline(time.Time{}), false),
+				})
 
 				trace = append(trace, packetStepObs{
 					Step: "cli.SetWriteDeadline(past)",
@@ -1145,6 +1149,20 @@ func TestLoopbackOracleUDP(t *testing.T) {
 					Step: "srv.SetDeadline(past)",
 					Err:  normalizeOracleErr(t, "srv.SetDeadline(past)", srv.SetDeadline(past), false),
 				})
+				rnBoth, fromBoth, rerrBoth := srv.ReadFrom(make([]byte, 8))
+				trace = append(trace, packetStepObs{
+					Step:        "srv.ReadFromBothExpired",
+					N:           rnBoth,
+					FromMatches: fromBoth != nil,
+					Err:         normalizeOracleErr(t, "srv.ReadFromBothExpired", rerrBoth, false),
+				})
+				wnBoth, werrBoth := srv.WriteTo([]byte("both-expired"), cli.LocalAddr())
+				trace = append(trace, packetStepObs{
+					Step: "srv.WriteToBothExpired",
+					N:    wnBoth,
+					Err:  normalizeOracleErr(t, "srv.WriteToBothExpired", werrBoth, false),
+				})
+
 				trace = append(trace, packetStepObs{
 					Step: "srv.SetDeadline(zero)",
 					Err:  normalizeOracleErr(t, "srv.SetDeadline(zero)", srv.SetDeadline(time.Time{}), false),
@@ -1168,8 +1186,26 @@ func TestLoopbackOracleUDP(t *testing.T) {
 					Step:        "srv.ReadFromRecovered",
 					N:           rn2,
 					Payload:     string(buf[:rn2]),
-					FromMatches: AddrEqual(from2, cli.LocalAddr()),
+					FromMatches: addrEqual(from2, cli.LocalAddr()),
 					Err:         normalizeOracleErr(t, "srv.ReadFromRecovered", rerr2, false),
+				})
+
+				wn3, werr3 := srv.WriteTo([]byte("ack"), cli.LocalAddr())
+				trace = append(trace, packetStepObs{
+					Step: "srv.WriteToRecovered",
+					N:    wn3,
+					Err:  normalizeOracleErr(t, "srv.WriteToRecovered", werr3, false),
+				})
+				cliWatchdog := time.AfterFunc(3*time.Second, func() { _ = cli.Close() })
+				ackBuf := make([]byte, 16)
+				rn3, from3, rerr3 := cli.ReadFrom(ackBuf)
+				cliWatchdog.Stop()
+				trace = append(trace, packetStepObs{
+					Step:        "cli.ReadFromRecovered",
+					N:           rn3,
+					Payload:     string(ackBuf[:rn3]),
+					FromMatches: addrEqual(from3, srv.LocalAddr()),
+					Err:         normalizeOracleErr(t, "cli.ReadFromRecovered", rerr3, false),
 				})
 				return trace
 			},

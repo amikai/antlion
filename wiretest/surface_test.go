@@ -331,6 +331,28 @@ func TestStdlibMethodSurfaceAudit(t *testing.T) {
 			},
 		},
 		{
+			name:     "TCPListener_vs_FaultListener",
+			stdType:  reflect.TypeFor[*net.TCPListener](),
+			wireType: reflect.TypeFor[*wiretest.FaultListener](),
+			implemented: []string{
+				"Accept",
+				"Addr",
+				"Close",
+			},
+			deferred: map[string]string{
+				"SetDeadline": "listener Accept deadline forwarding deferred on FaultListener (issue #65)",
+			},
+			osOnly: map[string]string{
+				"AcceptTCP":   "returns concrete *net.TCPConn backed by an OS socket descriptor",
+				"File":        "duplicates an OS listener file descriptor (*os.File)",
+				"SyscallConn": "exposes raw OS listener socket control (syscall.RawConn)",
+			},
+			extensions: map[string]string{
+				"DialContext": "forwards DialContext to the underlying listener when supported",
+				"SetFault":    "replaces the StreamFault configuration applied to future accepted connections",
+			},
+		},
+		{
 			name:        "UDPConn_vs_PacketEndpoint",
 			stdType:     reflect.TypeFor[*net.UDPConn](),
 			wireType:    reflect.TypeFor[*wiretest.PacketEndpoint](),

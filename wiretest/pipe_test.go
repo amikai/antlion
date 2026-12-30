@@ -2646,4 +2646,42 @@ func TestPipeConnSetLinger(t *testing.T) {
 			assertSetOpClosedError(t, srv.SetDeadline(now), "pipe", nil, srv.LocalAddr())
 		}
 	})
+
+	t.Run("FaultConnResetAndCloseInteractWithPipeConnSetLinger", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			peer1, raw1 := wiretest.NewPipePair()
+			defer peer1.Close()
+			if err := raw1.SetLinger(-1); err != nil {
+				t.Fatal(err)
+			}
+			fc1 := wiretest.WrapConn(raw1, wiretest.StreamFault{})
+			if _, err := fc1.Write([]byte("discarded-by-reset")); err != nil {
+				t.Fatal(err)
+			}
+			if err := fc1.Reset(); err != nil {
+				t.Fatal(err)
+			}
+			n, rerr := peer1.Read(make([]byte, 32))
+			if n != 0 || !errors.Is(rerr, syscall.ECONNRESET) {
+				t.Fatalf("peer Read after SetLinger(-1)+FaultConn.Reset = (%d, %v), want (0, ECONNRESET)", n, rerr)
+			}
+
+			peer2, raw2 := wiretest.NewPipePair()
+			defer peer2.Close()
+			if err := raw2.SetLinger(0); err != nil {
+				t.Fatal(err)
+			}
+			fc2 := wiretest.WrapConn(raw2, wiretest.StreamFault{})
+			if _, err := fc2.Write([]byte("discarded-by-linger-zero")); err != nil {
+				t.Fatal(err)
+			}
+			if err := fc2.Close(); err != nil {
+				t.Fatal(err)
+			}
+			n2, rerr2 := peer2.Read(make([]byte, 32))
+			if n2 != 0 || !errors.Is(rerr2, syscall.ECONNRESET) {
+				t.Fatalf("peer Read after SetLinger(0)+FaultConn.Close = (%d, %v), want (0, ECONNRESET)", n2, rerr2)
+			}
+		})
+	})
 }
