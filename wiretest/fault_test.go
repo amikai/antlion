@@ -3406,3 +3406,99 @@ func TestFaultTailLatency(t *testing.T) {
 		})
 	}
 }
+
+func TestFaultConnSetLinger(t *testing.T) {
+	t.Run("ForwardsToPipeConnAndNestedFaultConn", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			srv, cli := wiretest.NewPipePair()
+			defer srv.Close()
+			inner := wiretest.WrapConn(cli, wiretest.StreamFault{})
+			outer := wiretest.WrapConn(inner, wiretest.StreamFault{})
+
+			if err := outer.SetLinger(0); err != nil {
+				t.Fatalf("SetLinger(0): %v", err)
+			}
+			if _, err := outer.Write([]byte("aborted")); err != nil {
+				t.Fatal(err)
+			}
+			if err := outer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			n, err := srv.Read(make([]byte, 16))
+			if n != 0 || !errors.Is(err, syscall.ECONNRESET) {
+				t.Fatalf("peer Read after SetLinger(0)+Close = (%d, %v), want (0, ECONNRESET)", n, err)
+			}
+
+			postErr := outer.SetLinger(-1)
+			var opErr *net.OpError
+			if !errors.Is(postErr, net.ErrClosed) || !errors.As(postErr, &opErr) || opErr.Op != "set" {
+				t.Fatalf("SetLinger after Close = %#v, want *net.OpError{Op:\"set\", Err:net.ErrClosed}", postErr)
+			}
+		})
+	})
+
+	t.Run("UnsupportedOnPlainConn", func(t *testing.T) {
+		a, b := net.Pipe()
+		defer a.Close()
+		defer b.Close()
+		fc := wiretest.WrapConn(a, wiretest.StreamFault{})
+		if err := fc.SetLinger(0); !errors.Is(err, errors.ErrUnsupported) {
+			t.Fatalf("SetLinger on net.Pipe = %v, want errors.ErrUnsupported", err)
+		}
+	})
+}
+
+type plainTestListener struct {
+	net.Listener
+}
+
+func TestFaultListenerSetDeadline(t *testing.T) {
+	t.Run("ForwardsToPipeListenerAndNestedFaultListener", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			raw := wiretest.NewPipeListener()
+			inner := wiretest.WrapListener(raw, wiretest.StreamFault{})
+			outer := wiretest.WrapListener(inner, wiretest.StreamFault{})
+
+			if err := outer.SetDeadline(time.Now().Add(-time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := outer.Accept(); !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("Accept err = %v, want os.ErrDeadlineExceeded", err)
+			}
+			if err := outer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := outer.SetDeadline(time.Now().Add(time.Second)); !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("SetDeadline after Close = %#v, want net.ErrClosed", err)
+			}
+		})
+	})
+
+	t.Run("ForwardsToStreamListener", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(707)
+			defer vnet.Close()
+			raw := vnet.MustListen("tcp", "127.0.0.1:44100")
+			fl := wiretest.WrapListener(raw, wiretest.StreamFault{})
+
+			start := time.Now()
+			if err := fl.SetDeadline(start.Add(30 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := fl.Accept(); !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("Accept err = %v, want os.ErrDeadlineExceeded", err)
+			}
+			if got := time.Since(start); got != 30*time.Millisecond {
+				t.Fatalf("elapsed = %v, want 30ms", got)
+			}
+		})
+	})
+
+	t.Run("UnsupportedOnPlainListener", func(t *testing.T) {
+		fl := wiretest.WrapListener(plainTestListener{Listener: wiretest.NewPipeListener()}, wiretest.StreamFault{})
+		defer fl.Close()
+		if err := fl.SetDeadline(time.Now().Add(time.Second)); !errors.Is(err, errors.ErrUnsupported) {
+			t.Fatalf("SetDeadline on plain listener = %v, want errors.ErrUnsupported", err)
+		}
+	})
+}

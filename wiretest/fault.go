@@ -1680,6 +1680,16 @@ func (f *FaultConn) CloseWrite() error {
 	return nil
 }
 
+// SetLinger forwards linger configuration to the underlying [net.Conn] when
+// supported, or returns [errors.ErrUnsupported].
+func (f *FaultConn) SetLinger(sec int) error {
+	lc, ok := f.c.(lingerConn)
+	if !ok {
+		return fmt.Errorf("wiretest: underlying conn does not support SetLinger: %w", errors.ErrUnsupported)
+	}
+	return lc.SetLinger(sec)
+}
+
 // SetReadBufferSize forwards dynamic read-buffer sizing to the underlying
 // [net.Conn] when supported, or returns [errors.ErrUnsupported].
 func (f *FaultConn) SetReadBufferSize(size int) error {
@@ -1716,6 +1726,10 @@ func (f *FaultConn) SetWriteDeadline(t time.Time) error {
 
 type contextDialer interface {
 	DialContext(ctx context.Context, network, address string) (net.Conn, error)
+}
+
+type deadlineListener interface {
+	SetDeadline(time.Time) error
 }
 
 // FaultListener wraps a net.Listener and wraps each accepted net.Conn in a
@@ -1772,6 +1786,16 @@ func (l *FaultListener) Accept() (net.Conn, error) {
 	l.connSeq++
 	l.mu.Unlock()
 	return wrapConn(c, fault, baseStream), nil
+}
+
+// SetDeadline forwards the accept deadline to the underlying [net.Listener]
+// when supported, or returns [errors.ErrUnsupported].
+func (l *FaultListener) SetDeadline(t time.Time) error {
+	dl, ok := l.ln.(deadlineListener)
+	if !ok {
+		return fmt.Errorf("wiretest: underlying listener does not support SetDeadline: %w", errors.ErrUnsupported)
+	}
+	return dl.SetDeadline(t)
 }
 
 // Close closes the underlying Listener at most once. Close is safe to call

@@ -255,6 +255,7 @@ func TestStdlibMethodSurfaceAudit(t *testing.T) {
 				"Read",
 				"RemoteAddr",
 				"SetDeadline",
+				"SetLinger",
 				"SetReadDeadline",
 				"SetWriteDeadline",
 				"Write",
@@ -265,7 +266,6 @@ func TestStdlibMethodSurfaceAudit(t *testing.T) {
 				"SetKeepAlive":       "TCP keep-alive forwarding deferred (issue #65)",
 				"SetKeepAliveConfig": "TCP keep-alive config forwarding deferred (issue #65)",
 				"SetKeepAlivePeriod": "TCP keep-alive period forwarding deferred (issue #65)",
-				"SetLinger":          "SetLinger forwarding deferred on FaultConn; FaultConn.Reset triggers Reset or SetLinger(0)+Close (issue #65)",
 				"SetNoDelay":         "TCP_NODELAY forwarding deferred (issue #65)",
 				"SetReadBuffer":      "OS SO_RCVBUF forwarding deferred; FaultConn forwards SetReadBufferSize (issue #65)",
 				"SetWriteBuffer":     "OS SO_SNDBUF forwarding deferred (issue #65)",
@@ -290,10 +290,9 @@ func TestStdlibMethodSurfaceAudit(t *testing.T) {
 				"Accept",
 				"Addr",
 				"Close",
+				"SetDeadline",
 			},
-			deferred: map[string]string{
-				"SetDeadline": "listener Accept deadline support deferred on StreamListener (issue #65)",
-			},
+			deferred: map[string]string{},
 			osOnly: map[string]string{
 				"AcceptTCP":   "returns concrete *net.TCPConn backed by an OS socket descriptor",
 				"File":        "duplicates an OS listener file descriptor (*os.File)",
@@ -316,10 +315,9 @@ func TestStdlibMethodSurfaceAudit(t *testing.T) {
 				"Accept",
 				"Addr",
 				"Close",
+				"SetDeadline",
 			},
-			deferred: map[string]string{
-				"SetDeadline": "listener Accept deadline support deferred on PipeListener (issue #65)",
-			},
+			deferred: map[string]string{},
 			osOnly: map[string]string{
 				"AcceptTCP":   "returns concrete *net.TCPConn backed by an OS socket descriptor",
 				"File":        "duplicates an OS listener file descriptor (*os.File)",
@@ -338,10 +336,9 @@ func TestStdlibMethodSurfaceAudit(t *testing.T) {
 				"Accept",
 				"Addr",
 				"Close",
+				"SetDeadline",
 			},
-			deferred: map[string]string{
-				"SetDeadline": "listener Accept deadline forwarding deferred on FaultListener (issue #65)",
-			},
+			deferred: map[string]string{},
 			osOnly: map[string]string{
 				"AcceptTCP":   "returns concrete *net.TCPConn backed by an OS socket descriptor",
 				"File":        "duplicates an OS listener file descriptor (*os.File)",

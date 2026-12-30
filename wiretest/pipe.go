@@ -7,7 +7,6 @@ import (
 	"math"
 	"net"
 	"os"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -24,6 +23,7 @@ type pipeStreamConn interface {
 	CloseRead() error
 	CloseWrite() error
 	Reset() error
+	SetLinger(int) error
 	SetReadBufferSize(int) error
 }
 
@@ -47,10 +47,13 @@ func normalizeBufferSize(size int) int {
 // [testing/synctest] bubble and let the bubble's fake clock advance. When used
 // inside a [testing/synctest] bubble, create the listener inside that bubble.
 type PipeListener struct {
-	accept  chan net.Conn
-	closed  chan struct{}
-	once    sync.Once
-	bufSize atomic.Int64
+	accept   chan net.Conn
+	closed   chan struct{}
+	mu       lock.Mutex
+	isClosed bool
+	deadline time.Time
+	wake     chan struct{}
+	bufSize  atomic.Int64
 }
 
 // NewPipeListener returns an open [PipeListener] whose connections start with
@@ -59,6 +62,7 @@ func NewPipeListener() *PipeListener {
 	l := &PipeListener{
 		accept: make(chan net.Conn),
 		closed: make(chan struct{}),
+		wake:   make(chan struct{}),
 	}
 	l.bufSize.Store(int64(DefaultPipeBufferSize))
 	return l
@@ -72,20 +76,69 @@ func (l *PipeListener) SetReadBufferSize(size int) {
 	l.bufSize.Store(int64(normalizeBufferSize(size)))
 }
 
+// SetDeadline sets the deadline associated with the listener. A zero time value
+// disables the deadline. After [PipeListener.Close], it returns
+// [net.ErrClosed].
+func (l *PipeListener) SetDeadline(t time.Time) error {
+	l.mu.Lock()
+	if l.isClosed {
+		l.mu.Unlock()
+		return net.ErrClosed
+	}
+	l.deadline = t
+	notifyChan(&l.wake)
+	l.mu.Unlock()
+	return nil
+}
+
 // Accept waits for a [PipeListener.DialContext] call and returns the server end
 // ([*PipeConn]) of the paired stream. After [PipeListener.Close] it returns
-// [net.ErrClosed].
+// [net.ErrClosed]. If the deadline set by [PipeListener.SetDeadline] expires,
+// Accept returns a [*net.OpError] wrapping [os.ErrDeadlineExceeded].
 func (l *PipeListener) Accept() (net.Conn, error) {
-	select {
-	case <-l.closed:
-		return nil, net.ErrClosed
-	default:
-	}
-	select {
-	case c := <-l.accept:
-		return c, nil
-	case <-l.closed:
-		return nil, net.ErrClosed
+	for {
+		l.mu.Lock()
+		if l.isClosed {
+			l.mu.Unlock()
+			return nil, net.ErrClosed
+		}
+		dl := l.deadline
+		if !dl.IsZero() && !time.Now().Before(dl) {
+			l.mu.Unlock()
+			return nil, &net.OpError{Op: "accept", Net: "pipe", Addr: pipeAddr{}, Err: os.ErrDeadlineExceeded}
+		}
+		wake := l.wake
+		l.mu.Unlock()
+
+		var (
+			timer  *time.Timer
+			timerC <-chan time.Time
+		)
+		if !dl.IsZero() {
+			wait := time.Until(dl)
+			if wait <= 0 {
+				continue
+			}
+			timer = time.NewTimer(wait)
+			timerC = timer.C
+		}
+		select {
+		case c := <-l.accept:
+			if timer != nil {
+				timer.Stop()
+			}
+			return c, nil
+		case <-l.closed:
+			if timer != nil {
+				timer.Stop()
+			}
+			return nil, net.ErrClosed
+		case <-wake:
+			if timer != nil {
+				timer.Stop()
+			}
+		case <-timerC:
+		}
 	}
 }
 
@@ -93,7 +146,12 @@ func (l *PipeListener) Accept() (net.Conn, error) {
 // [PipeListener.DialContext] calls with [net.ErrClosed]. Connections already
 // accepted stay open. Close is idempotent.
 func (l *PipeListener) Close() error {
-	l.once.Do(func() { close(l.closed) })
+	l.mu.Lock()
+	if !l.isClosed {
+		l.isClosed = true
+		close(l.closed)
+	}
+	l.mu.Unlock()
 	return nil
 }
 
