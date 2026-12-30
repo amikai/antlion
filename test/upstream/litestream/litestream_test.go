@@ -114,7 +114,7 @@ func davClient(url string) *lswebdav.ReplicaClient {
 // never sends it again. The replica reports that it is in sync, but it cannot be
 // restored. The SFTP and file clients write to a temporary name and rename.
 func TestWebDAVInterruptedUploadIsRepeated(t *testing.T) {
-	skip(t, "benbjohnson/litestream v0.5.21, not reported yet: a broken WebDAV upload is taken as complete, and the replica cannot be restored")
+	skip(t, "benbjohnson/litestream v0.5.21, https://github.com/benbjohnson/litestream/issues/1796: a broken WebDAV upload is taken as complete, and the replica cannot be restored")
 	srv := httptest.NewUnstartedServer(&webdav.Handler{FileSystem: webdav.NewMemFS(), LockSystem: webdav.NewMemLS()})
 	srv.Listener = &firstConnFault{
 		Listener: srv.Listener,
@@ -146,7 +146,7 @@ func TestWebDAVInterruptedUploadIsRepeated(t *testing.T) {
 // and returns the entries read so far, so litestream restores an old state and
 // reports success.
 func TestWebDAVBrokenListingIsAnError(t *testing.T) {
-	skip(t, "studio-b12/gowebdav v0.13.0, not reported yet: ReadDir returns part of a directory without an error, and litestream restores old data")
+	skip(t, "studio-b12/gowebdav v0.13.0, https://github.com/studio-b12/gowebdav/issues/93: ReadDir returns part of a directory without an error, and litestream restores old data")
 	dav := &webdav.Handler{FileSystem: webdav.NewMemFS(), LockSystem: webdav.NewMemLS()}
 	var cut atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
