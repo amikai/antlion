@@ -16,6 +16,12 @@ Run a single example by test name:
 go -C test test -v -run TestRaftPartitionAndFailover ./examples
 ```
 
+Run the fuzz target for a fixed time:
+
+```sh
+go -C test test -run '^$' -fuzz FuzzRapidFencedLease -fuzztime 10s ./examples
+```
+
 ## Virtual network and fault injection
 
 These six examples run inside `testing/synctest` bubbles on `wiretest.Net`. Virtual time advances across multi-minute waits and timeouts in milliseconds.
@@ -56,10 +62,10 @@ These four examples run inside `testing/synctest` bubbles on `wiretest.Net` with
 
 | Scenario | Partner tool | Test |
 | --- | --- | --- |
-| Lease fencing state machine that holds stale writes on `wiretest.Net` and shrinks a failing fault schedule to six steps. | `pgregory.net/rapid` | [`TestRapidFencedLeaseSafety`](../test/examples/rapid_fencing_test.go), [`TestRapidShrinksStaleLeaseSchedule`](../test/examples/rapid_fencing_test.go), [`FuzzRapidFencedLease`](../test/examples/rapid_fencing_test.go) |
-| Three-broker Kafka cluster with one broker and one consumer isolated, group rebalance to the survivor, and recovery after heal. | `franz-go/pkg/kfake` | [`TestKafkaKfakeBrokerOutageAndRebalance`](../test/examples/kafka_rebalance_test.go) |
-| HTTP failover client checking `505ms` tail-latency buckets, `503` and timeout failover counters, and unclosed `503` error-body connection leaks. | `prometheus/promhttp` and `testutil` | [`TestPromHTTPFailoverMetricsAndTailLatency`](../test/examples/promhttp_metrics_test.go), [`TestPromHTTPDetectsUnclosedErrorBodyLeak`](../test/examples/promhttp_metrics_test.go) |
-| `pkg/sftp` `io/fs` adapter checked with `fstest.TestFS` over 17-byte TCP segments, plus planted short-read and `ReadDir` `EOF` bugs. | `testing/fstest` | [`TestSFTPFilesystemConformance`](../test/examples/sftp_fstest_test.go), [`TestSFTPFSTestCatchesSingleReadBug`](../test/examples/sftp_fstest_test.go) |
+| Lease fencing state machine that holds a write on `wiretest.Net` until the lease expires. `TestFencedLeaseRejectsHeldStaleWrite` replays the six-step schedule that `rapid` finds when the store skips the fencing check. | `pgregory.net/rapid` | [`TestRapidFencedLeaseSafety`](../test/examples/rapid_fencing_test.go), [`TestFencedLeaseRejectsHeldStaleWrite`](../test/examples/rapid_fencing_test.go), [`FuzzRapidFencedLease`](../test/examples/rapid_fencing_test.go) |
+| Three-broker Kafka cluster with one broker and one consumer isolated, group rebalance to the survivor, and recovery after heal with no record delivered twice. | `franz-go/pkg/kfake` and `kgo` | [`TestKafkaKfakeBrokerOutageAndRebalance`](../test/examples/kafka_rebalance_test.go) |
+| HTTP failover client checking tail-latency histogram buckets, failover counters, and a connection leaked by an unclosed error body. | `prometheus/promhttp` and `testutil` | [`TestPromHTTPFailoverMetricsAndTailLatency`](../test/examples/promhttp_metrics_test.go), [`TestPromHTTPDetectsUnclosedErrorBodyLeak`](../test/examples/promhttp_metrics_test.go) |
+| `pkg/sftp` `io/fs` adapter checked with `fstest.TestFS` over 17-byte TCP segments, plus a planted `ReadDir` bug that misses `io.EOF`. | `testing/fstest` | [`TestSFTPFilesystemConformance`](../test/examples/sftp_fstest_test.go), [`TestSFTPFSTestCatchesReadDirEOFBug`](../test/examples/sftp_fstest_test.go) |
 
 ## Linearizability testing
 
