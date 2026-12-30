@@ -22,10 +22,10 @@ import (
 // These tests run the real Centrifugo server, built from the version in
 // go.mod, on a real PostgreSQL 16 or later. TESTKIT_POSTGRES_DSN is the URL of
 // a server where the tests may create databases.
-func skipUpstreamBug(t *testing.T, symptom string) {
+func skipUpstreamBug(t *testing.T, issue string) {
 	t.Helper()
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skipf("upstream bug in centrifugal/centrifugo v6.11.0, not reported yet: %s", symptom)
+		t.Skipf("upstream bug: %s", issue)
 	}
 	if os.Getenv("TESTKIT_POSTGRES_DSN") == "" {
 		t.Skip("TESTKIT_POSTGRES_DSN is not set")
@@ -166,7 +166,7 @@ func assertDelivered(t *testing.T, pubs <-chan string, want string) {
 // also reports ReliableDelivery, which turns off the periodic position check
 // that force_positioning asks for, so the subscriber is not told either.
 func TestCentrifugoPostgresPublicationOpenDuringStart(t *testing.T) {
-	skipUpstreamBug(t, "a publication whose transaction is open while a node starts is never delivered by that node")
+	skipUpstreamBug(t, "https://github.com/centrifugal/centrifugo/issues/1404")
 
 	server, dsn := newCentrifugo(t)
 	server.start(t)() // creates the schema
@@ -213,7 +213,7 @@ func TestCentrifugoPostgresPublicationOpenDuringStart(t *testing.T) {
 // state." Here the next publication ends the subscription with exactly that
 // code. With the Redis broker the same calls deliver every publication.
 func TestCentrifugoPostgresHistoryRemoveAfterPublish(t *testing.T) {
-	skipUpstreamBug(t, "history_remove right after publish drops the publication for live subscribers")
+	skipUpstreamBug(t, "https://github.com/centrifugal/centrifugo/issues/1405")
 
 	server, _ := newCentrifugo(t)
 	server.start(t)
