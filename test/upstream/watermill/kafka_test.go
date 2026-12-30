@@ -33,7 +33,7 @@ func TestKafkaPartitionAfterOutage(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.outage > time.Second && os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-				t.Skip("upstream bug in ThreeDotsLabs/watermill-kafka v3.1.4, not reported yet: a subscriber without a consumer group stops for good once its unread errors fill a channel")
+				t.Skip("upstream bug in ThreeDotsLabs/watermill-kafka v3.1.4, https://github.com/ThreeDotsLabs/watermill/issues/726: a subscriber without a consumer group stops for good once its unread errors fill a channel")
 			}
 			k := newKafka(t, 1)
 			messages := k.subscribe(t, func(config *sarama.Config) {
@@ -70,7 +70,7 @@ func TestKafkaPartitionOffsetOutOfRange(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.deleted > 0 && os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-				t.Skip("upstream bug in ThreeDotsLabs/watermill-kafka v3.1.4, not reported yet: a subscriber without a consumer group never consumes a partition again after its offset was out of range")
+				t.Skip("upstream bug in ThreeDotsLabs/watermill-kafka v3.1.4, https://github.com/ThreeDotsLabs/watermill/issues/727: a subscriber without a consumer group never consumes a partition again after its offset was out of range")
 			}
 			k := newKafka(t, 2)
 			messages := k.subscribe(t, func(*sarama.Config) {})

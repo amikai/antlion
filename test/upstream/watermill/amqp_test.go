@@ -35,7 +35,7 @@ func TestAMQPSubscriberCloseDuringOutage(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.outage && os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-				t.Skip("upstream bug in ThreeDotsLabs/watermill-amqp v3.1.0, not reported yet: Subscriber.Close hangs while the broker is down")
+				t.Skip("upstream bug in ThreeDotsLabs/watermill-amqp v3.1.0, https://github.com/ThreeDotsLabs/watermill/issues/729: Subscriber.Close hangs while the broker is down")
 			}
 			synctest.Test(t, func(t *testing.T) {
 				broker := newAMQPBroker(t)
@@ -150,7 +150,7 @@ func TestAMQPTransactionalPublishError(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.transactional && os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-				t.Skip("upstream bug in ThreeDotsLabs/watermill-amqp v3.1.0, not reported yet: a transactional Publish that was rolled back returns nil")
+				t.Skip("upstream bug in ThreeDotsLabs/watermill-amqp v3.1.0, https://github.com/ThreeDotsLabs/watermill/issues/728: a transactional Publish that was rolled back returns nil")
 			}
 			synctest.Test(t, func(t *testing.T) {
 				broker := newAMQPBroker(t)
