@@ -429,7 +429,9 @@ func TestHelloMustBeOneDocument(t *testing.T) {
 	c := dial(t, srv)
 	c.recv()
 	c.send(`<hello xmlns="` + baseNS + `"><capabilities><capability>` + netconftest.CapBase10 + `</capability></capabilities></hello><extra/>`)
-	c.send(`<rpc xmlns="` + baseNS + `" message-id="1"><get/></rpc>`)
+	if err := c.sendErr(`<rpc xmlns="` + baseNS + `" message-id="1"><get/></rpc>`); err != nil && !errors.Is(err, io.EOF) {
+		t.Fatalf("send: %v", err)
+	}
 	c.expectClosed()
 }
 
@@ -522,14 +524,18 @@ func TestHelloMatchesByExpandedName(t *testing.T) {
 			c := dial(t, s)
 			c.recv()
 			c.send(tt.hello)
-			c.send(`<rpc xmlns="` + baseNS + `" message-id="1"><get/></rpc>`)
-			msg, err := c.recvErr()
+			err := c.sendErr(`<rpc xmlns="` + baseNS + `" message-id="1"><get/></rpc>`)
 			if tt.accept {
 				if err != nil {
-					t.Fatal(err)
+					t.Fatalf("send: %v", err)
 				}
-				parseReply(t, msg).data(t)
-			} else if !errors.Is(err, io.EOF) {
+				parseReply(t, c.recv()).data(t)
+				return
+			}
+			if err != nil && !errors.Is(err, io.EOF) {
+				t.Fatalf("send: %v", err)
+			}
+			if msg, err := c.recvErr(); !errors.Is(err, io.EOF) {
 				t.Errorf("invalid hello accepted: got %q, %v", msg, err)
 			}
 		})
