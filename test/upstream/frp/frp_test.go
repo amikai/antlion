@@ -38,10 +38,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func skipUpstreamBug(t *testing.T, symptom string) {
+func skipUpstreamBug(t *testing.T, issue int, symptom string) {
 	t.Helper()
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in fatedier/frp ffbcb41 (also v0.73.0), not reported yet: " + symptom)
+		t.Skipf("upstream bug in fatedier/frp ffbcb41 (also v0.73.0), https://github.com/fatedier/frp/issues/%d: %s", issue, symptom)
 	}
 }
 
@@ -336,7 +336,7 @@ func TestProxyRecoversAfterOneSlowPluginCall(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.bug {
-				skipUpstreamBug(t, "one server plugin call that times out leaves the proxy dead until frpc restarts")
+				skipUpstreamBug(t, 5810, "one server plugin call that times out leaves the proxy dead until frpc restarts")
 			}
 			simulate(t, func(t *testing.T) {
 				vnet := wiretest.NewNet(1)
@@ -373,7 +373,7 @@ func TestPausedDownloadIsComplete(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.bug {
-				skipUpstreamBug(t, "a download that pauses for over 5 minutes ends early with a clean end of file")
+				skipUpstreamBug(t, 5811, "a download that pauses for over 5 minutes ends early with a clean end of file")
 			}
 			simulate(t, func(t *testing.T) {
 				vnet := wiretest.NewNet(1)
