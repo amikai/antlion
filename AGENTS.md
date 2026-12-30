@@ -3,7 +3,7 @@
 ## Modules and dependencies
 
 - Root `go.mod` and `.agents/skills/wiretest-fizzbee-mbt/mbt/go.mod` target Go 1.26, and the `min-go` CI job compiles both on Go 1.26.x with `GOTOOLCHAIN=local`. Keep `wiretest` free of external dependencies.
-- `test/` and the eleven `test/upstream/{centrifugo,ergo,hollywood,http,litestream,netconn,olric,registry,rpcx,seaweedfs,ssm}/` directories are separate Go 1.27 modules. Running `go test ./...` at the root skips `test/`, `.agents/skills/wiretest-fizzbee-mbt/mbt`, and `./.agents/verification`. Running `go -C test test ./...` also skips the eleven nested `test/upstream/*` modules.
+- `test/` and the twelve `test/upstream/{centrifugo,ergo,hollywood,http,litestream,netconn,olric,registry,rpcx,seaweedfs,ssm,watermill}/` directories are separate Go 1.27 modules. Running `go test ./...` at the root skips `test/`, `.agents/skills/wiretest-fizzbee-mbt/mbt`, and `./.agents/verification`. Running `go -C test test ./...` also skips the twelve nested `test/upstream/*` modules.
 
 ## Verification commands
 
