@@ -1,8 +1,10 @@
 package explore_test
 
 import (
+	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -741,4 +743,173 @@ func TestHostStateGuardInvalidCallsConcurrencyFDCountAndArtifactDir(t *testing.T
 			st.Fatalf("distinct ArtifactDirs = %d across %d runs, want 3", len(seen), rep.Runs)
 		}
 	})
+
+	t.Run("separate_explorations_on_same_test_get_distinct_artifact_dirs", func(st *testing.T) {
+		var dir1, dir1Again, dir2 string
+		explore.Replay(st, "none", func(x *explore.T) {
+			dir1 = x.ArtifactDir()
+			dir1Again = x.ArtifactDir()
+			if err := os.WriteFile(filepath.Join(dir1, "out.txt"), []byte("first"), 0o644); err != nil {
+				x.Fatalf("WriteFile first: %v", err)
+			}
+		})
+		explore.Replay(st, "none", func(x *explore.T) {
+			dir2 = x.ArtifactDir()
+			if err := os.WriteFile(filepath.Join(dir2, "out.txt"), []byte("second"), 0o644); err != nil {
+				x.Fatalf("WriteFile second: %v", err)
+			}
+		})
+		if dir1 == "" || dir1 != dir1Again {
+			st.Fatalf("same-iteration ArtifactDir = (%q, %q), want stable non-empty path", dir1, dir1Again)
+		}
+		if dir1 == dir2 {
+			st.Fatalf("separate Replay calls reused the same ArtifactDir %q", dir1)
+		}
+		got1, err := os.ReadFile(filepath.Join(dir1, "out.txt"))
+		if err != nil || string(got1) != "first" {
+			st.Fatalf("first artifact file = (%q, %v), want (\"first\", nil)", string(got1), err)
+		}
+		got2, err := os.ReadFile(filepath.Join(dir2, "out.txt"))
+		if err != nil || string(got2) != "second" {
+			st.Fatalf("second artifact file = (%q, %v), want (\"second\", nil)", string(got2), err)
+		}
+	})
+}
+
+func TestArtifactDirGoexitReleasesHostLockAndRecordsFailure(t *testing.T) {
+	if os.Getenv("WIRETEST_EXPLORE_ARTIFACT_GOEXIT_HELPER") == "1" {
+		artifactsRoot := os.Getenv("WIRETEST_EXPLORE_ARTIFACTS_ROOT")
+		if err := os.Chmod(artifactsRoot, 0o555); err != nil {
+			t.Fatalf("Chmod: %v", err)
+		}
+		defer func() { _ = os.Chmod(artifactsRoot, 0o755) }()
+
+		_, err := explore.Check(t, func(x *explore.T) {
+			_ = x.ArtifactDir()
+		}, explore.WithStallTimeout(30*time.Millisecond), explore.WithAllowNoFaults())
+
+		var expErr *explore.Error
+		if errors.As(err, &expErr) && len(expErr.Failures) > 0 && expErr.Failures[0].Kind == explore.FailureAssertion {
+			t.Log("CHECK_RECORDED_ASSERTION")
+		} else {
+			t.Logf("CHECK_UNEXPECTED_ERR=%v", err)
+		}
+		return
+	}
+
+	t.Run("default_artifacts_failure_does_not_fail_outer_t", func(st *testing.T) {
+		missing := filepath.Join(st.TempDir(), "does-not-exist", "gotmpdir")
+		_, err := explore.Check(st, func(x *explore.T) {
+			x.Setenv("GOTMPDIR", missing)
+			_ = x.ArtifactDir()
+		}, explore.WithStallTimeout(30*time.Millisecond), explore.WithAllowNoFaults())
+
+		var expErr *explore.Error
+		if st.Failed() || !errors.As(err, &expErr) || len(expErr.Failures) == 0 || expErr.Failures[0].Kind != explore.FailureAssertion {
+			st.Fatalf("st.Failed()=%v, err=%v; want st.Failed()=false and FailureAssertion", st.Failed(), err)
+		}
+	})
+
+	t.Run("artifacts_flag_goexit_releases_host_lock_and_records_assertion", func(st *testing.T) {
+		if os.Geteuid() == 0 {
+			st.Skip("root ignores read-only directory permissions")
+		}
+		outDir := st.TempDir()
+		artifactsRoot := filepath.Join(outDir, "_artifacts")
+		if err := os.MkdirAll(artifactsRoot, 0o755); err != nil {
+			st.Fatalf("MkdirAll: %v", err)
+		}
+		defer func() { _ = os.Chmod(artifactsRoot, 0o755) }()
+
+		ctx, cancel := context.WithTimeout(st.Context(), 3*time.Second)
+		defer cancel()
+
+		cmd := exec.CommandContext(ctx, os.Args[0],
+			"-test.v",
+			"-test.artifacts",
+			"-test.outputdir="+outDir,
+			"-test.run=^TestArtifactDirGoexitReleasesHostLockAndRecordsFailure$",
+		)
+		cmd.Env = append(os.Environ(),
+			"WIRETEST_EXPLORE_ARTIFACT_GOEXIT_HELPER=1",
+			"WIRETEST_EXPLORE_ARTIFACTS_ROOT="+artifactsRoot,
+		)
+		out, err := cmd.CombinedOutput()
+		if ctx.Err() != nil {
+			st.Fatalf("subprocess timed out (hostGuard.mu deadlock):\n%s", string(out))
+		}
+		if !strings.Contains(string(out), "CHECK_RECORDED_ASSERTION") {
+			st.Fatalf("subprocess did not record FailureAssertion (err=%v):\n%s", err, string(out))
+		}
+	})
+}
+
+func TestAbandonedStalledIterationCannotMutateProcessState(t *testing.T) {
+	const envKey = "WIRETEST_EXPLORE_ABANDONED_LATE_ENV"
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	lateDir := t.TempDir()
+	secondTmpDir := t.TempDir()
+	unblock := make(chan struct{})
+	cleanupDone := make(chan struct{})
+
+	var secondSawEnv string
+	var secondHadEnv bool
+	var secondSawWD string
+	var lateArtifactReturned bool
+
+	_, checkErr := explore.Check(t, func(x *explore.T) {
+		switch x.Choose("step", "stall-first", "unblock-second") {
+		case "stall-first":
+			_ = x.ArtifactDir()
+			x.Cleanup(func() {
+				defer close(cleanupDone)
+				if x.ArtifactDir() != "" {
+					lateArtifactReturned = true
+				}
+			})
+			x.Cleanup(func() {
+				x.Setenv(envKey, "late")
+				x.Chdir(lateDir)
+				_ = x.TempDir()
+			})
+			<-unblock
+		case "unblock-second":
+			x.Setenv("TMPDIR", secondTmpDir)
+			close(unblock)
+			<-cleanupDone
+			secondSawEnv, secondHadEnv = os.LookupEnv(envKey)
+			secondSawWD, _ = os.Getwd()
+			x.Fatal("trigger keep-going stop after observing state")
+		}
+	}, explore.WithMaxFaults(1), explore.WithKeepGoing(2), explore.WithStallTimeout(30*time.Millisecond))
+
+	var expErr *explore.Error
+	if !errors.As(checkErr, &expErr) {
+		t.Fatalf("checkErr = %v, want *explore.Error", checkErr)
+	}
+	if secondHadEnv || secondSawEnv != "" {
+		t.Fatalf("second iteration observed late env %q (had=%v), want unset", secondSawEnv, secondHadEnv)
+	}
+	if secondSawWD != origWD {
+		t.Fatalf("second iteration observed late cwd %q, want %q", secondSawWD, origWD)
+	}
+	if afterEnv, ok := os.LookupEnv(envKey); ok {
+		t.Fatalf("caller after Check observed late env %q, want unset", afterEnv)
+	}
+	if afterWD, wdErr := os.Getwd(); wdErr != nil || afterWD != origWD {
+		t.Fatalf("caller after Check observed cwd (%q, %v), want %q", afterWD, wdErr, origWD)
+	}
+	entries, rErr := os.ReadDir(secondTmpDir)
+	if rErr != nil {
+		t.Fatalf("ReadDir(%s): %v", secondTmpDir, rErr)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("retired iteration TempDir leaked %d entries into second iteration TMPDIR: %v", len(entries), entries)
+	}
+	if lateArtifactReturned {
+		t.Fatal("retired iteration ArtifactDir returned cached path instead of exiting")
+	}
 }
