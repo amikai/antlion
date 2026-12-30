@@ -858,12 +858,19 @@ func TestAbandonedStalledIterationCannotMutateProcessState(t *testing.T) {
 	var secondSawEnv string
 	var secondHadEnv bool
 	var secondSawWD string
+	var lateArtifactReturned bool
 
 	_, checkErr := explore.Check(t, func(x *explore.T) {
 		switch x.Choose("step", "stall-first", "unblock-second") {
 		case "stall-first":
+			_ = x.ArtifactDir()
 			x.Cleanup(func() {
 				defer close(cleanupDone)
+				if x.ArtifactDir() != "" {
+					lateArtifactReturned = true
+				}
+			})
+			x.Cleanup(func() {
 				x.Setenv(envKey, "late")
 				x.Chdir(lateDir)
 				_ = x.TempDir()
@@ -901,5 +908,8 @@ func TestAbandonedStalledIterationCannotMutateProcessState(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("retired iteration TempDir leaked %d entries into second iteration TMPDIR: %v", len(entries), entries)
+	}
+	if lateArtifactReturned {
+		t.Fatal("retired iteration ArtifactDir returned cached path instead of exiting")
 	}
 }

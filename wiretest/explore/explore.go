@@ -1847,11 +1847,11 @@ func (x *T) ArtifactDir() string {
 	cached := x.iter.artifactDir
 	retired := x.iter.hostRetired
 	x.iter.mu.Unlock()
-	if cached != "" {
-		return cached
-	}
 	if retired {
 		runtime.Goexit()
+	}
+	if cached != "" {
+		return cached
 	}
 
 	base := x.hostGuard.artifactBase
