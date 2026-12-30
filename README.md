@@ -8,6 +8,22 @@ Deterministic virtual networking and fault injection for Go's `testing/synctest`
 
 The root module requires Go 1.26+ and depends only on the Go standard library and `golang.org/x`. `wiretest` has zero external dependencies.
 
+## Bugs found in real Go clients
+
+Running third-party Go clients against `wiretest` and the protocol doubles has turned up **216 bugs across 82 Go repositories** (128 reported upstream). Every case is tracked in [`BUGS_FOUND.txt`](./BUGS_FOUND.txt) with regression tests in [`test/upstream`](./test/upstream) (open bugs stay skipped unless `TESTKIT_UPSTREAM_BUGS=1` is set).
+
+Representative examples:
+
+| Project | Issue | Failure caught | Package | Repro |
+| --- | --- | --- | --- | --- |
+| `kubernetes/client-go` | [#145409](https://github.com/kubernetes/kubernetes/issues/145409) | Partitioned leader with `ReleaseOnCancel` stops only after its lease expires, allowing two leaders at once | `wiretest` | [`clientgo_test.go`](./test/upstream/kubernetes/clientgo_test.go#L150) |
+| `hashicorp/raft` | [#779](https://github.com/hashicorp/raft/issues/779) | Follower reading a snapshot from a silent leader blocks without a deadline and cannot vote, breaking 3-node quorum | `wiretest` | [`raft_test.go`](./test/upstream/raft/raft_test.go#L135) |
+| `aws/smithy-go` | [#3727](https://github.com/aws/aws-sdk-go-v2/issues/3727) | Event stream cut by a broken connection ends without an error, making partial Bedrock, Kinesis, or S3 Select replies look complete | `wiretest` | [`bedrock_test.go`](./test/upstream/eventstream/bedrock_test.go#L46) |
+| `zmap/zgrab2` | [#811](https://github.com/zmap/zgrab2/issues/811) | `TimeoutConnection.SetDeadline` has no effect; the next `Read` or `Write` replaces the deadline | `wiretest` | [`netconn_test.go`](./test/upstream/netconn/netconn_test.go#L171) ([guide](./docs/nettest.md)) |
+| `scrapli/scrapligo` | [#266](https://github.com/scrapli/scrapligo/issues/266) | NETCONF 1.1 replies containing a `##` line truncate early and panic | `netconftest` | [`scrapligo_test.go`](./test/upstream/netconf/scrapligo_test.go#L22) (fixed) |
+
+More runnable suites: [`test/examples/`](./test/examples) (indexed in [`docs/examples.md`](./docs/examples.md)) and [`test/raft/`](./test/raft) (5-node Raft linearizability checked with Porcupine).
+
 ## Deterministic virtual network (`wiretest`)
 
 [`wiretest`](./wiretest) replaces OS sockets with in-memory TCP and UDP transports built for `testing/synctest`:
@@ -157,22 +173,6 @@ synctest.Test(t, func(t *testing.T) {
 	vnet.HealAll()
 })
 ```
-
-## Bugs found in real Go clients
-
-Running third-party Go clients against `wiretest` and the protocol doubles has turned up **216 bugs across 82 Go repositories** (128 reported upstream). Every case is tracked in [`BUGS_FOUND.txt`](./BUGS_FOUND.txt) with regression tests in [`test/upstream`](./test/upstream) (open bugs stay skipped unless `TESTKIT_UPSTREAM_BUGS=1` is set).
-
-Representative examples:
-
-| Project | Issue | Failure caught | Package | Repro |
-| --- | --- | --- | --- | --- |
-| `kubernetes/client-go` | [#145409](https://github.com/kubernetes/kubernetes/issues/145409) | Partitioned leader with `ReleaseOnCancel` stops only after its lease expires, allowing two leaders at once | `wiretest` | [`clientgo_test.go`](./test/upstream/kubernetes/clientgo_test.go#L150) |
-| `hashicorp/raft` | [#779](https://github.com/hashicorp/raft/issues/779) | Follower reading a snapshot from a silent leader blocks without a deadline and cannot vote, breaking 3-node quorum | `wiretest` | [`raft_test.go`](./test/upstream/raft/raft_test.go#L135) |
-| `aws/smithy-go` | [#3727](https://github.com/aws/aws-sdk-go-v2/issues/3727) | Event stream cut by a broken connection ends without an error, making partial Bedrock, Kinesis, or S3 Select replies look complete | `wiretest` | [`bedrock_test.go`](./test/upstream/eventstream/bedrock_test.go#L46) |
-| `zmap/zgrab2` | [#811](https://github.com/zmap/zgrab2/issues/811) | `TimeoutConnection.SetDeadline` has no effect; the next `Read` or `Write` replaces the deadline | `wiretest` | [`netconn_test.go`](./test/upstream/netconn/netconn_test.go#L171) ([guide](./docs/nettest.md)) |
-| `scrapli/scrapligo` | [#266](https://github.com/scrapli/scrapligo/issues/266) | NETCONF 1.1 replies containing a `##` line truncate early and panic | `netconftest` | [`scrapligo_test.go`](./test/upstream/netconf/scrapligo_test.go#L22) (fixed) |
-
-More runnable suites: [`test/examples/`](./test/examples) (indexed in [`docs/examples.md`](./docs/examples.md)) and [`test/raft/`](./test/raft) (5-node Raft linearizability checked with Porcupine).
 
 ## Verification
 
