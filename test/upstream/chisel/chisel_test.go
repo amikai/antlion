@@ -19,10 +19,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func skipUpstreamBug(t *testing.T, symptom string) {
+func skipUpstreamBug(t *testing.T, status, symptom string) {
 	t.Helper()
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in jpillora/chisel v1.13.1, not reported yet: " + symptom)
+		t.Skip("upstream bug in jpillora/chisel v1.13.1, " + status + ": " + symptom)
 	}
 }
 
@@ -142,7 +142,7 @@ func dialTCP(ctx context.Context, network, addr string) (*wiretest.FaultConn, er
 // that as a fatal error and stops the whole client, with every other remote. The
 // TCP case is the control.
 func TestClientSurvivesLostConnection(t *testing.T) {
-	skipUpstreamBug(t, "a client with a UDP remote exits when the connection to the server is lost")
+	skipUpstreamBug(t, "https://github.com/jpillora/chisel/issues/637", "a client with a UDP remote exits when the connection to the server is lost")
 	for _, network := range []string{"tcp", "udp"} {
 		t.Run(network, func(t *testing.T) {
 			_, url := startServer(t, &chserver.Config{})
@@ -188,7 +188,7 @@ func TestClientSurvivesLostConnection(t *testing.T) {
 // This holds before the first connection only. After a connection was lost, a
 // new tunnel does not wait at all: the client closes the local connection.
 func TestNewTunnelWaitsForReconnect(t *testing.T) {
-	skipUpstreamBug(t, "local connections made while the client reconnects are closed at once")
+	skipUpstreamBug(t, "https://github.com/jpillora/chisel/issues/638", "local connections made while the client reconnects are closed at once")
 	_, url := startServer(t, &chserver.Config{})
 	port := freePort(t, "tcp")
 	links := make(chan *wiretest.FaultConn, 100)
@@ -246,7 +246,7 @@ func (c *silentAfterUpgrade) Write(b []byte) (int, error) {
 // calls ssh.NewClientConn, so the handshake has no timeout, and the keepalive
 // starts only after it. The client never tries again.
 func TestSSHHandshakeTimeout(t *testing.T) {
-	skipUpstreamBug(t, "a server that goes silent in the SSH handshake blocks the client for good")
+	skipUpstreamBug(t, "https://github.com/jpillora/chisel/issues/639", "a server that goes silent in the SSH handshake blocks the client for good")
 	t.Setenv("CHISEL_SSH_TIMEOUT", "1s")
 	_, url := startServer(t, &chserver.Config{})
 	var dials atomic.Int64
@@ -283,7 +283,7 @@ func TestSSHHandshakeTimeout(t *testing.T) {
 // SOCKS proxy gets no context and no deadline, so a proxy that accepts the
 // connection and stays silent blocks the client for good.
 func TestSilentProxyTimeout(t *testing.T) {
-	skipUpstreamBug(t, "a silent SOCKS proxy blocks the client for good")
+	skipUpstreamBug(t, "not reported yet", "a silent SOCKS proxy blocks the client for good")
 	for _, scheme := range []string{"http", "socks"} {
 		t.Run(scheme, func(t *testing.T) {
 			t.Setenv("CHISEL_WS_TIMEOUT", "1s")
@@ -329,7 +329,7 @@ func TestSilentProxyTimeout(t *testing.T) {
 // Harm: a program that embeds the server cannot stop it. After Close and Wait
 // the tunnels go on, and the ports of the reverse remotes stay open.
 func TestServerCloseEndsTunnels(t *testing.T) {
-	skipUpstreamBug(t, "reverse remotes keep listening and serving after the server was closed")
+	skipUpstreamBug(t, "not reported yet", "reverse remotes keep listening and serving after the server was closed")
 	s, url := startServer(t, &chserver.Config{Reverse: true})
 	port := freePort(t, "tcp")
 	c, _ := startClient(t, &chclient.Config{
