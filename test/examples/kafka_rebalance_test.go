@@ -45,7 +45,7 @@ func TestKafkaKfakeBrokerOutageAndRebalance(t *testing.T) {
 		tracker := &kafkaTracker{owner: map[int32]string{}, receivedBy: map[string]string{}, deliveries: map[string]int{}}
 		newKafkaMember(t, vnet, brokers, "10.0.0.1", "member-1", tracker)
 		member2 := newKafkaMember(t, vnet, brokers, "10.0.0.2", "member-2", tracker)
-		producer := newKafkaClient(t, vnet, brokers, "10.0.0.10", kgo.RecordDeliveryTimeout(15*time.Second))
+		producer := newKafkaClient(t, vnet.Dialer("10.0.0.10"), brokers, kgo.RecordDeliveryTimeout(15*time.Second))
 		t.Cleanup(vnet.HealAll)
 
 		split := func() bool {
@@ -57,7 +57,7 @@ func TestKafkaKfakeBrokerOutageAndRebalance(t *testing.T) {
 		require.Eventually(t, func() bool { return tracker.received(batch1, "") }, 15*time.Second, 100*time.Millisecond)
 
 		vnet.Isolate(listeners[0].Addr())
-		vnet.Isolate(member2.dialer.Addr())
+		vnet.Isolate(member2)
 		// kfake brokers share in-memory state without inter-broker TCP heartbeats, so shift leadership off node 0 alongside Isolate.
 		for p := range int32(4) {
 			if cluster.LeaderFor(kafkaTopic, p) == 0 {
@@ -160,14 +160,10 @@ func (k *kafkaTracker) duplicates() int {
 	return n
 }
 
-type kafkaMember struct {
-	client *kgo.Client
-	dialer *wiretest.Dialer
-}
-
-func newKafkaMember(t *testing.T, vnet *wiretest.Net, brokers []string, ip, name string, tracker *kafkaTracker) *kafkaMember {
+func newKafkaMember(t *testing.T, vnet *wiretest.Net, brokers []string, ip, name string, tracker *kafkaTracker) net.Addr {
 	t.Helper()
-	cl := newKafkaClient(t, vnet, brokers, ip,
+	dialer := vnet.Dialer(ip)
+	cl := newKafkaClient(t, dialer, brokers,
 		kgo.ConsumerGroup(kafkaGroup),
 		kgo.ConsumeTopics(kafkaTopic),
 		kgo.Balancers(kgo.CooperativeStickyBalancer()),
@@ -195,20 +191,19 @@ func newKafkaMember(t *testing.T, vnet *wiretest.Net, brokers []string, ip, name
 		defer close(done)
 		for ctx.Err() == nil {
 			fetches := cl.PollFetches(ctx)
-			fetches.EachRecord(func(r *kgo.Record) { tracker.deliver(name, string(r.Value)) })
 			_ = cl.CommitUncommittedOffsets(ctx)
+			fetches.EachRecord(func(r *kgo.Record) { tracker.deliver(name, string(r.Value)) })
 		}
 	}()
 	t.Cleanup(func() {
 		cancel()
 		<-done
 	})
-	return &kafkaMember{client: cl, dialer: vnet.Dialer(ip)}
+	return dialer.Addr()
 }
 
-func newKafkaClient(t *testing.T, vnet *wiretest.Net, brokers []string, ip string, opts ...kgo.Opt) *kgo.Client {
+func newKafkaClient(t *testing.T, dialer *wiretest.Dialer, brokers []string, opts ...kgo.Opt) *kgo.Client {
 	t.Helper()
-	dialer := vnet.Dialer(ip)
 	cl, err := kgo.NewClient(append([]kgo.Opt{
 		kgo.SeedBrokers(brokers...),
 		kgo.RequestTimeoutOverhead(time.Second),
