@@ -7,7 +7,7 @@ description: Tracks unresolved GitHub issues and PRs listed in BUGS_FOUND.txt, r
 
 Single-run workflow for reconciling [BUGS_FOUND.txt](../../../BUGS_FOUND.txt) with upstream GitHub repositories, surfacing threads that need your response, and unskipping tests whose upstream fixes are verified to pass.
 
-Follow commit `c16daf5` (`git show --stat c16daf5`) for the repository's edit shape. Leave committing and opening a PR to the user unless explicitly requested.
+Follow commit `c16daf5` (`git show --stat c16daf5`) for the repository's edit shape.
 
 ## 1. Snapshot scope
 
@@ -50,9 +50,11 @@ Use parallel/batched `gh api` calls where practical so large `BUGS_FOUND.txt` li
 
 **Done when**: every tracked candidate has an explicit upstream status, every connected PR has been discovered and scanned across issue comments + PR reviews + inline review comments, and every needs-reply item records URL, location (`issue` or `PR #<n>`), author, timestamp, and a concise quote/summary of what is asked.
 
-## 3. Bump, unskip, and verify confirmed fixes
+## 3. Bump, unskip, verify, and open a PR
 
-For each **Fixed candidate** not already covered by an open PR in this repo:
+When at least one **Fixed candidate** is not already covered by an open PR in this repo, prepare a fresh branch based on `origin/main` (e.g. `fix/unskip-upstream-bugs-YYYY-MM-DD`; add a short suffix if the name exists) before editing. Fetch `origin/main` first; use a temporary `git worktree` if the current checkout is dirty or on another branch, and remove that worktree when finished.
+
+For each such **Fixed candidate**:
 
 1. Locate the corresponding test(s) under `test/upstream/` and its `TESTKIT_UPSTREAM_BUGS` skip (inline `if os.Getenv("TESTKIT_UPSTREAM_BUGS") == ""` or a file-local `skip*Bug(...)` helper).
 2. Identify the owning module (`test/go.mod` or the specific `test/upstream/<pkg>/go.mod`).
@@ -61,17 +63,20 @@ For each **Fixed candidate** not already covered by an open PR in this repo:
 5. Run the unskipped test(s) directly in the owning module (`go -C <mod> test -count=1 -race -run '<pattern>' ./<pkg>` — retry without `-race` only if the test itself is incompatible and note why):
    - **Pass**: keep the bump and unskip, and update the row in `BUGS_FOUND.txt` from `found@<old>` to `found@<old>/fixed@<7-char-sha>`, preserving exact column alignment.
    - **Fail**: revert that bug's skip removal, `BUGS_FOUND.txt` edit, and (if no other passing fix needs it) dependency bump. Record it under **Claimed fixes still failing**.
-6. If any `.go` file was modified, run `gofmt -l` on all modified `.go` files and ensure clean formatting.
-7. Run `git diff --stat` to confirm only `BUGS_FOUND.txt`, owning `go.mod`/`go.sum` files, and the unskipped test files changed.
+6. If at least one bug passed verification:
+   - Run `gofmt -l` on all modified `.go` files and confirm clean formatting.
+   - Run `git diff --stat` to confirm only `BUGS_FOUND.txt`, owning `go.mod`/`go.sum` files, and the unskipped test files changed.
+   - Commit on the prepared branch with a repo-style message such as `test(upstream): unskip <N> test(s) fixed upstream`, push to `origin`, and open a PR against `main` via `gh pr create` listing each unskipped bug, its issue/PR URL, the minimal fix commit/version, and the test command output.
+7. If no new bug passed verification, leave `main` untouched with no new PR (and remove any temporary worktree/branch created in this step).
 
-**Done when**: every Fixed candidate has been tested against its minimal fix version, passing fixes are updated in `BUGS_FOUND.txt` and unskipped cleanly, failing claimed fixes are reverted, and `gofmt -l` outputs nothing for modified files.
+**Done when**: every Fixed candidate has been tested against its minimal fix version, passing fixes are updated in `BUGS_FOUND.txt` and unskipped cleanly, failing claimed fixes are reverted, `gofmt -l` outputs nothing for modified files, and any verified batch has an open PR against `main` (with no empty PR otherwise).
 
 ## 4. Report
 
 Output one structured summary covering:
 
 1. **Needs your reply** (put this first): grouped by `Issue` vs `Fixing PR`, each entry showing repo/bug, direct URL, author, date, and what they are asking. Include a separate subsection if none need a reply so the user sees the check ran.
-2. **Fixed, verified, and unskipped**: each bug, issue/PR URL, `found@<old>/fixed@<sha>`, bumped module + version, and test command result.
+2. **PR opened & verified fixes unskipped**: PR link (or note that none was opened), plus each bug, issue/PR URL, `found@<old>/fixed@<sha>`, bumped module + version, and test command result.
 3. **Claimed fixes still failing** (reverted, left skipped): bug, URL, claimed commit/version, and concise failure output.
 4. **Other notable status changes**: newly opened fixing PRs (in progress), closed-without-fix / wontfix / duplicate / stale issues.
 5. **Coverage line**: total tracked candidates scanned, unreported count (`to be reported`), overlapping open PRs in this repo, and any query/rate-limit errors.
