@@ -7,6 +7,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"slices"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -40,6 +41,13 @@ func normalizeBufferSize(size int) int {
 	return size
 }
 
+type pendingPipeDial struct {
+	srvConn  *PipeConn
+	accepted chan struct{}
+	ctxDone  <-chan struct{}
+	claimed  bool
+}
+
 // PipeListener is an in-memory [net.Listener] whose [PipeListener.Accept] and
 // [PipeListener.DialContext] methods pair callers over buffered, full-duplex
 // [PipeConn] streams. [PipeListener.Accept] and [PipeListener.DialContext]
@@ -47,12 +55,12 @@ func normalizeBufferSize(size int) int {
 // [testing/synctest] bubble and let the bubble's fake clock advance. When used
 // inside a [testing/synctest] bubble, create the listener inside that bubble.
 type PipeListener struct {
-	accept   chan net.Conn
 	closed   chan struct{}
 	mu       lock.Mutex
 	isClosed bool
 	deadline time.Time
 	wake     chan struct{}
+	pending  []*pendingPipeDial
 	bufSize  atomic.Int64
 }
 
@@ -60,7 +68,6 @@ type PipeListener struct {
 // [DefaultPipeBufferSize] read buffers.
 func NewPipeListener() *PipeListener {
 	l := &PipeListener{
-		accept: make(chan net.Conn),
 		closed: make(chan struct{}),
 		wake:   make(chan struct{}),
 	}
@@ -107,6 +114,16 @@ func (l *PipeListener) Accept() (net.Conn, error) {
 			l.mu.Unlock()
 			return nil, &net.OpError{Op: "accept", Net: "pipe", Addr: pipeAddr{}, Err: os.ErrDeadlineExceeded}
 		}
+		for i, pd := range l.pending {
+			if chanClosed(pd.ctxDone) {
+				continue
+			}
+			l.pending = slices.Delete(l.pending, i, i+1)
+			pd.claimed = true
+			close(pd.accepted)
+			l.mu.Unlock()
+			return pd.srvConn, nil
+		}
 		wake := l.wake
 		l.mu.Unlock()
 
@@ -123,11 +140,6 @@ func (l *PipeListener) Accept() (net.Conn, error) {
 			timerC = timer.C
 		}
 		select {
-		case c := <-l.accept:
-			if timer != nil {
-				timer.Stop()
-			}
-			return c, nil
 		case <-l.closed:
 			if timer != nil {
 				timer.Stop()
@@ -149,6 +161,7 @@ func (l *PipeListener) Close() error {
 	l.mu.Lock()
 	if !l.isClosed {
 		l.isClosed = true
+		l.pending = nil
 		close(l.closed)
 	}
 	l.mu.Unlock()
@@ -170,24 +183,58 @@ func (l *PipeListener) Addr() net.Addr { return pipeAddr{} }
 // the parent's Done channel); [context.Background] and [context.TODO] remain
 // safe.
 func (l *PipeListener) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	select {
-	case <-l.closed:
+	l.mu.Lock()
+	if l.isClosed {
+		l.mu.Unlock()
 		return nil, net.ErrClosed
-	default:
 	}
+	l.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	ctxDone := ctx.Done()
 	srvConn, cliConn := newPipePair(int(l.bufSize.Load()))
+	pd := &pendingPipeDial{
+		srvConn:  srvConn,
+		accepted: make(chan struct{}),
+		ctxDone:  ctxDone,
+	}
+	l.mu.Lock()
+	if l.isClosed {
+		l.mu.Unlock()
+		_ = srvConn.Close()
+		_ = cliConn.Close()
+		return nil, net.ErrClosed
+	}
+	if chanClosed(ctxDone) {
+		l.mu.Unlock()
+		_ = srvConn.Close()
+		_ = cliConn.Close()
+		return nil, ctx.Err()
+	}
+	l.pending = append(l.pending, pd)
+	notifyChan(&l.wake)
+	l.mu.Unlock()
+
 	var err error
 	select {
-	case l.accept <- srvConn:
+	case <-pd.accepted:
 		return cliConn, nil
 	case <-l.closed:
 		err = net.ErrClosed
-	case <-ctx.Done():
+	case <-ctxDone:
 		err = ctx.Err()
 	}
+
+	l.mu.Lock()
+	if pd.claimed {
+		l.mu.Unlock()
+		return cliConn, nil
+	}
+	if idx := slices.Index(l.pending, pd); idx >= 0 {
+		l.pending = slices.Delete(l.pending, idx, idx+1)
+	}
+	l.mu.Unlock()
 	_ = srvConn.Close()
 	_ = cliConn.Close()
 	return nil, err

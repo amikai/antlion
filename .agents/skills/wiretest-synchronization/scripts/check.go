@@ -37,8 +37,8 @@ type coveredFile struct {
 
 var coveredFiles = []coveredFile{
 	{path: "wiretest/packet.go", sha256: "f188c80b7e5fb92250699dd30bf98c6f93db16fe6eeaa5707f4d17ef8c99e254"},
-	{path: "wiretest/pipe.go", sha256: "46d562433111904f79ec834005564a8f39755778ef05ce6f342c8b0818e02862"},
-	{path: "wiretest/fault.go", sha256: "4af68dffca100db0e44dc830da6cd1c4f2acab8145b9808c270352610caefbaa"},
+	{path: "wiretest/pipe.go", sha256: "0c199bd14a526f14531a5d018052aff6166fac7e07eccd0af552d1c12a40f57e"},
+	{path: "wiretest/fault.go", sha256: "c22f74f7aca327c6815c7cad2ba0d789676a6421e7d1968412d2a60d29906b62"},
 	{path: "wiretest/net.go", sha256: "4d94c93f00cd51360dfd29e08f026939afff4f7e03d3fb14e25f8d4ababb3b0f"},
 }
 

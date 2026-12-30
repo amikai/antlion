@@ -2823,6 +2823,60 @@ func TestPipeListenerSetDeadline(t *testing.T) {
 		})
 	})
 
+	t.Run("DialAfterExpiredDeadlineNeverAccepted", func(t *testing.T) {
+		ln := wiretest.NewPipeListener()
+		defer ln.Close()
+
+		for i := range 200 {
+			if err := ln.SetDeadline(time.Time{}); err != nil {
+				t.Fatalf("iter %d clear deadline: %v", i, err)
+			}
+			accRes := make(chan struct {
+				c   net.Conn
+				err error
+			}, 1)
+			go func() {
+				c, err := ln.Accept()
+				accRes <- struct {
+					c   net.Conn
+					err error
+				}{c, err}
+			}()
+
+			if err := ln.SetDeadline(time.Now().Add(-time.Second)); err != nil {
+				t.Fatalf("iter %d SetDeadline(past): %v", i, err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			dialDone := make(chan struct {
+				c   net.Conn
+				err error
+			}, 1)
+			go func() {
+				c, err := ln.DialContext(ctx, "pipe", "")
+				dialDone <- struct {
+					c   net.Conn
+					err error
+				}{c, err}
+			}()
+
+			res := <-accRes
+			cancel()
+			dres := <-dialDone
+			if res.c != nil {
+				_ = res.c.Close()
+			}
+			if dres.c != nil {
+				_ = dres.c.Close()
+			}
+			if !errors.Is(res.err, os.ErrDeadlineExceeded) {
+				t.Fatalf("iter %d Accept after SetDeadline(past) = (%v, %v), want os.ErrDeadlineExceeded", i, res.c, res.err)
+			}
+			if dres.err == nil {
+				t.Fatalf("iter %d DialContext succeeded despite expired accept deadline", i)
+			}
+		}
+	})
+
 	t.Run("ConcurrentRaceStress", func(t *testing.T) {
 		ln := wiretest.NewPipeListener()
 		defer ln.Close()

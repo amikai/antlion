@@ -102,7 +102,9 @@
 // nondeterministic, wiretest chooses synchronous, predictable semantics instead.
 // OS file-descriptor APIs such as File and SyscallConn are omitted. Buffer
 // sizing is exposed explicitly through [PipeConn.SetReadBufferSize],
-// [PipeListener.SetReadBufferSize], and [PacketConfig.QueueCap].
+// [PipeListener.SetReadBufferSize], and [PacketConfig.QueueCap]. On [Net],
+// [*net.OpError] values normalize family-specific network names (tcp4, tcp6,
+// udp4, and udp6) to "tcp" or "udp".
 //
 // Three TCP behaviors intentionally differ from OS sockets:
 //

@@ -1008,6 +1008,7 @@ type FaultConn struct {
 	writeFault       dirFault
 	disconnectReset  bool
 	closeMu          lock.Mutex
+	lingerMu         lock.Mutex
 	closeInFlight    chan struct{}
 	closedUnderlying bool
 	closeErr         error
@@ -1288,6 +1289,8 @@ func (f *FaultConn) runTeardown(inFlight chan struct{}, useReset, allowFallback 
 		close(inFlight)
 		f.closeMu.Unlock()
 	}()
+	f.lingerMu.Lock()
+	defer f.lingerMu.Unlock()
 	if useReset && hasReset {
 		var unsupported bool
 		unsupported, err = resetFn()
@@ -1681,12 +1684,16 @@ func (f *FaultConn) CloseWrite() error {
 }
 
 // SetLinger forwards linger configuration to the underlying [net.Conn] when
-// supported, or returns [errors.ErrUnsupported].
+// supported, or returns [errors.ErrUnsupported]. It serializes with underlying
+// teardown so a concurrent SetLinger cannot overwrite SetLinger(0) before
+// Close runs during a fallback reset.
 func (f *FaultConn) SetLinger(sec int) error {
 	lc, ok := f.c.(lingerConn)
 	if !ok {
 		return fmt.Errorf("wiretest: underlying conn does not support SetLinger: %w", errors.ErrUnsupported)
 	}
+	f.lingerMu.Lock()
+	defer f.lingerMu.Unlock()
 	return lc.SetLinger(sec)
 }
 

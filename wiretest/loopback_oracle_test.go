@@ -1514,19 +1514,28 @@ func TestLoopbackOracleListenerSetDeadline(t *testing.T) {
 				}
 				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 				defer cancel()
+				stopClose := context.AfterFunc(ctx, func() { _ = ln.Close() })
+				defer stopClose()
 				cliCh := make(chan net.Conn, 1)
 				errCh := make(chan error, 1)
 				go func() {
 					c, err := dial(ctx)
 					if err != nil {
+						_ = ln.Close()
 						errCh <- err
 						return
 					}
 					cliCh <- c
 				}()
 				srv, err := ln.Accept()
+				stopClose()
 				if err != nil {
-					t.Fatalf("Accept after clearing deadline: %v", err)
+					select {
+					case derr := <-errCh:
+						t.Fatalf("dial failed (%v) and Accept returned %v", derr, err)
+					default:
+						t.Fatalf("Accept after clearing deadline: %v", err)
+					}
 				}
 				defer srv.Close()
 				select {

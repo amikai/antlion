@@ -303,6 +303,103 @@ func TestFaultConnResetViaSetLinger(t *testing.T) {
 	})
 }
 
+type pausingLingerTCPConn struct {
+	*net.TCPConn
+	pauseOnce   sync.Once
+	closePaused chan struct{}
+	release     chan struct{}
+}
+
+func (c *pausingLingerTCPConn) Close() error {
+	c.pauseOnce.Do(func() {
+		close(c.closePaused)
+		<-c.release
+	})
+	return c.TCPConn.Close()
+}
+
+func TestFaultConnSetLingerSerializedWithReset(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		fault wiretest.StreamFault
+		drive func(t *testing.T, fc *wiretest.FaultConn)
+	}{
+		{
+			name: "ExplicitReset",
+			drive: func(t *testing.T, fc *wiretest.FaultConn) {
+				if err := fc.Reset(); err != nil {
+					t.Errorf("Reset: %v", err)
+				}
+			},
+		},
+		{
+			name:  "InjectedDisconnectReset",
+			fault: wiretest.StreamFault{DisconnectAfterBytes: 1, ResetOnDisconnect: true},
+			drive: func(_ *testing.T, fc *wiretest.FaultConn) {
+				_, _ = fc.Write([]byte("x"))
+			},
+		},
+		{
+			name: "InjectedDropReset",
+			drive: func(_ *testing.T, fc *wiretest.FaultConn) {
+				fc.DropNext(wiretest.DirOutbound, wiretest.DropReset)
+				_, _ = fc.Write([]byte("x"))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, cli := dialRealTCPPair(t)
+			pausing := &pausingLingerTCPConn{
+				TCPConn:     srv,
+				closePaused: make(chan struct{}),
+				release:     make(chan struct{}),
+			}
+			fc := wiretest.WrapConn(pausing, tc.fault)
+
+			resetDone := make(chan struct{})
+			go func() {
+				defer close(resetDone)
+				tc.drive(t, fc)
+			}()
+
+			<-pausing.closePaused
+			lingerErr := make(chan error, 1)
+			go func() {
+				lingerErr <- fc.SetLinger(-1)
+			}()
+
+			select {
+			case err := <-lingerErr:
+				close(pausing.release)
+				<-resetDone
+				t.Fatalf("SetLinger(-1) returned %v while fallback reset was between SetLinger(0) and Close", err)
+			case <-time.After(25 * time.Millisecond):
+			}
+
+			close(pausing.release)
+			<-resetDone
+			if err := <-lingerErr; !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("SetLinger(-1) after serialized reset = %v, want net.ErrClosed", err)
+			}
+
+			if err := cli.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			buf := make([]byte, 16)
+			var err error
+			for range 4 {
+				_, err = cli.Read(buf)
+				if err != nil {
+					break
+				}
+			}
+			if !errors.Is(err, syscall.ECONNRESET) {
+				t.Fatalf("peer Read err = %v, want ECONNRESET", err)
+			}
+		})
+	}
+}
+
 func TestFaultConnRealTCPReset(t *testing.T) {
 	t.Run("Reset sends TCP RST", func(t *testing.T) {
 		srv, cli := dialRealTCPPair(t)
