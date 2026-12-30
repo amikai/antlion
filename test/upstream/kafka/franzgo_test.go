@@ -4,7 +4,6 @@ import (
 	"context"
 	"maps"
 	"net"
-	"os"
 	"slices"
 	"sync"
 	"testing"
@@ -76,9 +75,6 @@ func TestFranzGoGroupTransactSessionRevoke(t *testing.T) {
 		{name: "GroupTransactSession/server side", session: true, balancer: kgo.ServerSideBalancer()},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.session && os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-				t.Skip("upstream bug: https://github.com/twmb/franz-go/issues/1682")
-			}
 			synctest.Test(t, func(t *testing.T) {
 				vnet := wiretest.NewNet(1)
 				defer vnet.Close()
