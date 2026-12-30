@@ -362,7 +362,13 @@ func TestFaultConnSetLingerSerializedWithReset(t *testing.T) {
 				tc.drive(t, fc)
 			}()
 
-			<-pausing.closePaused
+			select {
+			case <-pausing.closePaused:
+			case <-resetDone:
+				t.Fatal("reset driver returned before reaching Close")
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for Close")
+			}
 			lingerErr := make(chan error, 1)
 			go func() {
 				lingerErr <- fc.SetLinger(-1)
@@ -398,6 +404,58 @@ func TestFaultConnSetLingerSerializedWithReset(t *testing.T) {
 			}
 		})
 	}
+}
+
+type delayedCloseLingerConn struct {
+	net.Conn
+	pipe     *wiretest.PipeConn
+	entered  chan struct{}
+	closeDur time.Duration
+}
+
+func (c *delayedCloseLingerConn) SetLinger(sec int) error {
+	return c.pipe.SetLinger(sec)
+}
+
+func (c *delayedCloseLingerConn) Close() error {
+	close(c.entered)
+	time.Sleep(c.closeDur)
+	return c.pipe.Close()
+}
+
+func TestFaultConnSetLingerDelayedCloseSynctest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv, cli := wiretest.NewPipePair()
+		defer srv.Close()
+
+		delayed := &delayedCloseLingerConn{
+			Conn:     cli,
+			pipe:     cli,
+			entered:  make(chan struct{}),
+			closeDur: 100 * time.Millisecond,
+		}
+		fc := wiretest.WrapConn(delayed, wiretest.StreamFault{})
+
+		start := time.Now()
+		resetErr := make(chan error, 1)
+		go func() {
+			resetErr <- fc.Reset()
+		}()
+
+		<-delayed.entered
+		if err := fc.SetLinger(-1); !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("SetLinger(-1) during delayed reset = %v, want net.ErrClosed", err)
+		}
+		if err := <-resetErr; err != nil {
+			t.Fatalf("Reset: %v", err)
+		}
+		if got := time.Since(start); got != 100*time.Millisecond {
+			t.Fatalf("elapsed = %v, want 100ms", got)
+		}
+		if n, err := srv.Read(make([]byte, 16)); n != 0 || !errors.Is(err, syscall.ECONNRESET) {
+			t.Fatalf("peer Read = (%d, %v), want (0, ECONNRESET)", n, err)
+		}
+	})
 }
 
 func TestFaultConnRealTCPReset(t *testing.T) {

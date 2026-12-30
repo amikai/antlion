@@ -1008,7 +1008,7 @@ type FaultConn struct {
 	writeFault       dirFault
 	disconnectReset  bool
 	closeMu          lock.Mutex
-	lingerMu         lock.Mutex
+	lingerMu         lock.ChanMutex
 	closeInFlight    chan struct{}
 	closedUnderlying bool
 	closeErr         error
@@ -1035,6 +1035,7 @@ func wrapConn(c net.Conn, fault StreamFault, baseStream uint64) *FaultConn {
 		inRNG:      newRNG(fault.Seed, baseStream),
 		outRNG:     newRNG(fault.Seed, baseStream+1),
 		baseStream: baseStream,
+		lingerMu:   lock.NewChanMutex(),
 	}
 }
 

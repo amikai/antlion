@@ -103,8 +103,9 @@
 // OS file-descriptor APIs such as File and SyscallConn are omitted. Buffer
 // sizing is exposed explicitly through [PipeConn.SetReadBufferSize],
 // [PipeListener.SetReadBufferSize], and [PacketConfig.QueueCap]. On [Net],
-// [*net.OpError] values normalize family-specific network names (tcp4, tcp6,
-// udp4, and udp6) to "tcp" or "udp".
+// [StreamListener.Accept] timeout errors report "tcp" and [PacketEndpoint]
+// deadline setter errors report "udp" in [*net.OpError.Net] rather than
+// family-specific names (tcp4, tcp6, udp4, or udp6).
 //
 // Three TCP behaviors intentionally differ from OS sockets:
 //
