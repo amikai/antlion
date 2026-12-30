@@ -55,7 +55,7 @@ func panicOf(f func()) (p any) {
 // hands out a committed entry. etcd's raft v3.5 accepts 0.
 func TestMaxSizePerMsgZero(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in etcd-io/raft v3.7.0, not reported yet: MaxSizePerMsg 0 panics or stops applying entries")
+		t.Skip("upstream bug in etcd-io/raft v3.7.0, https://github.com/etcd-io/raft/issues/573: MaxSizePerMsg 0 panics or stops applying entries")
 	}
 	for _, applied := range []uint64{0, 1} {
 		t.Run(fmt.Sprintf("Applied=%d", applied), func(t *testing.T) {
@@ -88,7 +88,7 @@ func TestMaxSizePerMsgZero(t *testing.T) {
 // https://github.com/etcd-io/raft/pull/300 discusses the same gap for MustSync.
 func TestRestartAfterLostCommitIndex(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in etcd-io/raft v3.7.0, not reported yet: a node cannot restart when the commit index was not durable")
+		t.Skip("upstream bug in etcd-io/raft v3.7.0, https://github.com/etcd-io/raft/issues/574: a node cannot restart when the commit index was not durable")
 	}
 	s := newStorage(t, 1)
 	c := newConfig(1, s)
