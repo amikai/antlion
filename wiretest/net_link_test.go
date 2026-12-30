@@ -1558,9 +1558,9 @@ func TestNetOneWayBlockGatesPeerSignalsByDirection(t *testing.T) {
 		blocked, opened outcome
 	}{
 		{"peer Reset cannot arrive", true, true, outcome{timeout, nil}, outcome{syscall.ECONNRESET, syscall.ECONNRESET}},
-		{"peer Close cannot arrive", true, false, outcome{timeout, nil}, outcome{io.EOF, io.ErrClosedPipe}},
+		{"peer Close cannot arrive", true, false, outcome{timeout, nil}, outcome{io.EOF, syscall.EPIPE}},
 		{"peer Reset arrives", false, true, outcome{syscall.ECONNRESET, syscall.ECONNRESET}, outcome{syscall.ECONNRESET, syscall.ECONNRESET}},
-		{"peer Close arrives", false, false, outcome{io.EOF, nil}, outcome{io.EOF, io.ErrClosedPipe}},
+		{"peer Close arrives", false, false, outcome{io.EOF, nil}, outcome{io.EOF, syscall.EPIPE}},
 	} {
 		for _, rule := range []string{"Hold", "SetPartition"} {
 			t.Run(tc.name+"/"+rule, func(t *testing.T) {
@@ -1643,8 +1643,8 @@ func TestNetOneWayHoldWakesFullWriter(t *testing.T) {
 			vnet.Isolate(&net.IPAddr{IP: net.IPv4(10, 9, 9, 9)})
 			stillBlocked(t, "after an unrelated rule", done)
 			vnet.ReleaseAll()
-			if err := <-done; !errors.Is(err, io.ErrClosedPipe) {
-				t.Fatalf("Write err = %v, want io.ErrClosedPipe", err)
+			if err := <-done; !errors.Is(err, syscall.EPIPE) {
+				t.Fatalf("Write err = %v, want syscall.EPIPE", err)
 			}
 		})
 	})
@@ -1653,13 +1653,13 @@ func TestNetOneWayHoldWakesFullWriter(t *testing.T) {
 func TestNetPartitionKeepsObservedPeerSignals(t *testing.T) {
 	isolate := func(vnet *wiretest.Net, c net.Conn) { vnet.Isolate(c.LocalAddr()) }
 
-	t.Run("EOF and closed pipe", func(t *testing.T) {
+	t.Run("EOF and broken pipe", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			vnet, srv, cli := dialNetPair(t, wiretest.StreamConfig{})
 			_ = srv.Close()
-			checkConnErrs(t, "open", cli, io.EOF, io.ErrClosedPipe)
+			checkConnErrs(t, "open", cli, io.EOF, syscall.EPIPE)
 			isolate(vnet, cli)
-			checkConnErrs(t, "isolated", cli, io.EOF, io.ErrClosedPipe)
+			checkConnErrs(t, "isolated", cli, io.EOF, syscall.EPIPE)
 		})
 	})
 
