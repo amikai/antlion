@@ -364,3 +364,240 @@ func TestPanicIsolationMaxPlansRealTimeAndTBMethods(t *testing.T) {
 		t.Fatalf("TempDir %q still exists after iteration: %v", dirPath, statErr)
 	}
 }
+
+func TestPlannerPreFirstTracksActionAndUnfiredPlansDoNotCommitSometimes(t *testing.T) {
+	t.Run("begin_op_fail_before_does_not_pair_unreachable_fail_after", func(t *testing.T) {
+		var executedPlans []string
+		explore.Explore(t, func(x *explore.T) {
+			executedPlans = append(executedPlans, x.Plan().String())
+			op := x.BeginOp("op")
+			if !op.FailBefore() && !x.Fault("transport") {
+				_ = op.FailAfter()
+			}
+		}, explore.WithMaxFaults(2))
+
+		if slices.Contains(executedPlans, "transport@1=fault,op@1=fail-after") ||
+			slices.Contains(executedPlans, "op@1=fail-after,transport@1=fault") {
+			t.Fatalf("planner enqueued unreachable 2-fault plan in %v", executedPlans)
+		}
+	})
+
+	t.Run("unfired_replay_does_not_commit_sometimes", func(t *testing.T) {
+		rep, err := explore.Check(t, func(x *explore.T) {
+			x.Sometimes("reached-on-unfired-replay", true)
+			_ = x.Fault("step")
+		}, explore.WithReplay("step@99=fault"))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureReplay {
+			t.Fatalf("err = %v, want FailureReplay", err)
+		}
+		if got := rep.Sometimes["reached-on-unfired-replay"].TrueCount; got != 0 {
+			t.Fatalf("TrueCount = %d, want 0 when replay step never fired", got)
+		}
+	})
+
+	t.Run("partially_fired_explore_plan_does_not_commit_sometimes", func(t *testing.T) {
+		rep, err := explore.Check(t, func(x *explore.T) {
+			plan := x.Plan()
+			if plan.String() == "A@1=fault" {
+				_ = x.Fault("B")
+				_ = x.Fault("A")
+			} else {
+				if !x.Fault("A") {
+					_ = x.Fault("B")
+				}
+			}
+			x.Sometimes("only-on-partially-fired-plan", plan.Len() == 2 && x.InjectedFaults() < plan.Len())
+		}, explore.WithMaxFaults(2))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureSometimes {
+			t.Fatalf("err = %v, want FailureSometimes when goal only hit on partially-fired plan", err)
+		}
+		if got := rep.Sometimes["only-on-partially-fired-plan"].TrueCount; got != 0 {
+			t.Fatalf("TrueCount = %d, want 0", got)
+		}
+	})
+}
+
+func TestSkippedBaselineEnforcesSometimesAndPropagatesOuterSkip(t *testing.T) {
+	t.Run("skipped_baseline_fails_unmet_with_sometimes", func(t *testing.T) {
+		_, err := explore.Check(t, func(x *explore.T) {
+			if !x.Fault("write") {
+				x.SkipNow()
+			}
+		}, explore.WithSometimes("recovery"))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureSometimes {
+			t.Fatalf("err = %v, want FailureSometimes when baseline skips with unmet WithSometimes", err)
+		}
+	})
+
+	t.Run("all_skipped_explore_and_replay_mark_outer_test_skipped", func(t *testing.T) {
+		var exploreOuterSkipped bool
+		t.Run("outer_explore_skip", func(st *testing.T) {
+			defer func() {
+				exploreOuterSkipped = st.Skipped()
+			}()
+			explore.Explore(st, func(x *explore.T) {
+				x.Skip("missing external tool")
+			})
+		})
+		if !exploreOuterSkipped {
+			t.Fatal("Explore did not mark outer *testing.T skipped when all runs skipped")
+		}
+
+		var replayOuterSkipped bool
+		t.Run("outer_replay_skip", func(st *testing.T) {
+			defer func() {
+				replayOuterSkipped = st.Skipped()
+			}()
+			explore.Replay(st, "none", func(x *explore.T) {
+				x.Skip("missing external tool")
+			})
+		})
+		if !replayOuterSkipped {
+			t.Fatal("Replay did not mark outer *testing.T skipped when replay run skipped")
+		}
+	})
+}
+
+func TestReplayCommandEscapesRegexSegmentsAndShellQuotes(t *testing.T) {
+	t.Run("v[1]+(a'b)", func(st *testing.T) {
+		_, err := explore.Check(st, func(x *explore.T) {
+			if x.Fault("op'quote") {
+				x.Fatal("boom")
+			}
+		})
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) {
+			st.Fatalf("err = %v, want *explore.Error", err)
+		}
+		wantCLI := `WIRETEST_EXPLORE_REPLAY='op'\''quote@1=fault' go test -v -run '^TestReplayCommandEscapesRegexSegmentsAndShellQuotes$/^v\[1\]\+\(a'\''b\)$'`
+		if !strings.Contains(expErr.Error(), wantCLI) {
+			st.Fatalf("Error() missing properly escaped CLI replay:\nwant: %s\ngot:\n%s", wantCLI, expErr.Error())
+		}
+	})
+}
+
+func TestSetenvAndChdirEnforceParallelGuardsAndRestorePerIteration(t *testing.T) {
+	const envKey = "WIRETEST_EXPLORE_PARALLEL_GUARD_ENV"
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	targetDir := t.TempDir()
+
+	t.Run("sequential_restores_env_and_cwd_between_runs_and_denies_later_parallel", func(st *testing.T) {
+		var seenEnv []string
+		var seenWD []string
+
+		explore.Explore(st, func(x *explore.T) {
+			_, hasEnv := os.LookupEnv(envKey)
+			if hasEnv {
+				x.Fatalf("env %s leaked from prior iteration", envKey)
+			}
+			wd, wdErr := os.Getwd()
+			if wdErr != nil {
+				x.Fatalf("Getwd: %v", wdErr)
+			}
+			seenWD = append(seenWD, wd)
+			seenEnv = append(seenEnv, os.Getenv(envKey))
+
+			if x.Fault("mutate-host") {
+				x.Setenv(envKey, "mutated")
+				x.Chdir(x.TempDir())
+			}
+			_ = x.Fault("after")
+		}, explore.WithMaxFaults(1))
+
+		if len(seenWD) < 3 {
+			st.Fatalf("expected >= 3 iterations, got %d", len(seenWD))
+		}
+		for i, wd := range seenWD {
+			if wd != origWD {
+				st.Fatalf("run %d started in wd %q, want %q", i, wd, origWD)
+			}
+			if seenEnv[i] != "" {
+				st.Fatalf("run %d saw env %q, want empty", i, seenEnv[i])
+			}
+		}
+
+		var parallelPanic any
+		func() {
+			defer func() {
+				parallelPanic = recover()
+			}()
+			st.Parallel()
+		}()
+		if parallelPanic == nil || !strings.Contains(parallelPanicString(parallelPanic), "can not use t.Parallel") {
+			st.Fatalf("st.Parallel() after x.Setenv/x.Chdir panic = %v, want parallel conflict panic", parallelPanic)
+		}
+	})
+
+	t.Run("parallel_test_rejects_setenv_and_chdir_without_mutating_process_state", func(pt *testing.T) {
+		pt.Parallel()
+
+		_, setenvErr := explore.Check(pt, func(x *explore.T) {
+			x.Setenv(envKey, "illegal-parallel-value")
+			if got := os.Getenv(envKey); got == "illegal-parallel-value" {
+				x.Error("os.Setenv executed inside parallel test")
+			}
+		}, explore.WithAllowNoFaults())
+
+		var expErr *explore.Error
+		if !errors.As(setenvErr, &expErr) || expErr.Failures[0].Kind != explore.FailurePanic ||
+			!strings.Contains(expErr.Error(), "can not use t.Parallel") {
+			pt.Fatalf("parallel x.Setenv err = %v, want FailurePanic with parallel conflict", setenvErr)
+		}
+		if _, ok := os.LookupEnv(envKey); ok {
+			pt.Fatalf("env %s was set in parallel test", envKey)
+		}
+
+		_, chdirErr := explore.Check(pt, func(x *explore.T) {
+			x.Chdir(targetDir)
+		}, explore.WithAllowNoFaults())
+
+		if !errors.As(chdirErr, &expErr) || expErr.Failures[0].Kind != explore.FailurePanic ||
+			!strings.Contains(expErr.Error(), "can not use t.Parallel") {
+			pt.Fatalf("parallel x.Chdir err = %v, want FailurePanic with parallel conflict", chdirErr)
+		}
+		if wd, wdErr := os.Getwd(); wdErr != nil || wd != origWD {
+			pt.Fatalf("cwd after parallel x.Chdir = (%q, %v), want %q", wd, wdErr, origWD)
+		}
+	})
+}
+
+func parallelPanicString(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
+}
+
+func TestWithKeepGoingCountsFailedPlansSeparatelyFromAssertions(t *testing.T) {
+	rep, err := explore.Check(t, func(x *explore.T) {
+		switch x.Choose("step", "fail-1", "fail-2", "fail-3") {
+		case "fail-1":
+			x.Error("first assertion in plan 1")
+			x.Error("second assertion in plan 1")
+		case "fail-2":
+			x.Error("assertion in plan 2")
+		case "fail-3":
+			x.Error("assertion in plan 3")
+		}
+	}, explore.WithMaxFaults(1), explore.WithKeepGoing(2))
+
+	var expErr *explore.Error
+	if !errors.As(err, &expErr) {
+		t.Fatalf("err = %v, want *explore.Error", err)
+	}
+	if rep.FaultPlans != 2 {
+		t.Fatalf("FaultPlans = %d, want 2 failing plans executed under WithKeepGoing(2)", rep.FaultPlans)
+	}
+	if len(expErr.Failures) != 3 {
+		t.Fatalf("len(Failures) = %d, want 3 assertion records across 2 failing plans", len(expErr.Failures))
+	}
+}

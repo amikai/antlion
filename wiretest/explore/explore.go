@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -382,10 +383,22 @@ func formatFailure(b *strings.Builder, testName string, f Failure) {
 	}
 
 	if f.Kind != FailureReplay || len(f.UnfiredSteps) > 0 {
-		fmt.Fprintf(b, "  replay (CLI):\n    %s='%s' go test -v -run '^%s$'\n",
-			ReplayEnvVar, planStr, testName)
+		fmt.Fprintf(b, "  replay (CLI):\n    %s=%s go test -v -run %s\n",
+			ReplayEnvVar, shellQuote(planStr), shellQuote(formatRunPattern(testName)))
 		fmt.Fprintf(b, "  replay (Go):\n    explore.Replay(t, %q, fn)\n", planStr)
 	}
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func formatRunPattern(testName string) string {
+	parts := strings.Split(testName, "/")
+	for i, part := range parts {
+		parts[i] = "^" + regexp.QuoteMeta(part) + "$"
+	}
+	return strings.Join(parts, "/")
 }
 
 func formatShortLoc(file string, line int) string {
@@ -416,6 +429,9 @@ func Explore(t *testing.T, fn func(x *T), opts ...Option) *Report {
 	if err != nil {
 		t.Fatalf("\n%v", err)
 	}
+	if rep.Runs > 0 && rep.SkippedRuns == rep.Runs {
+		t.SkipNow()
+	}
 	return rep
 }
 
@@ -430,6 +446,9 @@ func Replay(t *testing.T, plan string, fn func(x *T), opts ...Option) *Report {
 	rep, err := Check(t, fn, all...)
 	if err != nil {
 		t.Fatalf("\n%v", err)
+	}
+	if rep.Runs > 0 && rep.SkippedRuns == rep.Runs {
+		t.SkipNow()
 	}
 	return rep
 }
@@ -518,7 +537,6 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 		failures = append(failures, res.failures...)
 
 		if len(failures) == 0 && !res.skipped {
-			st.commit(res.stagedTrue)
 			if len(res.unfired) > 0 {
 				failures = append(failures, Failure{
 					Kind:         FailureReplay,
@@ -532,6 +550,8 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 					Logs:         res.logs,
 					UnfiredSteps: res.unfired,
 				})
+			} else {
+				st.commit(res.stagedTrue)
 			}
 		}
 
@@ -556,6 +576,7 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 	pl := newPlanner(cfg.maxFaults, cfg.maxPerSite, cfg.maxPlans)
 	var baselineFaultPoints uint64
 	var baselineSkipped bool
+	failedPlans := 0
 
 	for {
 		plan, ok := pl.next()
@@ -582,15 +603,16 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 		}
 
 		if len(res.failures) > 0 {
+			failedPlans++
 			failures = append(failures, res.failures...)
-			if !cfg.keepGoing || (cfg.maxFailures > 0 && len(failures) >= cfg.maxFailures) {
+			if !cfg.keepGoing || (cfg.maxFailures > 0 && failedPlans >= cfg.maxFailures) {
 				break
 			}
 			continue
 		}
 
-		st.commit(res.stagedTrue)
 		if res.allTargetsFired {
+			st.commit(res.stagedTrue)
 			pl.recordCompleted(plan, res.discovered, res.preFirst)
 		}
 	}
@@ -598,8 +620,8 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 	rep.DiscoveredPlans = pl.discoveredPlans
 	rep.Truncated = pl.truncated
 
-	if len(failures) == 0 && !baselineSkipped {
-		if cfg.maxFaults > 0 && !cfg.allowNoFaults && baselineFaultPoints == 0 && rep.DiscoveredPlans == 0 {
+	if len(failures) == 0 {
+		if !baselineSkipped && cfg.maxFaults > 0 && !cfg.allowNoFaults && baselineFaultPoints == 0 && rep.DiscoveredPlans == 0 {
 			failures = append(failures, Failure{
 				Kind:    FailureNoFaults,
 				Message: "baseline run reached 0 fault sites while MaxFaults > 0 (attach explorer hooks or pass WithAllowNoFaults)",
@@ -729,6 +751,7 @@ type embeddedTB interface {
 // callbacks. T implements [testing.TB] inside the active iteration.
 type T struct {
 	embeddedTB
+	outerT    *testing.T
 	outerName string
 	runIdx    int
 	isReplay  bool
@@ -784,8 +807,8 @@ type iterState struct {
 	siteCounts   map[string]uint64
 	openBefore   map[string][]*OpScope
 	discovered   []Step
-	preFirst     []stepTarget
-	preFirstSeen map[stepTarget]bool
+	preFirst     []Step
+	preFirstSeen map[Step]bool
 	faultPoints  uint64
 	seq          int
 	allTrace     []TraceEvent
@@ -798,19 +821,20 @@ type iterState struct {
 	envRestores  []envRestore
 	origWD       string
 	onStall      []func()
+	stallCbDone  <-chan struct{}
 	failures     []Failure
 	stagedTrue   map[string]int
 	startTime    time.Time
 	failed       atomic.Bool
 	skipped      atomic.Bool
 
-	netMu         lock.Mutex
-	nets          map[*wiretest.Net]*netBinding
-	listeners     map[*wiretest.StreamListener]*listenerBinding
-	connsByAddr   map[netip.AddrPort][]*wiretest.FaultConn
-	connsByRaw    map[string][]*wiretest.FaultConn
-	dropPacket    map[netip.AddrPort]int
-	armedConnDrop map[*wiretest.FaultConn]int
+	netMu       lock.Mutex
+	nets        map[*wiretest.Net]*netBinding
+	listeners   map[*wiretest.StreamListener]*listenerBinding
+	connsByAddr map[netip.AddrPort][]*wiretest.FaultConn
+	connsByRaw  map[string][]*wiretest.FaultConn
+	dropPacket  map[netip.AddrPort]int
+	connDrops   map[*wiretest.FaultConn]*connDropState
 }
 
 func newIterState(runIdx int, plan Plan, isReplay bool, cfg *config) *iterState {
@@ -819,24 +843,24 @@ func newIterState(runIdx int, plan Plan, isReplay bool, cfg *config) *iterState 
 		targets[stepTarget{site: s.Site, at: s.At}] = s.Action
 	}
 	return &iterState{
-		runIdx:        runIdx,
-		plan:          plan,
-		maxFaults:     cfg.maxFaults,
-		maxPerSite:    cfg.maxPerSite,
-		isReplay:      isReplay,
-		targets:       targets,
-		fired:         make(map[stepTarget]bool, len(plan.steps)),
-		siteCounts:    make(map[string]uint64),
-		openBefore:    make(map[string][]*OpScope),
-		preFirstSeen:  make(map[stepTarget]bool),
-		helperPCs:     make(map[uintptr]struct{}),
-		stagedTrue:    make(map[string]int),
-		nets:          make(map[*wiretest.Net]*netBinding),
-		listeners:     make(map[*wiretest.StreamListener]*listenerBinding),
-		connsByAddr:   make(map[netip.AddrPort][]*wiretest.FaultConn),
-		connsByRaw:    make(map[string][]*wiretest.FaultConn),
-		dropPacket:    make(map[netip.AddrPort]int),
-		armedConnDrop: make(map[*wiretest.FaultConn]int),
+		runIdx:       runIdx,
+		plan:         plan,
+		maxFaults:    cfg.maxFaults,
+		maxPerSite:   cfg.maxPerSite,
+		isReplay:     isReplay,
+		targets:      targets,
+		fired:        make(map[stepTarget]bool, len(plan.steps)),
+		siteCounts:   make(map[string]uint64),
+		openBefore:   make(map[string][]*OpScope),
+		preFirstSeen: make(map[Step]bool),
+		helperPCs:    make(map[uintptr]struct{}),
+		stagedTrue:   make(map[string]int),
+		nets:         make(map[*wiretest.Net]*netBinding),
+		listeners:    make(map[*wiretest.StreamListener]*listenerBinding),
+		connsByAddr:  make(map[netip.AddrPort][]*wiretest.FaultConn),
+		connsByRaw:   make(map[string][]*wiretest.FaultConn),
+		dropPacket:   make(map[netip.AddrPort]int),
+		connDrops:    make(map[*wiretest.FaultConn]*connDropState),
 	}
 }
 
@@ -846,10 +870,39 @@ func (s *iterState) stageSometimesHit(name string) {
 	s.mu.Unlock()
 }
 
-func (s *iterState) snapshotForDiag() (injected []TraceEvent, trace []TraceEvent, logs []string, onStall []func()) {
+func (s *iterState) recordStall(runIdx int, plan Plan, msg, formattedStacks string, cbDone <-chan struct{}) (Failure, []func()) {
+	s.failed.Store(true)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.injected), s.compactTraceLocked(), slices.Clone(s.logs), slices.Clone(s.onStall)
+	s.stallCbDone = cbDone
+	fail := Failure{
+		Kind:     FailureStall,
+		RunIndex: runIdx,
+		Plan:     plan,
+		Message:  msg,
+		Stack:    formattedStacks,
+		Injected: slices.Clone(s.injected),
+		Trace:    s.compactTraceLocked(),
+		Logs:     slices.Clone(s.logs),
+	}
+	s.failures = append([]Failure{fail}, s.failures...)
+	return fail, slices.Clone(s.onStall)
+}
+
+func (s *iterState) stallCallbackDone() (<-chan struct{}, Failure) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stallCbDone == nil {
+		return nil, Failure{}
+	}
+	var stallFail Failure
+	for _, f := range s.failures {
+		if f.Kind == FailureStall {
+			stallFail = f
+			break
+		}
+	}
+	return s.stallCbDone, stallFail
 }
 
 func (s *iterState) compactTraceLocked() []TraceEvent {
@@ -961,7 +1014,7 @@ type iterResult struct {
 	failures        []Failure
 	skipped         bool
 	discovered      []Step
-	preFirst        []stepTarget
+	preFirst        []Step
 	stagedTrue      map[string]int
 	faultPoints     uint64
 	allTargetsFired bool
@@ -1006,6 +1059,7 @@ func executeIteration(
 		ctx, cancel := context.WithCancel(parentCtx)
 		x := &T{
 			embeddedTB: tb,
+			outerT:     outerT,
 			outerName:  outerT.Name(),
 			runIdx:     runIdx,
 			isReplay:   isReplay,
@@ -1069,21 +1123,53 @@ func executeIteration(
 	if wd == nil {
 		<-doneCh
 	} else {
+		var notifiedCbDone <-chan struct{}
+		var notifiedFail Failure
+		doneClosed := false
+
 		select {
 		case <-doneCh:
-		case stallFail := <-wd.stallCh:
-			grace := min(max(cfg.stallTimeout, 50*time.Millisecond), 250*time.Millisecond)
+			doneClosed = true
+		case ev := <-wd.stallCh:
+			notifiedCbDone = ev.cbDone
+			notifiedFail = ev.fail
+		}
+
+		cbDone, stallFail := iter.stallCallbackDone()
+		if cbDone == nil && notifiedCbDone != nil {
+			cbDone = notifiedCbDone
+			stallFail = notifiedFail
+		}
+		if cbDone != nil {
+			grace := min(max(cfg.stallTimeout, 100*time.Millisecond), 250*time.Millisecond)
 			graceTimer := time.NewTimer(grace)
+			graceExpired := false
 			select {
-			case <-doneCh:
+			case <-cbDone:
 			case <-graceTimer.C:
+				graceExpired = true
+			}
+			if !doneClosed && !graceExpired {
+				select {
+				case <-doneCh:
+					doneClosed = true
+				case <-graceTimer.C:
+				}
+			} else if !doneClosed {
+				select {
+				case <-doneCh:
+					doneClosed = true
+				default:
+				}
 			}
 			graceTimer.Stop()
-			return iterResult{
-				failures: []Failure{stallFail},
-				injected: stallFail.Injected,
-				trace:    stallFail.Trace,
-				logs:     stallFail.Logs,
+			if !doneClosed {
+				return iterResult{
+					failures: []Failure{stallFail},
+					injected: stallFail.Injected,
+					trace:    stallFail.Trace,
+					logs:     stallFail.Logs,
+				}
 			}
 		}
 	}
@@ -1237,54 +1323,66 @@ func (x *T) Point(site string, actions ...string) string {
 	frame := x.caller(true)
 
 	x.iter.mu.Lock()
-	at := x.iter.siteCounts[site] + 1
-	x.iter.siteCounts[site] = at
-	x.iter.faultPoints++
+	at, schedAct, isScheduled := x.iter.allocOccurrenceLocked(site)
 	target := stepTarget{site: site, at: at}
 	elapsed := time.Since(x.iter.startTime)
 
-	schedAct, isScheduled := x.iter.targets[target]
 	if isScheduled {
 		if !slices.Contains(validated, schedAct) {
 			x.iter.mu.Unlock()
 			x.recordReplayInvalidAction(site, at, schedAct, validated, frame)
 			return ""
 		}
-		x.iter.fired[target] = true
-		x.iter.seq++
-		ev := TraceEvent{
-			Seq:      x.iter.seq,
-			Elapsed:  elapsed,
-			Site:     site,
-			At:       at,
-			Action:   schedAct,
-			Injected: true,
-			File:     frame.File,
-			Line:     frame.Line,
-			Func:     frame.Function,
-		}
-		x.iter.injected = append(x.iter.injected, ev)
-		x.iter.allTrace = append(x.iter.allTrace, ev)
+		x.iter.recordInjectedLocked(target, schedAct, frame, elapsed)
 		x.iter.mu.Unlock()
 		return schedAct
 	}
 
 	x.iter.proposeLocked(target, validated)
-	x.iter.seq++
+	x.iter.recordPassLocked(target, frame, elapsed)
+	x.iter.mu.Unlock()
+	return ""
+}
+
+func (s *iterState) allocOccurrenceLocked(site string) (uint64, string, bool) {
+	at := s.siteCounts[site] + 1
+	s.siteCounts[site] = at
+	s.faultPoints++
+	sched, hasSched := s.targets[stepTarget{site: site, at: at}]
+	return at, sched, hasSched
+}
+
+func (s *iterState) recordInjectedLocked(target stepTarget, action string, frame runtime.Frame, elapsed time.Duration) {
+	s.fired[target] = true
+	s.seq++
 	ev := TraceEvent{
-		Seq:      x.iter.seq,
+		Seq:      s.seq,
 		Elapsed:  elapsed,
-		Site:     site,
-		At:       at,
+		Site:     target.site,
+		At:       target.at,
+		Action:   action,
+		Injected: true,
+		File:     frame.File,
+		Line:     frame.Line,
+		Func:     frame.Function,
+	}
+	s.injected = append(s.injected, ev)
+	s.allTrace = append(s.allTrace, ev)
+}
+
+func (s *iterState) recordPassLocked(target stepTarget, frame runtime.Frame, elapsed time.Duration) {
+	s.seq++
+	s.allTrace = append(s.allTrace, TraceEvent{
+		Seq:      s.seq,
+		Elapsed:  elapsed,
+		Site:     target.site,
+		At:       target.at,
 		Action:   "pass",
 		Injected: false,
 		File:     frame.File,
 		Line:     frame.Line,
 		Func:     frame.Function,
-	}
-	x.iter.allTrace = append(x.iter.allTrace, ev)
-	x.iter.mu.Unlock()
-	return ""
+	})
 }
 
 func (s *iterState) proposeLocked(target stepTarget, actions []string) {
@@ -1292,9 +1390,12 @@ func (s *iterState) proposeLocked(target stepTarget, actions []string) {
 		return
 	}
 	if len(s.fired) == 0 && len(s.plan.steps) == 1 && s.maxFaults >= 2 {
-		if !s.preFirstSeen[target] {
-			s.preFirstSeen[target] = true
-			s.preFirst = append(s.preFirst, target)
+		for _, act := range actions {
+			step := Step{Site: target.site, At: target.at, Action: act}
+			if !s.preFirstSeen[step] {
+				s.preFirstSeen[step] = true
+				s.preFirst = append(s.preFirst, step)
+			}
 		}
 	}
 	if len(s.plan.steps) < s.maxFaults && len(s.fired) == len(s.plan.steps) {
@@ -1536,9 +1637,7 @@ func (x *T) TempDir() string {
 // iteration and restores its previous value when the iteration finishes.
 func (x *T) Setenv(key, value string) {
 	prev, had := os.LookupEnv(key)
-	if err := os.Setenv(key, value); err != nil {
-		x.Fatalf("Setenv(%q): %v", key, err)
-	}
+	x.outerT.Setenv(key, value)
 	x.iter.mu.Lock()
 	x.iter.envRestores = append(x.iter.envRestores, envRestore{
 		key:   key,
@@ -1555,13 +1654,17 @@ func (x *T) Chdir(dir string) {
 	if err != nil {
 		x.Fatalf("Chdir getwd: %v", err)
 	}
-	if err := os.Chdir(dir); err != nil {
-		x.Fatalf("Chdir(%q): %v", dir, err)
-	}
+	prevPWD, hadPWD := os.LookupEnv("PWD")
+	x.outerT.Chdir(dir)
 	x.iter.mu.Lock()
 	if x.iter.origWD == "" {
 		x.iter.origWD = wd
 	}
+	x.iter.envRestores = append(x.iter.envRestores, envRestore{
+		key:   "PWD",
+		val:   prevPWD,
+		unset: !hadPWD,
+	})
 	x.iter.mu.Unlock()
 }
 

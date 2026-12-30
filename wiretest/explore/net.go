@@ -207,9 +207,9 @@ func WithPacketServers(addrs ...net.Addr) PacketOption {
 // AcceptFault defines a named TCP connection fault candidate for [T.HookAccept]
 // and [T.HookListenerAccept].
 type AcceptFault struct {
-	name            string
-	armsOutboundOne bool
-	apply           func(wiretest.ConnInfo)
+	name         string
+	outboundDrop wiretest.DropAction
+	apply        func(wiretest.ConnInfo)
 }
 
 // AcceptReset immediately aborts the accepted server connection with TCP RST
@@ -239,8 +239,8 @@ func AcceptClose() AcceptFault {
 func AcceptDropOutbound(action wiretest.DropAction) AcceptFault {
 	tok := dropActionToken(action)
 	return AcceptFault{
-		name:            "drop-out:" + tok,
-		armsOutboundOne: true,
+		name:         "drop-out:" + tok,
+		outboundDrop: action,
 		apply: func(info wiretest.ConnInfo) {
 			info.Conn.DropNext(wiretest.DirOutbound, action)
 		},
@@ -546,8 +546,9 @@ func evalAcceptFault(x *T, cfg *acceptConfig, info wiretest.ConnInfo) {
 		return
 	}
 	fault := cfg.byName[act]
-	if fault.armsOutboundOne {
-		x.iter.armConnDrop(info.Conn)
+	if fault.outboundDrop != wiretest.DropNone {
+		x.armConnDrop(info.Conn, fault.outboundDrop)
+		return
 	}
 	fault.apply(info)
 }
@@ -622,8 +623,7 @@ func (x *T) DropReplyConn(client netip.AddrPort, action wiretest.DropAction) {
 	if !ok {
 		x.Fatalf("explore: DropReplyConn(%s): no tracked server FaultConn (call AttachNet, HookAccept, TrackListenerAccept, or WrapListener first)", norm)
 	}
-	x.iter.armConnDrop(fc)
-	fc.DropNext(wiretest.DirOutbound, action)
+	x.armConnDrop(fc, action)
 }
 
 // DropReplyAddr parses clientAddr ("host:port", or a non-IP endpoint key such
@@ -642,8 +642,7 @@ func (x *T) DropReplyAddr(clientAddr string, action wiretest.DropAction) {
 	if !ok {
 		x.Fatalf("explore: DropReplyAddr(%q): no tracked server FaultConn (call AttachNet, HookAccept, TrackListenerAccept, or WrapListener first)", clientAddr)
 	}
-	x.iter.armConnDrop(fc)
-	fc.DropNext(wiretest.DirOutbound, action)
+	x.armConnDrop(fc, action)
 }
 
 // DropReplyPacket arms a one-shot UDP drop on attached [wiretest.Net] instances
@@ -693,12 +692,47 @@ func (s *iterState) trackConn(clientAddr net.Addr, fc *wiretest.FaultConn) {
 	s.netMu.Unlock()
 }
 
+type connDropState struct {
+	wrapCount       int
+	unwrappedAction wiretest.DropAction
+	queue           []wiretest.DropAction
+}
+
+func (s *iterState) ensureConnDropLocked(fc *wiretest.FaultConn) *connDropState {
+	st := s.connDrops[fc]
+	if st == nil {
+		st = &connDropState{}
+		s.connDrops[fc] = st
+	}
+	return st
+}
+
+func (s *iterState) registerWrappedConn(fc *wiretest.FaultConn) {
+	if fc == nil {
+		return
+	}
+	var migrate bool
+	s.netMu.Lock()
+	st := s.ensureConnDropLocked(fc)
+	st.wrapCount++
+	if st.unwrappedAction != wiretest.DropNone {
+		st.queue = append(st.queue, st.unwrappedAction)
+		st.unwrappedAction = wiretest.DropNone
+		migrate = true
+	}
+	s.netMu.Unlock()
+
+	if migrate {
+		fc.DropNext(wiretest.DirOutbound, wiretest.DropNone)
+	}
+}
+
 func (s *iterState) untrackConn(fc *wiretest.FaultConn) {
 	if fc == nil {
 		return
 	}
 	s.netMu.Lock()
-	delete(s.armedConnDrop, fc)
+	delete(s.connDrops, fc)
 	for ap, list := range s.connsByAddr {
 		next := removeConn(list, fc)
 		if len(next) == 0 {
@@ -740,30 +774,53 @@ func (s *iterState) connForRaw(raw string) (*wiretest.FaultConn, bool) {
 	return fc, fc != nil
 }
 
-func (s *iterState) armConnDrop(fc *wiretest.FaultConn) {
-	if fc == nil {
+func (x *T) armConnDrop(fc *wiretest.FaultConn, action wiretest.DropAction) {
+	x.Helper()
+	if fc == nil || action == wiretest.DropNone {
 		return
 	}
-	s.netMu.Lock()
-	s.armedConnDrop[fc]++
-	s.netMu.Unlock()
+	var (
+		armRaw  bool
+		overlap bool
+	)
+	x.iter.netMu.Lock()
+	st := x.iter.ensureConnDropLocked(fc)
+	if st.wrapCount > 0 {
+		st.queue = append(st.queue, action)
+	} else if st.unwrappedAction != wiretest.DropNone {
+		overlap = true
+	} else {
+		st.unwrappedAction = action
+		armRaw = true
+	}
+	x.iter.netMu.Unlock()
+
+	if overlap {
+		x.Fatalf("explore: overlapping outbound reply drop on unwrapped FaultConn (wrap the listener with T.WrapListener or connection with T.WrapConn to queue multiple reply drops on one connection)")
+	}
+	if armRaw {
+		fc.DropNext(wiretest.DirOutbound, action)
+	}
 }
 
-func (s *iterState) consumeArmedConnDrop(fc *wiretest.FaultConn) bool {
+func (s *iterState) popQueuedConnDrop(fc *wiretest.FaultConn) (wiretest.DropAction, bool) {
 	if fc == nil {
-		return false
+		return wiretest.DropNone, false
 	}
 	s.netMu.Lock()
-	n := s.armedConnDrop[fc]
-	if n > 0 {
-		if n == 1 {
-			delete(s.armedConnDrop, fc)
+	var act wiretest.DropAction
+	var ok bool
+	if st := s.connDrops[fc]; st != nil && len(st.queue) > 0 {
+		act = st.queue[0]
+		ok = true
+		if len(st.queue) == 1 {
+			st.queue = nil
 		} else {
-			s.armedConnDrop[fc] = n - 1
+			st.queue = st.queue[1:]
 		}
 	}
 	s.netMu.Unlock()
-	return n > 0
+	return act, ok
 }
 
 func (s *iterState) consumeArmedPacketDrop(to netip.AddrPort) bool {

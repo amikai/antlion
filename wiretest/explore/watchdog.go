@@ -11,6 +11,11 @@ import (
 	"github.com/amikai/testkit/internal/lock"
 )
 
+type stallNotification struct {
+	fail   Failure
+	cbDone <-chan struct{}
+}
+
 type watchdog struct {
 	timeout     time.Duration
 	progressSeq atomic.Uint64
@@ -27,7 +32,7 @@ type watchdog struct {
 	wakeCh  chan struct{}
 	stopCh  chan struct{}
 	doneCh  chan struct{}
-	stallCh chan Failure
+	stallCh chan stallNotification
 }
 
 func newWatchdog(timeout time.Duration, globalOnStall []func()) *watchdog {
@@ -37,7 +42,7 @@ func newWatchdog(timeout time.Duration, globalOnStall []func()) *watchdog {
 		wakeCh:        make(chan struct{}, 1),
 		stopCh:        make(chan struct{}),
 		doneCh:        make(chan struct{}),
-		stallCh:       make(chan Failure, 1),
+		stallCh:       make(chan stallNotification, 1),
 	}
 	go w.loop()
 	return w
@@ -179,31 +184,27 @@ func (w *watchdog) loop() {
 			if stillCurrent {
 				rawStacks := captureAllStacks()
 				formattedStacks := formatStallStacks(rawStacks, bubbleTag)
-				injected, trace, logs, iterOnStall := iter.snapshotForDiag()
+				msg := fmt.Sprintf(
+					"iteration stalled with no progress for %s real wall-clock time (%s)",
+					elapsed.Round(time.Millisecond),
+					w.timeout,
+				)
+				cbDone := make(chan struct{})
+				fail, iterOnStall := iter.recordStall(runIdx, plan, msg, formattedStacks, cbDone)
 
-				for _, fn := range w.globalOnStall {
-					fn()
-				}
-				for _, fn := range iterOnStall {
-					fn()
-				}
+				globalHooks := w.globalOnStall
+				go func() {
+					defer close(cbDone)
+					for _, fn := range globalHooks {
+						fn()
+					}
+					for _, fn := range iterOnStall {
+						fn()
+					}
+				}()
 
-				fail := Failure{
-					Kind:     FailureStall,
-					RunIndex: runIdx,
-					Plan:     plan,
-					Message: fmt.Sprintf(
-						"iteration stalled with no progress for %s real wall-clock time (%s)",
-						elapsed.Round(time.Millisecond),
-						w.timeout,
-					),
-					Stack:    formattedStacks,
-					Injected: injected,
-					Trace:    trace,
-					Logs:     logs,
-				}
 				select {
-				case w.stallCh <- fail:
+				case w.stallCh <- stallNotification{fail: fail, cbDone: cbDone}:
 				default:
 				}
 			}

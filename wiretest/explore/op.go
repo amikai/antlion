@@ -1,7 +1,6 @@
 package explore
 
 import (
-	"runtime"
 	"slices"
 	"time"
 )
@@ -120,10 +119,7 @@ func (x *T) BeginOp(site string) *OpScope {
 	x.bumpProgress()
 
 	x.iter.mu.Lock()
-	at := x.iter.siteCounts[site] + 1
-	x.iter.siteCounts[site] = at
-	x.iter.faultPoints++
-	sched, hasSched := x.iter.targets[stepTarget{site: site, at: at}]
+	at, sched, hasSched := x.iter.allocOccurrenceLocked(site)
 	x.iter.mu.Unlock()
 
 	return &OpScope{
@@ -160,21 +156,7 @@ func (o *OpScope) FailBefore() bool {
 		}
 		if o.scheduled == string(OpFailBefore) {
 			o.abortedBefore = true
-			iter.fired[target] = true
-			iter.seq++
-			ev := TraceEvent{
-				Seq:      iter.seq,
-				Elapsed:  elapsed,
-				Site:     o.site,
-				At:       o.at,
-				Action:   string(OpFailBefore),
-				Injected: true,
-				File:     frame.File,
-				Line:     frame.Line,
-				Func:     frame.Function,
-			}
-			iter.injected = append(iter.injected, ev)
-			iter.allTrace = append(iter.allTrace, ev)
+			iter.recordInjectedLocked(target, string(OpFailBefore), frame, elapsed)
 			iter.mu.Unlock()
 			return true
 		}
@@ -183,19 +165,7 @@ func (o *OpScope) FailBefore() bool {
 	}
 
 	iter.proposeLocked(target, []string{string(OpFailBefore)})
-	iter.seq++
-	ev := TraceEvent{
-		Seq:      iter.seq,
-		Elapsed:  elapsed,
-		Site:     o.site,
-		At:       o.at,
-		Action:   "pass",
-		Injected: false,
-		File:     frame.File,
-		Line:     frame.Line,
-		Func:     frame.Function,
-	}
-	iter.allTrace = append(iter.allTrace, ev)
+	iter.recordPassLocked(target, frame, elapsed)
 	iter.mu.Unlock()
 	return false
 }
@@ -228,21 +198,7 @@ func (o *OpScope) FailAfter() bool {
 			return false
 		}
 		if o.scheduled == string(OpFailAfter) {
-			iter.fired[target] = true
-			iter.seq++
-			ev := TraceEvent{
-				Seq:      iter.seq,
-				Elapsed:  elapsed,
-				Site:     o.site,
-				At:       o.at,
-				Action:   string(OpFailAfter),
-				Injected: true,
-				File:     frame.File,
-				Line:     frame.Line,
-				Func:     frame.Function,
-			}
-			iter.injected = append(iter.injected, ev)
-			iter.allTrace = append(iter.allTrace, ev)
+			iter.recordInjectedLocked(target, string(OpFailAfter), frame, elapsed)
 			iter.mu.Unlock()
 			return true
 		}
@@ -252,26 +208,10 @@ func (o *OpScope) FailAfter() bool {
 
 	iter.proposeLocked(target, []string{string(OpFailAfter)})
 	if !o.beforeCalled {
-		o.recordPassTraceLocked(frame, elapsed)
+		iter.recordPassLocked(target, frame, elapsed)
 	}
 	iter.mu.Unlock()
 	return false
-}
-
-func (o *OpScope) recordPassTraceLocked(frame runtime.Frame, elapsed time.Duration) {
-	iter := o.x.iter
-	iter.seq++
-	iter.allTrace = append(iter.allTrace, TraceEvent{
-		Seq:      iter.seq,
-		Elapsed:  elapsed,
-		Site:     o.site,
-		At:       o.at,
-		Action:   "pass",
-		Injected: false,
-		File:     frame.File,
-		Line:     frame.Line,
-		Func:     frame.Function,
-	})
 }
 
 // FailBefore evaluates a pre-effect hook on site for servers with separate

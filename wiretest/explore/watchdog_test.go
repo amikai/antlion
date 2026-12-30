@@ -138,6 +138,87 @@ func TestWatchdogDetectsUnbubbledChanAndSyncMutexStallsCleanly(t *testing.T) {
 	}
 }
 
+func TestWatchdogRecordsStallBeforeHooksAndBoundsStuckCallbacks(t *testing.T) {
+	base := leaktest.Snapshot()
+
+	t.Run("slow_on_stall_cleanup_still_reports_failure_stall", func(t *testing.T) {
+		unblock := make(chan struct{})
+		var closeOnce sync.Once
+
+		_, err := explore.Check(t, func(x *explore.T) {
+			if x.Fault("op:slow-hook") {
+				<-unblock
+			}
+		},
+			explore.WithStallTimeout(25*time.Millisecond),
+			explore.WithOnStall(func() {
+				closeOnce.Do(func() { close(unblock) })
+				time.Sleep(45 * time.Millisecond)
+			}),
+		)
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 || expErr.Failures[0].Kind != explore.FailureStall {
+			t.Fatalf("err = %v, want FailureStall when OnStall sleeps after unblocking", err)
+		}
+		if got := expErr.Failures[0].Plan.String(); got != "op:slow-hook@1=fault" {
+			t.Fatalf("stalled Plan = %q, want op:slow-hook@1=fault", got)
+		}
+	})
+
+	t.Run("stuck_on_stall_callback_returns_within_bounded_grace", func(t *testing.T) {
+		iterUnblock := make(chan struct{})
+		hookRelease := make(chan struct{})
+		cbExited := make(chan struct{})
+		var closeIterOnce, closeHookOnce, exitOnce sync.Once
+
+		releaseAll := func() {
+			closeHookOnce.Do(func() { close(hookRelease) })
+			closeIterOnce.Do(func() { close(iterUnblock) })
+		}
+		defer releaseAll()
+
+		resCh := make(chan error, 1)
+		go func() {
+			_, err := explore.Check(t, func(x *explore.T) {
+				x.OnStall(func() {
+					<-hookRelease
+				})
+				if x.Fault("op:stuck-hook") {
+					<-iterUnblock
+				}
+			},
+				explore.WithStallTimeout(25*time.Millisecond),
+				explore.WithOnStall(func() {
+					defer exitOnce.Do(func() { close(cbExited) })
+					closeIterOnce.Do(func() { close(iterUnblock) })
+					<-hookRelease
+				}),
+			)
+			resCh <- err
+		}()
+
+		select {
+		case err := <-resCh:
+			releaseAll()
+			<-cbExited
+			var expErr *explore.Error
+			if !errors.As(err, &expErr) || len(expErr.Failures) == 0 || expErr.Failures[0].Kind != explore.FailureStall {
+				t.Fatalf("err = %v, want FailureStall", err)
+			}
+		case <-time.After(750 * time.Millisecond):
+			releaseAll()
+			<-resCh
+			<-cbExited
+			t.Fatal("Check hung waiting on stuck OnStall callback")
+		}
+	})
+
+	if leaked := leaktest.Check(base); leaked != "" {
+		t.Fatalf("leaked goroutines after watchdog hook tests:\n%s", leaked)
+	}
+}
+
 func TestWatchdogUnrecoverableStallAndNativeDeadlockSubprocess(t *testing.T) {
 	switch os.Getenv(watchdogSubprocEnv) {
 	case "unrecoverable_stall":

@@ -286,7 +286,7 @@ func fromHex(c byte) (byte, bool) {
 
 type oneFaultRecord struct {
 	step     Step
-	preSites map[stepTarget]struct{}
+	preSteps map[Step]struct{}
 }
 
 type planner struct {
@@ -349,7 +349,7 @@ func (p *planner) enqueue(plan Plan) {
 	p.buckets[d] = append(p.buckets[d], plan)
 }
 
-func (p *planner) recordCompleted(plan Plan, discovered []Step, preFirst []stepTarget) {
+func (p *planner) recordCompleted(plan Plan, discovered []Step, preFirst []Step) {
 	k := plan.Len()
 	if k >= p.maxFaults {
 		return
@@ -373,10 +373,10 @@ func (p *planner) recordCompleted(plan Plan, discovered []Step, preFirst []stepT
 	if k == 1 && p.maxFaults >= 2 {
 		currStep := plan.steps[0]
 		currTarget := stepTarget{site: currStep.Site, at: currStep.At}
-		currPre := make(map[stepTarget]struct{}, len(preFirst))
-		for _, t := range preFirst {
-			if t != currTarget {
-				currPre[t] = struct{}{}
+		currPre := make(map[Step]struct{}, len(preFirst))
+		for _, s := range preFirst {
+			if (stepTarget{site: s.Site, at: s.At}) != currTarget {
+				currPre[s] = struct{}{}
 			}
 		}
 		for _, prev := range p.oneFaultRuns {
@@ -384,17 +384,17 @@ func (p *planner) recordCompleted(plan Plan, discovered []Step, preFirst []stepT
 			if prevTarget == currTarget {
 				continue
 			}
-			if _, sawPrev := currPre[prevTarget]; !sawPrev {
+			if _, sawPrev := currPre[prev.step]; !sawPrev {
 				continue
 			}
-			if _, sawCurr := prev.preSites[currTarget]; !sawCurr {
+			if _, sawCurr := prev.preSteps[currStep]; !sawCurr {
 				continue
 			}
 			p.enqueue(Plan{steps: []Step{prev.step, currStep}})
 		}
 		p.oneFaultRuns = append(p.oneFaultRuns, oneFaultRecord{
 			step:     currStep,
-			preSites: currPre,
+			preSteps: currPre,
 		})
 	}
 }
