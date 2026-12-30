@@ -7,7 +7,6 @@ import (
 	"net"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -27,216 +26,168 @@ const (
 func TestKafkaKfakeBrokerOutageAndRebalance(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		vnet := wiretest.NewNet(1)
+		t.Cleanup(func() { _ = vnet.Close() })
 
-		brokerAddrs := []string{
-			"10.0.1.1:9092",
-			"10.0.1.2:9092",
-			"10.0.1.3:9092",
-		}
-		var nextBroker atomic.Int32
+		brokers := []string{"10.0.1.1:9092", "10.0.1.2:9092", "10.0.1.3:9092"}
+		var listeners []net.Listener
 		cluster, err := kfake.NewCluster(
-			kfake.NumBrokers(3),
-			kfake.Ports(9092, 9092, 9092),
+			kfake.NumBrokers(len(brokers)),
 			kfake.SeedTopics(4, kafkaTopic),
 			kfake.ListenFn(func(network, _ string) (net.Listener, error) {
-				idx := int(nextBroker.Add(1) - 1)
-				return vnet.Listen(network, brokerAddrs[idx])
+				ln, err := vnet.Listen(network, brokers[len(listeners)])
+				listeners = append(listeners, ln)
+				return ln, err
 			}),
 		)
 		require.NoError(t, err)
+		t.Cleanup(cluster.Close)
 
-		require.Len(t, cluster.PartitionInfos(kafkaTopic), 4)
-		require.Equal(t, 3, cluster.TopicInfo(kafkaTopic).NumReplicas)
+		tracker := &kafkaTracker{owner: map[int32]string{}, receivedBy: map[string]string{}, deliveries: map[string]int{}}
+		newKafkaMember(t, vnet, brokers, "10.0.0.1", "member-1", tracker)
+		member2 := newKafkaMember(t, vnet, brokers, "10.0.0.2", "member-2", tracker)
+		producer := newKafkaClient(t, vnet, brokers, "10.0.0.10", kgo.RecordDeliveryTimeout(15*time.Second))
+		t.Cleanup(vnet.HealAll)
 
-		tracker := newKafkaOwnershipTracker()
-		c1 := newKafkaGroupMember(t, vnet, brokerAddrs, "10.0.0.1", "member-1", tracker)
-		c2 := newKafkaGroupMember(t, vnet, brokerAddrs, "10.0.0.2", "member-2", tracker)
-		producer := newKafkaProducer(t, vnet, brokerAddrs, "10.0.0.10")
-
-		defer func() {
-			vnet.HealAll()
-			producer.Close()
-			c1.close()
-			c2.close()
-			cluster.Close()
-			_ = vnet.Close()
-		}()
-
-		require.True(t, kafkaWaitUntil(30*time.Second, func() bool {
+		split := func() bool {
 			return len(tracker.ownedBy("member-1")) == 2 && len(tracker.ownedBy("member-2")) == 2
-		}))
-		assert.Equal(t, []int32{0, 1, 2, 3}, tracker.allOwned())
-		require.Empty(t, tracker.overlaps())
+		}
+		require.Eventually(t, split, 30*time.Second, 100*time.Millisecond)
 
-		batch1 := kafkaProduceBatch(t, producer, "batch-1", 8)
-		require.True(t, kafkaWaitUntil(15*time.Second, func() bool {
-			return tracker.receivedAll(batch1)
-		}))
-		kafkaCommitMember(t, c1.client)
-		kafkaCommitMember(t, c2.client)
+		batch1 := kafkaProduce(t, producer, "batch-1")
+		require.Eventually(t, func() bool { return tracker.received(batch1, "") }, 15*time.Second, 100*time.Millisecond)
 
-		vnet.Isolate(&net.IPAddr{IP: net.IPv4(10, 0, 1, 1)})
-		vnet.Isolate(&net.IPAddr{IP: net.IPv4(10, 0, 0, 2)})
+		vnet.Isolate(listeners[0].Addr())
+		vnet.Isolate(member2.dialer.Addr())
 		// kfake brokers share in-memory state without inter-broker TCP heartbeats, so shift leadership off node 0 alongside Isolate.
-		kafkaFailoverIsolatedBroker(t, cluster, 0)
+		for p := range int32(4) {
+			if cluster.LeaderFor(kafkaTopic, p) == 0 {
+				require.NoError(t, cluster.MoveTopicPartition(kafkaTopic, p, 1+p%2))
+			}
+		}
+		for cluster.CoordinatorFor(kafkaGroup) == 0 {
+			cluster.RehashCoordinators()
+		}
 
-		require.True(t, kafkaWaitUntil(45*time.Second, func() bool {
-			return slices.Equal(tracker.ownedBy("member-1"), []int32{0, 1, 2, 3}) &&
-				len(tracker.ownedBy("member-2")) == 0
-		}))
-		require.Empty(t, tracker.overlaps())
-
-		batch2 := kafkaProduceBatch(t, producer, "batch-2", 8)
-		require.True(t, kafkaWaitUntil(20*time.Second, func() bool {
-			return tracker.memberReceivedAll("member-1", batch2)
-		}))
-		kafkaCommitMember(t, c1.client)
+		require.Eventually(t, func() bool {
+			return slices.Equal(tracker.ownedBy("member-1"), []int32{0, 1, 2, 3})
+		}, 45*time.Second, 100*time.Millisecond)
+		batch2 := kafkaProduce(t, producer, "batch-2")
+		require.Eventually(t, func() bool { return tracker.received(batch2, "member-1") }, 20*time.Second, 100*time.Millisecond)
 
 		vnet.HealAll()
-		require.True(t, kafkaWaitUntil(45*time.Second, func() bool {
-			return len(tracker.ownedBy("member-1")) == 2 && len(tracker.ownedBy("member-2")) == 2
-		}))
-		assert.Equal(t, []int32{0, 1, 2, 3}, tracker.allOwned())
-		assert.Empty(t, tracker.overlaps())
+		require.Eventually(t, split, 45*time.Second, 100*time.Millisecond)
+		batch3 := kafkaProduce(t, producer, "batch-3")
+		require.Eventually(t, func() bool { return tracker.received(batch3, "") }, 20*time.Second, 100*time.Millisecond)
+
+		assert.Empty(t, tracker.overlapsSeen())
+		assert.Zero(t, tracker.duplicates(), "a record was delivered twice across the rebalances")
 	})
 }
 
-type kafkaOwnershipTracker struct {
-	mu           sync.Mutex
-	byPartition  map[int32]map[string]bool
-	overlapNotes []string
-	received     map[string]string
+type kafkaTracker struct {
+	mu         sync.Mutex
+	owner      map[int32]string
+	overlaps   []string
+	receivedBy map[string]string
+	deliveries map[string]int
 }
 
-func newKafkaOwnershipTracker() *kafkaOwnershipTracker {
-	return &kafkaOwnershipTracker{
-		byPartition: make(map[int32]map[string]bool),
-		received:    make(map[string]string),
-	}
-}
-
-func (o *kafkaOwnershipTracker) assign(member string, partitions []int32) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+func (k *kafkaTracker) assign(member string, partitions []int32) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	for _, p := range partitions {
-		holders := o.byPartition[p]
-		if holders == nil {
-			holders = make(map[string]bool)
-			o.byPartition[p] = holders
+		if prev := k.owner[p]; prev != "" && prev != member {
+			k.overlaps = append(k.overlaps, fmt.Sprintf("partition %d owned by %s and %s", p, prev, member))
 		}
-		for existing := range holders {
-			o.overlapNotes = append(o.overlapNotes, fmt.Sprintf("partition %d owned by %s and %s", p, existing, member))
-		}
-		holders[member] = true
+		k.owner[p] = member
 	}
 }
 
-func (o *kafkaOwnershipTracker) release(member string, partitions []int32) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+func (k *kafkaTracker) release(member string, partitions []int32) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	for _, p := range partitions {
-		delete(o.byPartition[p], member)
+		if k.owner[p] == member {
+			delete(k.owner, p)
+		}
 	}
 }
 
-func (o *kafkaOwnershipTracker) recordFetch(member, value string) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.received[value] = member
+func (k *kafkaTracker) deliver(member, value string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.receivedBy[value] = member
+	k.deliveries[value]++
 }
 
-func (o *kafkaOwnershipTracker) ownedBy(member string) []int32 {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+func (k *kafkaTracker) ownedBy(member string) []int32 {
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	var out []int32
-	for p, holders := range o.byPartition {
-		if holders[member] {
+	for _, p := range slices.Sorted(maps.Keys(k.owner)) {
+		if k.owner[p] == member {
 			out = append(out, p)
 		}
 	}
-	slices.Sort(out)
 	return out
 }
 
-func (o *kafkaOwnershipTracker) allOwned() []int32 {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	set := make(map[int32]bool)
-	for p, holders := range o.byPartition {
-		if len(holders) > 0 {
-			set[p] = true
-		}
-	}
-	return slices.Sorted(maps.Keys(set))
-}
-
-func (o *kafkaOwnershipTracker) overlaps() []string {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return slices.Clone(o.overlapNotes)
-}
-
-func (o *kafkaOwnershipTracker) receivedAll(values []string) bool {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+func (k *kafkaTracker) received(values []string, member string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	for _, v := range values {
-		if _, ok := o.received[v]; !ok {
+		got, ok := k.receivedBy[v]
+		if !ok || (member != "" && got != member) {
 			return false
 		}
 	}
 	return true
 }
 
-func (o *kafkaOwnershipTracker) memberReceivedAll(member string, values []string) bool {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	for _, v := range values {
-		if o.received[v] != member {
-			return false
-		}
-	}
-	return true
+func (k *kafkaTracker) overlapsSeen() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return slices.Clone(k.overlaps)
 }
 
-type kafkaMemberRunner struct {
+func (k *kafkaTracker) duplicates() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	n := 0
+	for _, count := range k.deliveries {
+		n += count - 1
+	}
+	return n
+}
+
+type kafkaMember struct {
 	client *kgo.Client
-	cancel context.CancelFunc
-	done   chan struct{}
+	dialer *wiretest.Dialer
 }
 
-func newKafkaGroupMember(
-	t *testing.T,
-	vnet *wiretest.Net,
-	brokers []string,
-	ip, memberName string,
-	tracker *kafkaOwnershipTracker,
-) *kafkaMemberRunner {
+func newKafkaMember(t *testing.T, vnet *wiretest.Net, brokers []string, ip, name string, tracker *kafkaTracker) *kafkaMember {
 	t.Helper()
-	cl, err := kgo.NewClient(
-		kgo.SeedBrokers(brokers...),
+	cl := newKafkaClient(t, vnet, brokers, ip,
 		kgo.ConsumerGroup(kafkaGroup),
 		kgo.ConsumeTopics(kafkaTopic),
 		kgo.Balancers(kgo.CooperativeStickyBalancer()),
 		kgo.SessionTimeout(15*time.Second),
 		kgo.HeartbeatInterval(2*time.Second),
-		kgo.RequestTimeoutOverhead(time.Second),
 		kgo.RetryTimeout(4*time.Second),
 		kgo.RequestRetries(2),
 		kgo.FetchMaxWait(time.Second),
 		kgo.DisableAutoCommit(),
-		kgo.DisableClientMetrics(),
-		kgo.Dialer(kafkaDialer(vnet, ip, time.Second)),
 		kgo.OnPartitionsAssigned(func(_ context.Context, _ *kgo.Client, assigned map[string][]int32) {
-			tracker.assign(memberName, assigned[kafkaTopic])
+			tracker.assign(name, assigned[kafkaTopic])
 		}),
-		kgo.OnPartitionsRevoked(func(_ context.Context, _ *kgo.Client, revoked map[string][]int32) {
-			tracker.release(memberName, revoked[kafkaTopic])
+		kgo.OnPartitionsRevoked(func(ctx context.Context, cl *kgo.Client, revoked map[string][]int32) {
+			_ = cl.CommitUncommittedOffsets(ctx)
+			tracker.release(name, revoked[kafkaTopic])
 		}),
 		kgo.OnPartitionsLost(func(_ context.Context, _ *kgo.Client, lost map[string][]int32) {
-			tracker.release(memberName, lost[kafkaTopic])
+			tracker.release(name, lost[kafkaTopic])
 		}),
 	)
-	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -244,89 +195,47 @@ func newKafkaGroupMember(
 		defer close(done)
 		for ctx.Err() == nil {
 			fetches := cl.PollFetches(ctx)
-			fetches.EachRecord(func(r *kgo.Record) {
-				tracker.recordFetch(memberName, string(r.Value))
-			})
+			fetches.EachRecord(func(r *kgo.Record) { tracker.deliver(name, string(r.Value)) })
+			_ = cl.CommitUncommittedOffsets(ctx)
 		}
 	}()
-	return &kafkaMemberRunner{client: cl, cancel: cancel, done: done}
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	return &kafkaMember{client: cl, dialer: vnet.Dialer(ip)}
 }
 
-func (m *kafkaMemberRunner) close() {
-	m.cancel()
-	m.client.Close()
-	<-m.done
-}
-
-func newKafkaProducer(t *testing.T, vnet *wiretest.Net, brokers []string, ip string) *kgo.Client {
+func newKafkaClient(t *testing.T, vnet *wiretest.Net, brokers []string, ip string, opts ...kgo.Opt) *kgo.Client {
 	t.Helper()
-	cl, err := kgo.NewClient(
+	dialer := vnet.Dialer(ip)
+	cl, err := kgo.NewClient(append([]kgo.Opt{
 		kgo.SeedBrokers(brokers...),
 		kgo.RequestTimeoutOverhead(time.Second),
-		kgo.RecordDeliveryTimeout(15*time.Second),
 		kgo.DisableClientMetrics(),
-		kgo.Dialer(kafkaDialer(vnet, ip, time.Second)),
-	)
+		// kgo ignores DialTimeout when Dialer is set and passes an unbounded client context.
+		kgo.Dialer(func(ctx context.Context, network, host string) (net.Conn, error) {
+			ctx, cancel := context.WithTimeout(ctx, time.Second)
+			defer cancel()
+			return dialer.DialContext(ctx, network, host)
+		}),
+	}, opts...)...)
 	require.NoError(t, err)
+	t.Cleanup(cl.Close)
 	return cl
 }
 
-func kafkaProduceBatch(t *testing.T, producer *kgo.Client, prefix string, count int) []string {
+func kafkaProduce(t *testing.T, producer *kgo.Client, prefix string) []string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-
-	records := make([]*kgo.Record, count)
-	values := make([]string, count)
-	for i := range count {
-		key := fmt.Sprintf("key-%d", i)
-		val := fmt.Sprintf("%s-record-%d", prefix, i)
-		values[i] = val
-		records[i] = &kgo.Record{
-			Topic: kafkaTopic,
-			Key:   []byte(key),
-			Value: []byte(val),
-		}
+	var records []*kgo.Record
+	var values []string
+	for i := range 8 {
+		value := fmt.Sprintf("%s-record-%d", prefix, i)
+		values = append(values, value)
+		records = append(records, &kgo.Record{Topic: kafkaTopic, Key: fmt.Appendf(nil, "key-%d", i), Value: []byte(value)})
 	}
 	require.NoError(t, producer.ProduceSync(ctx, records...).FirstErr())
 	return values
-}
-
-func kafkaCommitMember(t *testing.T, cl *kgo.Client) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	require.NoError(t, cl.CommitUncommittedOffsets(ctx))
-}
-
-func kafkaFailoverIsolatedBroker(t *testing.T, cluster *kfake.Cluster, isolatedNode int32) {
-	t.Helper()
-	for p := range int32(4) {
-		if cluster.LeaderFor(kafkaTopic, p) == isolatedNode {
-			target := 1 + (p % 2)
-			require.NoError(t, cluster.MoveTopicPartition(kafkaTopic, p, target))
-		}
-	}
-	for cluster.CoordinatorFor(kafkaGroup) == isolatedNode {
-		cluster.RehashCoordinators()
-	}
-}
-
-// kgo ignores DialTimeout when Dialer is set and passes an unbounded client context.
-func kafkaDialer(vnet *wiretest.Net, ip string, timeout time.Duration) func(context.Context, string, string) (net.Conn, error) {
-	dialer := vnet.Dialer(ip)
-	return func(ctx context.Context, network, host string) (net.Conn, error) {
-		dialCtx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		return dialer.DialContext(dialCtx, network, host)
-	}
-}
-
-func kafkaWaitUntil(timeout time.Duration, cond func() bool) bool {
-	for start := time.Now(); time.Since(start) < timeout; time.Sleep(100 * time.Millisecond) {
-		if cond() {
-			return true
-		}
-	}
-	return cond()
 }
