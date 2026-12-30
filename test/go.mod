@@ -28,6 +28,7 @@ require (
 	github.com/aws/smithy-go v1.33.0
 	github.com/beevik/ntp v1.6.0
 	github.com/bradfitz/gomemcache v0.0.0-20260422231931-4d751bb6e37c
+	github.com/coder/websocket v1.8.17
 	github.com/crewjam/rfc5424 v0.1.0
 	github.com/domodwyer/mailyak/v3 v3.6.2
 	github.com/eclipse/paho.golang v0.24.0
@@ -46,12 +47,15 @@ require (
 	github.com/go-ldap/ldap/v3 v3.4.15
 	github.com/go-mysql-org/go-mysql v1.17.1
 	github.com/go-redsync/redsync/v4 v4.18.2
+	github.com/go-sql-driver/mysql v1.11.0
 	github.com/go-stomp/stomp/v3 v3.2.1
 	github.com/go-zookeeper/zk v1.0.4
 	github.com/goburrow/modbus v0.1.0
 	github.com/gomodule/redigo v1.9.3
 	github.com/google/goexpect v0.0.0-20210430020637-ab937bf7fd6f
+	github.com/gopcua/opcua v0.9.6
 	github.com/gorcon/rcon v1.4.0
+	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/gosnmp/gosnmp v1.47.0
 	github.com/grid-x/modbus v1.5.1
 	github.com/hashicorp/consul/api v1.35.1
@@ -79,11 +83,12 @@ require (
 	github.com/nwaples/tacplus v0.0.3
 	github.com/percipia/eslgo v1.5.4
 	github.com/pin/tftp/v3 v3.2.0
-	github.com/pion/dtls/v3 v3.1.14
+	github.com/pion/dtls/v3 v3.1.16
 	github.com/pion/logging v0.2.4
 	github.com/pion/sctp v1.12.3
 	github.com/pion/turn/v5 v5.1.5
 	github.com/pkg/sftp v1.13.13
+	github.com/plgd-dev/go-coap/v3 v3.10.0
 	github.com/prometheus/blackbox_exporter v0.30.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/common v0.74.0
@@ -98,6 +103,7 @@ require (
 	github.com/segmentio/kafka-go v0.4.51
 	github.com/simonvetter/modbus v1.6.4
 	github.com/sirupsen/logrus v1.10.2
+	github.com/soheilhy/cmux v0.1.5
 	github.com/sourcegraph/jsonrpc2 v0.2.5
 	github.com/stretchr/testify v1.12.1
 	github.com/things-go/go-socks5 v0.1.5-0.20261229080406-7a75f18e6654
@@ -161,7 +167,6 @@ require (
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bits-and-blooms/bitset v1.12.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
-	github.com/coder/websocket v1.8.15 // indirect
 	github.com/coreos/go-semver v0.3.1 // indirect
 	github.com/coreos/go-systemd/v22 v22.7.0 // indirect
 	github.com/creack/pty v1.1.23 // indirect
@@ -169,6 +174,7 @@ require (
 	github.com/davidlazar/go-crypto v0.0.0-20200604182044-b73af7476f6c // indirect
 	github.com/dchest/bcrypt_pbkdf v0.0.0-20150205184540-83f37f9c154a // indirect
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1 // indirect
+	github.com/dsnet/golib/memfile v1.0.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/eapache/go-resiliency v1.7.0 // indirect
 	github.com/emersion/go-message v0.18.2 // indirect
@@ -203,7 +209,6 @@ require (
 	github.com/google/goterm v0.0.0-20190703233501-fc88cf888a3f // indirect
 	github.com/google/shlex v0.0.0-20191202100458-e7afc7fbc510 // indirect
 	github.com/google/uuid v1.6.0 // indirect
-	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674 // indirect
 	github.com/grid-x/serial v0.0.0-20211107191517-583c7356b3aa // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.33.0 // indirect
 	github.com/hamba/avro/v2 v2.29.0 // indirect
@@ -282,6 +287,7 @@ require (
 	github.com/pingcap/errors v0.11.5-0.20260310054046-9c8b3586e4b2 // indirect
 	github.com/pingcap/log v1.1.1-0.20260227082333-572e590d08f1 // indirect
 	github.com/pingcap/tidb/pkg/parser v0.0.0-20260504140133-511dba1dbe17 // indirect
+	github.com/pion/dtls/v4 v4.0.3 // indirect
 	github.com/pion/randutil v0.1.0 // indirect
 	github.com/pion/stun/v4 v4.0.1 // indirect
 	github.com/pion/transport/v5 v5.1.7 // indirect
@@ -325,7 +331,7 @@ require (
 	go.uber.org/multierr v1.11.0 // indirect
 	go.yaml.in/yaml/v2 v2.4.5 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4 // indirect
+	golang.org/x/exp v0.0.0-20261201173642-769317750722 // indirect
 	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
