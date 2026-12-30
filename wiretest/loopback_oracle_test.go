@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"reflect"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -996,13 +997,30 @@ func TestLoopbackOracleUDP(t *testing.T) {
 				}
 				shortBuf := make([]byte, 3)
 				rn1, from1, rerr1 := srv.ReadFrom(shortBuf)
-				trace = append(trace, packetStepObs{
-					Step:        "srv.ReadFromTruncated",
-					N:           rn1,
-					Payload:     string(shortBuf[:rn1]),
-					FromMatches: AddrEqual(from1, cli.LocalAddr()),
-					Err:         normalizeOracleErr(t, "srv.ReadFromTruncated", rerr1, false),
-				})
+				if runtime.GOOS == "windows" {
+					// Winsock WSARecvFrom returns the truncated prefix with WSAEMSGSIZE (10040)
+					// and may omit the sender address; see $GOROOT/src/net/udpsock_test.go.
+					const wsaEMSGSIZE = syscall.Errno(10040)
+					if rerr1 != nil && !errors.Is(rerr1, wsaEMSGSIZE) {
+						t.Fatalf("srv.ReadFromTruncated: unexpected error %T (%v)", rerr1, rerr1)
+					}
+					if rerr1 == nil && !AddrEqual(from1, cli.LocalAddr()) {
+						t.Fatalf("srv.ReadFromTruncated: from = %v, want %v", from1, cli.LocalAddr())
+					}
+					trace = append(trace, packetStepObs{
+						Step:    "srv.ReadFromTruncated",
+						N:       rn1,
+						Payload: string(shortBuf[:rn1]),
+					})
+				} else {
+					trace = append(trace, packetStepObs{
+						Step:        "srv.ReadFromTruncated",
+						N:           rn1,
+						Payload:     string(shortBuf[:rn1]),
+						FromMatches: AddrEqual(from1, cli.LocalAddr()),
+						Err:         normalizeOracleErr(t, "srv.ReadFromTruncated", rerr1, false),
+					})
+				}
 				nextBuf := make([]byte, 16)
 				rn2, from2, rerr2 := srv.ReadFrom(nextBuf)
 				_ = srv.SetReadDeadline(time.Time{})
@@ -1100,7 +1118,10 @@ func TestLoopbackOracleUDP(t *testing.T) {
 				var trace []packetStepObs
 				past := time.Now().Add(-time.Second)
 
-				_ = srv.SetReadDeadline(past)
+				trace = append(trace, packetStepObs{
+					Step: "srv.SetReadDeadline(past)",
+					Err:  normalizeOracleErr(t, "srv.SetReadDeadline(past)", srv.SetReadDeadline(past), false),
+				})
 				rn, from, rerr := srv.ReadFrom(make([]byte, 8))
 				trace = append(trace, packetStepObs{
 					Step:        "srv.ReadFromExpired",
@@ -1109,7 +1130,10 @@ func TestLoopbackOracleUDP(t *testing.T) {
 					Err:         normalizeOracleErr(t, "srv.ReadFromExpired", rerr, false),
 				})
 
-				_ = cli.SetWriteDeadline(past)
+				trace = append(trace, packetStepObs{
+					Step: "cli.SetWriteDeadline(past)",
+					Err:  normalizeOracleErr(t, "cli.SetWriteDeadline(past)", cli.SetWriteDeadline(past), false),
+				})
 				wn, werr := cli.WriteTo([]byte("expired"), srv.LocalAddr())
 				trace = append(trace, packetStepObs{
 					Step: "cli.WriteToExpired",
@@ -1117,8 +1141,18 @@ func TestLoopbackOracleUDP(t *testing.T) {
 					Err:  normalizeOracleErr(t, "cli.WriteToExpired", werr, false),
 				})
 
-				_ = srv.SetDeadline(time.Time{})
-				_ = cli.SetDeadline(time.Time{})
+				trace = append(trace, packetStepObs{
+					Step: "srv.SetDeadline(past)",
+					Err:  normalizeOracleErr(t, "srv.SetDeadline(past)", srv.SetDeadline(past), false),
+				})
+				trace = append(trace, packetStepObs{
+					Step: "srv.SetDeadline(zero)",
+					Err:  normalizeOracleErr(t, "srv.SetDeadline(zero)", srv.SetDeadline(time.Time{}), false),
+				})
+				trace = append(trace, packetStepObs{
+					Step: "cli.SetDeadline(zero)",
+					Err:  normalizeOracleErr(t, "cli.SetDeadline(zero)", cli.SetDeadline(time.Time{}), false),
+				})
 				wn2, werr2 := cli.WriteTo([]byte("recovered"), srv.LocalAddr())
 				trace = append(trace, packetStepObs{
 					Step: "cli.WriteToRecovered",
@@ -1126,10 +1160,10 @@ func TestLoopbackOracleUDP(t *testing.T) {
 					Err:  normalizeOracleErr(t, "cli.WriteToRecovered", werr2, false),
 				})
 
-				_ = srv.SetReadDeadline(time.Now().Add(3 * time.Second))
+				watchdog := time.AfterFunc(3*time.Second, func() { _ = srv.Close() })
 				buf := make([]byte, 16)
 				rn2, from2, rerr2 := srv.ReadFrom(buf)
-				_ = srv.SetReadDeadline(time.Time{})
+				watchdog.Stop()
 				trace = append(trace, packetStepObs{
 					Step:        "srv.ReadFromRecovered",
 					N:           rn2,
@@ -1216,4 +1250,55 @@ func TestLoopbackOracleUDP(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestLoopbackOracleUDPPostCloseSetDeadlineBoundary documents the current
+// post-Close deadline setter difference between OS *net.UDPConn sockets (which
+// return *net.OpError{Op:"set", Err:net.ErrClosed}) and in-memory
+// wiretest.PacketEndpoint / wiretest.PacketConn endpoints (which return nil).
+func TestLoopbackOracleUDPPostCloseSetDeadlineBoundary(t *testing.T) {
+	checkSetters := func(t *testing.T, label string, pc net.PacketConn, wantClosedErr bool) {
+		t.Helper()
+		if err := pc.Close(); err != nil {
+			t.Fatalf("%s Close: %v", label, err)
+		}
+		dl := time.Now().Add(time.Second)
+		for _, call := range []struct {
+			name string
+			err  error
+		}{
+			{"SetDeadline", pc.SetDeadline(dl)},
+			{"SetReadDeadline", pc.SetReadDeadline(time.Time{})},
+			{"SetWriteDeadline", pc.SetWriteDeadline(time.Time{})},
+		} {
+			if wantClosedErr {
+				var opErr *net.OpError
+				if !errors.Is(call.err, net.ErrClosed) || !errors.As(call.err, &opErr) || opErr.Op != "set" {
+					t.Fatalf("%s %s after Close = %#v, want *net.OpError{Op:\"set\", Err:net.ErrClosed}", label, call.name, call.err)
+				}
+			} else if call.err != nil {
+				t.Fatalf("%s %s after Close = %v, want nil", label, call.name, call.err)
+			}
+		}
+	}
+
+	osSrv, osCli := openOSUDPUnconnected(t)
+	_ = osSrv.Close()
+	checkSetters(t, "OSLoopbackUDP", osCli, true)
+
+	osWrapSrv, osWrapCli := openOSUDPUnconnected(t)
+	_ = osWrapSrv.Close()
+	checkSetters(t, "FaultPacketConnOSLoopback", wiretest.WrapPacketConn(osWrapCli, wiretest.PacketFault{}), true)
+
+	vnet := wiretest.NewNet(20261234)
+	t.Cleanup(func() { _ = vnet.Close() })
+	ep := vnet.MustListenPacket("udp", "127.0.0.1:9102")
+	checkSetters(t, "PacketEndpoint", ep, false)
+
+	epWrap := vnet.MustListenPacket("udp", "127.0.0.1:9103")
+	checkSetters(t, "FaultPacketConnNet", wiretest.WrapPacketConn(epWrap, wiretest.PacketFault{}), false)
+
+	pairA, pairB := wiretest.NewPacketPair(9104, 9105)
+	t.Cleanup(func() { _ = pairB.Close() })
+	checkSetters(t, "PacketConn", pairA, false)
 }

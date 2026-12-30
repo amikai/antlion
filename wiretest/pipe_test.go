@@ -2288,6 +2288,32 @@ func TestPipeConnDeadlineAfterCloseAndReset(t *testing.T) {
 				assertSetOpClosedError(t, cli.SetReadDeadline(dl), "pipe", nil, cli.LocalAddr())
 				assertSetOpClosedError(t, cli.SetWriteDeadline(dl), "pipe", nil, cli.LocalAddr())
 			}
+
+			srv2, cli2 := wiretest.NewPipePair()
+			defer srv2.Close()
+			if _, err := cli2.Write([]byte("kept")); err != nil {
+				t.Fatal(err)
+			}
+			if err := cli2.CloseRead(); err != nil {
+				t.Fatal(err)
+			}
+			if err := cli2.CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			if err := cli2.SetDeadline(time.Now().Add(time.Second)); err != nil {
+				t.Fatalf("SetDeadline after CloseRead+CloseWrite = %v, want nil", err)
+			}
+			if err := cli2.Reset(); err != nil {
+				t.Fatal(err)
+			}
+			assertSetOpClosedError(t, cli2.SetDeadline(time.Time{}), "pipe", nil, cli2.LocalAddr())
+			assertSetOpClosedError(t, cli2.SetReadDeadline(time.Time{}), "pipe", nil, cli2.LocalAddr())
+			assertSetOpClosedError(t, cli2.SetWriteDeadline(time.Time{}), "pipe", nil, cli2.LocalAddr())
+			assertSetOpClosedError(t, cli2.SetLinger(0), "pipe", cli2.LocalAddr(), cli2.RemoteAddr())
+			got, err := io.ReadAll(srv2)
+			if err != nil || string(got) != "kept" {
+				t.Fatalf("peer ReadAll after CloseRead+CloseWrite+Reset = (%q, %v), want (\"kept\", nil)", got, err)
+			}
 		})
 	})
 

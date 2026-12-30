@@ -350,8 +350,10 @@ func (c *PipeConn) lockHalves() (first, second *pipeHalf) {
 // unread bytes in both directions, and wakes peer [PipeConn.Read] and
 // [PipeConn.Write] calls with [syscall.ECONNRESET] instead of [io.EOF] or
 // [syscall.EPIPE]. After [PipeConn.Close], or once both halves are closed
-// locally, Reset does nothing to the half buffers, so the peer can still drain
-// bytes written before the close. Reset is idempotent and always returns nil.
+// locally, Reset leaves half buffers and peer signals unchanged (so the peer
+// can still drain bytes written before the close) while still marking the local
+// endpoint closed for subsequent deadline and linger setters. Reset is
+// idempotent and always returns nil.
 func (c *PipeConn) Reset() error {
 	fire := false
 	first, second := c.lockHalves()
