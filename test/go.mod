@@ -101,7 +101,7 @@ require (
 	github.com/things-go/go-socks5 v0.1.5-0.20261229080406-7a75f18e6654
 	github.com/thoj/go-ircevent v0.0.0-20261229041716-88e3b0f3d016
 	github.com/tmaxmax/go-sse v0.12.0
-	github.com/twmb/franz-go v1.22.5
+	github.com/twmb/franz-go v1.22.6-0.20261230040059-8fb2f9244673
 	github.com/twmb/franz-go/pkg/kfake v0.0.0-20261223045904-d440928ec96b
 	github.com/txthinking/socks5 v0.0.0-20260601051520-339b044ab0eb
 	github.com/wagslane/go-rabbitmq v0.16.1
