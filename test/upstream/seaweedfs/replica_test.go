@@ -29,7 +29,7 @@ import (
 func skipUpstreamBug(t *testing.T, symptom string) {
 	t.Helper()
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in seaweedfs/seaweedfs 67b510d, not reported yet: " + symptom)
+		t.Skip("upstream bug in seaweedfs/seaweedfs 67b510d, https://github.com/seaweedfs/seaweedfs/issues/14992: " + symptom)
 	}
 }
 
