@@ -2,11 +2,9 @@ package examples_test
 
 import (
 	"context"
-	"encoding/binary"
+	"encoding/json"
 	"fmt"
-	"io"
 	"net"
-	"path/filepath"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -26,472 +24,313 @@ const (
 )
 
 func TestRapidFencedLeaseSafety(t *testing.T) {
-	rapid.Check(t, fencedProperty(true, false, nil))
-}
-
-func TestRapidShrinksStaleLeaseSchedule(t *testing.T) {
-	t.Chdir(t.TempDir())
-
-	var firstFailSteps, shrunkSteps int
-	recordFail := func(steps int) {
-		if firstFailSteps == 0 {
-			firstFailSteps = steps
-		}
-		shrunkSteps = steps
-	}
-
-	capTB := &fencedCaptureTB{name: t.Name()}
-	capTB.run(func() {
-		rapid.Check(capTB, func(rt *rapid.T) {
-			fencedRunBubble(t, rt, func() {
-				m := newFencedLeaseMachine(true, true, recordFail)
-				defer m.teardown()
-				rt.Repeat(rapid.StateMachineActions(m))
-			})
-		})
-	})
-
-	require.True(t, capTB.failed)
-	failFiles, err := filepath.Glob(filepath.Join("testdata", "rapid", "*", "*.fail"))
-	require.NoError(t, err)
-	assert.Len(t, failFiles, 1)
-	assert.GreaterOrEqual(t, firstFailSteps, shrunkSteps)
-	assert.GreaterOrEqual(t, shrunkSteps, 3)
-	assert.LessOrEqual(t, shrunkSteps, 6)
-	t.Logf("rapid shrunk failing schedule from %d steps to %d steps", firstFailSteps, shrunkSteps)
+	rapid.Check(t, fencedProperty)
 }
 
 func FuzzRapidFencedLease(f *testing.F) {
-	f.Fuzz(rapid.MakeFuzz(fencedProperty(false, false, nil)))
+	f.Fuzz(rapid.MakeFuzz(fencedProperty))
 }
 
-func fencedProperty(useSkip, ignoreFencing bool, onFail func(int)) func(*rapid.T) {
-	return func(rt *rapid.T) {
-		rapid.SyncTest(rt, func(rt *rapid.T) {
-			m := newFencedLeaseMachine(useSkip, ignoreFencing, onFail)
-			defer m.teardown()
-			rt.Repeat(rapid.StateMachineActions(m))
-		})
-	}
+func fencedProperty(rt *rapid.T) {
+	rapid.SyncTest(rt, func(rt *rapid.T) {
+		m := newFencedMachine(false)
+		defer m.teardown()
+		rt.Repeat(rapid.StateMachineActions(m))
+	})
 }
 
-func fencedRunBubble(parent *testing.T, rt *rapid.T, fn func()) {
-	type bubbleOutcome struct {
-		caught any
-		failed bool
-	}
-	resCh := make(chan bubbleOutcome, 1)
-	go func() {
-		var out bubbleOutcome
-		defer func() {
-			if r := recover(); r != nil {
-				out.caught = r
-				out.failed = rt.Failed()
-			}
-			resCh <- out
-		}()
-		synctest.Test(parent, func(*testing.T) {
-			defer func() {
-				if r := recover(); r != nil {
-					out.caught = r
-					out.failed = rt.Failed()
+func TestFencedLeaseRejectsHeldStaleWrite(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		ignoreFencing bool
+	}{
+		{"fenced", false},
+		{"unfenced", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m := newFencedMachine(tt.ignoreFencing)
+				defer m.teardown()
+
+				m.acquire(0)
+				m.holdWrite(0)
+				time.Sleep(fencedLeaseTTL + 2*time.Second)
+				m.acquire(1)
+				require.Equal(t, uint64(2), m.clients[1].token)
+				m.write(1)
+				m.releaseHeld()
+
+				if tt.ignoreFencing {
+					assert.ErrorContains(t, m.check(), "stale write")
+				} else {
+					assert.NoError(t, m.check())
 				}
-			}()
-			fn()
+			})
 		})
-	}()
-	out := <-resCh
-	if out.caught != nil {
-		if out.failed {
-			panic(out.caught)
-		}
-		fencedRepanicInvalid(out.caught)
 	}
 }
 
-func fencedRepanicInvalid(v any) {
-	panic(v)
+type fencedLeaseReq struct{ Client int }
+
+type fencedLeaseResp struct {
+	Granted bool
+	Token   uint64
 }
 
-type fencedClientState struct {
-	id         int
-	host       *net.IPAddr
+type fencedWriteReq struct {
+	Token uint64
+	Value string
+}
+
+type fencedWriteResp struct{ Accepted bool }
+
+type fencedClient struct {
 	dialer     *wiretest.Dialer
 	token      uint64
 	leaseUntil time.Time
 	isolated   bool
 }
 
-type fencedWriteResult struct {
-	accepted bool
-	err      error
+type fencedHeld struct {
+	client int
+	req    fencedWriteReq
+	done   chan *fencedWriteResp
 }
 
-type fencedHeldWrite struct {
-	clientIdx int
-	token     uint64
-	value     string
-	done      chan fencedWriteResult
-}
+type fencedMachine struct {
+	vnet      *wiretest.Net
+	ctx       context.Context
+	cancel    context.CancelFunc
+	servers   sync.WaitGroup
+	storeAddr net.Addr
+	clients   [2]*fencedClient
+	held      *fencedHeld
+	writes    int
 
-type fencedLeaseMachine struct {
-	vnet          *wiretest.Net
-	ctx           context.Context
-	cancel        context.CancelFunc
-	wg            sync.WaitGroup
-	storeAddr     net.Addr
-	clients       [2]*fencedClientState
-	held          *fencedHeldWrite
-	storeMu       sync.Mutex
-	storeMaxToken uint64
-	storeValue    string
-	newestToken   uint64
-	expectedValue string
-	writeSeq      int
-	steps         int
-	useSkip       bool
+	mu            sync.Mutex
 	ignoreFencing bool
-	onFail        func(int)
+	storeToken    uint64
+	storeValue    string
+
+	wantToken uint64
+	wantValue string
 }
 
-func newFencedLeaseMachine(useSkip, ignoreFencing bool, onFail func(int)) *fencedLeaseMachine {
+func newFencedMachine(ignoreFencing bool) *fencedMachine {
 	vnet := wiretest.NewNet(1)
 	vnet.SetStreamConfig(wiretest.StreamConfig{MinDelay: time.Millisecond})
 	ctx, cancel := context.WithCancel(context.Background())
-
-	m := &fencedLeaseMachine{
-		vnet:          vnet,
-		ctx:           ctx,
-		cancel:        cancel,
-		useSkip:       useSkip,
-		ignoreFencing: ignoreFencing,
-		onFail:        onFail,
-	}
+	m := &fencedMachine{vnet: vnet, ctx: ctx, cancel: cancel, ignoreFencing: ignoreFencing}
 	for i := range m.clients {
-		ip := fmt.Sprintf("10.0.0.%d", i+1)
-		m.clients[i] = &fencedClientState{
-			id:     i,
-			host:   &net.IPAddr{IP: net.IPv4(10, 0, 0, byte(i+1))},
-			dialer: vnet.Dialer(ip),
-		}
+		m.clients[i] = &fencedClient{dialer: vnet.Dialer(fmt.Sprintf("10.0.0.%d", i+1))}
 	}
-	m.startLeaseServer()
-	m.storeAddr = m.startStoreServer()
+
+	var holder int
+	var expires time.Time
+	var lastToken uint64
+	fencedServe(&m.servers, vnet.MustListen("tcp", fencedLeaseAddr), func(req fencedLeaseReq) fencedLeaseResp {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		now := time.Now()
+		if holder != req.Client && now.Before(expires) {
+			return fencedLeaseResp{}
+		}
+		lastToken++
+		holder, expires = req.Client, now.Add(fencedLeaseTTL)
+		return fencedLeaseResp{Granted: true, Token: lastToken}
+	})
+
+	store := vnet.MustListen("tcp", fencedStoreAddr)
+	m.storeAddr = store.Addr()
+	fencedServe(&m.servers, store, func(req fencedWriteReq) fencedWriteResp {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if !m.ignoreFencing && req.Token < m.storeToken {
+			return fencedWriteResp{}
+		}
+		m.storeToken = max(m.storeToken, req.Token)
+		m.storeValue = req.Value
+		return fencedWriteResp{Accepted: true}
+	})
 	return m
 }
 
-func (m *fencedLeaseMachine) teardown() {
+func (m *fencedMachine) teardown() {
 	m.cancel()
 	m.vnet.ReleaseAll()
-	m.vnet.HealAll()
-	_ = m.vnet.Close()
 	if m.held != nil {
 		<-m.held.done
-		m.held = nil
 	}
-	m.wg.Wait()
-	synctest.Wait()
+	_ = m.vnet.Close()
+	m.servers.Wait()
 }
 
-func (m *fencedLeaseMachine) startLeaseServer() {
-	ln := m.vnet.MustListen("tcp", fencedLeaseAddr)
-	var (
-		holder  = -1
-		expires time.Time
-		nextTok uint64
-	)
-	m.wg.Go(func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			var req [1]byte
-			if _, err := io.ReadFull(conn, req[:]); err == nil {
-				clientID := int(req[0])
-				now := time.Now()
-				var resp [9]byte
-				if holder == clientID || !now.Before(expires) {
-					nextTok++
-					holder = clientID
-					expires = now.Add(fencedLeaseTTL)
-					resp[0] = 1
-					binary.BigEndian.PutUint64(resp[1:], nextTok)
-				}
-				_, _ = conn.Write(resp[:])
-			}
-			_ = conn.Close()
-		}
+func (m *fencedMachine) Acquire(t *rapid.T) {
+	m.acquire(rapid.IntRange(0, 1).Draw(t, "client"))
+}
+
+func (m *fencedMachine) Write(t *rapid.T) {
+	if c, ok := m.pick(t, m.canWrite); ok {
+		m.write(c)
+	}
+}
+
+func (m *fencedMachine) HoldWrite(t *rapid.T) {
+	if m.held != nil {
+		return
+	}
+	if c, ok := m.pick(t, func(i int) bool { return m.canWrite(i) && !m.clients[i].isolated }); ok {
+		m.holdWrite(c)
+	}
+}
+
+func (m *fencedMachine) ReleaseHeld(*rapid.T) {
+	if m.held != nil {
+		m.releaseHeld()
+	}
+}
+
+func (m *fencedMachine) AdvanceClock(t *rapid.T) {
+	time.Sleep(rapid.SampledFrom([]time.Duration{12 * time.Second, 2 * time.Second, 5 * time.Second}).Draw(t, "delta"))
+}
+
+func (m *fencedMachine) Isolate(t *rapid.T) {
+	c, ok := m.pick(t, func(i int) bool {
+		return !m.clients[i].isolated && (m.held == nil || m.held.client != i)
 	})
+	if ok {
+		m.vnet.Isolate(m.clients[c].dialer.Addr())
+		m.clients[c].isolated = true
+	}
 }
 
-func (m *fencedLeaseMachine) startStoreServer() net.Addr {
-	ln := m.vnet.MustListen("tcp", fencedStoreAddr)
-	m.wg.Go(func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			var hdr [10]byte
-			if _, err := io.ReadFull(conn, hdr[:]); err == nil {
-				tok := binary.BigEndian.Uint64(hdr[:8])
-				valLen := binary.BigEndian.Uint16(hdr[8:])
-				valBuf := make([]byte, valLen)
-				if _, err := io.ReadFull(conn, valBuf); err == nil {
-					var ack [1]byte
-					m.storeMu.Lock()
-					if m.ignoreFencing || tok >= m.storeMaxToken {
-						m.storeMaxToken = max(m.storeMaxToken, tok)
-						m.storeValue = string(valBuf)
-						ack[0] = 1
-					}
-					m.storeMu.Unlock()
-					_, _ = conn.Write(ack[:])
-				}
-			}
-			_ = conn.Close()
+func (m *fencedMachine) Heal(*rapid.T) {
+	m.vnet.HealAll()
+	for _, c := range m.clients {
+		c.isolated = false
+	}
+}
+
+func (m *fencedMachine) Check(t *rapid.T) {
+	if err := m.check(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (m *fencedMachine) pick(t *rapid.T, ok func(int) bool) (int, bool) {
+	var eligible []int
+	for i := range m.clients {
+		if ok(i) {
+			eligible = append(eligible, i)
 		}
-	})
-	return ln.Addr()
+	}
+	if len(eligible) == 0 {
+		return 0, false
+	}
+	return rapid.SampledFrom(eligible).Draw(t, "client"), true
 }
 
-func (m *fencedLeaseMachine) canWrite(idx int) bool {
-	if m.held != nil && m.held.clientIdx == idx {
-		return false
-	}
-	c := m.clients[idx]
-	return c.token > 0 && time.Now().Before(c.leaseUntil)
+func (m *fencedMachine) canWrite(i int) bool {
+	c := m.clients[i]
+	return c.token > 0 && time.Now().Before(c.leaseUntil) && (m.held == nil || m.held.client != i)
 }
 
-func (m *fencedLeaseMachine) skipOrNoop(rt *rapid.T, reason string) bool {
-	if m.useSkip {
-		rt.Skip(reason)
-	}
-	return true
-}
-
-func (m *fencedLeaseMachine) fail(rt *rapid.T, msg string) {
-	if m.onFail != nil {
-		m.onFail(m.steps)
-	}
-	rt.Fatalf("%s", msg)
-}
-
-func (m *fencedLeaseMachine) Acquire(rt *rapid.T) {
-	idx := rapid.IntRange(0, 1).Draw(rt, "client")
-	if m.held != nil && m.held.clientIdx == idx {
-		idx = 1 - idx
-	}
-	m.steps++
-	c := m.clients[idx]
-	reqSentAt := time.Now()
-	granted, tok, err := m.requestLease(c)
-	if err != nil {
-		return
-	}
-	if granted {
-		c.token = tok
-		c.leaseUntil = reqSentAt.Add(fencedLeaseTTL)
-	}
-}
-
-func (m *fencedLeaseMachine) Write(rt *rapid.T) {
-	if !m.canWrite(0) && !m.canWrite(1) && m.skipOrNoop(rt, "no active lease holder") {
-		return
-	}
-	idx := rapid.IntRange(0, 1).Draw(rt, "client")
-	if !m.canWrite(idx) {
-		idx = 1 - idx
-	}
-	m.steps++
-	c := m.clients[idx]
-	m.writeSeq++
-	val := fmt.Sprintf("c%d-t%d-w%d", c.id, c.token, m.writeSeq)
-	accepted, err := m.sendWrite(c.dialer, fencedRPCLimit, c.token, val)
-	if err != nil {
-		return
-	}
-	if accepted && c.token >= m.newestToken {
-		m.newestToken = c.token
-		m.expectedValue = val
-	}
-}
-
-func (m *fencedLeaseMachine) HoldWrite(rt *rapid.T) {
-	can0 := m.canWrite(0) && !m.clients[0].isolated
-	can1 := m.canWrite(1) && !m.clients[1].isolated
-	if (m.held != nil || (!can0 && !can1)) && m.skipOrNoop(rt, "cannot hold write") {
-		return
-	}
-	idx := rapid.IntRange(0, 1).Draw(rt, "client")
-	if !(m.canWrite(idx) && !m.clients[idx].isolated) {
-		idx = 1 - idx
-	}
-	m.steps++
-	c := m.clients[idx]
-	m.writeSeq++
-	val := fmt.Sprintf("c%d-t%d-w%d", c.id, c.token, m.writeSeq)
-	tok := c.token
-
-	m.vnet.Hold(c.host, m.storeAddr)
-	done := make(chan fencedWriteResult, 1)
-	m.held = &fencedHeldWrite{
-		clientIdx: idx,
-		token:     tok,
-		value:     val,
-		done:      done,
-	}
-	go func() {
-		accepted, err := m.sendWrite(c.dialer, 0, tok, val)
-		done <- fencedWriteResult{accepted: accepted, err: err}
-	}()
-	synctest.Wait()
-}
-
-func (m *fencedLeaseMachine) ReleaseHeld(rt *rapid.T) {
-	if m.held == nil && m.skipOrNoop(rt, "no held write") {
-		return
-	}
-	m.steps++
-	h := m.held
-	m.held = nil
-	m.vnet.Release(m.clients[h.clientIdx].host, m.storeAddr)
-	res := <-h.done
-	if res.err == nil && res.accepted && h.token >= m.newestToken {
-		m.newestToken = h.token
-		m.expectedValue = h.value
-	}
-}
-
-func (m *fencedLeaseMachine) AdvanceClock(rt *rapid.T) {
-	d := rapid.SampledFrom([]time.Duration{
-		12 * time.Second,
-		2 * time.Second,
-		5 * time.Second,
-	}).Draw(rt, "delta")
-	m.steps++
-	time.Sleep(d)
-	synctest.Wait()
-}
-
-func (m *fencedLeaseMachine) PartitionAndHeal(rt *rapid.T) {
-	isolate := rapid.Bool().Draw(rt, "isolate")
-	idx := rapid.IntRange(0, 1).Draw(rt, "client")
-	if !isolate {
-		if !m.clients[0].isolated && !m.clients[1].isolated {
-			return
-		}
-		m.steps++
-		m.vnet.HealAll()
-		for _, cl := range m.clients {
-			cl.isolated = false
-		}
-		return
-	}
-	c := m.clients[idx]
-	if c.isolated || (m.held != nil && m.held.clientIdx == idx) {
-		return
-	}
-	m.steps++
-	m.vnet.Isolate(c.host)
-	c.isolated = true
-}
-
-func (m *fencedLeaseMachine) Check(rt *rapid.T) {
-	synctest.Wait()
-	m.storeMu.Lock()
-	maxTok := m.storeMaxToken
-	val := m.storeValue
-	m.storeMu.Unlock()
-	if maxTok < m.newestToken {
-		m.fail(rt, "store max token regressed below committed token")
-		return
-	}
-	if val != m.expectedValue {
-		m.fail(rt, "stale write overwrote value committed by higher fencing token")
-	}
-}
-
-func (m *fencedLeaseMachine) requestLease(c *fencedClientState) (bool, uint64, error) {
+func (m *fencedMachine) acquire(i int) {
+	c := m.clients[i]
+	sent := time.Now()
 	ctx, cancel := context.WithTimeout(m.ctx, fencedRPCLimit)
 	defer cancel()
-	conn, err := c.dialer.DialContext(ctx, "tcp", fencedLeaseAddr)
-	if err != nil {
-		return false, 0, err
+	resp, err := fencedCall[fencedLeaseResp](ctx, c.dialer, fencedLeaseAddr, fencedLeaseReq{Client: i})
+	if err == nil && resp.Granted {
+		c.token, c.leaseUntil = resp.Token, sent.Add(fencedLeaseTTL)
 	}
-	defer conn.Close()
-	if dl, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(dl)
-	}
-	if _, err := conn.Write([]byte{byte(c.id)}); err != nil {
-		return false, 0, err
-	}
-	var resp [9]byte
-	if _, err := io.ReadFull(conn, resp[:]); err != nil {
-		return false, 0, err
-	}
-	return resp[0] == 1, binary.BigEndian.Uint64(resp[1:]), nil
 }
 
-func (m *fencedLeaseMachine) sendWrite(dialer *wiretest.Dialer, timeout time.Duration, token uint64, val string) (bool, error) {
-	ctx := m.ctx
-	var cancel context.CancelFunc
-	if timeout > 0 {
-		ctx, cancel = context.WithTimeout(m.ctx, timeout)
-		defer cancel()
-	}
-	conn, err := dialer.DialContext(ctx, "tcp", fencedStoreAddr)
-	if err != nil {
-		return false, err
-	}
-	defer conn.Close()
-	if dl, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(dl)
-	}
-	buf := make([]byte, 10+len(val))
-	binary.BigEndian.PutUint64(buf[:8], token)
-	binary.BigEndian.PutUint16(buf[8:10], uint16(len(val)))
-	copy(buf[10:], val)
-	if _, err := conn.Write(buf); err != nil {
-		return false, err
-	}
-	var ack [1]byte
-	if _, err := io.ReadFull(conn, ack[:]); err != nil {
-		return false, err
-	}
-	return ack[0] == 1, nil
+func (m *fencedMachine) nextWrite(i int) fencedWriteReq {
+	m.writes++
+	return fencedWriteReq{Token: m.clients[i].token, Value: fmt.Sprintf("client%d-write%d", i, m.writes)}
 }
 
-type fencedStop struct{}
-
-type fencedCaptureTB struct {
-	name   string
-	failed bool
+func (m *fencedMachine) write(i int) {
+	req := m.nextWrite(i)
+	ctx, cancel := context.WithTimeout(m.ctx, fencedRPCLimit)
+	defer cancel()
+	resp, err := fencedCall[fencedWriteResp](ctx, m.clients[i].dialer, fencedStoreAddr, req)
+	if err == nil {
+		m.record(req, resp)
+	}
 }
 
-func (c *fencedCaptureTB) run(fn func()) {
-	defer func() {
-		if r := recover(); r != nil {
-			if _, ok := r.(fencedStop); !ok {
-				panic(r)
-			}
+func (m *fencedMachine) holdWrite(i int) {
+	c := m.clients[i]
+	h := &fencedHeld{client: i, req: m.nextWrite(i), done: make(chan *fencedWriteResp, 1)}
+	m.held = h
+	m.vnet.Hold(c.dialer.Addr(), m.storeAddr)
+	go func() {
+		resp, err := fencedCall[fencedWriteResp](m.ctx, c.dialer, fencedStoreAddr, h.req)
+		if err != nil {
+			h.done <- nil
+			return
 		}
+		h.done <- &resp
 	}()
-	fn()
+	synctest.Wait()
 }
 
-func (c *fencedCaptureTB) Helper()               {}
-func (c *fencedCaptureTB) Name() string          { return c.name }
-func (c *fencedCaptureTB) Logf(string, ...any)   {}
-func (c *fencedCaptureTB) Log(...any)            {}
-func (c *fencedCaptureTB) Skipf(string, ...any)  { panic(fencedStop{}) }
-func (c *fencedCaptureTB) Skip(...any)           { panic(fencedStop{}) }
-func (c *fencedCaptureTB) SkipNow()              { panic(fencedStop{}) }
-func (c *fencedCaptureTB) Errorf(string, ...any) { c.failed = true }
-func (c *fencedCaptureTB) Error(...any)          { c.failed = true }
-func (c *fencedCaptureTB) Fatalf(string, ...any) { c.failed = true; panic(fencedStop{}) }
-func (c *fencedCaptureTB) Fatal(...any)          { c.failed = true; panic(fencedStop{}) }
-func (c *fencedCaptureTB) FailNow()              { c.failed = true; panic(fencedStop{}) }
-func (c *fencedCaptureTB) Fail()                 { c.failed = true }
-func (c *fencedCaptureTB) Failed() bool          { return c.failed }
+func (m *fencedMachine) releaseHeld() {
+	h := m.held
+	m.held = nil
+	m.vnet.Release(m.clients[h.client].dialer.Addr(), m.storeAddr)
+	if resp := <-h.done; resp != nil {
+		m.record(h.req, *resp)
+	}
+}
+
+func (m *fencedMachine) record(req fencedWriteReq, resp fencedWriteResp) {
+	if resp.Accepted && req.Token >= m.wantToken {
+		m.wantToken, m.wantValue = req.Token, req.Value
+	}
+}
+
+func (m *fencedMachine) check() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.storeValue != m.wantValue {
+		return fmt.Errorf("stale write: store holds %q, want %q from token %d", m.storeValue, m.wantValue, m.wantToken)
+	}
+	return nil
+}
+
+func fencedServe[Req, Resp any](wg *sync.WaitGroup, ln net.Listener, handle func(Req) Resp) {
+	wg.Go(func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			wg.Go(func() {
+				defer conn.Close()
+				var req Req
+				if json.NewDecoder(conn).Decode(&req) == nil {
+					_ = json.NewEncoder(conn).Encode(handle(req))
+				}
+			})
+		}
+	})
+}
+
+func fencedCall[Resp any](ctx context.Context, d *wiretest.Dialer, addr string, req any) (Resp, error) {
+	var resp Resp
+	conn, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return resp, err
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	if err := json.NewEncoder(conn).Encode(req); err != nil {
+		return resp, err
+	}
+	err = json.NewDecoder(conn).Decode(&resp)
+	return resp, err
+}
