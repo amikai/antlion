@@ -112,6 +112,7 @@ require (
 	github.com/xtaci/smux v1.5.65-0.20261229141818-23f85b8c4563
 	go.etcd.io/etcd/api/v3 v3.7.5
 	go.etcd.io/etcd/client/v3 v3.7.5
+	go.etcd.io/raft/v3 v3.7.0
 	go.mongodb.org/mongo-driver/v2 v2.11.0
 	go.uber.org/zap v1.28.0
 	golang.org/x/crypto v0.62.0
