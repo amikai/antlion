@@ -89,8 +89,8 @@ func TestNetCloseConnectionsSemantics(t *testing.T) {
 			if _, err := cli.Read(buf); !errors.Is(err, io.EOF) {
 				t.Fatalf("cli second Read err = %v, want io.EOF", err)
 			}
-			if _, err := cli.Write([]byte("x")); !errors.Is(err, io.ErrClosedPipe) {
-				t.Fatalf("cli Write err = %v, want io.ErrClosedPipe", err)
+			if _, err := cli.Write([]byte("x")); !errors.Is(err, syscall.EPIPE) {
+				t.Fatalf("cli Write err = %v, want syscall.EPIPE", err)
 			}
 			if _, err := srv.Read(buf); !errors.Is(err, net.ErrClosed) {
 				t.Fatalf("srv Read err = %v, want net.ErrClosed", err)

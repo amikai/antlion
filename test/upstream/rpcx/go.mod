@@ -8,14 +8,14 @@ replace github.com/amikai/testkit => ../../../
 
 require (
 	github.com/amikai/testkit v0.0.0-00010101000000-000000000000
-	github.com/smallnest/rpcx v1.9.4
+	github.com/smallnest/rpcx v1.9.5-0.20261230060727-d77d3e163f6a
 	github.com/stretchr/testify v1.12.1
 )
 
 require (
 	github.com/akutz/memconn v0.1.0 // indirect
 	github.com/alitto/pond v1.9.2 // indirect
-	github.com/apache/thrift v0.23.0 // indirect
+	github.com/apache/thrift v0.24.0 // indirect
 	github.com/cenk/backoff v2.2.1+incompatible // indirect
 	github.com/cenkalti/backoff v2.2.1+incompatible // indirect
 	github.com/dgryski/go-jump v0.0.0-20211018200510-ba001c3ffce0 // indirect

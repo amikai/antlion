@@ -1165,7 +1165,7 @@ func TestNetHostWildcardPartitionAndDialFromContext(t *testing.T) {
 }
 
 func TestNetPartitionedTCPPeerCloseAndResetNoBusySpin(t *testing.T) {
-	t.Run("peer Close while partitioned settles and surfaces EOF and ErrClosedPipe on heal", func(t *testing.T) {
+	t.Run("peer Close while partitioned settles and surfaces EOF and EPIPE on heal", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			vnet := wiretest.NewNet(601)
 			defer vnet.Close()
@@ -1225,8 +1225,8 @@ func TestNetPartitionedTCPPeerCloseAndResetNoBusySpin(t *testing.T) {
 			if rerr := <-readErrCh; !errors.Is(rerr, io.EOF) {
 				t.Fatalf("healed Read err = %v, want io.EOF", rerr)
 			}
-			if werr := <-writeErrCh; !errors.Is(werr, io.ErrClosedPipe) {
-				t.Fatalf("healed Write err = %v, want io.ErrClosedPipe", werr)
+			if werr := <-writeErrCh; !errors.Is(werr, syscall.EPIPE) {
+				t.Fatalf("healed Write err = %v, want syscall.EPIPE", werr)
 			}
 			if d := time.Since(healAt); d != 0 {
 				t.Fatalf("heal wakeup took %v, want 0", d)
@@ -1316,7 +1316,7 @@ func TestNetPartitionedTCPPeerCloseAndResetNoBusySpin(t *testing.T) {
 				srv := <-srvCh
 
 				vnet.Isolate(ln.Addr())
-				want := io.ErrClosedPipe
+				want := syscall.EPIPE
 				if reset {
 					want = syscall.ECONNRESET
 					err = srv.(interface{ Reset() error }).Reset()
@@ -1951,6 +1951,8 @@ func netErrTag(err error) string {
 		return "ECONNRESET"
 	case errors.Is(err, syscall.ECONNREFUSED):
 		return "ECONNREFUSED"
+	case errors.Is(err, syscall.EPIPE):
+		return "EPIPE"
 	case errors.Is(err, io.ErrClosedPipe):
 		return "ErrClosedPipe"
 	case errors.Is(err, io.EOF):

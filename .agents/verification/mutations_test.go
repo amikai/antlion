@@ -42,6 +42,7 @@ var wire = []mutation{
 	{"late-reset-wake", "pipe.go", []edit{{"notifyChan(&h.writeWake)\n\treturn false", "return false"}}, "UnblockNotifiesReadAndWriteWake", "NoStrandedWaiterAfterHealOrClose"},
 	{"reset-buffer", "pipe.go", []edit{{"h.writeReset = true\n\th.buf = bytes.Buffer{}", "h.writeReset = true"}}, "HalfClosePreservesAndResetDiscards", "HalfCloseAndResetSemantics"},
 	{"reset-after-close", "pipe.go", []edit{{"if !c.r.readClosed || !c.w.writeClosed {", "if true {"}}, "ResetAfterCloseIsNoOp", "HalfCloseAndResetSemantics"},
+	{"linger-reset-after-close", "pipe.go", []edit{{"if c.r.lingerZero && (!c.r.readClosed || !c.w.writeClosed) {", "if c.r.lingerZero {"}}, "ResetAfterCloseIsNoOp", "HalfCloseAndResetSemantics"},
 	{"port-leak", "net.go", []edit{{"delete(n.streams, srvConn)\n\tdelete(n.tcpClientPorts, localAP)", "delete(n.streams, srvConn)"}}, "StreamTeardownUnregistersFromNet", "StreamRegistryCleanOnTeardown"},
 	{"close-under-lock", "net.go", []edit{{"clear(n.tcpClientPorts)\n\t}", "clear(n.tcpClientPorts)\n\t\tn.wg.Wait()\n\t}"}}, "NetCloseAndSchedulerExitCleanly", "NoSchedulerCloseDeadlock"},
 	{"scheduler-spin", "net.go", []edit{{"case <-wake:\n\t\t\t\tcontinue", "default:\n\t\t\t\tcontinue\n\t\t\tcase <-wake:\n\t\t\t\tcontinue"}}, "SchedulerSelectsWithoutDefaultSpin", "NoSchedulerBusySpin"},
