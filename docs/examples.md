@@ -1,6 +1,6 @@
 # Examples
 
-The [`test/examples`](../test/examples) package holds nine standalone tests in `package examples_test`. Every test passes without environment flags and runs a real Go client or server library against `wiretest` or a protocol test double.
+The [`test/examples`](../test/examples) package holds sixteen standalone tests and one fuzz target across thirteen files in `package examples_test`. Every test passes without environment flags and exercises `wiretest` or a protocol test double with real Go client, server, or testing libraries.
 
 ## Running the examples
 
@@ -49,6 +49,17 @@ These two examples run real third-party clients against standalone protocol test
 | --- | --- | --- |
 | `netconftest` and `scrapligo` NETCONF 1.1 reply with a `##` line and 1-byte reads. | [`TestNetconfV1Dot1DoubleHashLine`](../test/examples/netconf_framing_test.go) | [scrapli/scrapligo#266](https://github.com/scrapli/scrapligo/issues/266) |
 | `smtptest` and `wneessen/go-mail` concurrent STARTTLS delivery with opportunistic auth. | [`TestSMTPConcurrentSTARTTLS`](../test/examples/smtp_starttls_test.go) | [wneessen/go-mail#691](https://github.com/wneessen/go-mail/issues/691) |
+
+## Tool pairings
+
+These four examples run inside `testing/synctest` bubbles on `wiretest.Net` with property-based, cluster, metric, and filesystem test tools.
+
+| Scenario | Partner tool | Test |
+| --- | --- | --- |
+| Lease fencing state machine that holds stale writes on `wiretest.Net` and shrinks a failing fault schedule to six steps. | `pgregory.net/rapid` | [`TestRapidFencedLeaseSafety`](../test/examples/rapid_fencing_test.go), [`TestRapidShrinksStaleLeaseSchedule`](../test/examples/rapid_fencing_test.go), [`FuzzRapidFencedLease`](../test/examples/rapid_fencing_test.go) |
+| Three-broker Kafka cluster with one broker and one consumer isolated, group rebalance to the survivor, and recovery after heal. | `franz-go/pkg/kfake` | [`TestKafkaKfakeBrokerOutageAndRebalance`](../test/examples/kafka_rebalance_test.go) |
+| HTTP failover client checking `505ms` tail-latency buckets, `503` and timeout failover counters, and unclosed `503` error-body connection leaks. | `prometheus/promhttp` and `testutil` | [`TestPromHTTPFailoverMetricsAndTailLatency`](../test/examples/promhttp_metrics_test.go), [`TestPromHTTPDetectsUnclosedErrorBodyLeak`](../test/examples/promhttp_metrics_test.go) |
+| `pkg/sftp` `io/fs` adapter checked with `fstest.TestFS` over 17-byte TCP segments, plus planted short-read and `ReadDir` `EOF` bugs. | `testing/fstest` | [`TestSFTPFilesystemConformance`](../test/examples/sftp_fstest_test.go), [`TestSFTPFSTestCatchesSingleReadBug`](../test/examples/sftp_fstest_test.go) |
 
 ## Linearizability testing
 

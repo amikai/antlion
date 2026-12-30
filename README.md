@@ -22,7 +22,7 @@ Representative examples:
 | `zmap/zgrab2` | [#811](https://github.com/zmap/zgrab2/issues/811) | `TimeoutConnection.SetDeadline` has no effect; the next `Read` or `Write` replaces the deadline | `wiretest` | [`netconn_test.go`](./test/upstream/netconn/netconn_test.go#L171) ([guide](./docs/nettest.md)) |
 | `scrapli/scrapligo` | [#266](https://github.com/scrapli/scrapligo/issues/266) | NETCONF 1.1 replies containing a `##` line truncate early and panic | `netconftest` | [`scrapligo_test.go`](./test/upstream/netconf/scrapligo_test.go#L22) (fixed) |
 
-More runnable suites: [`test/examples/`](./test/examples) (indexed in [`docs/examples.md`](./docs/examples.md)) and [`test/raft/`](./test/raft) (5-node Raft linearizability checked with Porcupine).
+More runnable suites: [`test/examples/`](./test/examples) (client fault tests and `rapid`, `kfake`, `promhttp`, and `testing/fstest` pairings, indexed in [`docs/examples.md`](./docs/examples.md)) and [`test/raft/`](./test/raft) (5-node Raft linearizability checked with Porcupine).
 
 ## Deterministic virtual network (`wiretest`)
 
