@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/amikai/testkit/dnstest"
@@ -1500,7 +1501,7 @@ func TestConnDisarmsUnconsumedDropNextOnTimeoutAndEOF(t *testing.T) {
 	}()
 
 	t.Run("read_timeout_disarms_drop_silent_before_next_passing_read", func(t *testing.T) {
-		explore.Replay(t, "cli:read@1=drop-silent", func(x *explore.T) {
+		_, err := explore.Check(t, func(x *explore.T) {
 			srv, cli := wiretest.NewPipePair()
 			x.Cleanup(func() {
 				_ = srv.Close()
@@ -1526,11 +1527,16 @@ func TestConnDisarmsUnconsumedDropNextOnTimeoutAndEOF(t *testing.T) {
 			if err != nil || string(buf[:n]) != "KEEP" {
 				x.Fatalf("second Read = (%q, %v), want (\"KEEP\", nil)", string(buf[:n]), err)
 			}
-		})
+		}, explore.WithReplay("cli:read@1=drop-silent"))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 || expErr.Failures[0].Kind != explore.FailureReplay {
+			t.Fatalf("err = %v, want FailureReplay for unconsumed drop-silent", err)
+		}
 	})
 
 	t.Run("read_zero_byte_eof_disarms_drop_close_before_next_passing_read", func(t *testing.T) {
-		explore.Replay(t, "cli:read@1=close", func(x *explore.T) {
+		_, err := explore.Check(t, func(x *explore.T) {
 			srv, cli := wiretest.NewPipePair()
 			x.Cleanup(func() {
 				_ = srv.Close()
@@ -1552,11 +1558,16 @@ func TestConnDisarmsUnconsumedDropNextOnTimeoutAndEOF(t *testing.T) {
 			if err != nil || string(buf[:n]) != "AFTER_EOF" {
 				x.Fatalf("second Read after 0-byte EOF = (%q, %v), want (\"AFTER_EOF\", nil)", string(buf[:n]), err)
 			}
-		})
+		}, explore.WithReplay("cli:read@1=close"))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 || expErr.Failures[0].Kind != explore.FailureReplay {
+			t.Fatalf("err = %v, want FailureReplay for unconsumed drop-close", err)
+		}
 	})
 
 	t.Run("write_timeout_disarms_drop_silent_before_next_passing_write", func(t *testing.T) {
-		explore.Replay(t, "cli:write@1=drop-silent", func(x *explore.T) {
+		_, err := explore.Check(t, func(x *explore.T) {
 			srv, cli := wiretest.NewPipePair()
 			x.Cleanup(func() {
 				_ = srv.Close()
@@ -1582,7 +1593,12 @@ func TestConnDisarmsUnconsumedDropNextOnTimeoutAndEOF(t *testing.T) {
 			if err != nil || string(got) != "DELIVER" {
 				x.Fatalf("srv ReadAll = (%q, %v), want (\"DELIVER\", nil)", string(got), err)
 			}
-		})
+		}, explore.WithReplay("cli:write@1=drop-silent"))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 || expErr.Failures[0].Kind != explore.FailureReplay {
+			t.Fatalf("err = %v, want FailureReplay for unconsumed stalled write drop-silent", err)
+		}
 	})
 }
 
@@ -1790,4 +1806,503 @@ func (c *eofOnceConn) Read(b []byte) (int, error) {
 		return 0, io.EOF
 	}
 	return c.Conn.Read(b)
+}
+
+func TestRewrappedConnSharesDirectionalSerialization(t *testing.T) {
+	base := leaktest.Snapshot()
+	defer func() {
+		if leaked := leaktest.Check(base); leaked != "" {
+			t.Fatalf("leaked goroutines:\n%s", leaked)
+		}
+	}()
+
+	explore.Replay(t, "second@1=drop-silent", func(x *explore.T) {
+		srv, cli := wiretest.NewPipePair()
+		x.Cleanup(func() {
+			_ = srv.Close()
+			_ = cli.Close()
+		})
+		fc := wiretest.WrapConn(cli, wiretest.StreamFault{
+			Delay:     time.Second,
+			Direction: wiretest.DirOutbound,
+		})
+		first := x.WrapConn(fc, "first")
+		second := x.WrapConn(first, "second", explore.WithWriteFaults(explore.TransferDropSilent()))
+
+		w1 := make(chan error, 1)
+		go func() {
+			_, err := first.Write([]byte("FIRST"))
+			w1 <- err
+		}()
+		synctest.Wait()
+
+		if _, err := second.Write([]byte("SECOND")); err != nil {
+			x.Fatalf("second Write err = %v, want nil", err)
+		}
+		if err := <-w1; err != nil {
+			x.Fatalf("first Write err = %v, want nil", err)
+		}
+		_ = second.Close()
+
+		got, err := io.ReadAll(srv)
+		if err != nil {
+			x.Fatalf("ReadAll err = %v", err)
+		}
+		if string(got) != "FIRST" {
+			x.Fatalf("peer received %q, want %q", string(got), "FIRST")
+		}
+	})
+
+	explore.Replay(t, "second:in@1=drop-silent", func(x *explore.T) {
+		srv, cli := wiretest.NewPipePair()
+		x.Cleanup(func() {
+			_ = srv.Close()
+			_ = cli.Close()
+		})
+		fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+		first := x.WrapConn(fc, "first:in", explore.WithWriteFaults(), explore.WithReadFaults(explore.TransferDropSilent()))
+		second := x.WrapConn(first, "second:in", explore.WithWriteFaults(), explore.WithReadFaults(explore.TransferDropSilent()))
+
+		type readRes struct {
+			data string
+			err  error
+		}
+		r1Ch := make(chan readRes, 1)
+		go func() {
+			var buf [16]byte
+			n, err := first.Read(buf[:])
+			r1Ch <- readRes{data: string(buf[:n]), err: err}
+		}()
+		synctest.Wait()
+
+		r2Ch := make(chan readRes, 1)
+		go func() {
+			var buf [16]byte
+			n, err := second.Read(buf[:])
+			r2Ch <- readRes{data: string(buf[:n]), err: err}
+		}()
+		synctest.Wait()
+
+		if _, err := srv.Write([]byte("MSG1")); err != nil {
+			x.Fatalf("srv Write MSG1: %v", err)
+		}
+		r1 := <-r1Ch
+		if r1.err != nil || r1.data != "MSG1" {
+			x.Fatalf("first Read = (%q, %v), want (\"MSG1\", nil)", r1.data, r1.err)
+		}
+
+		if _, err := srv.Write([]byte("MSG2")); err != nil {
+			x.Fatalf("srv Write MSG2: %v", err)
+		}
+		synctest.Wait()
+		if _, err := srv.Write([]byte("MSG3")); err != nil {
+			x.Fatalf("srv Write MSG3: %v", err)
+		}
+		r2 := <-r2Ch
+		if r2.err != nil || r2.data != "MSG3" {
+			x.Fatalf("second Read = (%q, %v), want (\"MSG3\", nil)", r2.data, r2.err)
+		}
+	})
+}
+
+func TestDirectWrapConnBeforeFirstWritePreservesPendingReplyDrop(t *testing.T) {
+	base := leaktest.Snapshot()
+	defer func() {
+		if leaked := leaktest.Check(base); leaked != "" {
+			t.Fatalf("leaked goroutines:\n%s", leaked)
+		}
+	}()
+
+	t.Run("direct_wrap_after_drop_reply_does_not_double_count_or_overwrite", func(t *testing.T) {
+		var executedPlans []string
+		explore.Explore(t, func(x *explore.T) {
+			executedPlans = append(executedPlans, x.Plan().String())
+			vnet := wiretest.NewNet(1)
+			x.Cleanup(func() { _ = vnet.Close() })
+			x.AttachNet(vnet)
+
+			ln := vnet.MustListen("tcp", "10.0.0.2:9520")
+			x.Cleanup(func() { _ = ln.Close() })
+
+			srvDone := make(chan struct{})
+			go func() {
+				defer close(srvDone)
+				raw, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				if x.FailAfter("rpc") {
+					x.DropReplyAddr(raw.RemoteAddr().String(), wiretest.DropSilent)
+				}
+				c := x.WrapConn(raw, "srv")
+				_, _ = c.Write([]byte("reply"))
+				_ = c.Close()
+			}()
+
+			cc, err := vnet.Dialer("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9520")
+			if err != nil {
+				x.Fatalf("DialContext: %v", err)
+			}
+			got, rErr := io.ReadAll(cc)
+			_ = cc.Close()
+			<-srvDone
+
+			switch x.Plan().String() {
+			case "none":
+				if rErr != nil || string(got) != "reply" {
+					x.Fatalf("baseline ReadAll = (%q, %v), want (\"reply\", nil)", string(got), rErr)
+				}
+			case "rpc@1=fail-after":
+				if rErr != nil || len(got) != 0 {
+					x.Fatalf("fail-after ReadAll = (%q, %v), want (\"\", nil) for DropSilent", string(got), rErr)
+				}
+			}
+		}, explore.WithMaxFaults(2))
+
+		for _, p := range executedPlans {
+			if strings.Contains(p, "rpc@1=fail-after") && strings.Contains(p, "srv@1=") {
+				t.Fatalf("direct WrapConn double-counted reply drop into plan %q in %v", p, executedPlans)
+			}
+		}
+	})
+
+	t.Run("two_pending_silent_drops_across_direct_wrap_stay_two", func(t *testing.T) {
+		explore.Replay(t, "none", func(x *explore.T) {
+			vnet := wiretest.NewNet(1)
+			x.Cleanup(func() { _ = vnet.Close() })
+			x.AttachNet(vnet)
+
+			ln := vnet.MustListen("tcp", "10.0.0.2:9521")
+			x.Cleanup(func() { _ = ln.Close() })
+
+			srvDone := make(chan struct{})
+			go func() {
+				defer close(srvDone)
+				raw, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				addr := raw.RemoteAddr().String()
+				x.DropReplyAddr(addr, wiretest.DropSilent)
+				c := x.WrapConn(raw, "srv", explore.WithWriteFaults())
+				x.DropReplyAddr(addr, wiretest.DropSilent)
+				_, _ = c.Write([]byte("DROP1\n"))
+				_, _ = c.Write([]byte("DROP2\n"))
+				_, _ = c.Write([]byte("KEEP3\n"))
+				_ = c.Close()
+			}()
+
+			cc, err := vnet.Dialer("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9521")
+			if err != nil {
+				x.Fatalf("DialContext: %v", err)
+			}
+			got, rErr := io.ReadAll(cc)
+			_ = cc.Close()
+			<-srvDone
+			if rErr != nil || string(got) != "KEEP3\n" {
+				x.Fatalf("client ReadAll = (%q, %v), want (\"KEEP3\\n\", nil)", string(got), rErr)
+			}
+		})
+	})
+}
+
+func TestStreamFaultsOnlyCreditEffectiveInjections(t *testing.T) {
+	base := leaktest.Snapshot()
+	defer func() {
+		if leaked := leaktest.Check(base); leaked != "" {
+			t.Fatalf("leaked goroutines:\n%s", leaked)
+		}
+	}()
+
+	t.Run("reset_under_persistent_fail_remains_unfired", func(t *testing.T) {
+		sentinel := errors.New("persistent outbound fail")
+		var injectedAfterSecond int
+		rep, err := explore.Check(t, func(x *explore.T) {
+			srv, cli := wiretest.NewPipePair()
+			x.Cleanup(func() {
+				_ = srv.Close()
+				_ = cli.Close()
+			})
+			ec := x.WrapConn(cli, "stream", explore.WithWriteFaults(
+				explore.TransferFail("fail", sentinel),
+				explore.TransferReset(),
+			))
+
+			if _, err1 := ec.Write([]byte("ONE")); !errors.Is(err1, sentinel) {
+				x.Fatalf("write 1 err = %v, want sentinel", err1)
+			}
+			if _, err2 := ec.Write([]byte("TWO")); !errors.Is(err2, sentinel) {
+				x.Fatalf("write 2 err = %v, want sentinel", err2)
+			}
+			injectedAfterSecond = x.InjectedFaults()
+			x.Sometimes("two-faults-injected", injectedAfterSecond == 2)
+
+			ec.FaultConn().Fail(wiretest.DirOutbound, nil)
+			if _, err3 := ec.Write([]byte("THREE")); err3 != nil {
+				x.Fatalf("write 3 after clearing Fail err = %v, want nil", err3)
+			}
+			_ = ec.Close()
+			got, rErr := io.ReadAll(srv)
+			if rErr != nil || string(got) != "THREE" {
+				x.Fatalf("peer ReadAll = (%q, %v), want (\"THREE\", nil)", string(got), rErr)
+			}
+		}, explore.WithReplay("stream@1=err:fail,stream@2=reset"))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureReplay {
+			t.Fatalf("err = %v, want FailureReplay for inapplicable stream@2=reset", err)
+		}
+		if injectedAfterSecond != 1 {
+			t.Fatalf("InjectedFaults() after second write = %d, want 1", injectedAfterSecond)
+		}
+		if rep.Sometimes["two-faults-injected"].TrueCount != 0 {
+			t.Fatalf("Sometimes TrueCount = %d, want 0", rep.Sometimes["two-faults-injected"].TrueCount)
+		}
+	})
+
+	t.Run("reset_on_already_disconnected_after_bytes_remains_unfired", func(t *testing.T) {
+		_, err := explore.Check(t, func(x *explore.T) {
+			srv, cli := wiretest.NewPipePair()
+			x.Cleanup(func() {
+				_ = srv.Close()
+				_ = cli.Close()
+			})
+			fc := wiretest.WrapConn(cli, wiretest.StreamFault{
+				DisconnectAfterBytes: 1,
+				Direction:            wiretest.DirOutbound,
+			})
+			ec := x.WrapConn(fc, "write", explore.WithWriteFaults(explore.TransferReset()))
+
+			if n, err1 := ec.Write([]byte("A")); n != 1 || err1 != nil {
+				x.Fatalf("write 1 = (%d, %v), want (1, nil)", n, err1)
+			}
+			if _, err2 := ec.Write([]byte("B")); !errors.Is(err2, wiretest.ErrDisconnected) {
+				x.Fatalf("write 2 = %v, want ErrDisconnected", err2)
+			}
+		}, explore.WithReplay("write@2=reset"))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureReplay {
+			t.Fatalf("err = %v, want FailureReplay for write@2=reset on disconnected transport", err)
+		}
+
+		var executedPlans []string
+		explore.Explore(t, func(x *explore.T) {
+			executedPlans = append(executedPlans, x.Plan().String())
+			srv, cli := wiretest.NewPipePair()
+			x.Cleanup(func() {
+				_ = srv.Close()
+				_ = cli.Close()
+			})
+			fc := wiretest.WrapConn(cli, wiretest.StreamFault{
+				DisconnectAfterBytes: 1,
+				Direction:            wiretest.DirOutbound,
+			})
+			ec := x.WrapConn(fc, "write", explore.WithWriteFaults(explore.TransferReset()))
+			_, _ = ec.Write([]byte("A"))
+			_, _ = ec.Write([]byte("B"))
+		}, explore.WithMaxFaults(1))
+		if slices.Contains(executedPlans, "write@2=reset") {
+			t.Fatalf("Explore discovered write@2=reset on disconnected transport: %v", executedPlans)
+		}
+	})
+}
+
+func TestReadCloseProbePreservesCallerInboundFailAndFailStaysDirectional(t *testing.T) {
+	base := leaktest.Snapshot()
+	defer func() {
+		if leaked := leaktest.Check(base); leaked != "" {
+			t.Fatalf("leaked goroutines:\n%s", leaked)
+		}
+	}()
+
+	t.Run("inbound_fail_eof_is_not_cleared_by_read_close_replay", func(t *testing.T) {
+		_, err := explore.Check(t, func(x *explore.T) {
+			srv, cli := wiretest.NewPipePair()
+			x.Cleanup(func() {
+				_ = srv.Close()
+				_ = cli.Close()
+			})
+			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+			fc.Fail(wiretest.DirInbound, io.EOF)
+			if _, wErr := srv.Write([]byte("DATA")); wErr != nil {
+				x.Fatalf("srv Write: %v", wErr)
+			}
+			ec := x.WrapConn(fc, "in",
+				explore.WithWriteFaults(),
+				explore.WithReadFaults(explore.TransferClose()),
+			)
+
+			var buf [16]byte
+			if n, err1 := ec.Read(buf[:]); n != 0 || !errors.Is(err1, io.EOF) {
+				x.Fatalf("first Read = (%d, %v), want (0, io.EOF)", n, err1)
+			}
+			if n, err2 := ec.Read(buf[:]); n != 0 || !errors.Is(err2, io.EOF) {
+				x.Fatalf("second Read = (%q, %v), want (0, io.EOF) with caller Fail preserved", string(buf[:n]), err2)
+			}
+		}, explore.WithReplay("in@1=close"))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureReplay {
+			t.Fatalf("err = %v, want FailureReplay when inbound Fail blocks in@1=close", err)
+		}
+	})
+
+	t.Run("outbound_fail_net_err_closed_keeps_inbound_read_and_recovery_working", func(t *testing.T) {
+		explore.Replay(t, "out@1=err:closed", func(x *explore.T) {
+			srv, cli := wiretest.NewPipePair()
+			x.Cleanup(func() {
+				_ = srv.Close()
+				_ = cli.Close()
+			})
+			if _, wErr := srv.Write([]byte("DATA")); wErr != nil {
+				x.Fatalf("srv Write: %v", wErr)
+			}
+			ec := x.WrapConn(cli, "out",
+				explore.WithWriteFaults(explore.TransferFail("closed", net.ErrClosed)),
+			)
+
+			if _, wErr := ec.Write([]byte("FAIL")); !errors.Is(wErr, net.ErrClosed) {
+				x.Fatalf("Write 1 err = %v, want net.ErrClosed", wErr)
+			}
+
+			var buf [16]byte
+			n, rErr := ec.Read(buf[:])
+			if rErr != nil || string(buf[:n]) != "DATA" {
+				x.Fatalf("Read after outbound Fail(net.ErrClosed) = (%q, %v), want (\"DATA\", nil)", string(buf[:n]), rErr)
+			}
+
+			ec.FaultConn().Fail(wiretest.DirOutbound, nil)
+			if _, wErr := ec.Write([]byte("OK")); wErr != nil {
+				x.Fatalf("Write after clearing Fail err = %v, want nil", wErr)
+			}
+			_ = ec.Close()
+
+			got, err := io.ReadAll(srv)
+			if err != nil || string(got) != "OK" {
+				x.Fatalf("srv ReadAll = (%q, %v), want (\"OK\", nil)", string(got), err)
+			}
+		})
+	})
+
+	t.Run("read_drop_silent_credits_on_consumption_for_retry_discovery_and_deadlock_attribution", func(t *testing.T) {
+		var executedPlans []string
+		explore.Explore(t, func(x *explore.T) {
+			executedPlans = append(executedPlans, x.Plan().String())
+			srv, cli := wiretest.NewPipePair()
+			x.Cleanup(func() {
+				_ = srv.Close()
+				_ = cli.Close()
+			})
+			ec := x.WrapConn(cli, "cli:read",
+				explore.WithWriteFaults(),
+				explore.WithReadFaults(explore.TransferDropSilent()),
+			)
+
+			acked := make(chan struct{})
+			srvDone := make(chan struct{})
+			go func() {
+				defer close(srvDone)
+				_, _ = srv.Write([]byte("MSG1"))
+				select {
+				case <-acked:
+					return
+				case <-time.After(10 * time.Millisecond):
+				}
+				if x.Fault("srv:retransmit") {
+					_, _ = srv.Write([]byte("MSG2"))
+					return
+				}
+				_, _ = srv.Write([]byte("MSG1"))
+			}()
+
+			var buf [16]byte
+			n, err := ec.Read(buf[:])
+			close(acked)
+			<-srvDone
+			if err != nil || n == 0 {
+				x.Fatalf("Read = (%d, %v), want non-empty payload", n, err)
+			}
+		}, explore.WithMaxFaults(2))
+
+		if !slices.Contains(executedPlans, "cli:read@1=drop-silent,srv:retransmit@1=fault") {
+			t.Fatalf("Explore missed retry-only 2-fault plan after inbound DropSilent; executed=%v", executedPlans)
+		}
+
+		_, err := explore.Check(t, func(x *explore.T) {
+			srv, cli := wiretest.NewPipePair()
+			x.Cleanup(func() {
+				_ = srv.Close()
+				_ = cli.Close()
+			})
+			x.OnStall(func() {
+				_ = srv.Close()
+				_ = cli.Close()
+			})
+			ec := x.WrapConn(cli, "cli:read",
+				explore.WithWriteFaults(),
+				explore.WithReadFaults(explore.TransferDropSilent()),
+			)
+			_, _ = srv.Write([]byte("ONLY"))
+			var buf [16]byte
+			_, _ = ec.Read(buf[:])
+		},
+			explore.WithRealTime(),
+			explore.WithStallTimeout(25*time.Millisecond),
+			explore.WithReplay("cli:read@1=drop-silent"),
+		)
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 || expErr.Failures[0].Kind != explore.FailureStall {
+			t.Fatalf("err = %v, want FailureStall when inbound DropSilent drops sole message", err)
+		}
+		if got := len(expErr.Failures[0].Injected); got != 1 {
+			t.Fatalf("FailureStall Injected len = %d, want 1 (drop-silent consumed before stall): %+v", got, expErr.Failures[0].Injected)
+		}
+	})
+
+	t.Run("pre_armed_inbound_drop_prevents_double_credit_and_overwrite", func(t *testing.T) {
+		_, err := explore.Check(t, func(x *explore.T) {
+			srv, cli := wiretest.NewPipePair()
+			x.Cleanup(func() {
+				_ = srv.Close()
+				_ = cli.Close()
+			})
+			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+			fc.DropNext(wiretest.DirInbound, wiretest.DropReset)
+			_, _ = srv.Write([]byte("DATA"))
+
+			ec := x.WrapConn(fc, "srv:read",
+				explore.WithWriteFaults(),
+				explore.WithReadFaults(explore.TransferReset(), explore.TransferDropSilent()),
+			)
+			var buf [16]byte
+			if _, rErr := ec.Read(buf[:]); !errors.Is(rErr, syscall.ECONNRESET) {
+				x.Fatalf("Read err = %v, want ECONNRESET from pre-armed DropReset", rErr)
+			}
+		}, explore.WithReplay("srv:read@1=drop-silent"))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureReplay {
+			t.Fatalf("err = %v, want FailureReplay when pre-armed inbound drop blocks srv:read@1=drop-silent", err)
+		}
+	})
+
+	t.Run("direct_fault_conn_close_transitions_disconnected_gate_to_closed", func(t *testing.T) {
+		explore.Replay(t, "write@1=reset", func(x *explore.T) {
+			srv, cli := wiretest.NewPipePair()
+			x.Cleanup(func() {
+				_ = srv.Close()
+				_ = cli.Close()
+			})
+			ec := x.WrapConn(cli, "write", explore.WithWriteFaults(explore.TransferReset()))
+			if _, err := ec.Write([]byte("A")); !errors.Is(err, wiretest.ErrDisconnected) {
+				x.Fatalf("Write 1 err = %v, want ErrDisconnected", err)
+			}
+			_ = ec.FaultConn().Close()
+			if _, err := ec.Write([]byte("B")); !errors.Is(err, net.ErrClosed) {
+				x.Fatalf("Write 2 after direct fc.Close() err = %v, want net.ErrClosed", err)
+			}
+		})
+	})
 }

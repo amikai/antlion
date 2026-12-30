@@ -20,6 +20,7 @@ import (
 
 	"github.com/amikai/testkit/internal/lock"
 	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/internal/faultstate"
 )
 
 const (
@@ -748,9 +749,10 @@ type embeddedTB interface {
 const parallelGuardProbeEnv = "__WIRETEST_EXPLORE_PARALLEL_GUARD__"
 
 type hostStateGuard struct {
-	mu          lock.Mutex
-	outerT      *testing.T
-	checkedOnce bool
+	mu           lock.Mutex
+	outerT       *testing.T
+	checkedOnce  bool
+	artifactBase string
 }
 
 func (g *hostStateGuard) ensureParallelAllowedLocked() {
@@ -831,6 +833,7 @@ type iterState struct {
 	seq          int
 	allTrace     []TraceEvent
 	injected     []TraceEvent
+	pendingDrops []*pendingPoint
 	helperPCs    map[uintptr]struct{}
 	helperNames  map[string]struct{}
 	logs         []string
@@ -839,6 +842,7 @@ type iterState struct {
 	artifactDir  string
 	envRestores  []envRestore
 	origWD       string
+	hostRetired  bool
 	bubbleTag    string
 	finished     bool
 	onStall      []func()
@@ -858,6 +862,7 @@ type iterState struct {
 	connsByRaw       map[string][]*wiretest.FaultConn
 	dropPacket       map[netip.AddrPort]int
 	connDrops        map[*wiretest.FaultConn]*connDropState
+	connGates        map[*wiretest.FaultConn]*connGate
 	closedFaultConns map[*wiretest.FaultConn]bool
 }
 
@@ -886,6 +891,7 @@ func newIterState(runIdx int, plan Plan, isReplay bool, cfg *config) *iterState 
 		connsByRaw:       make(map[string][]*wiretest.FaultConn),
 		dropPacket:       make(map[netip.AddrPort]int),
 		connDrops:        make(map[*wiretest.FaultConn]*connDropState),
+		connGates:        make(map[*wiretest.FaultConn]*connGate),
 		closedFaultConns: make(map[*wiretest.FaultConn]bool),
 	}
 }
@@ -926,6 +932,7 @@ func (s *iterState) recordStall(runIdx int, plan Plan, msg, formattedStacks stri
 	if s.finished || s.stallCbDone != nil {
 		return Failure{}, nil, false
 	}
+	s.resolvePendingDropsLocked()
 	s.failed.Store(true)
 	s.stallCbDone = cbDone
 	fail := Failure{
@@ -981,6 +988,7 @@ func (s *iterState) recordFailure(kind FailureKind, msg, file string, line int, 
 	s.failed.Store(true)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.resolvePendingDropsLocked()
 	s.failures = append(s.failures, Failure{
 		Kind:     kind,
 		RunIndex: s.runIdx,
@@ -999,6 +1007,7 @@ func (s *iterState) ensureFailureRecorded(file string, line int) {
 	s.failed.Store(true)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.resolvePendingDropsLocked()
 	if len(s.failures) == 0 {
 		s.failures = append(s.failures, Failure{
 			Kind:     FailureAssertion,
@@ -1042,6 +1051,7 @@ func (s *iterState) finishHostState(g *hostStateGuard) {
 		g.mu.Lock()
 	}
 	s.mu.Lock()
+	s.hostRetired = true
 	dirs := slices.Clone(s.tempDirs)
 	s.tempDirs = nil
 	envs := slices.Clone(s.envRestores)
@@ -1253,6 +1263,7 @@ func runScenario(fn func(x *T), x *T) {
 func collectIterResult(iter *iterState) iterResult {
 	iter.mu.Lock()
 	defer iter.mu.Unlock()
+	iter.resolvePendingDropsLocked()
 
 	var unfired []Step
 	for _, s := range iter.plan.steps {
@@ -1300,6 +1311,7 @@ func (x *T) IsReplay() bool {
 // current iteration.
 func (x *T) InjectedFaults() int {
 	x.iter.mu.Lock()
+	x.iter.resolvePendingDropsLocked()
 	n := len(x.iter.fired)
 	x.iter.mu.Unlock()
 	return n
@@ -1379,6 +1391,7 @@ func (x *T) Point(site string, actions ...string) string {
 	frame := x.caller(true)
 
 	x.iter.mu.Lock()
+	x.iter.resolvePendingDropsLocked()
 	at, schedAct, isScheduled := x.iter.allocOccurrenceLocked(site)
 	target := stepTarget{site: site, at: at}
 	elapsed := time.Since(x.iter.startTime)
@@ -1398,6 +1411,130 @@ func (x *T) Point(site string, actions ...string) string {
 	x.iter.recordPassLocked(target, frame, elapsed)
 	x.iter.mu.Unlock()
 	return ""
+}
+
+type pendingPoint struct {
+	target   stepTarget
+	action   string
+	frame    runtime.Frame
+	elapsed  time.Duration
+	fc       *wiretest.FaultConn
+	isRead   bool
+	resolved bool
+}
+
+func (s *iterState) registerPendingDrop(p *pendingPoint) {
+	if p == nil {
+		return
+	}
+	s.mu.Lock()
+	s.pendingDrops = append(s.pendingDrops, p)
+	s.mu.Unlock()
+}
+
+func (s *iterState) resolvePendingDropsLocked() {
+	if len(s.pendingDrops) == 0 {
+		return
+	}
+	kept := s.pendingDrops[:0]
+	for _, p := range s.pendingDrops {
+		if p.resolved {
+			continue
+		}
+		snap, ok := faultstate.InspectConn(p.fc)
+		if !ok {
+			kept = append(kept, p)
+			continue
+		}
+		var pendingDrop uint8
+		if p.isRead {
+			pendingDrop = snap.Read.PendingDrop
+		} else {
+			pendingDrop = snap.Write.PendingDrop
+		}
+		if pendingDrop == 0 {
+			p.resolved = true
+			s.recordInjectedLocked(p.target, p.action, p.frame, p.elapsed)
+			continue
+		}
+		kept = append(kept, p)
+	}
+	clear(s.pendingDrops[len(kept):])
+	s.pendingDrops = kept
+}
+
+func (x *T) prepareTransferPoint(
+	site string,
+	allNames []string,
+	eligibleNames []string,
+	shouldDefer func(action string) bool,
+) (string, *pendingPoint) {
+	x.bumpProgress()
+	frame := x.caller(true)
+
+	x.iter.mu.Lock()
+	x.iter.resolvePendingDropsLocked()
+	at := x.iter.siteCounts[site] + 1
+	x.iter.siteCounts[site] = at
+	target := stepTarget{site: site, at: at}
+	schedAct, isScheduled := x.iter.targets[target]
+	if isScheduled || len(eligibleNames) > 0 {
+		x.iter.faultPoints++
+	}
+	elapsed := time.Since(x.iter.startTime)
+
+	if isScheduled {
+		if !slices.Contains(allNames, schedAct) {
+			x.iter.mu.Unlock()
+			x.recordReplayInvalidAction(site, at, schedAct, allNames, frame)
+			return "", nil
+		}
+		if !slices.Contains(eligibleNames, schedAct) {
+			x.iter.recordPassLocked(target, frame, elapsed)
+			x.iter.mu.Unlock()
+			return "", nil
+		}
+		if shouldDefer != nil && shouldDefer(schedAct) {
+			x.iter.mu.Unlock()
+			return schedAct, &pendingPoint{
+				target:  target,
+				action:  schedAct,
+				frame:   frame,
+				elapsed: elapsed,
+			}
+		}
+		x.iter.recordInjectedLocked(target, schedAct, frame, elapsed)
+		x.iter.mu.Unlock()
+		return schedAct, nil
+	}
+
+	if len(eligibleNames) > 0 {
+		x.iter.proposeLocked(target, eligibleNames)
+	}
+	x.iter.recordPassLocked(target, frame, elapsed)
+	x.iter.mu.Unlock()
+	return "", nil
+}
+
+func (x *T) finishPendingDrop(p *pendingPoint, fc *wiretest.FaultConn, isRead bool) {
+	if p == nil {
+		_ = faultstate.ClearDrop(fc, isRead)
+		return
+	}
+	x.iter.mu.Lock()
+	unconsumed := faultstate.ClearDrop(fc, isRead)
+	if !p.resolved {
+		p.resolved = true
+		if idx := slices.Index(x.iter.pendingDrops, p); idx >= 0 {
+			x.iter.pendingDrops = slices.Delete(x.iter.pendingDrops, idx, idx+1)
+		}
+		if !unconsumed {
+			x.iter.recordInjectedLocked(p.target, p.action, p.frame, p.elapsed)
+		} else {
+			x.iter.recordPassLocked(p.target, p.frame, p.elapsed)
+		}
+	}
+	x.iter.mu.Unlock()
 }
 
 func (s *iterState) allocOccurrenceLocked(site string) (uint64, string, bool) {
@@ -1693,35 +1830,63 @@ func (x *T) TempDir() string {
 // output files. Repeated calls within the same iteration return the same
 // directory.
 func (x *T) ArtifactDir() string {
+	x.bumpProgress()
+	frame := x.caller(false)
+
 	x.hostGuard.mu.Lock()
+	defer x.hostGuard.mu.Unlock()
+
 	x.iter.mu.Lock()
 	cached := x.iter.artifactDir
+	retired := x.iter.hostRetired
 	x.iter.mu.Unlock()
 	if cached != "" {
-		x.hostGuard.mu.Unlock()
 		return cached
 	}
+	if retired {
+		runtime.Goexit()
+	}
 
-	var base string
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				x.hostGuard.mu.Unlock()
-				panic(r)
-			}
+	base := x.hostGuard.artifactBase
+	if base == "" {
+		var outerBase string
+		returned := false
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					panic(r)
+				}
+				if !returned {
+					x.iter.recordFailure(
+						FailureAssertion,
+						"ArtifactDir: outer *testing.T failed to create artifact directory",
+						frame.File,
+						frame.Line,
+						"",
+					)
+				}
+			}()
+			outerBase = x.outerT.ArtifactDir()
+			returned = true
 		}()
-		base = x.outerT.ArtifactDir()
-	}()
+
+		checkBase, err := os.MkdirTemp(outerBase, "explore-*")
+		if err != nil {
+			x.iter.recordFailure(FailureAssertion, fmt.Sprintf("ArtifactDir: %v", err), frame.File, frame.Line, "")
+			runtime.Goexit()
+		}
+		x.hostGuard.artifactBase = checkBase
+		base = checkBase
+	}
 
 	sub := filepath.Join(base, fmt.Sprintf("run-%d", x.runIdx))
 	if err := os.MkdirAll(sub, 0o755); err != nil {
-		x.hostGuard.mu.Unlock()
-		x.Fatalf("ArtifactDir: %v", err)
+		x.iter.recordFailure(FailureAssertion, fmt.Sprintf("ArtifactDir: %v", err), frame.File, frame.Line, "")
+		runtime.Goexit()
 	}
 	x.iter.mu.Lock()
 	x.iter.artifactDir = sub
 	x.iter.mu.Unlock()
-	x.hostGuard.mu.Unlock()
 	return sub
 }
 
@@ -1735,6 +1900,13 @@ func (x *T) Setenv(key, value string) {
 			x.hostGuard.mu.Unlock()
 		}
 	}()
+
+	x.iter.mu.Lock()
+	retired := x.iter.hostRetired
+	x.iter.mu.Unlock()
+	if retired {
+		return
+	}
 
 	x.hostGuard.ensureParallelAllowedLocked()
 	prev, had := os.LookupEnv(key)
@@ -1762,6 +1934,13 @@ func (x *T) Chdir(dir string) {
 			x.hostGuard.mu.Unlock()
 		}
 	}()
+
+	x.iter.mu.Lock()
+	retired := x.iter.hostRetired
+	x.iter.mu.Unlock()
+	if retired {
+		return
+	}
 
 	x.hostGuard.ensureParallelAllowedLocked()
 	oldWD, wdErr := os.Getwd()

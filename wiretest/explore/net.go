@@ -9,6 +9,7 @@ import (
 
 	"github.com/amikai/testkit/internal/lock"
 	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/internal/faultstate"
 )
 
 // PacketFault defines a named UDP [wiretest.PacketAction] fault candidate for
@@ -731,24 +732,28 @@ func (s *iterState) ensureConnDropLocked(fc *wiretest.FaultConn) *connDropState 
 	return st
 }
 
-func (s *iterState) registerWrappedConn(fc *wiretest.FaultConn, fromListenerAccept bool) {
+func (s *iterState) registerWrappedConn(fc *wiretest.FaultConn) *connGate {
 	if fc == nil {
-		return
+		return nil
 	}
-	var migrate bool
 	s.netMu.Lock()
+	defer s.netMu.Unlock()
+
 	st := s.ensureConnDropLocked(fc)
 	st.wrapCount++
-	if fromListenerAccept && st.wrapCount == 1 && st.unwrappedAction != wiretest.DropNone {
-		st.queue = append(st.queue, st.unwrappedAction)
+	if st.wrapCount == 1 && st.unwrappedAction != wiretest.DropNone {
+		if faultstate.TakeOutboundDrop(fc, uint8(st.unwrappedAction)) {
+			st.queue = append(st.queue, st.unwrappedAction)
+		}
 		st.unwrappedAction = wiretest.DropNone
-		migrate = true
 	}
-	s.netMu.Unlock()
 
-	if migrate {
-		fc.DropNext(wiretest.DirOutbound, wiretest.DropNone)
+	gate := s.connGates[fc]
+	if gate == nil {
+		gate = newConnGate(s.closedFaultConns[fc])
+		s.connGates[fc] = gate
 	}
+	return gate
 }
 
 func (s *iterState) untrackConnLocked(fc *wiretest.FaultConn) {
@@ -786,18 +791,12 @@ func (s *iterState) markConnClosed(fc *wiretest.FaultConn) {
 	}
 	s.netMu.Lock()
 	s.closedFaultConns[fc] = true
+	gate := s.connGates[fc]
 	s.untrackConnLocked(fc)
 	s.netMu.Unlock()
-}
-
-func (s *iterState) isConnClosed(fc *wiretest.FaultConn) bool {
-	if fc == nil {
-		return false
+	if gate != nil {
+		gate.markClosed()
 	}
-	s.netMu.Lock()
-	closed := s.closedFaultConns[fc]
-	s.netMu.Unlock()
-	return closed
 }
 
 func (s *iterState) connForAddrPort(ap netip.AddrPort) (*wiretest.FaultConn, bool) {
@@ -827,10 +826,7 @@ func (x *T) armConnDrop(fc *wiretest.FaultConn, action wiretest.DropAction) {
 	if fc == nil || action == wiretest.DropNone {
 		return
 	}
-	var (
-		armRaw  bool
-		overlap bool
-	)
+	var overlap bool
 	x.iter.netMu.Lock()
 	st := x.iter.ensureConnDropLocked(fc)
 	if st.wrapCount > 0 {
@@ -839,15 +835,12 @@ func (x *T) armConnDrop(fc *wiretest.FaultConn, action wiretest.DropAction) {
 		overlap = true
 	} else {
 		st.unwrappedAction = action
-		armRaw = true
+		fc.DropNext(wiretest.DirOutbound, action)
 	}
 	x.iter.netMu.Unlock()
 
 	if overlap {
 		x.Fatalf("explore: second outbound reply drop armed on unwrapped FaultConn (unwrapped connections support at most one outbound drop per connection lifetime; wrap with T.WrapListener or T.WrapConn for persistent connections or multiple drops)")
-	}
-	if armRaw {
-		fc.DropNext(wiretest.DirOutbound, action)
 	}
 }
 
