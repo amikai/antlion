@@ -215,8 +215,12 @@ func (o *OpScope) FailAfter() bool {
 }
 
 // FailBefore evaluates a pre-effect hook on site for servers with separate
-// before and after callbacks. When FailBefore returns false, the next
-// [T.FailAfter] on site shares the same occurrence number.
+// before and after callbacks. FailBefore and [T.FailAfter] match occurrences in
+// FIFO order per site and require every FailBefore call that returns false to
+// reach a matching [T.FailAfter] call on site in the same order. Use
+// [T.BeginOp] when an operation can abort between its pre-effect and
+// post-effect points or when concurrent operations on site can complete out of
+// order.
 func (x *T) FailBefore(site string) bool {
 	x.Helper()
 	scope := x.BeginOp(site)
@@ -229,9 +233,12 @@ func (x *T) FailBefore(site string) bool {
 	return false
 }
 
-// FailAfter evaluates a post-effect reply-loss hook on site. If a preceding
-// [T.FailBefore] on site returned false, FailAfter pairs with that occurrence;
-// otherwise FailAfter advances site's occurrence counter directly.
+// FailAfter evaluates a post-effect reply-loss hook on site. FailAfter pairs in
+// FIFO order with the oldest unmatched [T.FailBefore] on site that returned
+// false, or advances site's occurrence counter directly when called without a
+// preceding [T.FailBefore]. Every [T.FailBefore] on site that returns false
+// must reach a matching FailAfter in FIFO order. Use [T.BeginOp] when
+// operations can abort before post-effect or complete concurrently out of order.
 func (x *T) FailAfter(site string) bool {
 	x.Helper()
 	x.iter.mu.Lock()

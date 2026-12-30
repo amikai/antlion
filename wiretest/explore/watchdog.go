@@ -5,7 +5,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/amikai/testkit/internal/lock"
@@ -17,22 +16,19 @@ type stallNotification struct {
 }
 
 type watchdog struct {
-	timeout     time.Duration
-	progressSeq atomic.Uint64
+	timeout time.Duration
 
 	mu            lock.Mutex
 	active        bool
 	fired         bool
 	runIdx        int
 	plan          Plan
-	bubbleTag     string
 	iter          *iterState
 	globalOnStall []func()
 
-	wakeCh  chan struct{}
-	stopCh  chan struct{}
-	doneCh  chan struct{}
-	stallCh chan stallNotification
+	wakeCh chan struct{}
+	stopCh chan struct{}
+	doneCh chan struct{}
 }
 
 func newWatchdog(timeout time.Duration, globalOnStall []func()) *watchdog {
@@ -42,47 +38,25 @@ func newWatchdog(timeout time.Duration, globalOnStall []func()) *watchdog {
 		wakeCh:        make(chan struct{}, 1),
 		stopCh:        make(chan struct{}),
 		doneCh:        make(chan struct{}),
-		stallCh:       make(chan stallNotification, 1),
 	}
 	go w.loop()
 	return w
 }
 
 func (w *watchdog) arm(runIdx int, plan Plan, iter *iterState) {
-	w.progressSeq.Add(1)
+	iter.progressSeq.Add(1)
 	w.mu.Lock()
 	w.active = true
 	w.fired = false
 	w.runIdx = runIdx
 	w.plan = plan
-	w.bubbleTag = ""
 	w.iter = iter
-	select {
-	case <-w.stallCh:
-	default:
-	}
 	w.mu.Unlock()
 
 	select {
 	case w.wakeCh <- struct{}{}:
 	default:
 	}
-}
-
-func (w *watchdog) setBubbleTag(tag string) {
-	if tag == "" {
-		return
-	}
-	w.mu.Lock()
-	w.bubbleTag = tag
-	w.mu.Unlock()
-}
-
-func (w *watchdog) currentTag() string {
-	w.mu.Lock()
-	tag := w.bubbleTag
-	w.mu.Unlock()
-	return tag
 }
 
 func (w *watchdog) disarm() {
@@ -148,7 +122,6 @@ func (w *watchdog) loop() {
 		fired := w.fired
 		runIdx := w.runIdx
 		plan := w.plan
-		bubbleTag := w.bubbleTag
 		iter := w.iter
 		w.mu.Unlock()
 
@@ -164,7 +137,7 @@ func (w *watchdog) loop() {
 			}
 		}
 
-		seq := w.progressSeq.Load()
+		seq := iter.progressSeq.Load()
 		now := time.Now()
 		if !wasActive || iter != trackedIter || seq != lastSeq {
 			wasActive = true
@@ -177,11 +150,11 @@ func (w *watchdog) loop() {
 			stillCurrent := w.active && !w.fired && w.iter == iter
 			if stillCurrent {
 				w.fired = true
-				bubbleTag = w.bubbleTag
 			}
 			w.mu.Unlock()
 
 			if stillCurrent {
+				bubbleTag := iter.currentBubbleTag()
 				rawStacks := captureAllStacks()
 				formattedStacks := formatStallStacks(rawStacks, bubbleTag)
 				msg := fmt.Sprintf(
@@ -190,22 +163,23 @@ func (w *watchdog) loop() {
 					w.timeout,
 				)
 				cbDone := make(chan struct{})
-				fail, iterOnStall := iter.recordStall(runIdx, plan, msg, formattedStacks, cbDone)
+				fail, iterOnStall, ok := iter.recordStall(runIdx, plan, msg, formattedStacks, cbDone)
+				if ok {
+					globalHooks := w.globalOnStall
+					go func() {
+						defer close(cbDone)
+						for _, fn := range globalHooks {
+							fn()
+						}
+						for _, fn := range iterOnStall {
+							fn()
+						}
+					}()
 
-				globalHooks := w.globalOnStall
-				go func() {
-					defer close(cbDone)
-					for _, fn := range globalHooks {
-						fn()
+					select {
+					case iter.stallCh <- stallNotification{fail: fail, cbDone: cbDone}:
+					default:
 					}
-					for _, fn := range iterOnStall {
-						fn()
-					}
-				}()
-
-				select {
-				case w.stallCh <- stallNotification{fail: fail, cbDone: cbDone}:
-				default:
 				}
 			}
 			stopTimer()

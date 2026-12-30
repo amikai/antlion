@@ -27,7 +27,7 @@ func ParseStep(raw string) (Step, error) {
 	}
 	for i := 0; i < len(raw); i++ {
 		b := raw[i]
-		if b <= 0x20 || b == 0x7f || b == ',' {
+		if b <= 0x20 || b == 0x7f || b == ',' || b == '#' {
 			return Step{}, fmt.Errorf("explore: invalid unescaped byte 0x%02x in step %q", b, raw)
 		}
 	}
@@ -217,7 +217,7 @@ func (p Plan) canonicalKey() string {
 const upperHex = "0123456789ABCDEF"
 
 func isEscapedByte(b byte) bool {
-	return b <= 0x20 || b == 0x7f || b == '%' || b == ',' || b == '@' || b == '='
+	return b <= 0x20 || b == 0x7f || b == '%' || b == ',' || b == '@' || b == '=' || b == '#'
 }
 
 func escapeToken(s string) string {

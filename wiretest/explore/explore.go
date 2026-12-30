@@ -523,10 +523,11 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 		defer wd.stop()
 	}
 
+	hostGuard := &hostStateGuard{outerT: t}
 	var failures []Failure
 
 	if isReplay {
-		res := executeIteration(t, fn, 0, targetPlan, true, &cfg, st, wd)
+		res := executeIteration(t, fn, 0, targetPlan, true, &cfg, st, wd, hostGuard)
 		rep.Runs = 1
 		if !targetPlan.IsBaseline() {
 			rep.FaultPlans = 1
@@ -584,7 +585,7 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 			break
 		}
 		runIdx := rep.Runs
-		res := executeIteration(t, fn, runIdx, plan, false, &cfg, st, wd)
+		res := executeIteration(t, fn, runIdx, plan, false, &cfg, st, wd, hostGuard)
 		rep.Runs++
 		if !plan.IsBaseline() {
 			rep.FaultPlans++
@@ -596,9 +597,6 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 
 		if res.skipped {
 			rep.SkippedRuns++
-			if plan.IsBaseline() && baselineFaultPoints == 0 {
-				break
-			}
 			continue
 		}
 
@@ -747,6 +745,26 @@ type embeddedTB interface {
 	testing.TB
 }
 
+const parallelGuardProbeEnv = "__WIRETEST_EXPLORE_PARALLEL_GUARD__"
+
+type hostStateGuard struct {
+	mu          lock.Mutex
+	outerT      *testing.T
+	checkedOnce bool
+}
+
+func (g *hostStateGuard) ensureParallelAllowedLocked() {
+	if g.checkedOnce {
+		return
+	}
+	prev, had := os.LookupEnv(parallelGuardProbeEnv)
+	g.outerT.Setenv(parallelGuardProbeEnv, prev)
+	if !had {
+		_ = os.Unsetenv(parallelGuardProbeEnv)
+	}
+	g.checkedOnce = true
+}
+
 // T is the per-iteration handle passed to [Explore], [Replay], and [Check]
 // callbacks. T implements [testing.TB] inside the active iteration.
 type T struct {
@@ -759,7 +777,7 @@ type T struct {
 	cancel    context.CancelFunc
 	iter      *iterState
 	sometimes *sometimesTable
-	wd        *watchdog
+	hostGuard *hostStateGuard
 }
 
 var _ testing.TB = (*T)(nil)
@@ -818,23 +836,29 @@ type iterState struct {
 	logs         []string
 	cleanups     []func()
 	tempDirs     []string
+	artifactDir  string
 	envRestores  []envRestore
 	origWD       string
+	bubbleTag    string
+	finished     bool
 	onStall      []func()
 	stallCbDone  <-chan struct{}
 	failures     []Failure
 	stagedTrue   map[string]int
 	startTime    time.Time
+	progressSeq  atomic.Uint64
+	stallCh      chan stallNotification
 	failed       atomic.Bool
 	skipped      atomic.Bool
 
-	netMu       lock.Mutex
-	nets        map[*wiretest.Net]*netBinding
-	listeners   map[*wiretest.StreamListener]*listenerBinding
-	connsByAddr map[netip.AddrPort][]*wiretest.FaultConn
-	connsByRaw  map[string][]*wiretest.FaultConn
-	dropPacket  map[netip.AddrPort]int
-	connDrops   map[*wiretest.FaultConn]*connDropState
+	netMu            lock.Mutex
+	nets             map[*wiretest.Net]*netBinding
+	listeners        map[*wiretest.StreamListener]*listenerBinding
+	connsByAddr      map[netip.AddrPort][]*wiretest.FaultConn
+	connsByRaw       map[string][]*wiretest.FaultConn
+	dropPacket       map[netip.AddrPort]int
+	connDrops        map[*wiretest.FaultConn]*connDropState
+	closedFaultConns map[*wiretest.FaultConn]bool
 }
 
 func newIterState(runIdx int, plan Plan, isReplay bool, cfg *config) *iterState {
@@ -843,25 +867,51 @@ func newIterState(runIdx int, plan Plan, isReplay bool, cfg *config) *iterState 
 		targets[stepTarget{site: s.Site, at: s.At}] = s.Action
 	}
 	return &iterState{
-		runIdx:       runIdx,
-		plan:         plan,
-		maxFaults:    cfg.maxFaults,
-		maxPerSite:   cfg.maxPerSite,
-		isReplay:     isReplay,
-		targets:      targets,
-		fired:        make(map[stepTarget]bool, len(plan.steps)),
-		siteCounts:   make(map[string]uint64),
-		openBefore:   make(map[string][]*OpScope),
-		preFirstSeen: make(map[Step]bool),
-		helperPCs:    make(map[uintptr]struct{}),
-		stagedTrue:   make(map[string]int),
-		nets:         make(map[*wiretest.Net]*netBinding),
-		listeners:    make(map[*wiretest.StreamListener]*listenerBinding),
-		connsByAddr:  make(map[netip.AddrPort][]*wiretest.FaultConn),
-		connsByRaw:   make(map[string][]*wiretest.FaultConn),
-		dropPacket:   make(map[netip.AddrPort]int),
-		connDrops:    make(map[*wiretest.FaultConn]*connDropState),
+		runIdx:           runIdx,
+		plan:             plan,
+		maxFaults:        cfg.maxFaults,
+		maxPerSite:       cfg.maxPerSite,
+		isReplay:         isReplay,
+		targets:          targets,
+		fired:            make(map[stepTarget]bool, len(plan.steps)),
+		siteCounts:       make(map[string]uint64),
+		openBefore:       make(map[string][]*OpScope),
+		preFirstSeen:     make(map[Step]bool),
+		helperPCs:        make(map[uintptr]struct{}),
+		stagedTrue:       make(map[string]int),
+		stallCh:          make(chan stallNotification, 1),
+		nets:             make(map[*wiretest.Net]*netBinding),
+		listeners:        make(map[*wiretest.StreamListener]*listenerBinding),
+		connsByAddr:      make(map[netip.AddrPort][]*wiretest.FaultConn),
+		connsByRaw:       make(map[string][]*wiretest.FaultConn),
+		dropPacket:       make(map[netip.AddrPort]int),
+		connDrops:        make(map[*wiretest.FaultConn]*connDropState),
+		closedFaultConns: make(map[*wiretest.FaultConn]bool),
 	}
+}
+
+func (s *iterState) setBubbleTag(tag string) {
+	if tag == "" {
+		return
+	}
+	s.mu.Lock()
+	s.bubbleTag = tag
+	s.mu.Unlock()
+}
+
+func (s *iterState) currentBubbleTag() string {
+	s.mu.Lock()
+	tag := s.bubbleTag
+	s.mu.Unlock()
+	return tag
+}
+
+func (s *iterState) markFinished() {
+	s.mu.Lock()
+	if s.stallCbDone == nil {
+		s.finished = true
+	}
+	s.mu.Unlock()
 }
 
 func (s *iterState) stageSometimesHit(name string) {
@@ -870,10 +920,13 @@ func (s *iterState) stageSometimesHit(name string) {
 	s.mu.Unlock()
 }
 
-func (s *iterState) recordStall(runIdx int, plan Plan, msg, formattedStacks string, cbDone <-chan struct{}) (Failure, []func()) {
-	s.failed.Store(true)
+func (s *iterState) recordStall(runIdx int, plan Plan, msg, formattedStacks string, cbDone <-chan struct{}) (Failure, []func(), bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.finished || s.stallCbDone != nil {
+		return Failure{}, nil, false
+	}
+	s.failed.Store(true)
 	s.stallCbDone = cbDone
 	fail := Failure{
 		Kind:     FailureStall,
@@ -886,7 +939,7 @@ func (s *iterState) recordStall(runIdx int, plan Plan, msg, formattedStacks stri
 		Logs:     slices.Clone(s.logs),
 	}
 	s.failures = append([]Failure{fail}, s.failures...)
-	return fail, slices.Clone(s.onStall)
+	return fail, slices.Clone(s.onStall), true
 }
 
 func (s *iterState) stallCallbackDone() (<-chan struct{}, Failure) {
@@ -984,7 +1037,10 @@ func (s *iterState) runCleanups() {
 	}
 }
 
-func (s *iterState) finishHostState() {
+func (s *iterState) finishHostState(g *hostStateGuard) {
+	if g != nil {
+		g.mu.Lock()
+	}
 	s.mu.Lock()
 	dirs := slices.Clone(s.tempDirs)
 	s.tempDirs = nil
@@ -1004,6 +1060,9 @@ func (s *iterState) finishHostState() {
 		} else {
 			_ = os.Setenv(e.key, e.val)
 		}
+	}
+	if g != nil {
+		g.mu.Unlock()
 	}
 	for _, d := range dirs {
 		_ = os.RemoveAll(d)
@@ -1033,9 +1092,10 @@ func executeIteration(
 	cfg *config,
 	st *sometimesTable,
 	wd *watchdog,
+	hostGuard *hostStateGuard,
 ) iterResult {
 	iter := newIterState(runIdx, plan, isReplay, cfg)
-	defer iter.finishHostState()
+	defer iter.finishHostState(hostGuard)
 
 	if wd != nil {
 		wd.arm(runIdx, plan, iter)
@@ -1052,8 +1112,8 @@ func executeIteration(
 		iter.startTime = time.Now()
 		iter.mu.Unlock()
 
-		if wd != nil && !cfg.realTime {
-			wd.setBubbleTag(currentBubbleTag())
+		if !cfg.realTime {
+			iter.setBubbleTag(currentBubbleTag())
 		}
 
 		ctx, cancel := context.WithCancel(parentCtx)
@@ -1067,7 +1127,7 @@ func executeIteration(
 			cancel:     cancel,
 			iter:       iter,
 			sometimes:  st,
-			wd:         wd,
+			hostGuard:  hostGuard,
 		}
 		x.bumpProgress()
 
@@ -1101,11 +1161,7 @@ func executeIteration(
 				runnerPanic = r
 				msg := fmt.Sprint(r)
 				if strings.HasPrefix(msg, "deadlock: ") {
-					var tag string
-					if wd != nil {
-						tag = wd.currentTag()
-					}
-					deadlockStacks = formatStallStacks(captureAllStacks(), tag)
+					deadlockStacks = formatStallStacks(captureAllStacks(), iter.currentBubbleTag())
 				} else {
 					runnerStack = string(debug.Stack())
 				}
@@ -1122,6 +1178,7 @@ func executeIteration(
 
 	if wd == nil {
 		<-doneCh
+		iter.markFinished()
 	} else {
 		var notifiedCbDone <-chan struct{}
 		var notifiedFail Failure
@@ -1130,7 +1187,8 @@ func executeIteration(
 		select {
 		case <-doneCh:
 			doneClosed = true
-		case ev := <-wd.stallCh:
+			iter.markFinished()
+		case ev := <-iter.stallCh:
 			notifiedCbDone = ev.cbDone
 			notifiedFail = ev.fail
 		}
@@ -1219,9 +1277,7 @@ func collectIterResult(iter *iterState) iterResult {
 }
 
 func (x *T) bumpProgress() {
-	if x.wd != nil {
-		x.wd.progressSeq.Add(1)
-	}
+	x.iter.progressSeq.Add(1)
 }
 
 // Plan returns the fault [Plan] scheduled for the current iteration.
@@ -1633,11 +1689,60 @@ func (x *T) TempDir() string {
 	return dir
 }
 
+// ArtifactDir returns a per-iteration directory in which the test can store
+// output files. Repeated calls within the same iteration return the same
+// directory.
+func (x *T) ArtifactDir() string {
+	x.hostGuard.mu.Lock()
+	x.iter.mu.Lock()
+	cached := x.iter.artifactDir
+	x.iter.mu.Unlock()
+	if cached != "" {
+		x.hostGuard.mu.Unlock()
+		return cached
+	}
+
+	var base string
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				x.hostGuard.mu.Unlock()
+				panic(r)
+			}
+		}()
+		base = x.outerT.ArtifactDir()
+	}()
+
+	sub := filepath.Join(base, fmt.Sprintf("run-%d", x.runIdx))
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		x.hostGuard.mu.Unlock()
+		x.Fatalf("ArtifactDir: %v", err)
+	}
+	x.iter.mu.Lock()
+	x.iter.artifactDir = sub
+	x.iter.mu.Unlock()
+	x.hostGuard.mu.Unlock()
+	return sub
+}
+
 // Setenv sets an environment variable for the remainder of the current
 // iteration and restores its previous value when the iteration finishes.
 func (x *T) Setenv(key, value string) {
+	unlocked := false
+	x.hostGuard.mu.Lock()
+	defer func() {
+		if !unlocked {
+			x.hostGuard.mu.Unlock()
+		}
+	}()
+
+	x.hostGuard.ensureParallelAllowedLocked()
 	prev, had := os.LookupEnv(key)
-	x.outerT.Setenv(key, value)
+	if err := os.Setenv(key, value); err != nil {
+		unlocked = true
+		x.hostGuard.mu.Unlock()
+		x.Fatalf("Setenv(%q): %v", key, err)
+	}
 	x.iter.mu.Lock()
 	x.iter.envRestores = append(x.iter.envRestores, envRestore{
 		key:   key,
@@ -1650,21 +1755,50 @@ func (x *T) Setenv(key, value string) {
 // Chdir changes the working directory for the remainder of the current
 // iteration and restores the original directory when the iteration finishes.
 func (x *T) Chdir(dir string) {
-	wd, err := os.Getwd()
-	if err != nil {
-		x.Fatalf("Chdir getwd: %v", err)
+	unlocked := false
+	x.hostGuard.mu.Lock()
+	defer func() {
+		if !unlocked {
+			x.hostGuard.mu.Unlock()
+		}
+	}()
+
+	x.hostGuard.ensureParallelAllowedLocked()
+	oldWD, wdErr := os.Getwd()
+	if wdErr != nil {
+		unlocked = true
+		x.hostGuard.mu.Unlock()
+		x.Fatalf("Chdir: %v", wdErr)
+	}
+	if err := os.Chdir(dir); err != nil {
+		unlocked = true
+		x.hostGuard.mu.Unlock()
+		x.Fatalf("Chdir(%q): %v", dir, err)
+	}
+
+	newWD := dir
+	if !filepath.IsAbs(newWD) {
+		if resolved, err := os.Getwd(); err == nil {
+			newWD = resolved
+		}
 	}
 	prevPWD, hadPWD := os.LookupEnv("PWD")
-	x.outerT.Chdir(dir)
+	setPWD := hadPWD || (runtime.GOOS != "windows" && runtime.GOOS != "plan9")
+	if setPWD {
+		_ = os.Setenv("PWD", newWD)
+	}
+
 	x.iter.mu.Lock()
 	if x.iter.origWD == "" {
-		x.iter.origWD = wd
+		x.iter.origWD = oldWD
 	}
-	x.iter.envRestores = append(x.iter.envRestores, envRestore{
-		key:   "PWD",
-		val:   prevPWD,
-		unset: !hadPWD,
-	})
+	if setPWD {
+		x.iter.envRestores = append(x.iter.envRestores, envRestore{
+			key:   "PWD",
+			val:   prevPWD,
+			unset: !hadPWD,
+		})
+	}
 	x.iter.mu.Unlock()
 }
 

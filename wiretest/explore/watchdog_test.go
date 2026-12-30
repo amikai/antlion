@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -292,4 +293,157 @@ func TestWatchdogUnrecoverableStallAndNativeDeadlockSubprocess(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestWatchdogIsolatesPerIterationProgressAndPreventsLateStallBleed(t *testing.T) {
+	base := leaktest.Snapshot()
+
+	t.Run("abandoned_stalled_iteration_heartbeat_does_not_mask_next_stall", func(t *testing.T) {
+		stopAll := make(chan struct{})
+		unblockRun2 := make(chan struct{})
+		var closeRun2Once sync.Once
+		var helperMu sync.Mutex
+		var stopped bool
+		var helperWG sync.WaitGroup
+
+		cleanupAll := func() {
+			helperMu.Lock()
+			if !stopped {
+				stopped = true
+				close(stopAll)
+			}
+			helperMu.Unlock()
+			closeRun2Once.Do(func() { close(unblockRun2) })
+			helperWG.Wait()
+		}
+		defer cleanupAll()
+
+		resCh := make(chan error, 1)
+		go func() {
+			_, err := explore.Check(t, func(x *explore.T) {
+				switch x.Choose("step", "abandon", "stall-second") {
+				case "abandon":
+					var startOnce sync.Once
+					x.OnStall(func() {
+						startOnce.Do(func() {
+							helperMu.Lock()
+							if stopped {
+								helperMu.Unlock()
+								return
+							}
+							helperWG.Add(1)
+							helperMu.Unlock()
+							go func() {
+								defer helperWG.Done()
+								ticker := time.NewTicker(3 * time.Millisecond)
+								defer ticker.Stop()
+								for {
+									select {
+									case <-stopAll:
+										return
+									case <-ticker.C:
+										x.Heartbeat()
+									}
+								}
+							}()
+						})
+					})
+					<-stopAll
+
+				case "stall-second":
+					x.OnStall(func() {
+						closeRun2Once.Do(func() { close(unblockRun2) })
+					})
+					<-unblockRun2
+				}
+			},
+				explore.WithMaxFaults(1),
+				explore.WithStallTimeout(30*time.Millisecond),
+				explore.WithKeepGoing(10),
+			)
+			resCh <- err
+		}()
+
+		select {
+		case err := <-resCh:
+			cleanupAll()
+			var expErr *explore.Error
+			if !errors.As(err, &expErr) || len(expErr.Failures) != 2 {
+				t.Fatalf("err = %v, want 2 FailureStall records", err)
+			}
+			for i, f := range expErr.Failures {
+				if f.Kind != explore.FailureStall {
+					t.Fatalf("Failures[%d].Kind = %v, want FailureStall", i, f.Kind)
+				}
+			}
+		case <-time.After(900 * time.Millisecond):
+			cleanupAll()
+			<-resCh
+			t.Fatal("Check hung: abandoned iteration Heartbeat masked second iteration stall")
+		}
+	})
+
+	t.Run("finished_iteration_never_runs_late_on_stall_or_bleeds_stall_channel", func(t *testing.T) {
+		parkDone := make(chan struct{})
+		var parkWG sync.WaitGroup
+		for range 200 {
+			parkWG.Add(1)
+			go func() {
+				defer parkWG.Done()
+				<-parkDone
+			}()
+		}
+		defer func() {
+			close(parkDone)
+			parkWG.Wait()
+		}()
+
+		for attempt := range 24 {
+			var run0OnStall atomic.Bool
+			var cbWG sync.WaitGroup
+			sleepDur := 11*time.Millisecond + time.Duration(attempt%8)*500*time.Microsecond
+
+			rep, err := explore.Check(t, func(x *explore.T) {
+				if x.RunIndex() == 0 {
+					x.OnStall(func() {
+						cbWG.Add(1)
+						defer cbWG.Done()
+						run0OnStall.Store(true)
+					})
+				}
+				if x.Fault("step") {
+					time.Sleep(3 * time.Millisecond)
+					return
+				}
+				time.Sleep(sleepDur)
+			},
+				explore.WithRealTime(),
+				explore.WithStallTimeout(12*time.Millisecond),
+				explore.WithMaxFaults(1),
+			)
+			time.Sleep(4 * time.Millisecond)
+			cbWG.Wait()
+
+			if err == nil && run0OnStall.Load() {
+				t.Fatalf("attempt %d: run 0 OnStall fired even though Check returned nil error", attempt)
+			}
+			if rep.Runs == 2 {
+				if run0OnStall.Load() {
+					t.Fatalf("attempt %d: run 0 completed and Check advanced to run 1, yet run 0 OnStall fired (err=%v)", attempt, err)
+				}
+				var expErr *explore.Error
+				if errors.As(err, &expErr) {
+					for _, f := range expErr.Failures {
+						if f.RunIndex == 0 {
+							t.Fatalf("attempt %d: run 0 stall bled into run 1 after run 0 completed: %v", attempt, expErr)
+						}
+					}
+				}
+			}
+		}
+	})
+
+	if leaked := leaktest.Check(base); leaked != "" {
+		t.Fatalf("leaked goroutines after watchdog isolation tests:\n%s", leaked)
+	}
 }

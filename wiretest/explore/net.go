@@ -194,9 +194,9 @@ func WithPacketServers(addrs ...net.Addr) PacketOption {
 			_, toSrv := servers[to]
 			switch {
 			case toSrv && !fromSrv:
-				return "udp:" + from.Addr().String() + "->" + to.String(), true
+				return "udp:" + formatHostAddr(from.Addr()) + "->" + to.String(), true
 			case fromSrv && !toSrv:
-				return "udp:" + from.String() + "->" + to.Addr().String(), true
+				return "udp:" + from.String() + "->" + formatHostAddr(to.Addr()), true
 			default:
 				return "udp:" + from.String() + "->" + to.String(), true
 			}
@@ -209,6 +209,7 @@ func WithPacketServers(addrs ...net.Addr) PacketOption {
 type AcceptFault struct {
 	name         string
 	outboundDrop wiretest.DropAction
+	closesConn   bool
 	apply        func(wiretest.ConnInfo)
 }
 
@@ -216,7 +217,8 @@ type AcceptFault struct {
 // (token: "reset").
 func AcceptReset() AcceptFault {
 	return AcceptFault{
-		name: "reset",
+		name:       "reset",
+		closesConn: true,
 		apply: func(info wiretest.ConnInfo) {
 			_ = info.Conn.Reset()
 		},
@@ -227,7 +229,8 @@ func AcceptReset() AcceptFault {
 // (token: "close").
 func AcceptClose() AcceptFault {
 	return AcceptFault{
-		name: "close",
+		name:       "close",
+		closesConn: true,
 		apply: func(info wiretest.ConnInfo) {
 			_ = info.Conn.Close()
 		},
@@ -236,6 +239,12 @@ func AcceptClose() AcceptFault {
 
 // AcceptDropOutbound drops the next non-empty outbound server write using action
 // (token: "drop-out:<action>"). It panics if action is [wiretest.DropNone].
+//
+// Unwrapped [*wiretest.FaultConn] server connections support at most one armed
+// outbound drop per connection lifetime. Wrap the listener with
+// [T.WrapListener] when combining AcceptDropOutbound([wiretest.DropSilent])
+// with subsequent [T.DropReplyConn] or [T.DropReplyAddr] drops on the same
+// connection.
 func AcceptDropOutbound(action wiretest.DropAction) AcceptFault {
 	tok := dropActionToken(action)
 	return AcceptFault{
@@ -379,21 +388,21 @@ func addrString(a net.Addr) string {
 	return a.String()
 }
 
+func formatHostAddr(addr netip.Addr) string {
+	unmapped := addr.Unmap()
+	if unmapped.Is6() {
+		return "[" + unmapped.String() + "]"
+	}
+	return unmapped.String()
+}
+
 func stripPortOrRaw(raw string) string {
 	if ap, err := netip.ParseAddrPort(raw); err == nil {
-		addr := ap.Addr().Unmap()
-		if addr.Is6() {
-			return "[" + addr.String() + "]"
-		}
-		return addr.String()
+		return formatHostAddr(ap.Addr())
 	}
 	if host, _, err := net.SplitHostPort(raw); err == nil {
 		if ip, ipErr := netip.ParseAddr(host); ipErr == nil {
-			unmapped := ip.Unmap()
-			if unmapped.Is6() {
-				return "[" + unmapped.String() + "]"
-			}
-			return unmapped.String()
+			return formatHostAddr(ip)
 		}
 		return host
 	}
@@ -551,6 +560,9 @@ func evalAcceptFault(x *T, cfg *acceptConfig, info wiretest.ConnInfo) {
 		return
 	}
 	fault.apply(info)
+	if fault.closesConn {
+		x.iter.markConnClosed(info.Conn)
+	}
 }
 
 // AttachNet installs x's unified SetOnPacket and SetOnAccept multiplexer on
@@ -610,9 +622,13 @@ func (x *T) ConnFor(client netip.AddrPort) (*wiretest.FaultConn, bool) {
 // DropReplyConn arms fc.DropNext([wiretest.DirOutbound], action) on the live
 // server [*wiretest.FaultConn] accepted for client. If [T.WrapConn] or
 // [T.WrapListener] also wraps that connection, the armed outbound write is not
-// double-counted as a [Conn.Write] fault site. DropReplyConn fails the
-// iteration via [T.Fatalf] if action is [wiretest.DropNone] or no connection is
-// tracked for client.
+// double-counted as a [Conn.Write] fault site. Unwrapped [*wiretest.FaultConn]
+// connections support at most one armed outbound drop per connection lifetime.
+// Wrap persistent connections with [T.WrapListener] or [T.WrapConn] when
+// exploring [wiretest.DropSilent] retries or queuing multiple reply drops.
+// DropReplyConn fails the iteration via [T.Fatalf] if action is
+// [wiretest.DropNone], no connection is tracked for client, or a second drop is
+// armed on an unwrapped connection.
 func (x *T) DropReplyConn(client netip.AddrPort, action wiretest.DropAction) {
 	x.Helper()
 	if action == wiretest.DropNone {
@@ -628,7 +644,11 @@ func (x *T) DropReplyConn(client netip.AddrPort, action wiretest.DropAction) {
 
 // DropReplyAddr parses clientAddr ("host:port", or a non-IP endpoint key such
 // as "pipe" on a wrapped [wiretest.PipeListener]) and arms a one-shot outbound
-// drop on the tracked server [*wiretest.FaultConn].
+// drop on the tracked server [*wiretest.FaultConn]. Unwrapped
+// [*wiretest.FaultConn] connections support at most one armed outbound drop per
+// connection lifetime. Wrap persistent connections with [T.WrapListener] or
+// [T.WrapConn] when exploring [wiretest.DropSilent] retries or queuing multiple
+// reply drops.
 func (x *T) DropReplyAddr(clientAddr string, action wiretest.DropAction) {
 	x.Helper()
 	if action == wiretest.DropNone {
@@ -683,6 +703,10 @@ func (s *iterState) trackConn(clientAddr net.Addr, fc *wiretest.FaultConn) {
 	}
 
 	s.netMu.Lock()
+	if s.closedFaultConns[fc] {
+		s.netMu.Unlock()
+		return
+	}
 	if hasAP == nil {
 		s.connsByAddr[ap] = appendUniqueLIFO(s.connsByAddr[ap], fc)
 	}
@@ -707,7 +731,7 @@ func (s *iterState) ensureConnDropLocked(fc *wiretest.FaultConn) *connDropState 
 	return st
 }
 
-func (s *iterState) registerWrappedConn(fc *wiretest.FaultConn) {
+func (s *iterState) registerWrappedConn(fc *wiretest.FaultConn, fromListenerAccept bool) {
 	if fc == nil {
 		return
 	}
@@ -715,7 +739,7 @@ func (s *iterState) registerWrappedConn(fc *wiretest.FaultConn) {
 	s.netMu.Lock()
 	st := s.ensureConnDropLocked(fc)
 	st.wrapCount++
-	if st.unwrappedAction != wiretest.DropNone {
+	if fromListenerAccept && st.wrapCount == 1 && st.unwrappedAction != wiretest.DropNone {
 		st.queue = append(st.queue, st.unwrappedAction)
 		st.unwrappedAction = wiretest.DropNone
 		migrate = true
@@ -727,11 +751,7 @@ func (s *iterState) registerWrappedConn(fc *wiretest.FaultConn) {
 	}
 }
 
-func (s *iterState) untrackConn(fc *wiretest.FaultConn) {
-	if fc == nil {
-		return
-	}
-	s.netMu.Lock()
+func (s *iterState) untrackConnLocked(fc *wiretest.FaultConn) {
 	delete(s.connDrops, fc)
 	for ap, list := range s.connsByAddr {
 		next := removeConn(list, fc)
@@ -749,7 +769,35 @@ func (s *iterState) untrackConn(fc *wiretest.FaultConn) {
 			s.connsByRaw[raw] = next
 		}
 	}
+}
+
+func (s *iterState) untrackConn(fc *wiretest.FaultConn) {
+	if fc == nil {
+		return
+	}
+	s.netMu.Lock()
+	s.untrackConnLocked(fc)
 	s.netMu.Unlock()
+}
+
+func (s *iterState) markConnClosed(fc *wiretest.FaultConn) {
+	if fc == nil {
+		return
+	}
+	s.netMu.Lock()
+	s.closedFaultConns[fc] = true
+	s.untrackConnLocked(fc)
+	s.netMu.Unlock()
+}
+
+func (s *iterState) isConnClosed(fc *wiretest.FaultConn) bool {
+	if fc == nil {
+		return false
+	}
+	s.netMu.Lock()
+	closed := s.closedFaultConns[fc]
+	s.netMu.Unlock()
+	return closed
 }
 
 func (s *iterState) connForAddrPort(ap netip.AddrPort) (*wiretest.FaultConn, bool) {
@@ -796,7 +844,7 @@ func (x *T) armConnDrop(fc *wiretest.FaultConn, action wiretest.DropAction) {
 	x.iter.netMu.Unlock()
 
 	if overlap {
-		x.Fatalf("explore: overlapping outbound reply drop on unwrapped FaultConn (wrap the listener with T.WrapListener or connection with T.WrapConn to queue multiple reply drops on one connection)")
+		x.Fatalf("explore: second outbound reply drop armed on unwrapped FaultConn (unwrapped connections support at most one outbound drop per connection lifetime; wrap with T.WrapListener or T.WrapConn for persistent connections or multiple drops)")
 	}
 	if armRaw {
 		fc.DropNext(wiretest.DirOutbound, action)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"slices"
@@ -138,11 +139,27 @@ func TransferCustom(
 	}
 }
 
+var errGateProbe = errors.New("explore: gate probe")
+
 func (f TransferFault) execute(c *Conn, isRead bool, dir wiretest.Direction, buf []byte) (int, error) {
 	switch f.kind {
 	case transferDrop:
 		c.fc.DropNext(dir, f.action)
-		return c.rawIO(isRead, buf)
+		defer c.fc.DropNext(dir, wiretest.DropNone)
+		n, err := c.rawIO(isRead, buf)
+		if isRead {
+			if f.action == wiretest.DropReset && errors.Is(err, syscall.ECONNRESET) {
+				c.markDisconnected()
+			} else if f.action == wiretest.DropClose && errors.Is(err, io.EOF) {
+				c.fc.Fail(wiretest.DirInbound, errGateProbe)
+				_, probeErr := c.fc.Read(nil)
+				c.fc.Fail(wiretest.DirInbound, c.injectedReadErr)
+				if errors.Is(probeErr, wiretest.ErrDisconnected) {
+					c.markDisconnected()
+				}
+			}
+		}
+		return n, err
 	case transferPartialReset:
 		var n int
 		var ioErr error
@@ -161,9 +178,15 @@ func (f TransferFault) execute(c *Conn, isRead bool, dir wiretest.Direction, buf
 		}
 		return n, wiretest.ErrDisconnected
 	case transferStall:
+		if isRead {
+			c.injectedReadErr = nil
+		}
 		c.fc.Stall(dir, true)
 		return c.rawIO(isRead, buf)
 	case transferFail:
+		if isRead {
+			c.injectedReadErr = f.err
+		}
 		c.fc.Fail(dir, f.err)
 		return c.rawIO(isRead, buf)
 	case transferCustom:
@@ -257,19 +280,22 @@ const (
 // Conn wraps a [*wiretest.FaultConn] to explore per-Write and per-Read faults
 // while forwarding CloseRead, CloseWrite, Reset, and SetReadBufferSize.
 type Conn struct {
-	x         *T
-	fc        *wiretest.FaultConn
-	writeSite string
-	readSite  string
-	cfg       *streamConfig
-	writeAt   atomic.Uint64
-	readAt    atomic.Uint64
+	x               *T
+	fc              *wiretest.FaultConn
+	writeSite       string
+	readSite        string
+	cfg             *streamConfig
+	writeAt         atomic.Uint64
+	readAt          atomic.Uint64
+	injectedReadErr error
 
 	mu            lock.Mutex
 	state         connGateState
 	closedCh      chan struct{}
 	readClosed    bool
 	writeClosed   bool
+	closingRead   int
+	closingWrite  int
 	readClosedCh  chan struct{}
 	writeClosedCh chan struct{}
 	readDeadline  time.Time
@@ -289,6 +315,10 @@ var _ net.Conn = (*Conn)(nil)
 // reuses its underlying [*wiretest.FaultConn] directly so [T.DropReplyConn] and
 // [T.HookAccept] controls target the same connection.
 func (x *T) WrapConn(c net.Conn, site string, opts ...StreamOption) *Conn {
+	return x.wrapConn(c, site, false, opts...)
+}
+
+func (x *T) wrapConn(c net.Conn, site string, fromListenerAccept bool, opts ...StreamOption) *Conn {
 	if c == nil {
 		panic("explore: nil net.Conn in WrapConn")
 	}
@@ -298,6 +328,7 @@ func (x *T) WrapConn(c net.Conn, site string, opts ...StreamOption) *Conn {
 	cfg := newStreamConfig(opts)
 
 	var fc *wiretest.FaultConn
+	_, alreadyExploreConn := c.(*Conn)
 	switch v := c.(type) {
 	case *Conn:
 		fc = v.fc
@@ -306,7 +337,7 @@ func (x *T) WrapConn(c net.Conn, site string, opts ...StreamOption) *Conn {
 	default:
 		fc = wiretest.WrapConn(c, wiretest.StreamFault{})
 	}
-	x.iter.registerWrappedConn(fc)
+	x.iter.registerWrappedConn(fc, fromListenerAccept && !alreadyExploreConn)
 
 	writeSite := site
 	readSite := site
@@ -315,15 +346,32 @@ func (x *T) WrapConn(c net.Conn, site string, opts ...StreamOption) *Conn {
 		readSite = site + ":read"
 	}
 
+	closedCh := make(chan struct{})
+	readClosedCh := make(chan struct{})
+	writeClosedCh := make(chan struct{})
+	state := connOpen
+	var readClosed, writeClosed bool
+	if x.iter.isConnClosed(fc) {
+		state = connClosed
+		readClosed = true
+		writeClosed = true
+		close(closedCh)
+		close(readClosedCh)
+		close(writeClosedCh)
+	}
+
 	return &Conn{
 		x:             x,
 		fc:            fc,
 		writeSite:     writeSite,
 		readSite:      readSite,
 		cfg:           cfg,
-		closedCh:      make(chan struct{}),
-		readClosedCh:  make(chan struct{}),
-		writeClosedCh: make(chan struct{}),
+		state:         state,
+		closedCh:      closedCh,
+		readClosed:    readClosed,
+		writeClosed:   writeClosed,
+		readClosedCh:  readClosedCh,
+		writeClosedCh: writeClosedCh,
 		readWake:      make(chan struct{}),
 		writeWake:     make(chan struct{}),
 		readFree:      make(chan struct{}),
@@ -465,6 +513,33 @@ func (c *Conn) releaseDir(isRead bool) {
 	c.mu.Unlock()
 }
 
+func (c *Conn) markDisconnected() {
+	c.mu.Lock()
+	if c.state == connOpen {
+		c.state = connDisconnected
+		close(c.closedCh)
+	}
+	c.mu.Unlock()
+	c.x.iter.untrackConn(c.fc)
+}
+
+func (c *Conn) markClosedFromIO(isRead bool) {
+	var fullClose bool
+	c.mu.Lock()
+	if isRead && (c.readClosed || c.closingRead > 0) {
+		c.closeReadLocked()
+	} else if !isRead && (c.writeClosed || c.closingWrite > 0) {
+		c.closeWriteLocked()
+	} else {
+		c.closeLocked()
+		fullClose = true
+	}
+	c.mu.Unlock()
+	if fullClose {
+		c.x.iter.markConnClosed(c.fc)
+	}
+}
+
 func (c *Conn) rawIO(isRead bool, buf []byte) (int, error) {
 	var n int
 	var err error
@@ -472,6 +547,13 @@ func (c *Conn) rawIO(isRead bool, buf []byte) (int, error) {
 		n, err = c.fc.Read(buf)
 	} else {
 		n, err = c.fc.Write(buf)
+	}
+	if err != nil {
+		if errors.Is(err, wiretest.ErrDisconnected) {
+			c.markDisconnected()
+		} else if errors.Is(err, net.ErrClosed) {
+			c.markClosedFromIO(isRead)
+		}
 	}
 	if n == 0 && err != nil {
 		if gateErr := c.dirErr(isRead); gateErr != nil {
@@ -482,14 +564,7 @@ func (c *Conn) rawIO(isRead bool, buf []byte) (int, error) {
 }
 
 func (c *Conn) teardownPartialReset() error {
-	c.mu.Lock()
-	if c.state == connOpen {
-		c.state = connDisconnected
-		close(c.closedCh)
-	}
-	c.mu.Unlock()
-
-	c.x.iter.untrackConn(c.fc)
+	c.markDisconnected()
 	rErr := c.fc.Reset()
 	if errors.Is(rErr, errors.ErrUnsupported) {
 		rErr = c.fc.Close()
@@ -516,6 +591,7 @@ func (c *Conn) transfer(isRead bool, buf []byte) (int, error) {
 		if act, ok := c.x.iter.popQueuedConnDrop(c.fc); ok {
 			c.x.bumpProgress()
 			c.fc.DropNext(wiretest.DirOutbound, act)
+			defer c.fc.DropNext(wiretest.DirOutbound, wiretest.DropNone)
 			return c.rawIO(false, buf)
 		}
 	}
@@ -594,7 +670,7 @@ func (c *Conn) Close() error {
 	c.mu.Lock()
 	c.closeLocked()
 	c.mu.Unlock()
-	c.x.iter.untrackConn(c.fc)
+	c.x.iter.markConnClosed(c.fc)
 	return c.fc.Close()
 }
 
@@ -608,30 +684,42 @@ func (c *Conn) Reset() error {
 	c.mu.Lock()
 	c.closeLocked()
 	c.mu.Unlock()
-	c.x.iter.untrackConn(c.fc)
+	c.x.iter.markConnClosed(c.fc)
 	return err
 }
 
 // CloseRead half-closes the read side of the underlying [*wiretest.FaultConn].
 func (c *Conn) CloseRead() error {
-	if err := c.fc.CloseRead(); err != nil {
-		return err
-	}
 	c.mu.Lock()
-	c.closeReadLocked()
+	c.closingRead++
 	c.mu.Unlock()
-	return nil
+
+	err := c.fc.CloseRead()
+
+	c.mu.Lock()
+	c.closingRead--
+	if err == nil {
+		c.closeReadLocked()
+	}
+	c.mu.Unlock()
+	return err
 }
 
 // CloseWrite half-closes the write side of the underlying [*wiretest.FaultConn].
 func (c *Conn) CloseWrite() error {
-	if err := c.fc.CloseWrite(); err != nil {
-		return err
-	}
 	c.mu.Lock()
-	c.closeWriteLocked()
+	c.closingWrite++
 	c.mu.Unlock()
-	return nil
+
+	err := c.fc.CloseWrite()
+
+	c.mu.Lock()
+	c.closingWrite--
+	if err == nil {
+		c.closeWriteLocked()
+	}
+	c.mu.Unlock()
+	return err
 }
 
 // SetReadBufferSize forwards to [wiretest.FaultConn.SetReadBufferSize].
@@ -728,7 +816,7 @@ func (l *Listener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	wrapped := l.x.WrapConn(raw, l.site, l.opts...)
+	wrapped := l.x.wrapConn(raw, l.site, true, l.opts...)
 	l.x.iter.trackConn(wrapped.RemoteAddr(), wrapped.FaultConn())
 	return wrapped, nil
 }

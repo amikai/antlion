@@ -116,3 +116,27 @@ func TestParsePlanAndNewPlanRejectInvalidInputs(t *testing.T) {
 		t.Errorf("NewPlan duplicate target err = %v, want duplicate error", err)
 	}
 }
+
+func TestPlanEscapesAndRejectsRawHashCommentByte(t *testing.T) {
+	plan := explore.MustPlan(explore.Step{Site: "rpc#frag", At: 1, Action: "err#1"})
+	const want = "rpc%23frag@1=err%231"
+	if got := plan.String(); got != want {
+		t.Fatalf("Plan.String() = %q, want %q", got, want)
+	}
+	parsed, err := explore.ParsePlan(want)
+	if err != nil {
+		t.Fatalf("ParsePlan(%q): %v", want, err)
+	}
+	if got := parsed.Steps()[0]; got.Site != "rpc#frag" || got.Action != "err#1" {
+		t.Fatalf("round-trip step = %+v, want Site=\"rpc#frag\" Action=\"err#1\"", got)
+	}
+
+	for _, raw := range []string{
+		"rpc#frag@1=fault",
+		"rpc@1=fault#trailing",
+	} {
+		if p, err := explore.ParsePlan(raw); err == nil {
+			t.Fatalf("ParsePlan(%q) = %v, want error rejecting raw '#'", raw, p)
+		}
+	}
+}

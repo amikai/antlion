@@ -3,8 +3,11 @@ package explore_test
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -600,4 +603,142 @@ func TestWithKeepGoingCountsFailedPlansSeparatelyFromAssertions(t *testing.T) {
 	if len(expErr.Failures) != 3 {
 		t.Fatalf("len(Failures) = %d, want 3 assertion records across 2 failing plans", len(expErr.Failures))
 	}
+}
+
+func TestHostStateGuardInvalidCallsConcurrencyFDCountAndArtifactDir(t *testing.T) {
+	t.Run("invalid_setenv_records_assertion_without_failing_outer_t", func(st *testing.T) {
+		_, err := explore.Check(st, func(x *explore.T) {
+			x.Setenv("BAD=KEY", "1")
+		}, explore.WithAllowNoFaults())
+
+		var expErr *explore.Error
+		if st.Failed() || !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureAssertion {
+			st.Fatalf("st.Failed()=%v, err=%v; want st.Failed()=false and FailureAssertion", st.Failed(), err)
+		}
+	})
+
+	t.Run("invalid_chdir_records_assertion_without_failing_outer_t", func(st *testing.T) {
+		missing := filepath.Join(st.TempDir(), "nonexistent-dir")
+		_, err := explore.Check(st, func(x *explore.T) {
+			x.Chdir(missing)
+		}, explore.WithAllowNoFaults())
+
+		var expErr *explore.Error
+		if st.Failed() || !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureAssertion {
+			st.Fatalf("st.Failed()=%v, err=%v; want st.Failed()=false and FailureAssertion", st.Failed(), err)
+		}
+	})
+
+	t.Run("concurrent_setenv_and_chdir_within_iteration_run_race_free", func(st *testing.T) {
+		const (
+			keyA = "WIRETEST_EXPLORE_CONC_ENV_A"
+			keyB = "WIRETEST_EXPLORE_CONC_ENV_B"
+		)
+		origWD, err := os.Getwd()
+		if err != nil {
+			st.Fatalf("Getwd: %v", err)
+		}
+
+		explore.Explore(st, func(x *explore.T) {
+			d1 := x.TempDir()
+			d2 := x.TempDir()
+			var wg sync.WaitGroup
+			wg.Add(4)
+			go func() {
+				defer wg.Done()
+				x.Setenv(keyA, "alpha")
+			}()
+			go func() {
+				defer wg.Done()
+				x.Setenv(keyB, "beta")
+			}()
+			go func() {
+				defer wg.Done()
+				x.Chdir(d1)
+			}()
+			go func() {
+				defer wg.Done()
+				x.Chdir(d2)
+			}()
+			wg.Wait()
+			_ = x.Fault("conc")
+		}, explore.WithMaxFaults(1))
+
+		if wd, wdErr := os.Getwd(); wdErr != nil || wd != origWD {
+			st.Fatalf("cwd after concurrent Chdir = (%q, %v), want %q", wd, wdErr, origWD)
+		}
+		if _, ok := os.LookupEnv(keyA); ok {
+			st.Fatalf("env %s leaked after Explore", keyA)
+		}
+		if _, ok := os.LookupEnv(keyB); ok {
+			st.Fatalf("env %s leaked after Explore", keyB)
+		}
+	})
+
+	t.Run("repeated_chdir_across_many_plans_does_not_leak_open_fds", func(st *testing.T) {
+		fdDir := "/proc/self/fd"
+		if _, err := os.ReadDir(fdDir); err != nil {
+			fdDir = "/dev/fd"
+			if _, err2 := os.ReadDir(fdDir); err2 != nil {
+				st.Skip("no /proc/self/fd or /dev/fd on this platform")
+			}
+		}
+		countOpenFDs := func() int {
+			entries, rErr := os.ReadDir(fdDir)
+			if rErr != nil {
+				st.Fatalf("ReadDir(%s): %v", fdDir, rErr)
+			}
+			n := 0
+			for _, e := range entries {
+				if _, aErr := strconv.Atoi(e.Name()); aErr == nil {
+					n++
+				}
+			}
+			return n
+		}
+
+		explore.Replay(st, "none", func(x *explore.T) {
+			x.Chdir(x.TempDir())
+		})
+
+		actions := make([]string, 32)
+		for i := range actions {
+			actions[i] = "a" + strconv.Itoa(i)
+		}
+
+		before := countOpenFDs()
+		explore.Explore(st, func(x *explore.T) {
+			x.Chdir(x.TempDir())
+			x.Chdir(x.TempDir())
+			_ = x.Choose("step", actions...)
+		}, explore.WithMaxFaults(1))
+		after := countOpenFDs()
+
+		if after > before+4 {
+			st.Fatalf("open FDs grew from %d to %d across 66 x.Chdir calls", before, after)
+		}
+	})
+
+	t.Run("artifact_dir_is_distinct_per_iteration_under_real_time", func(st *testing.T) {
+		seen := make(map[string]int)
+		rep := explore.Explore(st, func(x *explore.T) {
+			d1 := x.ArtifactDir()
+			d2 := x.ArtifactDir()
+			if d1 == "" || d1 != d2 {
+				x.Fatalf("ArtifactDir() = (%q, %q), want non-empty stable per-run path", d1, d2)
+			}
+			if err := os.WriteFile(filepath.Join(d1, "artifact.txt"), []byte(x.Name()), 0o644); err != nil {
+				x.Fatalf("WriteFile in ArtifactDir: %v", err)
+			}
+			if prevRun, dup := seen[d1]; dup {
+				x.Fatalf("run %d reused ArtifactDir %q from run %d", x.RunIndex(), d1, prevRun)
+			}
+			seen[d1] = x.RunIndex()
+			_ = x.Choose("rt-step", "one", "two")
+		}, explore.WithRealTime(), explore.WithMaxFaults(1))
+
+		if len(seen) != rep.Runs || rep.Runs != 3 {
+			st.Fatalf("distinct ArtifactDirs = %d across %d runs, want 3", len(seen), rep.Runs)
+		}
+	})
 }

@@ -40,16 +40,21 @@
 //     ([OpFailAfter]). Pairing [OpFailAfter] with [T.DropReplyConn],
 //     [T.DropReplyAddr], or [T.DropReplyPacket] lets a protocol server commit
 //     its state change and drop the outbound TCP or UDP reply without double
-//     counting the dropped reply as a separate transport fault site.
+//     counting the dropped reply as a separate transport fault site. Unwrapped
+//     [*wiretest.FaultConn] endpoints support at most one armed outbound drop
+//     per connection lifetime because unwrapped writes bypass [explore]. Wrap
+//     persistent connections with [T.WrapListener] or [T.WrapConn] to explore
+//     [wiretest.DropSilent] retries or queue multiple reply drops on one
+//     connection.
 //
 // # Single-line replay
 //
 // Every [Plan] formats as a single line without spaces or shell comment
 // characters: "none" for the 0-fault baseline, or comma-separated
 // "<site>@<at>=<action>" tokens where at is the 1-based site occurrence count.
-// Reserved delimiter bytes ('%', ',', '@', '=', ASCII control characters, and
-// whitespace) use uppercase %XX escaping so IPv4, IPv6, and protocol site tags
-// stay readable.
+// Reserved delimiter bytes ('%', ',', '@', '=', '#', ASCII control characters,
+// and whitespace) use uppercase %XX escaping so IPv4, IPv6, and protocol site
+// tags stay readable.
 //
 // Set [ReplayEnvVar] ("WIRETEST_EXPLORE_REPLAY") on the command line or call
 // [Replay] in a regression test to execute one plan. Replay fails with
