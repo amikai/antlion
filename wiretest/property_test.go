@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -209,6 +210,8 @@ func classifyErr(err error) string {
 		return "os.ErrDeadlineExceeded"
 	case errors.Is(err, io.EOF):
 		return "io.EOF"
+	case errors.Is(err, syscall.EPIPE):
+		return "syscall.EPIPE"
 	case errors.Is(err, io.ErrClosedPipe):
 		return "io.ErrClosedPipe"
 	case errors.Is(err, context.Canceled):
