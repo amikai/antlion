@@ -370,7 +370,7 @@ type host struct {
 }
 
 func newHost(t *testing.T, vnet *wiretest.Net, ip string) *host {
-	d := vnet.Dialer(ip)
+	d := vnet.NewHost(ip)
 	h := &host{
 		vnet: vnet,
 		ip:   ip,

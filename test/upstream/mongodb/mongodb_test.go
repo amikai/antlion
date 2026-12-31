@@ -36,7 +36,7 @@ func run(t *testing.T, opts *options.ClientOptions, f func(t *testing.T, vnet *w
 		vnet.SetStreamConfig(wiretest.StreamConfig{MinDelay: time.Millisecond})
 		server := startServer(vnet, vnet.MustListen("tcp", serverAddr))
 		client, err := mongo.Connect(opts.ApplyURI("mongodb://" + serverAddr + "/?replicaSet=rs").
-			SetDialer(vnet.Dialer("10.0.0.1")))
+			SetDialer(vnet.NewHost("10.0.0.1")))
 		require.NoError(t, err)
 		defer client.Disconnect(context.Background())
 		require.NoError(t, client.Ping(t.Context(), nil))

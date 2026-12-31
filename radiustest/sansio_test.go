@@ -350,7 +350,7 @@ func TestSynctestCloseCancelsDelayedUnsignableReply(t *testing.T) {
 		const secret = "testing123"
 		srv := NewUnstartedServer(t)
 		srv.Secret = secret
-		srv.Conn = srvConn
+		srv.PacketConn = srvConn
 		srv.SetUser("alice", "s3cr3t")
 
 		hookRan := make(chan struct{})

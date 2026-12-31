@@ -186,7 +186,7 @@ func TestSynctestCloseCancelsDelayedUnmarshalableReply(t *testing.T) {
 		defer cliConn.Close()
 
 		srv := NewUnstartedServer(t)
-		srv.Conn = srvConn
+		srv.PacketConn = srvConn
 		hookRan := make(chan struct{})
 		srv.SetOnPacket(func(ex *Exchange) {
 			ex.Delay = 10 * time.Second

@@ -26,7 +26,7 @@ func TestCloseInterruptsDelayedPacketNoLeak(t *testing.T) {
 	srvConn, cliConn := wiretest.NewPacketPair(1812, 51000)
 	srv := NewUnstartedServer(t)
 	srv.Secret = "shared-secret"
-	srv.Conn = srvConn
+	srv.PacketConn = srvConn
 	srv.SetDelay(time.Hour)
 
 	entered := make(chan struct{}, 4)
@@ -363,7 +363,7 @@ func TestSynctestRadSecMultiplexingDisconnectCancelAndVirtualUDP(t *testing.T) {
 
 		udpSrv := NewUnstartedServer(t)
 		udpSrv.Secret = "vnet-udp-secret"
-		udpSrv.Conn = vnet.MustListenPacket("udp", "10.0.0.1:1812")
+		udpSrv.PacketConn = vnet.MustListenPacket("udp", "10.0.0.1:1812")
 		udpSrv.Start()
 		defer udpSrv.Close()
 

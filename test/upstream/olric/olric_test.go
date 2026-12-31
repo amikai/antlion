@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/wrap"
 	"github.com/hashicorp/memberlist"
 	"github.com/olric-data/olric"
 	"github.com/olric-data/olric/config"
@@ -285,7 +286,7 @@ func TestOlricWriteQuorumWithFrozenBackup(t *testing.T) {
 	// Every connection that a node opens to another node.
 	var (
 		mu     sync.Mutex
-		conns  []*wiretest.FaultConn
+		conns  []*wrap.Conn
 		frozen bool
 	)
 	a, _ := startPair(t, 2, func(cfg *config.Config) {
@@ -301,7 +302,7 @@ func TestOlricWriteQuorumWithFrozenBackup(t *testing.T) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			fc := wiretest.WrapConn(conn, wiretest.StreamFault{})
+			fc := wrap.WrapConn(conn, wrap.StreamFault{})
 			fc.Stall(wiretest.DirInbound, frozen)
 			conns = append(conns, fc)
 			return fc, nil

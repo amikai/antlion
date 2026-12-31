@@ -21,7 +21,7 @@ const memberPort = 7946
 
 // transport connects a Memberlist to a virtual network.
 type transport struct {
-	dialer   *wiretest.Dialer
+	dialer   *wiretest.Host
 	ip       string
 	packets  net.PacketConn
 	streams  net.Listener
@@ -33,7 +33,7 @@ type transport struct {
 func newTransport(vnet *wiretest.Net, ip string) *transport {
 	addr := fmt.Sprintf("%s:%d", ip, memberPort)
 	tr := &transport{
-		dialer:   vnet.Dialer(ip),
+		dialer:   vnet.NewHost(ip),
 		ip:       ip,
 		packets:  vnet.MustListenPacket("udp", addr),
 		streams:  vnet.MustListen("tcp", addr),

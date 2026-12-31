@@ -44,7 +44,7 @@ type contextDialer interface {
 
 // Dial connects to the server's active transport: RadSec TLS when [Server.TLS]
 // is configured, TCP when [Server.Listener] is configured without TLS, or UDP
-// otherwise. When [Server.Listener] or [Server.Conn] implements DialContext
+// otherwise. When [Server.Listener] or [Server.PacketConn] implements DialContext
 // (such as a wiretest virtual endpoint), Dial routes through that virtual
 // endpoint automatically.
 func (s *Server) Dial(ctx context.Context) (net.Conn, error) {
@@ -59,7 +59,7 @@ func (s *Server) Dial(ctx context.Context) (net.Conn, error) {
 	}
 	hasTLS := s.TLS != nil
 	ln := s.Listener
-	conn := s.Conn
+	conn := s.PacketConn
 	addr := s.Addr
 	s.mu.Unlock()
 

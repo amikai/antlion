@@ -4,7 +4,7 @@ The three TLA+ checkers extract facts from Go syntax and run TLC on bounded mode
 The FizzBee checker verifies a bounded `wiretest.Net` TCP dial model and runs model-based tests against real `wiretest.Net` instances inside `testing/synctest` bubbles.
 A digest tracks source changes. An AST fact describes a specific code pattern.
 A counterexample shows how the model can fail when that fact changes.
-The checks cover 39 TLA+ state invariants, 10 FizzBee assertions, eight conditional liveness properties, one action property, and
+The checks cover 44 TLA+ state invariants, 11 FizzBee assertions, nine conditional liveness properties, one action property, and
 a bounded comparison of NETCONF executions. They do not cover every Go execution.
 
 ## Running the checks
@@ -36,10 +36,11 @@ configuration with one TLC worker. Only the mutated copies run without strict di
 - `SURVIVED` means the checker accepted the mutant. Stale edit sites, build errors,
   unexpected traces and tool failures also fail the suite.
 - `AST REJECTED` separately verifies that removing a wake channel from
-  `waitDeadline`, the closed-endpoint guard from `deliverLocked`, hold rule
-  removal from `Release` or `ReleaseAll`, `FaultConn` live-control guards,
-  post-`SetOnPacket` close and partition re-checks, or `SetOnAccept` close-clear
-  and post-hook `st.accepted` guards stops extraction before TLC.
+  `waitDeadline` helpers, the closed-endpoint guard from `deliverLocked`, hold
+  rule removal from `Release` or `ReleaseAll`, `wrap.Conn` live-control
+  delegation or snapshot guards, `wrap.PacketConn.Close` gate marking,
+  post-`PostFanout` close and partition re-checks, or `StreamListener.Accept`
+  and `Net.Close` connection-hook guards stops extraction before TLC.
   These checks do not count as detections.
 - `MBT MISMATCH` verifies that Go `-overlay` mutations of `wiretest/net.go` fail
   `fizzbee-mbt-runner` trace validation against the unmodified FizzBee model.
@@ -141,27 +142,27 @@ See [wiretest bounds](../skills/wiretest-synchronization/SKILL.md). Paths are re
 
 | Invariant | Go implementation | AST facts | Mutations | Related Go tests |
 |---|---|---|---|---|
-| NoLockOrderCycle | pipe.go StreamConn.lockHalves, Close, Reset, SetDeadline, SetLinger, pairCloseTracker.fire, pipeHalf.read, write, net.go Net.dialTCP, dialFailure | LockHalvesOrdersByHalfOrder, CloseTrackerFiresOutsideHalfMu, PipeHalfNeverLocksNetMu, ContextsCalledOutsideNetMu | half-lock-order, pipehalf-locks-net-mu, pipehalf-direct-net-mu-lock, context-under-lock | TestPipeConnConcurrentBidirectionalDeadlineAndReset, TestPipeConnSetLinger, TestStreamConnAsyncWriteNoSyncMutexDeadlockInSynctest, TestNetDialTCPCancelThenHoldNoDeadlock, TestNetDialHostNameWithReentrantContext |
-| NoSynctestBusySpin | pipe.go pipeHalf.read, acquireWrite, write | BlockedWaitOmitsPeerCloseAndReadable, InflightCloseOmitsPeerClose | busy-reader, busy-writer, inflight-close-spin | TestNetPartitionedTCPPeerCloseAndResetNoBusySpin, TestNetOneWayHoldWakesFullWriter, TestStreamConnCloseWriteWithInflightNoBusySpin |
-| PartitionBlackholeIsolation | pipe.go pipeHalf.writeErrLocked, read, net.go Net.dialTCP, tcpDialQueue.refuseLocked, StreamListener.acceptFromNet | PartitionGatesPeerObservations | partition-leak, reset-direction, refusal-leak | TestNetPartitionedTCPPeerCloseAndResetNoBusySpin, TestNetOneWayBlockGatesPeerSignalsByDirection, TestNetDialTCPBlockedWhileParkedOnAccept, TestNetBlockHidesRefusalFromPendingDial |
-| ObservedSignalPersists | pipe.go StreamConn.Read, StreamConn.Write, pipeHalf.read, writeErrLocked, noteReadReset, noteWriteReset | ObservedPeerSignalsStick, ResetCarriedToOtherHalf | forgotten-eof, one-sided-reset | TestNetPartitionKeepsObservedPeerSignals |
-| AcceptClaimsLiveDial | net.go StreamListener.acceptFromNet, pendingTCPDial.ended, Net.syncPendingDialsLocked | AcceptSkipsEndedDials | ended-dial | TestNetDialTCPCancelBeforeAcceptSkipsCanceledDial, TestNetDialTCPHoldAfterTimeoutDoesNotCountHeld |
-| OnAcceptHookOutsideNetMu | net.go Net.SetOnAccept, Net.Close, StreamListener.SetOnAccept, StreamListener.Accept, StreamListener.acceptFromNet, StreamListener.Close, runOnAcceptHook, Net.dialTCP | OnAcceptHookCalledOutsideNetMu, NetCloseClosesAcceptedStream | on-accept-under-lock, on-accept-under-listener-lock, on-accept-close-skips-srv-conn | TestNetOnAcceptReentrancy, TestNetOnAcceptDialWaitsForHookCompletionAcrossPartitionHealWakeup, TestNetOnAcceptCloseAndCutWhileHookBlocked, TestOnAcceptHookPanicCleansUpAndPreservesStats, TestStreamListenerStandaloneOnAccept, TestStandaloneStreamListenerAcceptInitializesFaultBeforeReleasingDial |
-| NoStrandedWaiterAfterHealOrClose | net.go Net.syncActiveStreamsLocked, Net.syncPendingDialsLocked, Net.unregisterListenerLocked, Net.dialTCP, StreamListener.acceptFromNet, pipe.go pipeHalf.setBlocked, resetReadLocked, resetWriteLocked, packet.go notifyChan | UnblockNotifiesReadAndWriteWake, BlockWakesPendingDial, RulesReachOrphanedDials, QueuedDialWakesAccept, NotifyChanClosesBeforeReplace | heal-wake, heal-reverse, late-reset-wake, late-reset-write-wake, rejoin-wake, pending-dial-wake, orphaned-dial, accept-wake | TestNetOneWayHoldWakesFullWriter, TestNetDialTriesNextAddressWhenFirstIsBlocked, TestNetBlockHidesRefusalFromPendingDial, TestNetDialTCPBlockedWhileParkedOnAccept, TestNetStdlibHTTPKeepAliveIsolateFailoverAndHeal, TestNetBlockedOperationsCloseNoLeak, TestNetHoldReleaseMicroburstAndStall, TestNetPartialHealAndValidationPanics |
-| HalfCloseAndResetSemantics | pipe.go pipeHalf.closeRead, closeReadLocked, closeWrite, closeWriteLocked, resetReadLocked, resetWriteLocked, read, StreamConn.Close, StreamConn.Reset | HalfClosePreservesAndResetDiscards, InflightPreservedBeforeEOF, InflightDeadBytesAccountedOnClose, ResetAfterCloseIsNoOp | reset-buffer, inflight-early-eof, inflight-close-read-leak, reset-after-close, linger-reset-after-close | TestPipeConnHalfClose, TestPipeConnReset, TestResetAfterCloseKeepsUnreadPeerData, TestPipeConnSetLinger, TestStreamConnCloseWriteWithInflightNoBusySpin, TestStreamConnPartitionedCloseReadAccountsInflightDeadBytes |
-| StreamRegistryCleanOnTeardown | net.go Net.removeStream, Close | StreamTeardownUnregistersFromNet | port-leak | TestNetTCPClientPortReusableAfterClose, TestNetAddressErrorsRebindAndIPv6 |
+| NoLockOrderCycle | internal/core/pipe.go PipeEnd.lockHalves, Close, AbortPeer, CloseRead, pairCloseTracker.fire, pipeHalf.read, write, net.go Net.dialTCP, dialFailure | LockHalvesOrdersByHalfOrder, CloseTrackerFiresOutsideHalfMu, PipeHalfNeverLocksNetMu, ContextsCalledOutsideNetMu | half-lock-order, pipehalf-locks-net-mu, pipehalf-direct-net-mu-lock, context-under-lock | TestPipeConnConcurrentBidirectionalDeadlineAndReset, TestPipeConnSetLinger, TestStreamConnAsyncWriteNoSyncMutexDeadlockInSynctest, TestNetDialTCPCancelThenHoldNoDeadlock, TestNetDialHostNameWithReentrantContext |
+| NoSynctestBusySpin | internal/core/pipe.go PipeEnd.Read, AcquireWriter, WaitWritable | BlockedWaitOmitsPeerCloseAndReadable, InflightCloseOmitsPeerClose | busy-reader, busy-writer, inflight-close-spin | TestNetPartitionedTCPPeerCloseAndResetNoBusySpin, TestNetOneWayHoldWakesFullWriter, TestStreamConnCloseWriteWithInflightNoBusySpin |
+| PartitionBlackholeIsolation | internal/core/pipe.go pipeHalf.writeStateErrLocked, Read, net.go Net.dialTCP, tcpDialQueue.refuseLocked, syncOneStreamLocked | PartitionGatesPeerObservations | partition-leak, reset-direction, refusal-leak, heal-reverse | TestNetPartitionedTCPPeerCloseAndResetNoBusySpin, TestNetOneWayBlockGatesPeerSignalsByDirection, TestNetDialTCPBlockedWhileParkedOnAccept, TestNetBlockHidesRefusalFromPendingDial |
+| ObservedSignalPersists | internal/core/pipe.go PipeEnd.Read, AcquireWriter, WaitWritable, CommitWrite, pipeHalf.writeStateErrLocked, noteReadReset, noteWriteReset | ObservedPeerSignalsStick, ResetCarriedToOtherHalf | forgotten-eof, one-sided-reset | TestNetPartitionKeepsObservedPeerSignals |
+| AcceptClaimsLiveDial | net.go Net.dialTCP, pendingTCPDial.ended, Net.syncPendingDialsLocked | AcceptSkipsEndedDials | ended-dial | TestNetDialTCPCancelBeforeAcceptSkipsCanceledDial, TestNetDialTCPHoldAfterTimeoutDoesNotCountHeld |
+| OnAcceptHookOutsideNetMu | net.go Net.Close, Net.dialTCP, StreamListener.Accept, runHandshakeHooks, runAcceptHooks | OnAcceptHookCalledOutsideNetMu, NetCloseClosesAcceptedStream | on-accept-under-lock, on-accept-close-skips-srv-conn | TestNetOnAcceptReentrancy, TestNetOnHandshakeDialWaitsForHookCompletionAcrossPartitionHealWakeup, TestNetOnAcceptCloseAndCutWhileHookBlocked, TestOnAcceptHookPanicCleansUpAndPreservesStats |
+| NoStrandedWaiterAfterHealOrClose | net.go Net.syncActiveStreamsLocked, Net.syncPendingDialsLocked, Net.dialTCP, StreamListener.Accept, internal/core/pipe.go PipeEnd.SetWriteBlocked, resetReadLocked, resetWriteLocked, internal/core/notify.go NotifyChan | UnblockNotifiesReadAndWriteWake, BlockWakesPendingDial, RulesReachOrphanedDials, QueuedDialWakesAccept, NotifyChanClosesBeforeReplace | heal-wake, late-reset-wake, late-reset-write-wake, rejoin-wake, pending-dial-wake, orphaned-dial, accept-wake | TestNetOneWayHoldWakesFullWriter, TestNetDialTriesNextAddressWhenFirstIsBlocked, TestNetBlockHidesRefusalFromPendingDial, TestNetDialTCPBlockedWhileParkedOnAccept, TestNetStdlibHTTPKeepAliveIsolateFailoverAndHeal, TestNetBlockedOperationsCloseNoLeak, TestNetHoldReleaseMicroburstAndStall, TestNetPartialHealAndValidationPanics |
+| HalfCloseAndResetSemantics | internal/core/pipe.go pipeHalf.closeReadLocked, closeWriteImmediateLocked, resetReadLocked, resetWriteLocked, PipeEnd.Read, WaitWritable, CommitWrite, SetWriteBlocked, RebaseInflight, AbortLocal, AbortPeer, pipe.go StreamConn.Close, Write | HalfClosePreservesAndResetDiscards, InflightPreservedBeforeEOF, InflightDeadBytesAccountedOnClose, ResetAfterCloseIsNoOp, CoreWriteTwoPhaseReserved, CoreBlockingFreezeAndRebase, CoreAbortLocalKeepsPeerOpen | reset-buffer, inflight-early-eof, inflight-close-read-leak, reset-after-close, linger-reset-after-close, core-write-no-reserve, core-blocking-no-freeze, core-abort-local-no-discard | TestPipeConnHalfClose, TestPipeConnReset, TestResetAfterCloseKeepsUnreadPeerData, TestPipeConnSetLinger, TestStreamConnCloseWriteWithInflightNoBusySpin, TestStreamConnPartitionedCloseReadAccountsInflightDeadBytes, wiretest/internal/core.TestPipeTwoPhaseReservedWriteAcrossShrink, wiretest/internal/core.TestPipeBlockRebaseNoTeleport, wiretest/internal/core.TestPipeAbortLocalIsolatesPeerAndCloseSupersedes |
+| StreamRegistryCleanOnTeardown | net.go Net.removeStream, Close, internal/core/pipe.go newPairCloseTracker | StreamTeardownUnregistersFromNet | port-leak | TestNetTCPClientPortReusableAfterClose, TestNetAddressErrorsRebindAndIPv6 |
 
 ## WiretestScheduler
 
 | Invariant | Go implementation | AST facts | Mutations | Related Go tests |
 |---|---|---|---|---|
-| NoSchedulerCloseDeadlock | net.go Net.Close, runScheduler | NetCloseAndSchedulerExitCleanly | close-under-lock | TestNetCloseDuringSchedulerWake, TestNetZeroVirtualTimeCloseAndLazyScheduler |
-| NoSchedulerBusySpin | net.go Net.runScheduler | SchedulerSelectsWithoutDefaultSpin | scheduler-spin | TestNetGenuinePacketReordering |
-| LazySchedulerOnlyForDelayedPackets | net.go PacketEndpoint.writeTo, Net.scheduleReleasedLocked, Net.flushDueLocked | SchedulerFlushesBeforeLazyStart, ReleaseFlushesBeforeLazyStart | lazy-start, release-lazy-start | TestNetZeroVirtualTimeCloseAndLazyScheduler |
-| NoMissedTimerPreemption | net.go PacketEndpoint.writeTo, Net.scheduleReleasedLocked, Net.runScheduler, packet.go notifyChan | SchedulerWakesOnEmptyOrEarlierHead, ReleaseWakesOnEmptyOrEarlierHead, NotifyChanClosesBeforeReplace | timer-wake, release-timer-wake | TestNetEarlierPacketPreemptsSchedulerTimer |
-| NoStrandedPacketOrReader | net.go Net.deliverLocked, PacketEndpoint.ReadFrom, packet.go notifyChan | DeliverNotifiesReadable, NotifyChanClosesBeforeReplace, PacketReadFromSnapshotsUnderMuAndFlushesDue | reader-wake, notify-close, notify-order | TestNetPacketQueueOverflowAndShortenedDeadline |
-| QueueBoundAndDeliveryAccounting | net.go Net.deliverLocked, PacketEndpoint.writeTo, Net.Release, Net.ReleaseAll, Net.scheduleReleasedLocked | DeliverEnforcesQueueCap, HoldReleaseConservesAccounting, ReleaseForwardsHeldPackets, ReleaseDrainsHeldPackets | queue-cap, release-partition-drop, release-empty, release-all-empty, release-all-retained, release-retained, release-untrimmed | TestNetReleaseRemovesOnlyCoveredHolds, TestNetPacketQueueOverflowAndShortenedDeadline, TestNetQueueCapAtDelivery, TestNetHoldReleaseMicroburstAndStall |
-| OnPacketHookOutsideNetMu | net.go Net.SetOnPacket, Net.Close, PacketEndpoint.writeTo | OnPacketHookCalledOutsideNetMu | on-packet-under-lock | TestNetOnPacketReentrancyAndMutationIsolation, TestNetOnPacketHoldAndPrecedence |
+| NoSchedulerCloseDeadlock | net.go Net.Close, internal/core/heap.go Scheduler.CloseLocked, Wait, run | NetCloseAndSchedulerExitCleanly | close-under-lock | TestNetCloseDuringSchedulerWake, TestNetZeroVirtualTimeCloseAndLazyScheduler, wiretest/internal/core.TestSchedulerCloseWithoutStart |
+| NoSchedulerBusySpin | internal/core/heap.go Scheduler.run | SchedulerSelectsWithoutDefaultSpin | scheduler-spin | TestNetGenuinePacketReordering |
+| LazySchedulerOnlyForDelayedPackets | net.go PacketEndpoint.sendToOneTarget, Net.scheduleReleasedLocked, flushDueLocked, internal/core/heap.go Scheduler.EnsureStartedLocked | SchedulerFlushesBeforeLazyStart, ReleaseFlushesBeforeLazyStart | lazy-start, release-lazy-start | TestNetZeroVirtualTimeCloseAndLazyScheduler, wiretest/internal/core.TestSchedulerLazyPreemptAndPostUnlock |
+| NoMissedTimerPreemption | net.go PacketEndpoint.sendToOneTarget, Net.scheduleReleasedLocked, internal/core/heap.go EventHeap.Push, Scheduler.EnsureStartedLocked, run, internal/core/notify.go NotifyChan | SchedulerWakesOnEmptyOrEarlierHead, ReleaseWakesOnEmptyOrEarlierHead, NotifyChanClosesBeforeReplace | timer-wake, release-timer-wake | TestNetEarlierPacketPreemptsSchedulerTimer, wiretest/internal/core.TestSchedulerLazyPreemptAndPostUnlock |
+| NoStrandedPacketOrReader | net.go Net.deliverLocked, PacketEndpoint.TryReadFrom, ReadFrom, SetDeadline, SetReadDeadline, closeLocked, internal/core/packet_queue.go PacketQueue.Clear, internal/core/notify.go NotifyChan | DeliverNotifiesReadable, NotifyChanClosesBeforeReplace, PacketReadFromSnapshotsUnderMuAndFlushesDue | reader-wake, notify-close, notify-order | TestNetPacketQueueOverflowAndShortenedDeadline, wiretest/internal/core.TestPacketQueueWrapResizeAndGCClear |
+| QueueBoundAndDeliveryAccounting | net.go Net.deliverLocked, PacketEndpoint.sendToOneTarget, Net.Release, Net.ReleaseAll, Net.scheduleReleasedLocked, internal/core/packet_queue.go PacketQueue.TryPush | DeliverEnforcesQueueCap, HoldReleaseConservesAccounting, ReleaseForwardsHeldPackets, ReleaseDrainsHeldPackets | queue-cap, release-partition-drop, release-empty, release-all-empty, release-all-retained, release-retained | TestNetReleaseRemovesOnlyCoveredHolds, TestNetPacketQueueOverflowAndShortenedDeadline, TestNetQueueCapAtDelivery, TestNetHoldReleaseMicroburstAndStall |
+| OnPacketHookOutsideNetMu | net.go Net.Close, PacketEndpoint.writeTo, sendToOneTarget | OnPacketHookCalledOutsideNetMu | on-packet-under-lock | TestNetOnPacketReentrancyAndMutationIsolation, TestNetOnPacketHoldAndPrecedence, TestS61TwoPhasePacketPolicy |
 
 ## WiretestFaultTeardown
 
@@ -169,15 +170,15 @@ See [wiretest bounds](../skills/wiretest-synchronization/SKILL.md). Paths are re
 
 | Invariant | Go implementation | AST facts | Mutations | Related Go tests |
 |---|---|---|---|---|
-| NoDoubleUnderlyingTeardown | fault.go FaultConn.teardownUnderlying, Close, recordTransferred, teardownDropUnlock, finishDropUnlock, Write | TeardownSerializesInFlightAndCachesResult | teardown-no-inflight-wait, teardown-no-cache | TestFaultWrappersCloseIdempotentUnderlyingCall, TestStreamDisconnectAfterBytes, TestFaultConnDropNextVirtual |
-| NoStrandedTeardownWaiter | fault.go closeOnce.do, FaultConn.runTeardown | CloseOnceClosesDoneAndCachesErr, RunTeardownDefersClearAndCloseInFlight | close-once-no-close, close-once-no-cache, run-teardown-no-close-inflight, run-teardown-cache-unconditional | TestFaultConcurrentCloseSynctestProgress, TestCloseWakesBlockedDelay |
-| TeardownResultMonotonicAndExact | fault.go resetUnderlyingConn, FaultConn.teardownUnderlying, runTeardown, Reset | ResetUnsupportedLeavesFaultConnOpen | reset-unsupported-closes-gate, reset-unsupported-fallback-close, reset-linger-unsupported-closes, reset-close-unsupported-conflated | TestFaultWrappersCloseIdempotentUnderlyingCall, TestSetFaultDynamicHealingAndReset, TestFaultConnResetViaSetLinger, TestFaultConnRealTCPReset |
+| NoDoubleUnderlyingTeardown | wrap/conn.go Conn.teardownUnderlying, Close, recordTransferred, teardownDropUnlock, finishDropUnlock, Write | TeardownSerializesInFlightAndCachesResult | teardown-no-inflight-wait, teardown-no-cache | wiretest/wrap.TestFaultWrappersCloseIdempotentUnderlyingCall, wiretest/wrap.TestStreamDisconnectAfterBytes, wiretest/wrap.TestFaultConnDropNextVirtual |
+| NoStrandedTeardownWaiter | wrap/fault.go closeOnce.do, wrap/conn.go Conn.runTeardown | CloseOnceClosesDoneAndCachesErr, RunTeardownDefersClearAndCloseInFlight | close-once-no-close, close-once-no-cache, run-teardown-no-close-inflight, run-teardown-cache-unconditional | wiretest/wrap.TestFaultConcurrentCloseSynctestProgress, wiretest/wrap.TestCloseWakesBlockedDelay |
+| TeardownResultMonotonicAndExact | wrap/conn.go resetUnderlyingConn, Conn.teardownUnderlying, runTeardown, Reset | ResetUnsupportedLeavesFaultConnOpen | reset-unsupported-closes-gate, reset-unsupported-fallback-close, reset-linger-unsupported-closes, reset-close-unsupported-conflated | wiretest/wrap.TestFaultWrappersCloseIdempotentUnderlyingCall, wiretest/wrap.TestSetFaultDynamicHealingAndReset, wiretest/wrap.TestFaultConnResetViaSetLinger, wiretest/wrap.TestFaultConnRealTCPReset |
 
 ## Fault teardown liveness
 
 | Property | When progress is required | Fairness control | Related Go test |
 |---|---|---|---|
-| FaultTeardownEventuallyCompletes | Every started teardownUnderlying or closeOnce.do call must complete | teardown-fairness | TestFaultConcurrentCloseSynctestProgress |
+| FaultTeardownEventuallyCompletes | Every started teardownUnderlying or closeOnce.do call must complete | teardown-fairness | wiretest/wrap.TestFaultConcurrentCloseSynctestProgress |
 
 ## WiretestDialQueue
 
@@ -185,17 +186,35 @@ See [wiretest bounds](../skills/wiretest-synchronization/SKILL.md). Paths are re
 
 | Invariant | Go implementation | AST facts | Mutations | Related Go tests |
 |---|---|---|---|---|
-| PendingFIFOAndNoHOLBlocking | net.go StreamListener.acceptFromNet | AcceptIteratesPendingInFIFOOrder | accept-reverse-order | TestNetMultiClientUDPRoutingAndDial, TestNetDialTriesNextAddressWhenFirstIsBlocked |
-| MultiDialBlockedTimeoutAccounting | net.go Net.unregisterListenerLocked, dialFailure, recordTCPBlockedTimeoutLocked | UnregisterClearsBlockedDialListenerAndRetainsRefused, BlockedTimeoutAttributesNetAndListener | unregister-keeps-blocked-ln, blocked-timeout-no-record, blocked-timeout-swap-held, blocked-timeout-no-listener-stats | TestNetHoldReleaseMicroburstAndStall, TestNetBlockedOperationsCloseNoLeak |
+| PendingFIFOAndNoHOLBlocking | net.go StreamListener.Accept, StreamListener.Close, Net.dialTCP | AcceptIteratesPendingInFIFOOrder, D14BoundedBacklogAndHandshakeOrder | accept-reverse-order, d14-backlog-no-cap | TestNetMultiClientUDPRoutingAndDial, TestNetDialTriesNextAddressWhenFirstIsBlocked, TestBoundedTCPAcceptBacklogAndHandshakeOrder |
+| MultiDialBlockedTimeoutAccounting | net.go StreamListener.Close, dialFailure, recordTCPBlockedTimeoutLocked | UnregisterClearsBlockedDialListenerAndRetainsRefused, BlockedTimeoutAttributesNetAndListener | unregister-keeps-blocked-ln, blocked-timeout-no-record, blocked-timeout-swap-held, blocked-timeout-no-listener-stats | TestNetHoldReleaseMicroburstAndStall, TestNetBlockedOperationsCloseNoLeak |
 | ResolveCancellationAndNoLeak | net.go Net.resolveDialTargets, Close | ResolveCancelsOnNetCloseAndDrainsAfterFunc | resolve-no-drain-done, resolve-no-post-close-check, net-close-no-cancel | TestNetDialResolveWakesOnNetClose, TestNetDialHostNameWithReentrantContext |
-| RefusedUnblockedDialNeverSucceeds | net.go Net.dialTCP, Net.syncActiveStreamsLocked, Net.refusePendingDialsLocked, Net.refuseMatchingDialsLocked, Net.RefuseDials, Net.AllowDials, Net.Close | RefuseClearsUnblockedDialsUnderLock | refuse-skips-blocked-dials, refuse-split-lock | TestNetRefuseAndAllowDials, TestNetRefuseInteractionWithBlockers |
-| HandshakeRespectsTimerAndBlockers | net.go Net.Listen, Net.dialTCP, Net.waitHandshakeDelayLocked, Net.unregisterListenerLocked | HandshakeWaitsOutsideNetMuAndRespectsBlockers, HandshakeBlockedIgnoresClosedListener | handshake-skip-delay, handshake-watch-closed-ln-while-blocked | TestNetHandshakeDelayBasicAndEntrypoints, TestNetHandshakeDelayCancellationAndCloses, TestNetHandshakeDelayBlockersAndStats |
+| RefusedUnblockedDialNeverSucceeds | net.go Net.dialTCP, Net.syncActiveStreamsLocked, Net.refusePendingDialsLocked, Net.RefuseDials, Net.AllowDials, Net.Close, Net.crashHost, Net.setHostPaused, host.go Host.Crash, Pause, Resume | RefuseClearsUnblockedDialsUnderLock, D15HostCrashAndPauseSemantics | refuse-skips-blocked-dials, refuse-split-lock, d15-crash-no-refuse | TestNetRefuseAndAllowDials, TestNetRefuseInteractionWithBlockers, TestHostPauseResumeAndCrash |
+| HandshakeRespectsTimerAndBlockers | net.go Net.listenOnHost, Net.dialTCP, Net.waitHandshakeDelayLocked | HandshakeWaitsOutsideNetMuAndRespectsBlockers, HandshakeBlockedIgnoresClosedListener | handshake-skip-delay, handshake-watch-closed-ln-while-blocked | TestNetHandshakeDelayBasicAndEntrypoints, TestNetHandshakeDelayCancellationAndCloses, TestNetHandshakeDelayBlockersAndStats |
 
 ## Dial queue liveness
 
 | Property | When progress is required | Fairness control | Related Go test |
 |---|---|---|---|
 | ResolveEventuallyExitsOnClose | A resolveDialTargets call blocked during Net.Close must cancel and exit | resolve-close-fairness | TestNetDialResolveWakesOnNetClose |
+
+## StreamctlGate
+
+See [wiretest bounds](../skills/wiretest-synchronization/SKILL.md). Paths are relative to `wiretest/`.
+
+| Invariant | Go implementation | AST facts | Mutations | Related Go tests |
+|---|---|---|---|---|
+| GateNoLockInversion | internal/streamctl/gate.go Gate, PreTransferHook, DisconnectReset, MarkClosed, MarkDisconnected, SyncFromBase | GateNeverLocksNetMu, GatePreTransferOutsideMu, GateLifecycleHooksOutsideMu | gate-locks-net-mu, gate-pre-transfer-under-mu, gate-lifecycle-under-mu | wiretest/internal/streamctl.TestGatePreTransferAndLifecycleHooksOutsideLock, wiretest/internal/streamctl.TestGateDisconnectResetHook |
+| GateDirExclusive | internal/streamctl/gate.go Gate.AcquireDir, ReleaseDir, ClearDropOnRelease | GateAcquireSerializesAndReleases, GateClearDropOnReleaseAtomic | gate-clear-drop-after-unlock | wiretest/internal/streamctl.TestGateAcquireDirSerializationAndWake, wiretest/internal/streamctl.TestGateAcquireDirConcurrentRace, wiretest/internal/streamctl.TestGateClearDropOnReleaseAtomic |
+| GateCancelPriorityOverReady | internal/core/pipe.go pipeHalf.localReadErrLocked, PipeEnd.Read | CoreReadChecksCancelBeforeReady | core-read-cancel-after-ready | wiretest/internal/core.TestPipeReadCancelPriorityOverReadyBytes |
+| GateClosedMonotonic | internal/streamctl/gate.go Gate.markClosedLocked, markDisconnectedLocked, inspectLocked, dirStateErrLocked, AcquireDir, pipe.go baseSnapFromCore, StreamConn.Read, Write | GateAbortedReturnsWithoutSpin | gate-aborted-spin | wiretest/internal/streamctl.TestGateHalfCloseAndSyncFromBase, wiretest/internal/streamctl.TestGateAbortedPrecedenceAndNoBusySpin |
+| GateNoStrandedWaiter | internal/streamctl/gate.go Gate.Fail, Stall, ArmDrop, ClearDropIfToken, markClosedLocked, markDisconnectedLocked, mergeDirLocked, AcquireDir, ReleaseDir, notifyChan, pipe.go StreamConn.Read, Write | GateCtrlNotifiesCancelAndWake, GateAcquireSerializesAndReleases, GateNotifyChanClosesBeforeReplace, GateAbortedReturnsWithoutSpin, GateBaseWakeOnStall | gate-ctrl-no-notify, gate-acquire-no-busy, gate-base-wake-drop | wiretest/internal/streamctl.TestGateFailStallAndCancelCh, wiretest/internal/streamctl.TestGateDropTokens, wiretest/internal/streamctl.TestGateAcquireDirSerializationAndWake, wiretest/internal/streamctl.TestGateBaseWakePreserved |
+
+## Streamctl gate liveness
+
+| Property | When progress is required | Fairness control | Related Go test |
+|---|---|---|---|
+| GateAcquireEventuallyExits | A caller blocked in AcquireDir, PreTransferHook, or transfer must eventually exit | gate-fairness | wiretest/internal/streamctl.TestGateAcquireDirSerializationAndWake |
 
 ## WaitForNotification
 
@@ -220,7 +239,7 @@ See [WaitFor notification bounds](../skills/waitfor-notification/SKILL.md). Cove
 ## WiretestNetDial
 
 See [wiretest FizzBee bounds](../skills/wiretest-fizzbee-mbt/SKILL.md). Paths are relative to `wiretest/`.
-[WiretestNetDial.fizz](../skills/wiretest-fizzbee-mbt/model/WiretestNetDial.fizz) explores 29,104 unique states for one `NetSwitch` role over fixed client and server addresses, directional partitions, client isolation, directional holds, dial refusal and immediate unblock-then-allow, optional `StreamConfig.HandshakeDelay`, listener lifecycle, and up to two dials.
+[WiretestNetDial.fizz](../skills/wiretest-fizzbee-mbt/model/WiretestNetDial.fizz) explores 28,812 unique states for one `NetSwitch` role over fixed client and server addresses, directional partitions, client isolation, directional holds, dial refusal and immediate unblock-then-allow, optional `StreamConfig.HandshakeDelay`, listener lifecycle (bounded TCP accept backlog per `D14`), and up to two dials.
 The Go adapter drives `wiretest.Net` inside `testing/synctest` bubbles and compares state snapshots after every action.
 `TestFizzBeeMBTDetectsMutations` mutates `wiretest/net.go` through a Go build overlay, including `cancel-port-leak` to check client port release on blocked-dial cancellation.
 `TestFizzBeeModelDetectsInvariantViolation` removes `maybe_unblock_dial` from `HealAll` in a temporary copy of the model.
@@ -229,23 +248,24 @@ The Go adapter drives `wiretest.Net` inside `testing/synctest` bubbles and compa
 |---|---|---|---|
 | BlockedDialRequiresBlocker | net.go Net.dialTCP, SetPartition, Isolate, Rejoin, HealAll, Hold, Release, ReleaseAll | fizzbee-unblock-guard, bypass-block-guard | TestNetHoldReleaseMicroburstAndStall, TestNetPartialHealAndValidationPanics, TestNetRejoinKeepsPartitions |
 | OpenListenerStatsParity | net.go Net.recordTCPBlockedTimeoutLocked, Net.StreamStats, StreamListener.Stats | hold-counts-as-partition | TestNetHoldReleaseMicroburstAndStall, TestNetCanceledDialDoesNotCountAsTimeout |
-| DialedEqualsAccepted | net.go Net.dialTCP, StreamListener.acceptFromNet, StreamListener.Accept | - | TestNetMultiClientUDPRoutingAndDial, TestNetTCPClientPortReusableAfterClose |
-| NetStatsGeListenerStats | net.go Net.recordTCPBlockedTimeoutLocked, Net.dialFailure, Net.syncPendingDialsLocked, Net.unregisterListenerLocked, StreamListener.Close | - | TestNetHoldReleaseMicroburstAndStall, TestNetBlockedOperationsCloseNoLeak |
-| NoAwaitAcceptWithoutListener | net.go Net.dialTCP, StreamListener.Close | - | TestNetBlockedOperationsCloseNoLeak, TestNetAddressErrorsRebindAndIPv6 |
-| NoAcceptWaitingWhenAwaitAcceptOrClosed | net.go Net.dialTCP, StreamListener.Accept, StreamListener.Close | - | TestNetBlockedOperationsCloseNoLeak, TestNetAddressErrorsRebindAndIPv6 |
-| OpenConnRequiresAccepted | net.go Net.dialTCP, StreamListener.acceptFromNet, StreamListener.Accept | - | TestNetMultiClientUDPRoutingAndDial, TestNetPendingDialKeepsStreamConfig |
-| NoAwaitAcceptWhenRefused | net.go Net.dialTCP, Net.syncActiveStreamsLocked, Net.refusePendingDialsLocked, Net.refuseMatchingDialsLocked, Net.RefuseDials, Net.AllowDials | - | TestNetRefuseAndAllowDials, TestNetRefuseInteractionWithBlockers |
+| DialedGeAccepted | net.go Net.dialTCP, StreamListener.Accept | - | TestNetMultiClientUDPRoutingAndDial, TestNetTCPClientPortReusableAfterClose |
+| BacklogRequiresUnacceptedDial | net.go Net.dialTCP, StreamListener.Accept, StreamListener.Close | - | TestBoundedTCPAcceptBacklogAndHandshakeOrder, TestNetMultiClientUDPRoutingAndDial |
+| NetStatsGeListenerStats | net.go Net.recordTCPBlockedTimeoutLocked, Net.dialFailure, Net.syncPendingDialsLocked, StreamListener.Close | - | TestNetHoldReleaseMicroburstAndStall, TestNetBlockedOperationsCloseNoLeak |
+| NoBacklogWithoutListener | net.go Net.dialTCP, StreamListener.Close | - | TestNetBlockedOperationsCloseNoLeak, TestNetAddressErrorsRebindAndIPv6, TestBoundedTCPAcceptBacklogAndHandshakeOrder |
+| NoAcceptWaitingWhenBacklogOrClosed | net.go Net.dialTCP, StreamListener.Accept, StreamListener.Close | - | TestNetBlockedOperationsCloseNoLeak, TestNetAddressErrorsRebindAndIPv6 |
+| OpenConnRequiresAccepted | net.go Net.dialTCP, StreamListener.Accept | - | TestNetMultiClientUDPRoutingAndDial, TestNetPendingDialKeepsStreamConfig |
+| NoBacklogResetWithOpenListener | net.go StreamListener.Close | - | TestBoundedTCPAcceptBacklogAndHandshakeOrder |
 | NoHandshakingWithoutListener | net.go Net.dialTCP, Net.waitHandshakeDelayLocked, StreamListener.Close | - | TestNetHandshakeDelayCancellationAndCloses, TestNetHandshakeDelayBlockersAndStats |
 | NoHandshakingWhenRefused | net.go Net.dialTCP, Net.waitHandshakeDelayLocked, Net.syncActiveStreamsLocked, Net.RefuseDials, Net.AllowDials | - | TestNetHandshakeDelayCancellationAndCloses, TestNetHandshakeDelayBlockersAndStats |
 
 ## WiretestNetDial MBT
 
-Trace-level contracts checked by `fizzbee-mbt-runner` action sequences beyond the 10 `always assertion` state invariants.
+Trace-level contracts checked by `fizzbee-mbt-runner` action sequences beyond the 11 `always assertion` state invariants.
 
 | Property | Go implementation | Mutations | Related Go tests |
 |---|---|---|---|
 | PortReservationAndReuse | net.go Net.dialTCP, Net.removeStream | cancel-port-leak | TestNetTCPClientPortReusableAfterClose, TestNetAddressErrorsRebindAndIPv6 |
-| UnblockThenAllowRefusal | net.go Net.syncActiveStreamsLocked, Net.refusePendingDialsLocked, Net.refuseMatchingDialsLocked, Net.RefuseDials, Net.AllowDials | refuse-skips-blocked-dials | TestNetRefuseInteractionWithBlockers |
+| UnblockThenAllowRefusal | net.go Net.syncActiveStreamsLocked, Net.refusePendingDialsLocked, Net.RefuseDials, Net.AllowDials | refuse-skips-blocked-dials | TestNetRefuseInteractionWithBlockers |
 
 ## NetconfSessionProtocol
 

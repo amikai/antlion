@@ -14,6 +14,7 @@ import (
 
 	"github.com/amikai/testkit/smtptest"
 	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/wrap"
 )
 
 const emersionData = "Subject: from go-smtp\r\n\r\n" + body
@@ -78,7 +79,7 @@ func TestEmersionGoSMTPRejected(t *testing.T) {
 
 func TestEmersionGoSMTPResetOnDisconnect(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		ln := wiretest.WrapListener(wiretest.NewPipeListener(), wiretest.StreamFault{
+		ln := wrap.WrapListener(wiretest.NewPipeListener(), wrap.StreamFault{
 			DisconnectAfterBytes: 64,
 			ResetOnDisconnect:    true,
 			Direction:            wiretest.DirInbound,

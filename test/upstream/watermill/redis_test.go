@@ -41,7 +41,7 @@ func TestRedisFanOutReconnect(t *testing.T) {
 				t.Skip("upstream bug in ThreeDotsLabs/watermill-redisstream v1.4.5, not reported yet: a fan-out subscriber that has received nothing yet skips the messages published while it reconnects")
 			}
 			testRedis(t, func(t *testing.T, vnet *wiretest.Net) {
-				publisher, subscriber := vnet.Dialer("10.0.0.1"), vnet.Dialer("10.0.0.2")
+				publisher, subscriber := vnet.NewHost("10.0.0.1"), vnet.NewHost("10.0.0.2")
 				pub, err := redisstream.NewPublisher(redisstream.PublisherConfig{Client: redisClient(publisher)}, nil)
 				require.NoError(t, err)
 				defer pub.Close()
@@ -90,7 +90,7 @@ func TestRedisRefusedClaims(t *testing.T) {
 				t.Skip("upstream bug in ThreeDotsLabs/watermill-redisstream v1.4.5, https://github.com/ThreeDotsLabs/watermill/issues/732: a new subscriber reads nothing while ShouldClaimPendingMessage refuses a full page of pending messages")
 			}
 			testRedis(t, func(t *testing.T, vnet *wiretest.Net) {
-				client := redisClient(vnet.Dialer("10.0.0.1"))
+				client := redisClient(vnet.NewHost("10.0.0.1"))
 				pub, err := redisstream.NewPublisher(redisstream.PublisherConfig{Client: client}, nil)
 				require.NoError(t, err)
 				defer pub.Close()
@@ -105,7 +105,7 @@ func TestRedisRefusedClaims(t *testing.T) {
 				time.Sleep(2 * redisstream.DefaultMaxIdleTime)
 
 				sub, err := redisstream.NewSubscriber(redisstream.SubscriberConfig{
-					Client:                    redisClient(vnet.Dialer("10.0.0.2")),
+					Client:                    redisClient(vnet.NewHost("10.0.0.2")),
 					ConsumerGroup:             "group",
 					ClaimBatchSize:            batch,
 					ShouldClaimPendingMessage: func(redis.XPendingExt) bool { return false },
@@ -143,7 +143,7 @@ func testRedis(t *testing.T, f func(t *testing.T, vnet *wiretest.Net)) {
 	})
 }
 
-func redisClient(dialer *wiretest.Dialer) *redis.Client {
+func redisClient(dialer *wiretest.Host) *redis.Client {
 	return redis.NewClient(&redis.Options{
 		Addr:            "10.0.1.1:6379",
 		Protocol:        2,

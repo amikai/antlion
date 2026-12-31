@@ -126,7 +126,7 @@ func TestCMuxBug_HTTP1FastBlocksShortMessage(t *testing.T) {
 			_ = ln.Close()
 		}()
 
-		cli, err := vnet.Dialer("10.0.0.1").DialContext(t.Context(), "tcp", "10.0.1.1:8080")
+		cli, err := vnet.NewHost("10.0.0.1").DialContext(t.Context(), "tcp", "10.0.1.1:8080")
 		require.NoError(t, err)
 		defer func() { _ = cli.Close() }()
 

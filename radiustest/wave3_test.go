@@ -339,7 +339,7 @@ func TestRadSecTLSAndTCPTransportsAndDualMode(t *testing.T) {
 			}
 		}()
 		bad := NewUnstartedServer(t)
-		bad.Conn = udpOnly
+		bad.PacketConn = udpOnly
 		bad.TLS = &tls.Config{}
 		bad.Start()
 	}()
@@ -366,7 +366,7 @@ func TestRadSecTLSAndTCPTransportsAndDualMode(t *testing.T) {
 	}
 	dual := NewUnstartedServer(t)
 	dual.Secret = DefaultRadSecSecret
-	dual.Conn = udpConn
+	dual.PacketConn = udpConn
 	dual.Listener = tcpLn
 	dual.TLS = &tls.Config{}
 	dual.Start()
@@ -405,7 +405,7 @@ func TestRadSecTLSAndTCPTransportsAndDualMode(t *testing.T) {
 	}
 	dualTCP := NewUnstartedServer(t)
 	dualTCP.Secret = "dual-tcp-secret"
-	dualTCP.Conn = udpConn2
+	dualTCP.PacketConn = udpConn2
 	dualTCP.Listener = tcpLn2
 	dualTCP.Start()
 	defer dualTCP.Close()

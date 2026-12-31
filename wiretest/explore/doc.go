@@ -28,24 +28,29 @@
 // Transport hooks and operation-boundary hooks compose on the same [wiretest.Net]
 // or standalone listener without modifying core wiretest files:
 //
-//   - [T.AttachNet], [T.HookPackets], and [T.HookAccept] share a unified
-//     multiplexer on [*wiretest.Net]. [T.TrackListenerAccept] and
-//     [T.HookListenerAccept] attach directly to a [*wiretest.StreamListener].
+//   - [T.AttachNet], [T.HookPackets], and [T.HookAccept] register hooks on
+//     [*wiretest.Net] via [wiretest.Net.AddPacketHook] and
+//     [wiretest.Net.AddConnHook]. [T.TrackListenerAccept] and
+//     [T.HookListenerAccept] attach directly to a [*wiretest.StreamListener]
+//     via [wiretest.StreamListener.AddConnHook].
 //   - [T.WrapConn] and [T.WrapListener] explore per-transfer Read and Write
-//     faults while forwarding [wiretest.FaultControl] controls and virtual
-//     DialContext methods. [T.WrapDialContext] explores client dial failures
-//     and optional stream faults on established connections.
+//     faults while forwarding [FaultControl] controls and virtual DialContext
+//     methods. Plain [net.Conn] values are wrapped with [wrap.WrapConn].
+//     [T.WrapDialContext] explores client dial failures and optional stream
+//     faults on established connections.
 //   - [T.Op], [T.RunOp], [T.BeginOp], [T.FailBefore], and [T.FailAfter] split
 //     pre-commit abort ([OpFailBefore]) from post-commit reply loss
 //     ([OpFailAfter]). Pairing [OpFailAfter] with [T.DropReplyConn],
 //     [T.DropReplyAddr], or [T.DropReplyPacket] lets a protocol server commit
 //     its state change and drop the outbound TCP or UDP reply without double
 //     counting the dropped reply as a separate transport fault site. Unwrapped
-//     [wiretest.FaultControl] endpoints support at most one armed outbound drop
-//     per connection lifetime because unwrapped writes bypass [explore]. Wrap
+//     [FaultControl] endpoints support at most one armed outbound drop per
+//     connection lifetime because unwrapped writes bypass [explore]. Wrap
 //     persistent connections with [T.WrapListener] or [T.WrapConn] to explore
 //     [wiretest.DropSilent] retries or queue multiple reply drops on one
 //     connection.
+//   - [AcceptCutAfterBytes] configures byte-count disconnects via
+//     [wiretest.StreamConn.CutAfterBytes].
 //
 // # Single-line replay
 //

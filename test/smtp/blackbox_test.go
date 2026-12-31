@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/amikai/testkit/smtptest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/wrap"
 )
 
 func TestBlackboxExporterProbeTCPSMTPInterop(t *testing.T) {
@@ -27,7 +27,7 @@ func TestBlackboxExporterProbeTCPSMTPInterop(t *testing.T) {
 	t.Run("starttls_upgrade_over_segmented_stream", func(t *testing.T) {
 		rawLn, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
-		segLn := wiretest.WrapListener(rawLn, wiretest.StreamFault{
+		segLn := wrap.WrapListener(rawLn, wrap.StreamFault{
 			MaxSegment: 4,
 			Delay:      time.Millisecond,
 		})

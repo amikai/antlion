@@ -20,7 +20,7 @@ func TestNetActiveConnectionsSelectorsAndDeduplication(t *testing.T) {
 			ln2 := vnet.MustListen("tcp", "10.0.1.1:8081")
 			ln6 := vnet.MustListen("tcp6", "[fd00::2]:8443")
 
-			d1 := vnet.Dialer("10.0.0.1")
+			d1 := vnet.NewHost("10.0.0.1")
 			srv1Ch := make(chan net.Conn, 1)
 			go func() {
 				c, err := ln1.Accept()
@@ -50,7 +50,7 @@ func TestNetActiveConnectionsSelectorsAndDeduplication(t *testing.T) {
 				want  int
 			}{
 				{"zero-arg whole Net", nil, 3},
-				{"Dialer.Addr()", []net.Addr{d1.Addr()}, 1},
+				{"Host.Addr()", []net.Addr{d1.Addr()}, 1},
 				{"server IPAddr", []net.Addr{ipAddr("10.0.1.1")}, 2},
 				{"server TCPAddr port 0", []net.Addr{&net.TCPAddr{IP: net.ParseIP("10.0.1.1"), Port: 0}}, 2},
 				{"ln1.Addr()", []net.Addr{ln1.Addr()}, 1},
@@ -280,11 +280,11 @@ func TestNetActiveConnectionsLifecycleAndCloseSemantics(t *testing.T) {
 			}
 			srv4.Close()
 			if got := vnet.ActiveConnections(); got != 1 {
-				t.Fatalf("after FaultConn srv4.Close = %d, want 1", got)
+				t.Fatalf("after StreamConn srv4.Close = %d, want 1", got)
 			}
 			cli4.Close()
 			if got := vnet.ActiveConnections(); got != 0 {
-				t.Fatalf("after FaultConn both closed = %d, want 0", got)
+				t.Fatalf("after StreamConn both closed = %d, want 0", got)
 			}
 		})
 	})

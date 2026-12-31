@@ -192,7 +192,7 @@ var silent = rabbitmq.WithPublisherOptionsLogger(silentLogger{})
 // declares anything, confirms messages, and delivers ten messages to each consumer.
 type rabbitMQ struct {
 	vnet *wiretest.Net
-	host *wiretest.Dialer // the client's host
+	host *wiretest.Host // the client's host
 
 	refuseExchange atomic.Bool  // answer exchange.declare with 404
 	declareDelay   atomic.Int64 // wait before exchange.declare-ok, in nanoseconds
@@ -205,7 +205,7 @@ type rabbitMQ struct {
 func newRabbitMQ(t *testing.T) (*rabbitMQ, *rabbitmq.Conn) {
 	t.Helper()
 	vnet := wiretest.NewNet(1)
-	b := &rabbitMQ{vnet: vnet, host: vnet.Dialer("10.0.0.1")}
+	b := &rabbitMQ{vnet: vnet, host: vnet.NewHost("10.0.0.1")}
 	listener := vnet.MustListen("tcp", "10.0.1.1:5672")
 	go func() {
 		for {

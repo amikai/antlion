@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/wrap"
 	"github.com/hashicorp/yamux"
 )
 
@@ -181,7 +182,7 @@ func TestYamuxNetMultiplexedStreams(t *testing.T) {
 	ln := vn.MustListen("tcp", "127.0.0.1:0")
 	t.Cleanup(func() { _ = ln.Close() })
 
-	srvSess, cliSess, _, _ := dialAndAcceptYamux(
+	srvSess, cliSess, srvConn, _ := dialAndAcceptYamux(
 		t,
 		ln.Accept,
 		func() (net.Conn, error) { return vn.Dial("tcp", ln.Addr().String()) },
@@ -193,11 +194,10 @@ func TestYamuxNetMultiplexedStreams(t *testing.T) {
 	if stats.SegmentedConns != 1 || stats.DelayedConns != 1 {
 		t.Fatalf("expected 1 segmented and 1 delayed conn, got %+v", stats)
 	}
-	faults := ln.Faults()
-	if len(faults) != 1 || faults[0].MaxSegment <= 0 || faults[0].MaxSegment > 7 {
-		t.Fatalf("unexpected drawn faults: %+v", faults)
+	info, ok := vn.ConnInfo(srvConn)
+	if !ok || info.Seq == 0 {
+		t.Fatalf("expected ConnInfo for accepted stream, got ok=%v info=%+v", ok, info)
 	}
-	t.Logf("drawn StreamFault: MaxSegment=%d Delay=%v", faults[0].MaxSegment, faults[0].Delay)
 
 	srvWG := startYamuxEchoServer(t, srvSess, 4096)
 	t.Cleanup(func() {
@@ -221,18 +221,22 @@ func TestYamuxNetMultiplexedStreams(t *testing.T) {
 
 func TestYamuxWrapListenerPipeListenerSegmentation(t *testing.T) {
 	pipeLn := wiretest.NewPipeListener()
-	ln := wiretest.WrapListener(pipeLn, wiretest.StreamFault{
+	ln := wrap.WrapListener(pipeLn, wrap.StreamFault{
 		MaxSegment: 7,
 		Seed:       42,
 	})
 	t.Cleanup(func() { _ = ln.Close() })
 
+	cfg := yamuxConfig(false)
+	// deadlocktest lock-graph tracking slows 300k+ 7-byte segments across 2 MiB
+	// past yamux's default 10s real-time write timeout.
+	cfg.ConnectionWriteTimeout = 30 * time.Second
 	srvSess, cliSess, _, _ := dialAndAcceptYamux(
 		t,
 		ln.Accept,
 		func() (net.Conn, error) { return ln.DialContext(context.Background(), "pipe", "") },
-		yamuxConfig(false),
-		yamuxConfig(false),
+		cfg,
+		cfg,
 	)
 
 	srvWG := startYamuxEchoServer(t, srvSess, 8192)

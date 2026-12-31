@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/wrap"
 
 	"github.com/god-jason/iot-master/pkg/beeq"
 )
@@ -129,9 +130,9 @@ func TestBeeQFragmentedConnectClosesConnection(t *testing.T) {
 	}
 	defer rawConn.Close()
 
-	// Wrap client TCP conn with wiretest.FaultConn to fragment outbound writes
+	// Wrap client TCP conn with wrap.Conn to fragment outbound writes
 	// into 5-byte TCP segments separated by 30ms.
-	faultConn := wiretest.WrapConn(rawConn, wiretest.StreamFault{
+	faultConn := wrap.WrapConn(rawConn, wrap.StreamFault{
 		MaxSegment: 5,
 		Delay:      30 * time.Millisecond,
 		Direction:  wiretest.DirOutbound,

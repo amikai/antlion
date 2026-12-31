@@ -1,14 +1,21 @@
 package wiretest
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"net"
 	"net/netip"
 	"slices"
+	"syscall"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/amikai/testkit/wiretest/internal/streamctl"
 )
 
 // SetPartition, HealAll, CloseConnections, and Close wake blocked goroutines
@@ -107,24 +114,26 @@ func TestNetCutConnectionsOrderIsStable(t *testing.T) {
 			var got, want []uint16
 			n.mu.Lock()
 			for i := count; i > 0; i-- {
+				seq := uint64(i)
 				cliAP := netip.AddrPortFrom(cliHost, uint16(1000+i))
 				port := cliAP.Port()
 				var srv, cli *StreamConn
 				srv, cli = newAddressedPipePair(DefaultPipeBufferSize, DefaultPipeBufferSize, tcpAddrFromAddrPort(srvAP), tcpAddrFromAddrPort(cliAP), func() {
 					got = append(got, port)
-					n.removeStream(srv, cliAP)
+					n.removeStream(srv, defaultHostID, cliAP, seq)
 				})
 				n.streams[srv] = &activeStream{
+					seq:      seq,
 					accepted: true,
+					cliHost:  defaultHostID,
+					srvHost:  defaultHostID,
 					dialedAP: cliAP,
 					cliAP:    cliAP,
 					srvAP:    srvAP,
-					cliToSrv: cli.w,
-					srvToCli: srv.w,
 					srvConn:  srv,
 					cliConn:  cli,
 				}
-				n.tcpClientPorts[cliAP] = true
+				n.tcpClientPorts[hostAddrPort{host: defaultHostID, ap: cliAP}] = seq
 				want = append(want, port)
 			}
 			n.mu.Unlock()
@@ -138,4 +147,46 @@ func TestNetCutConnectionsOrderIsStable(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStreamConnDisconnectResetHook(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		vnet := NewNet(2143)
+		defer vnet.Close()
+		vnet.SetStreamConfig(StreamConfig{MinDelay: 10 * time.Millisecond})
+		ln := vnet.MustListen("tcp", "10.0.1.3:8080")
+		defer ln.Close()
+
+		cli, err := vnet.Dial("tcp", "10.0.1.3:8080")
+		if err != nil {
+			t.Fatalf("Dial: %v", err)
+		}
+		defer cli.Close()
+		srv, err := ln.Accept()
+		if err != nil {
+			t.Fatalf("Accept: %v", err)
+		}
+		defer srv.Close()
+
+		if _, err := cli.Write([]byte("1234")); err != nil {
+			t.Fatalf("cli.Write: %v", err)
+		}
+		gate, ok := streamctl.Lookup(cli)
+		if !ok {
+			t.Fatal("streamctl.Lookup(cli) = false, want true")
+		}
+		if err := gate.DisconnectReset(); err != nil {
+			t.Fatalf("gate.DisconnectReset() = %v, want nil", err)
+		}
+		if _, err := cli.Write([]byte("x")); !errors.Is(err, ErrDisconnected) {
+			t.Fatalf("cli.Write after DisconnectReset = %v, want ErrDisconnected", err)
+		}
+		if got := gate.Inspect(cli.(*StreamConn).inspectBase()).Gate; got != streamctl.GateDisconnected {
+			t.Fatalf("gate state = %v, want GateDisconnected", got)
+		}
+		got, rerr := io.ReadAll(srv)
+		if string(got) != "1234" || !errors.Is(rerr, syscall.ECONNRESET) {
+			t.Fatalf("srv ReadAll after DisconnectReset = (%q, %v), want (1234, ECONNRESET)", got, rerr)
+		}
+	})
 }

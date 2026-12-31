@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/wrap"
 	"github.com/bluenviron/gortsplib/v5"
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/conn"
@@ -195,7 +196,7 @@ func TestGortsplibServerCloseBlocksOnStalledPeer(t *testing.T) {
 		vnet := wiretest.NewNet(1)
 		defer vnet.Close()
 
-		var acceptedConn atomic.Pointer[wiretest.FaultConn]
+		var acceptedConn atomic.Pointer[wrap.Conn]
 		entered := make(chan struct{})
 		release := make(chan struct{})
 		srv := &gortsplib.Server{
@@ -207,7 +208,7 @@ func TestGortsplibServerCloseBlocksOnStalledPeer(t *testing.T) {
 					return nil, err
 				}
 				return &acceptWrapListener{ln, func(c net.Conn) net.Conn {
-					fc := wiretest.WrapConn(c, wiretest.StreamFault{})
+					fc := wrap.WrapConn(c, wrap.StreamFault{})
 					acceptedConn.Store(fc)
 					return tcpAddrConn{fc}
 				}}, nil

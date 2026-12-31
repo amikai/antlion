@@ -50,12 +50,12 @@ role NetSwitch:
             self.accepted += 1
             self.last_err = "none"
         else:
-            self.dial_state = "await_accept"
+            self.dial_state = "backlog"
+            self.dialed += 1
+            self.last_err = "none"
 
     atomic func maybe_block_dial():
-        if self.dial_state == "await_accept":
-            self.dial_state = "queued_blocked"
-        elif self.dial_state == "handshaking":
+        if self.dial_state == "handshaking":
             self.dial_state = "handshaking_blocked"
 
     atomic func maybe_unblock_dial():
@@ -75,7 +75,7 @@ role NetSwitch:
                     self.last_err = "refused"
                 else:
                     self.dial_state = "handshaking"
-            elif self.dial_state == "handshaking_done_blocked" or self.dial_state == "queued_blocked":
+            elif self.dial_state == "handshaking_done_blocked":
                 self.complete_unblocked_dial()
 
     atomic action SetPartC2S:
@@ -168,7 +168,7 @@ role NetSwitch:
     atomic action RefuseSrv:
         if not self.refused_srv:
             self.refused_srv = True
-            if self.dial_state == "await_accept" or self.dial_state == "handshaking":
+            if self.dial_state == "handshaking":
                 self.dial_state = "idle"
                 self.last_err = "refused"
         else:
@@ -231,9 +231,8 @@ role NetSwitch:
 
     atomic action StartAccept:
         if self.listener_open and not self.accept_waiting and self.dial_state != "open":
-            if self.dial_state == "await_accept":
+            if self.dial_state == "backlog":
                 self.dial_state = "open"
-                self.dialed += 1
                 self.accepted += 1
                 self.last_err = "none"
             else:
@@ -247,8 +246,6 @@ role NetSwitch:
             or self.dial_state == "handshaking"
             or self.dial_state == "handshaking_blocked"
             or self.dial_state == "handshaking_done_blocked"
-            or self.dial_state == "await_accept"
-            or self.dial_state == "queued_blocked"
         ):
             self.dial_state = "idle"
             self.last_err = "canceled"
@@ -258,35 +255,26 @@ role NetSwitch:
     atomic action TimeoutDial:
         if (
             self.dial_state == "blocked"
-            or (self.dial_state == "handshaking" and not self.accept_waiting)
             or self.dial_state == "handshaking_blocked"
             or self.dial_state == "handshaking_done_blocked"
-            or self.dial_state == "await_accept"
-            or self.dial_state == "queued_blocked"
         ):
-            if (
-                self.dial_state == "blocked"
-                or self.dial_state == "handshaking_blocked"
-                or self.dial_state == "handshaking_done_blocked"
-                or self.dial_state == "queued_blocked"
-            ):
-                part = self.is_partitioned()
-                count_ln = self.listener_open or self.dial_state == "queued_blocked"
-                if part:
-                    self.net_partitioned += 1
-                    if count_ln:
-                        self.ln_partitioned += 1
-                else:
-                    self.net_held += 1
-                    if count_ln:
-                        self.ln_held += 1
+            part = self.is_partitioned()
+            count_ln = self.listener_open
+            if part:
+                self.net_partitioned += 1
+                if count_ln:
+                    self.ln_partitioned += 1
+            else:
+                self.net_held += 1
+                if count_ln:
+                    self.ln_held += 1
             self.dial_state = "idle"
             self.last_err = "deadline"
         else:
             pass
 
     atomic action CloseConn:
-        if self.dial_state == "open":
+        if self.dial_state == "open" or self.dial_state == "backlog_reset":
             self.dial_state = "idle"
         else:
             pass
@@ -295,9 +283,12 @@ role NetSwitch:
         if self.listener_open:
             self.listener_open = False
             self.accept_waiting = False
-            if self.dial_state == "await_accept" or self.dial_state == "handshaking":
+            if self.dial_state == "handshaking":
                 self.dial_state = "idle"
                 self.last_err = "refused"
+            elif self.dial_state == "backlog":
+                self.dial_state = "backlog_reset"
+                self.last_err = "reset"
         else:
             pass
 
@@ -312,7 +303,6 @@ always assertion BlockedDialRequiresBlocker:
             net.dial_state != "blocked"
             and net.dial_state != "handshaking_blocked"
             and net.dial_state != "handshaking_done_blocked"
-            and net.dial_state != "queued_blocked"
         )
         or net.part_c2s
         or net.part_s2c
@@ -326,23 +316,26 @@ always assertion OpenListenerStatsParity:
         net.net_partitioned == net.ln_partitioned and net.net_held == net.ln_held
     )
 
-always assertion DialedEqualsAccepted:
-    return net.dialed == net.accepted
+always assertion DialedGeAccepted:
+    return net.dialed >= net.accepted
+
+always assertion BacklogRequiresUnacceptedDial:
+    return (net.dial_state != "backlog" and net.dial_state != "backlog_reset") or net.dialed > net.accepted
 
 always assertion NetStatsGeListenerStats:
     return net.net_partitioned >= net.ln_partitioned and net.net_held >= net.ln_held
 
-always assertion NoAwaitAcceptWithoutListener:
-    return net.listener_open or net.dial_state != "await_accept"
+always assertion NoBacklogWithoutListener:
+    return net.listener_open or net.dial_state != "backlog"
 
-always assertion NoAcceptWaitingWhenAwaitAcceptOrClosed:
-    return not net.accept_waiting or (net.listener_open and net.dial_state != "await_accept")
+always assertion NoAcceptWaitingWhenBacklogOrClosed:
+    return not net.accept_waiting or (net.listener_open and net.dial_state != "backlog")
 
 always assertion OpenConnRequiresAccepted:
     return net.dial_state != "open" or net.accepted > 0
 
-always assertion NoAwaitAcceptWhenRefused:
-    return not net.refused_srv or net.dial_state != "await_accept"
+always assertion NoBacklogResetWithOpenListener:
+    return not net.listener_open or net.dial_state != "backlog_reset"
 
 always assertion NoHandshakingWithoutListener:
     return net.listener_open or net.dial_state != "handshaking"

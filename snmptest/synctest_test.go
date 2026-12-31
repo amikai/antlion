@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/wrap"
 )
 
 func TestSynctestAgentDelayAndCloseCancelsDelay(t *testing.T) {
@@ -17,7 +18,7 @@ func TestSynctestAgentDelayAndCloseCancelsDelay(t *testing.T) {
 		defer cliConn.Close()
 
 		agent := NewUnstartedAgent(t)
-		agent.Conn = srvConn
+		agent.PacketConn = srvConn
 		agent.Set("1.3.6.1.2.1.1.1.0", OctetString("virtual-clock"))
 		agent.SetDelay(5 * time.Second)
 		agent.SetOnPacket(func(ex *Exchange) {
@@ -86,7 +87,7 @@ func TestSynctestAgentWaitForRequestTimeout(t *testing.T) {
 		defer cliConn.Close()
 
 		agent := NewUnstartedAgent(t)
-		agent.Conn = srvConn
+		agent.PacketConn = srvConn
 		agent.Start()
 		defer agent.Close()
 
@@ -117,7 +118,7 @@ func TestSynctestAgentV3EngineTimeWindow(t *testing.T) {
 		}
 
 		agent := NewUnstartedAgent(t)
-		agent.Conn = srvConn
+		agent.PacketConn = srvConn
 		agent.Set("1.3.6.1.2.1.1.1.0", OctetString("tick"))
 		agent.SetUser(user)
 		agent.Start()
@@ -228,7 +229,7 @@ func TestSynctestTrapReceiverInformDelayAndWaitFor(t *testing.T) {
 		defer cliConn.Close()
 
 		recv := NewUnstartedTrapReceiver(t)
-		recv.Conn = srvConn
+		recv.PacketConn = srvConn
 		recv.SetOnTrap(func(ex *TrapExchange) {
 			ex.Delay = 5 * time.Second
 		})
@@ -297,13 +298,13 @@ func TestSynctestWireFaultRetryAndMTU(t *testing.T) {
 		srvConn, cliConn := wiretest.NewPacketPair(16101, 16102)
 		defer cliConn.Close()
 
-		faulty := wiretest.WrapPacketConn(srvConn, wiretest.PacketFault{
+		faulty := wrap.WrapPacketConn(srvConn, wrap.PacketFault{
 			DropFirst: 1,
 			Delay:     30 * time.Millisecond,
 			Direction: wiretest.DirInbound,
 		})
 		agent := NewUnstartedAgent(t)
-		agent.Conn = faulty
+		agent.PacketConn = faulty
 		agent.Set("1.3.6.1.2.1.1.5.0", OctetString("before"))
 		agent.Start()
 		defer agent.Close()
@@ -347,7 +348,7 @@ func TestSynctestWireFaultRetryAndMTU(t *testing.T) {
 			t.Fatalf("retry GET response = (%+v, %v)", resp, err)
 		}
 
-		faulty.SetFault(wiretest.PacketFault{
+		faulty.SetFault(wrap.PacketFault{
 			TruncateAt: 12,
 			Direction:  wiretest.DirInbound,
 		})
@@ -369,7 +370,7 @@ func TestSynctestWireFaultRetryAndMTU(t *testing.T) {
 			t.Fatalf("truncated SET err = %v, want os.ErrDeadlineExceeded", err)
 		}
 
-		faulty.SetFault(wiretest.PacketFault{})
+		faulty.SetFault(wrap.PacketFault{})
 		if _, err := cliConn.Write(getWire); err != nil {
 			t.Fatal(err)
 		}
@@ -392,7 +393,7 @@ func TestSynctestCloseCancelsDelayedUnencodableReply(t *testing.T) {
 			defer cliConn.Close()
 
 			agent := NewUnstartedAgent(t)
-			agent.Conn = srvConn
+			agent.PacketConn = srvConn
 			hookRan := make(chan struct{})
 			agent.SetOnPacket(func(ex *Exchange) {
 				ex.Delay = 10 * time.Second
@@ -426,7 +427,7 @@ func TestSynctestCloseCancelsDelayedUnencodableReply(t *testing.T) {
 			defer cliConn.Close()
 
 			recv := NewUnstartedTrapReceiver(t)
-			recv.Conn = srvConn
+			recv.PacketConn = srvConn
 			hookRan := make(chan struct{})
 			recv.SetOnTrap(func(ex *TrapExchange) {
 				ex.Delay = 10 * time.Second

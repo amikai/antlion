@@ -89,7 +89,7 @@ func TestMacOSSNTPInterop(t *testing.T) {
 	}
 
 	srv := ntptest.NewUnstartedServer(t)
-	srv.Conn = loopbackOnlyConn{rawConn}
+	srv.PacketConn = loopbackOnlyConn{rawConn}
 	srv.Start()
 	defer srv.Close()
 

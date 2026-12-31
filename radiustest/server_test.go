@@ -23,6 +23,7 @@ import (
 
 	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/wrap"
 )
 
 func exchangeUDP(t testing.TB, addr string, wire []byte) []byte {
@@ -109,7 +110,7 @@ func startMemServer(t *testing.T, secret string) (*Server, *wiretest.PacketConn)
 	srvConn, cliConn := wiretest.NewPacketPair(18121, 18122)
 	srv := NewUnstartedServer(t)
 	srv.Secret = secret
-	srv.Conn = srvConn
+	srv.PacketConn = srvConn
 	srv.Start()
 	t.Cleanup(func() {
 		srv.Close()
@@ -476,7 +477,7 @@ func TestOnPacketPanicAndGoexitRecovery(t *testing.T) {
 		srv := NewUnstartedServer(t)
 		srv.Secret = "secret"
 		srv.t = rec
-		srv.Conn = srvConn
+		srv.PacketConn = srvConn
 		srv.Start()
 		defer func() {
 			srv.Close()
@@ -554,7 +555,7 @@ func TestMalformedAndUnsupportedPacketsDiscardedAndCounted(t *testing.T) {
 		memSrv := NewUnstartedServer(t)
 		memSrv.Secret = "secret"
 		memSrv.t = rec
-		memSrv.Conn = srvConn
+		memSrv.PacketConn = srvConn
 		memSrv.Start()
 		defer func() {
 			memSrv.Close()
@@ -674,14 +675,14 @@ func TestSynctestWireFaultRetry(t *testing.T) {
 		srvConn, cliConn := wiretest.NewPacketPair(18121, 18122)
 		defer cliConn.Close()
 
-		faulty := wiretest.WrapPacketConn(srvConn, wiretest.PacketFault{
+		faulty := wrap.WrapPacketConn(srvConn, wrap.PacketFault{
 			DropFirst: 1,
 			Delay:     25 * time.Millisecond,
 			Direction: wiretest.DirInbound,
 		})
 		srv := NewUnstartedServer(t)
 		srv.Secret = secret
-		srv.Conn = faulty
+		srv.PacketConn = faulty
 		srv.SetUser("alice", "pw")
 		srv.Start()
 		defer srv.Close()
@@ -762,7 +763,7 @@ func TestLifecycleAndEdgeCases(t *testing.T) {
 	assertPanics("nil_local_addr", func(*testing.T) {
 		s := NewUnstartedServer(t)
 		s.Secret = "secret"
-		s.Conn = nilAddrConn{}
+		s.PacketConn = nilAddrConn{}
 		s.Start()
 	})
 
@@ -776,7 +777,7 @@ func TestLifecycleAndEdgeCases(t *testing.T) {
 		srvConn, cliConn := wiretest.NewPacketPairWithAddrs(tc.local, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 18122})
 		s := NewUnstartedServer(t)
 		s.Secret = "secret"
-		s.Conn = srvConn
+		s.PacketConn = srvConn
 		s.Start()
 		if s.Addr != tc.want {
 			s.Close()
@@ -792,7 +793,7 @@ func TestLifecycleAndEdgeCases(t *testing.T) {
 	fs := NewUnstartedServer(t)
 	fs.Secret = "secret"
 	fs.t = rec
-	fs.Conn = fc
+	fs.PacketConn = fc
 	fs.Start()
 	<-rec.errCh
 	fs.Close()
@@ -966,7 +967,7 @@ func TestAddrBoundariesConcurrentCloseAndTransportErrors(t *testing.T) {
 		sc := &scriptedRadiusConn{localAddr: tc.addr, closedCh: make(chan struct{})}
 		s := NewUnstartedServer(t)
 		s.Secret = "secret"
-		s.Conn = sc
+		s.PacketConn = sc
 		s.Start()
 		got := s.Addr
 		s.Close()
@@ -995,7 +996,7 @@ func TestAddrBoundariesConcurrentCloseAndTransportErrors(t *testing.T) {
 	}
 	slowSrv := NewUnstartedServer(t)
 	slowSrv.Secret = "secret"
-	slowSrv.Conn = slowConn
+	slowSrv.PacketConn = slowConn
 	slowSrv.Start()
 
 	firstDone := make(chan struct{})
@@ -1041,7 +1042,7 @@ func TestAddrBoundariesConcurrentCloseAndTransportErrors(t *testing.T) {
 	errSrv := NewUnstartedServer(t)
 	errSrv.Secret = "secret"
 	errSrv.t = rec
-	errSrv.Conn = sc
+	errSrv.PacketConn = sc
 	errSrv.SetOnPacket(func(ex *Exchange) {
 		if ex.Seq == 1 {
 			ex.Response.Attributes = append(ex.Response.Attributes, Attribute{
@@ -1104,7 +1105,7 @@ func TestStandaloneOnPacketPanicAndGoexitRecovery(t *testing.T) {
 
 		srv := NewUnstartedServer(nil)
 		srv.Secret = "secret"
-		srv.Conn = srvConn
+		srv.PacketConn = srvConn
 		srv.SetOnPacket(func(ex *Exchange) {
 			switch ex.Seq {
 			case 1:
@@ -1141,7 +1142,7 @@ func TestStandaloneOnPacketPanicAndGoexitRecovery(t *testing.T) {
 func TestSynctestRadSecSegmentedStreamAndCoA(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		baseLn := wiretest.NewPipeListener()
-		faultLn := wiretest.WrapListener(baseLn, wiretest.StreamFault{
+		faultLn := wrap.WrapListener(baseLn, wrap.StreamFault{
 			MaxSegment: 3,
 			Delay:      2 * time.Millisecond,
 			Direction:  wiretest.DirBoth,
@@ -1250,7 +1251,7 @@ func TestRequestsResetAndWaitForRequest(t *testing.T) {
 		srv := NewUnstartedServer(t)
 		srv.Secret = secret
 		srv.t = recTB
-		srv.Conn = nettest.ListenLoopbackUDP("radiustest")
+		srv.PacketConn = nettest.ListenLoopbackUDP("radiustest")
 		srv.Listener = nettest.ListenLoopbackTCP("radiustest")
 		srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12}
 		srv.SetUser("alice", "pw")
@@ -1609,7 +1610,7 @@ func TestRequestsResetAndWaitForRequest(t *testing.T) {
 		udpBoom := errors.New("radius udp read failure")
 		udpSrv := NewUnstartedServer(nil)
 		udpSrv.Secret = "secret"
-		udpSrv.Conn = &failingReadConn{err: udpBoom}
+		udpSrv.PacketConn = &failingReadConn{err: udpBoom}
 		udpSrv.Start()
 		defer udpSrv.Close()
 		if _, err := udpSrv.WaitForRequest(ctx, func(RecordedRequest) bool { return true }); !errors.Is(err, udpBoom) {
@@ -1751,7 +1752,7 @@ func TestEncodeFailureRecordsDroppedAndRadSecVirtualIPCertPool(t *testing.T) {
 		srv := NewUnstartedServer(t)
 		srv.t = rec
 		srv.Secret = secret
-		srv.Conn = vnet.MustListenPacket("udp", "10.0.0.20:1812")
+		srv.PacketConn = vnet.MustListenPacket("udp", "10.0.0.20:1812")
 		srv.Listener = vnet.MustListen("tcp", "10.0.0.20:2083")
 		srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12}
 		srv.SetUser("alice", "pw")

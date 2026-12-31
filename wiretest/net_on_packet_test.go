@@ -30,6 +30,23 @@ func recvAllNow(t *testing.T, ep *wiretest.PacketEndpoint) []string {
 	}
 }
 
+type packetHookSlot struct {
+	mu     sync.Mutex
+	remove func()
+}
+
+func (s *packetHookSlot) Set(vnet *wiretest.Net, fn func(wiretest.PacketInfo) wiretest.PacketAction) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.remove != nil {
+		s.remove()
+		s.remove = nil
+	}
+	if fn != nil {
+		s.remove = vnet.AddPacketHook(fn)
+	}
+}
+
 func TestNetOnPacketDropBySeqAndLink(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		vnet := wiretest.NewNet(1)
@@ -47,7 +64,7 @@ func TestNetOnPacketDropBySeqAndLink(t *testing.T) {
 		cAP := netip.MustParseAddrPort("10.0.0.3:1003")
 
 		var seen []string
-		vnet.SetOnPacket(func(info wiretest.PacketInfo) wiretest.PacketAction {
+		vnet.AddPacketHook(func(info wiretest.PacketInfo) wiretest.PacketAction {
 			seen = append(seen, fmt.Sprintf("%s->%s#%d:%s", info.From, info.To, info.Seq, info.Data))
 			if info.From == aAP && info.To == bAP && info.Seq == 3 {
 				return wiretest.PacketAction{}.Drop()
@@ -113,7 +130,7 @@ func TestNetOnPacketDelayAndReordering(t *testing.T) {
 		defer a.Close()
 		defer b.Close()
 
-		vnet.SetOnPacket(func(info wiretest.PacketInfo) wiretest.PacketAction {
+		vnet.AddPacketHook(func(info wiretest.PacketInfo) wiretest.PacketAction {
 			switch info.Seq {
 			case 1:
 				return wiretest.PacketAction{}.Delay(80 * time.Millisecond)
@@ -179,7 +196,7 @@ func TestNetOnPacketTruncateCorruptAndReplace(t *testing.T) {
 			defer a.Close()
 			defer b.Close()
 
-			vnet.SetOnPacket(func(info wiretest.PacketInfo) wiretest.PacketAction {
+			vnet.AddPacketHook(func(info wiretest.PacketInfo) wiretest.PacketAction {
 				switch info.Seq {
 				case 1:
 					return wiretest.PacketAction{}.Truncate(0)
@@ -255,7 +272,7 @@ func TestNetOnPacketTruncateCorruptAndReplace(t *testing.T) {
 			nonPrefixShort := wiretest.PacketAction{}.Replace([]byte("xy"))
 			same := wiretest.PacketAction{}.Replace([]byte("abcd"))
 
-			vnet.SetOnPacket(func(info wiretest.PacketInfo) wiretest.PacketAction {
+			vnet.AddPacketHook(func(info wiretest.PacketInfo) wiretest.PacketAction {
 				switch info.Seq {
 				case 1, 2:
 					return reusable
@@ -317,7 +334,7 @@ func TestNetOnPacketDuplicateAndOverflow(t *testing.T) {
 		defer a.Close()
 		defer b.Close()
 
-		vnet.SetOnPacket(func(info wiretest.PacketInfo) wiretest.PacketAction {
+		vnet.AddPacketHook(func(info wiretest.PacketInfo) wiretest.PacketAction {
 			switch info.Seq {
 			case 1:
 				return wiretest.PacketAction{}.Replace([]byte("dup0")).Duplicate(0)
@@ -384,7 +401,7 @@ func TestNetOnPacketHoldAndPrecedence(t *testing.T) {
 			defer a.Close()
 			defer b.Close()
 
-			vnet.SetOnPacket(func(info wiretest.PacketInfo) wiretest.PacketAction {
+			vnet.AddPacketHook(func(info wiretest.PacketInfo) wiretest.PacketAction {
 				switch info.Seq {
 				case 1:
 					return wiretest.PacketAction{}.Hold()
@@ -448,7 +465,7 @@ func TestNetOnPacketHoldAndPrecedence(t *testing.T) {
 			defer b.Close()
 
 			vnet.Hold(a.LocalAddr(), b.LocalAddr())
-			vnet.SetOnPacket(func(info wiretest.PacketInfo) wiretest.PacketAction {
+			vnet.AddPacketHook(func(info wiretest.PacketInfo) wiretest.PacketAction {
 				if info.Seq == 1 {
 					return wiretest.PacketAction{}.Drop()
 				}
@@ -492,7 +509,7 @@ func TestNetOnPacketHoldAndPrecedence(t *testing.T) {
 			defer b.Close()
 
 			calls := 0
-			vnet.SetOnPacket(func(info wiretest.PacketInfo) wiretest.PacketAction {
+			vnet.AddPacketHook(func(info wiretest.PacketInfo) wiretest.PacketAction {
 				calls++
 				if calls == 1 {
 					vnet.SetPartition(a.LocalAddr(), b.LocalAddr(), true)
@@ -547,12 +564,13 @@ func TestNetOnPacketReentrancyAndMutationIsolation(t *testing.T) {
 			defer b.Close()
 
 			callerBuf := []byte("orig")
-			vnet.SetOnPacket(func(info wiretest.PacketInfo) wiretest.PacketAction {
+			var hook packetHookSlot
+			hook.Set(vnet, func(info wiretest.PacketInfo) wiretest.PacketAction {
 				_ = vnet.PacketStats()
 				vnet.SetPacketConfig(wiretest.PacketConfig{DropRate: 1.0})
 				vnet.SetLinkPacketConfig(a.LocalAddr(), b.LocalAddr(), wiretest.PacketConfig{DropRate: 0})
 				info.Data[0] = 'Z'
-				vnet.SetOnPacket(nil)
+				hook.Set(vnet, nil)
 				return wiretest.PacketAction{}
 			})
 
@@ -568,7 +586,7 @@ func TestNetOnPacketReentrancyAndMutationIsolation(t *testing.T) {
 
 			// Closing endpoint inside hook returns net.ErrClosed without incrementing Sent.
 			before := vnet.PacketStats().Sent
-			vnet.SetOnPacket(func(info wiretest.PacketInfo) wiretest.PacketAction {
+			hook.Set(vnet, func(info wiretest.PacketInfo) wiretest.PacketAction {
 				_ = a.Close()
 				return wiretest.PacketAction{}
 			})
@@ -580,7 +598,7 @@ func TestNetOnPacketReentrancyAndMutationIsolation(t *testing.T) {
 			}
 
 			// Closing Net inside hook returns net.ErrClosed without incrementing Sent.
-			vnet.SetOnPacket(func(info wiretest.PacketInfo) wiretest.PacketAction {
+			hook.Set(vnet, func(info wiretest.PacketInfo) wiretest.PacketAction {
 				_ = vnet.Close()
 				return wiretest.PacketAction{}
 			})
@@ -608,7 +626,7 @@ func TestNetOnPacketReentrancyAndMutationIsolation(t *testing.T) {
 			}
 			entered := make(chan struct{})
 			proceed := make(chan struct{})
-			vnet.SetOnPacket(func(info wiretest.PacketInfo) wiretest.PacketAction {
+			vnet.AddPacketHook(func(info wiretest.PacketInfo) wiretest.PacketAction {
 				close(entered)
 				<-proceed
 				return wiretest.PacketAction{}
@@ -653,16 +671,17 @@ func TestNetOnPacketReentrancyAndMutationIsolation(t *testing.T) {
 				}
 			}()
 		}
+		var hook packetHookSlot
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 25; j++ {
 				if j%2 == 0 {
-					vnet.SetOnPacket(func(info wiretest.PacketInfo) wiretest.PacketAction {
+					hook.Set(vnet, func(info wiretest.PacketInfo) wiretest.PacketAction {
 						return wiretest.PacketAction{}.Drop()
 					})
 				} else {
-					vnet.SetOnPacket(nil)
+					hook.Set(vnet, nil)
 				}
 			}
 		}()
@@ -678,14 +697,14 @@ func TestNetOnPacketPanicsAndClosedNet(t *testing.T) {
 
 	vnet := wiretest.NewNet(12)
 	called := false
-	vnet.SetOnPacket(func(info wiretest.PacketInfo) wiretest.PacketAction {
+	vnet.AddPacketHook(func(info wiretest.PacketInfo) wiretest.PacketAction {
 		called = true
 		return wiretest.PacketAction{}
 	})
 	if err := vnet.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	vnet.SetOnPacket(func(info wiretest.PacketInfo) wiretest.PacketAction {
+	vnet.AddPacketHook(func(info wiretest.PacketInfo) wiretest.PacketAction {
 		called = true
 		return wiretest.PacketAction{}
 	})
@@ -713,7 +732,8 @@ func TestNetOnPacketPacketConfigInteractionAndSeqContinuity(t *testing.T) {
 		defer b.Close()
 
 		var seqs []uint64
-		vnet.SetOnPacket(func(info wiretest.PacketInfo) wiretest.PacketAction {
+		var hook packetHookSlot
+		hook.Set(vnet, func(info wiretest.PacketInfo) wiretest.PacketAction {
 			seqs = append(seqs, info.Seq)
 			switch info.Seq {
 			case 1:
@@ -733,11 +753,11 @@ func TestNetOnPacketPacketConfigInteractionAndSeqContinuity(t *testing.T) {
 			}
 		}
 		// Cleared hook: Seq still advances across probabilistic drop.
-		vnet.SetOnPacket(nil)
+		hook.Set(vnet, nil)
 		if _, err := a.WriteTo([]byte("drop4"), b.LocalAddr()); err != nil {
 			t.Fatalf("WriteTo 4: %v", err)
 		}
-		vnet.SetOnPacket(func(info wiretest.PacketInfo) wiretest.PacketAction {
+		hook.Set(vnet, func(info wiretest.PacketInfo) wiretest.PacketAction {
 			seqs = append(seqs, info.Seq)
 			return wiretest.PacketAction{}.Drop()
 		})
@@ -794,7 +814,7 @@ func TestNetOnPacketDeterministicFaultPlan(t *testing.T) {
 			b := vnet.MustListenPacket("udp", "10.0.0.2:8002")
 			defer a.Close()
 			defer b.Close()
-			vnet.SetOnPacket(func(info wiretest.PacketInfo) wiretest.PacketAction {
+			vnet.AddPacketHook(func(info wiretest.PacketInfo) wiretest.PacketAction {
 				return plan[info.Seq]
 			})
 			for seq := uint64(1); seq <= 3; seq++ {

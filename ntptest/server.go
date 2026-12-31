@@ -129,7 +129,7 @@ func (e *Exchange) SendRaw(b []byte) {
 
 // Server is an in-process NTPv4 server-mode UDP test double.
 //
-// [NewServer] and [Server.Start] with a nil [Server.Conn]
+// [NewServer] and [Server.Start] with a nil [Server.PacketConn]
 // bind real UDP sockets and must not be used inside a [testing/synctest]
 // bubble. See the package documentation for use inside a bubble.
 type Server struct {
@@ -138,10 +138,10 @@ type Server struct {
 	// [::1]:<port>.
 	Addr string
 
-	// Conn is an optional [net.PacketConn] configured before [Server.Start].
+	// PacketConn is an optional [net.PacketConn] configured before [Server.Start].
 	// If nil, [Server.Start] binds udp4 127.0.0.1:0 (falling back to udp6
 	// [::1]:0).
-	Conn net.PacketConn
+	PacketConn net.PacketConn
 
 	t testing.TB
 
@@ -170,7 +170,7 @@ func NewServer(t testing.TB) *Server {
 	return s
 }
 
-// NewUnstartedServer returns an unstarted [Server]. Configure [Server.Conn]
+// NewUnstartedServer returns an unstarted [Server]. Configure [Server.PacketConn]
 // or runtime controls before calling [Server.Start].
 //
 // Errors are reported on t, and [Server.Close] is registered with t.Cleanup.
@@ -187,8 +187,8 @@ func NewUnstartedServer(t testing.TB) *Server {
 	return s
 }
 
-// Start binds a loopback UDP socket if Conn is nil and starts serving.
-// Start panics if already started, closed, or if Conn.LocalAddr returns nil.
+// Start binds a loopback UDP socket if PacketConn is nil and starts serving.
+// Start panics if already started, closed, or if PacketConn.LocalAddr returns nil.
 func (s *Server) Start() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -202,14 +202,14 @@ func (s *Server) Start() {
 	if s.notify == nil {
 		s.notify = make(chan struct{})
 	}
-	if s.Conn == nil {
-		s.Conn = nettest.ListenLoopbackUDP("ntptest")
+	if s.PacketConn == nil {
+		s.PacketConn = nettest.ListenLoopbackUDP("ntptest")
 	} else {
-		s.Conn = nettest.AllowMaxDatagram(s.Conn)
+		s.PacketConn = nettest.AllowMaxDatagram(s.PacketConn)
 	}
-	localAddr := s.Conn.LocalAddr()
+	localAddr := s.PacketConn.LocalAddr()
 	if localAddr == nil {
-		panic("ntptest: Server.Conn.LocalAddr returned nil")
+		panic("ntptest: Server.PacketConn.LocalAddr returned nil")
 	}
 
 	s.Addr = nettest.DialableAddr(localAddr)
@@ -217,10 +217,10 @@ func (s *Server) Start() {
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.started = true
 	s.wg.Add(1)
-	go s.serve(s.ctx, s.Conn)
+	go s.serve(s.ctx, s.PacketConn)
 }
 
-// Close cancels active delays, closes Conn, wakes blocked
+// Close cancels active delays, closes PacketConn, wakes blocked
 // [Server.WaitForRequest] callers, and waits for all goroutines. Close is
 // idempotent and safe on unstarted servers and across goroutines.
 func (s *Server) Close() {
@@ -237,7 +237,7 @@ func (s *Server) Close() {
 	s.closed = true
 	done := make(chan struct{})
 	s.closeDone = done
-	cancel, conn := s.cancel, s.Conn
+	cancel, conn := s.cancel, s.PacketConn
 	s.broadcastLocked()
 	s.mu.Unlock()
 

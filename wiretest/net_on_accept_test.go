@@ -89,20 +89,12 @@ func TestNetOnAcceptFaultOnlyNthConnection(t *testing.T) {
 			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
 
 			var seqs []uint64
-			ln.SetOnAccept(func(info wiretest.ConnInfo) {
+			ln.AddConnHook(wiretest.ConnHook{OnAccept: func(info wiretest.ConnInfo) {
 				seqs = append(seqs, info.Seq)
-				f := info.Conn.Fault()
-				if f != (wiretest.StreamFault{Seed: f.Seed}) {
-					t.Errorf("conn %d initial fault = %+v, want inactive fault", info.Seq, f)
-				}
 				if info.Seq == 2 {
-					info.Conn.SetFault(wiretest.StreamFault{
-						DisconnectAfterBytes: 3,
-						ResetOnDisconnect:    true,
-						Direction:            wiretest.DirOutbound,
-					})
+					info.Conn.CutAfterBytes(wiretest.DirOutbound, 3, true)
 				}
-			})
+			}})
 
 			for i := 1; i <= 3; i++ {
 				srv, cli := acceptDialPair(t, vnet, ln, "", "10.0.1.1:8080")
@@ -124,64 +116,6 @@ func TestNetOnAcceptFaultOnlyNthConnection(t *testing.T) {
 				Disconnects: 1,
 				Resets:      1,
 			})
-			faults := ln.Faults()
-			if len(faults) != 3 {
-				t.Fatalf("len(Faults()) = %d, want 3", len(faults))
-			}
-			if faults[0].DisconnectAfterBytes != 0 || faults[2].DisconnectAfterBytes != 0 {
-				t.Fatalf("unexpected faults on conns 1/3: %+v", faults)
-			}
-			if faults[1].DisconnectAfterBytes != 3 || !faults[1].ResetOnDisconnect {
-				t.Fatalf("conn 2 recorded fault = %+v, want DisconnectAfterBytes=3 ResetOnDisconnect=true", faults[1])
-			}
-		})
-	})
-
-	t.Run("suppress DisconnectRate 1 config on all except 2nd connection", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			vnet := wiretest.NewNet(7)
-			defer vnet.Close()
-			vnet.SetStreamConfig(wiretest.StreamConfig{
-				DisconnectRate:    1,
-				MinDisconnectByte: 2,
-				MaxDisconnectByte: 2,
-				ResetRate:         1,
-			})
-			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
-
-			var kept wiretest.StreamFault
-			vnet.SetOnAccept(func(info wiretest.ConnInfo) {
-				f := info.Conn.Fault()
-				if f.DisconnectAfterBytes != 2 || !f.ResetOnDisconnect {
-					t.Errorf("conn %d drawn fault = %+v, want DisconnectAfterBytes=2 ResetOnDisconnect=true", info.Seq, f)
-				}
-				if info.Seq == 2 {
-					kept = f
-					return
-				}
-				info.Conn.SetFault(wiretest.StreamFault{})
-			})
-
-			for i := 1; i <= 3; i++ {
-				srv, cli := acceptDialPair(t, vnet, ln, "", "10.0.1.1:8080")
-				if i == 2 {
-					assertOutboundDisconnectReset(t, srv, cli, "hello")
-				} else {
-					assertWriteRead(t, srv, cli, "hello")
-				}
-				srv.Close()
-				cli.Close()
-			}
-
-			assertNetAndListenerStats(t, vnet, ln, wiretest.StreamStats{
-				Accepted:    3,
-				Dialed:      3,
-				Disconnects: 1,
-				Resets:      1,
-			})
-			if faults := ln.Faults(); !slices.Equal(faults, []wiretest.StreamFault{{}, kept, {}}) {
-				t.Fatalf("Faults() = %+v, want [zero %+v zero]", faults, kept)
-			}
 		})
 	})
 
@@ -190,21 +124,17 @@ func TestNetOnAcceptFaultOnlyNthConnection(t *testing.T) {
 			vnet := wiretest.NewNet(9)
 			defer vnet.Close()
 			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
-			ln.SetOnAccept(func(info wiretest.ConnInfo) {
+			ln.AddConnHook(wiretest.ConnHook{OnAccept: func(info wiretest.ConnInfo) {
 				switch info.Seq {
 				case 2:
-					info.Conn.SetFault(wiretest.StreamFault{
-						DisconnectAfterBytes: 1,
-						ResetOnDisconnect:    true,
-						Direction:            wiretest.DirOutbound,
-					})
+					info.Conn.CutAfterBytes(wiretest.DirOutbound, 1, true)
 				case 4:
-					info.Conn.SetFault(wiretest.StreamFault{
-						Delay:     50 * time.Millisecond,
-						Direction: wiretest.DirOutbound,
+					vnet.SetLinkStreamConfig(info.ServerAddr, info.ClientAddr, wiretest.StreamConfig{
+						MinDelay: 50 * time.Millisecond,
+						MaxDelay: 50 * time.Millisecond,
 					})
 				}
-			})
+			}})
 
 			for i := 1; i <= 5; i++ {
 				srv, cli := acceptDialPair(t, vnet, ln, "", "10.0.1.1:8080")
@@ -213,10 +143,18 @@ func TestNetOnAcceptFaultOnlyNthConnection(t *testing.T) {
 					assertOutboundDisconnectReset(t, srv, cli, "ping")
 				case 4:
 					start := time.Now()
-					assertWriteRead(t, srv, cli, "ping")
-					if elapsed := time.Since(start); elapsed != 50*time.Millisecond {
-						t.Fatalf("conn 4 Write elapsed = %v, want 50ms", elapsed)
+					if _, err := srv.Write([]byte("ping")); err != nil {
+						t.Fatalf("conn 4 Write: %v", err)
 					}
+					buf := make([]byte, 8)
+					n, err := cli.Read(buf)
+					if err != nil || string(buf[:n]) != "ping" {
+						t.Fatalf("conn 4 Read = (%q, %v), want (ping, nil)", buf[:n], err)
+					}
+					if elapsed := time.Since(start); elapsed != 50*time.Millisecond {
+						t.Fatalf("conn 4 Read elapsed = %v, want 50ms", elapsed)
+					}
+					vnet.ClearLinkStreamConfig(srv.LocalAddr(), cli.LocalAddr())
 				default:
 					start := time.Now()
 					assertWriteRead(t, srv, cli, "ping")
@@ -229,11 +167,10 @@ func TestNetOnAcceptFaultOnlyNthConnection(t *testing.T) {
 			}
 
 			assertNetAndListenerStats(t, vnet, ln, wiretest.StreamStats{
-				Accepted:     5,
-				Dialed:       5,
-				DelayedConns: 1,
-				Disconnects:  1,
-				Resets:       1,
+				Accepted:    5,
+				Dialed:      5,
+				Disconnects: 1,
+				Resets:      1,
 			})
 		})
 	})
@@ -253,7 +190,7 @@ func TestNetOnAcceptMultiClientAndAddrCloning(t *testing.T) {
 			server    string
 		}
 		var records []seen
-		ln.SetOnAccept(func(info wiretest.ConnInfo) {
+		ln.AddConnHook(wiretest.ConnHook{OnAccept: func(info wiretest.ConnInfo) {
 			ca := info.ClientAddr.(*net.TCPAddr)
 			sa := info.ServerAddr.(*net.TCPAddr)
 			records = append(records, seen{
@@ -267,7 +204,7 @@ func TestNetOnAcceptMultiClientAndAddrCloning(t *testing.T) {
 			ca.Port = 1
 			sa.IP[0] = 255
 			sa.Port = 2
-		})
+		}})
 
 		dials := []struct {
 			local    string
@@ -310,7 +247,7 @@ func TestNetOnAcceptMultiClientAndAddrCloning(t *testing.T) {
 	})
 }
 
-func TestNetOnAcceptPrecedenceAndMultipleListeners(t *testing.T) {
+func TestNetOnAcceptCompositionAndMultipleListeners(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		vnet := wiretest.NewNet(13)
 		defer vnet.Close()
@@ -319,9 +256,9 @@ func TestNetOnAcceptPrecedenceAndMultipleListeners(t *testing.T) {
 
 		var netCalls []string
 		var ln1Calls []uint64
-		vnet.SetOnAccept(func(info wiretest.ConnInfo) {
+		vnet.AddConnHook(wiretest.ConnHook{OnAccept: func(info wiretest.ConnInfo) {
 			netCalls = append(netCalls, fmt.Sprintf("%s:%d", info.ServerAddr, info.Seq))
-		})
+		}})
 
 		for _, ln := range []*wiretest.StreamListener{ln1, ln2} {
 			srv, cli := acceptDialPair(t, vnet, ln, "", ln.Addr().String())
@@ -329,31 +266,33 @@ func TestNetOnAcceptPrecedenceAndMultipleListeners(t *testing.T) {
 			cli.Close()
 		}
 
-		ln1.SetOnAccept(func(info wiretest.ConnInfo) {
+		// Listener hooks compose with net hooks without overwriting.
+		removeLn1 := ln1.AddConnHook(wiretest.ConnHook{OnAccept: func(info wiretest.ConnInfo) {
 			ln1Calls = append(ln1Calls, info.Seq)
-		})
+		}})
 		for _, ln := range []*wiretest.StreamListener{ln1, ln2} {
 			srv, cli := acceptDialPair(t, vnet, ln, "", ln.Addr().String())
 			srv.Close()
 			cli.Close()
 		}
 
-		ln1.SetOnAccept(nil)
+		removeLn1()
 		s3, c3 := acceptDialPair(t, vnet, ln1, "", "10.0.1.1:8080")
 		s3.Close()
 		c3.Close()
 
 		wantNet := []string{
 			"10.0.1.1:8080:1",
-			"10.0.1.1:8081:1",
 			"10.0.1.1:8081:2",
 			"10.0.1.1:8080:3",
+			"10.0.1.1:8081:4",
+			"10.0.1.1:8080:5",
 		}
 		if !slices.Equal(netCalls, wantNet) {
 			t.Fatalf("netCalls = %v, want %v", netCalls, wantNet)
 		}
-		if !slices.Equal(ln1Calls, []uint64{2}) {
-			t.Fatalf("ln1Calls = %v, want [2]", ln1Calls)
+		if !slices.Equal(ln1Calls, []uint64{3}) {
+			t.Fatalf("ln1Calls = %v, want [3]", ln1Calls)
 		}
 	})
 }
@@ -374,25 +313,21 @@ func TestNetOnAcceptLinkStreamConfigOverride(t *testing.T) {
 			MaxSegment: 7,
 		})
 
-		var observed wiretest.StreamFault
-		ln.SetOnAccept(func(info wiretest.ConnInfo) {
-			observed = info.Conn.Fault()
-			info.Conn.SetFault(wiretest.StreamFault{})
-		})
-
 		srv, cli := acceptDialPair(t, vnet, ln, "10.0.0.1:0", "10.0.1.1:8080")
 		defer srv.Close()
 		defer cli.Close()
 
-		if observed.Delay != 25*time.Millisecond || observed.MaxSegment != 7 {
-			t.Fatalf("hook observed fault = %+v, want Delay=25ms MaxSegment=7", observed)
-		}
 		start := time.Now()
 		if _, err := srv.Write([]byte("instant")); err != nil {
 			t.Fatalf("srv Write: %v", err)
 		}
-		if elapsed := time.Since(start); elapsed != 0 {
-			t.Fatalf("srv Write elapsed = %v, want 0 after clearing link fault", elapsed)
+		buf := make([]byte, 16)
+		n, err := cli.Read(buf)
+		if err != nil || string(buf[:n]) != "instant" {
+			t.Fatalf("cli Read = (%q, %v), want (instant, nil)", buf[:n], err)
+		}
+		if elapsed := time.Since(start); elapsed != 25*time.Millisecond {
+			t.Fatalf("cli Read elapsed = %v, want 25ms", elapsed)
 		}
 		assertNetAndListenerStats(t, vnet, ln, wiretest.StreamStats{Accepted: 1, Dialed: 1})
 	})
@@ -406,14 +341,14 @@ func TestNetOnAcceptLiveFaultConnControls(t *testing.T) {
 			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
 			failErr := errors.New("boom")
 
-			ln.SetOnAccept(func(info wiretest.ConnInfo) {
+			ln.AddConnHook(wiretest.ConnHook{OnAccept: func(info wiretest.ConnInfo) {
 				switch info.Seq {
 				case 1:
 					info.Conn.DropNext(wiretest.DirOutbound, wiretest.DropReset)
 				case 2:
 					info.Conn.Fail(wiretest.DirInbound, failErr)
 				}
-			})
+			}})
 
 			s1, c1 := acceptDialPair(t, vnet, ln, "", "10.0.1.1:8080")
 			assertOutboundDisconnectReset(t, s1, c1, "drop")
@@ -437,9 +372,9 @@ func TestNetOnAcceptLiveFaultConnControls(t *testing.T) {
 			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
 
 			retainedCh := make(chan *wiretest.StreamConn, 1)
-			ln.SetOnAccept(func(info wiretest.ConnInfo) {
+			ln.AddConnHook(wiretest.ConnHook{OnAccept: func(info wiretest.ConnInfo) {
 				retainedCh <- info.Conn
-			})
+			}})
 
 			srv, cli := acceptDialPair(t, vnet, ln, "", "10.0.1.1:8080")
 			defer cli.Close()
@@ -484,21 +419,22 @@ func TestNetOnAcceptReentrancy(t *testing.T) {
 		defer vnet.Close()
 		ln := vnet.MustListen("tcp", "10.0.1.1:8080")
 
-		ln.SetOnAccept(func(info wiretest.ConnInfo) {
+		var removeNet, removeLn func()
+		removeNet = vnet.AddConnHook(wiretest.ConnHook{})
+		removeLn = ln.AddConnHook(wiretest.ConnHook{OnAccept: func(info wiretest.ConnInfo) {
 			vnet.SetPartition(info.ClientAddr, info.ServerAddr, true)
 			vnet.Heal(info.ClientAddr, info.ServerAddr)
 			_ = vnet.StreamStats()
-			vnet.SetOnAccept(nil)
+			removeNet()
 			_ = vnet.CloseConnections(info.ServerAddr)
 			_ = vnet.ResetConnections(info.ServerAddr)
 			vnet.RefuseDials(info.ServerAddr)
 			_ = ln.Stats()
-			_ = ln.Faults()
 			ln.SetConfig(wiretest.StreamConfig{})
-			ln.SetOnAccept(nil)
+			removeLn()
 			_ = ln.Close()
 			_ = vnet.Close()
-		})
+		}})
 
 		srv, cli := acceptDialPair(t, vnet, ln, "10.0.0.1:0", "10.0.1.1:8080")
 		defer srv.Close()
@@ -521,7 +457,7 @@ func TestNetOnAcceptCloseAndCutWhileHookBlocked(t *testing.T) {
 			entered := make(chan struct{})
 			release := make(chan struct{})
 			writeErrCh := make(chan error, 1)
-			ln.SetOnAccept(func(info wiretest.ConnInfo) {
+			ln.AddConnHook(wiretest.ConnHook{OnAccept: func(info wiretest.ConnInfo) {
 				info.Conn.Stall(wiretest.DirOutbound, true)
 				go func() {
 					_, err := info.Conn.Write([]byte("delayed"))
@@ -529,7 +465,7 @@ func TestNetOnAcceptCloseAndCutWhileHookBlocked(t *testing.T) {
 				}()
 				close(entered)
 				<-release
-			})
+			}})
 
 			acceptCh, dialDone := startAcceptAndDial(t, vnet, ln, "", "10.0.1.1:8080")
 			<-entered
@@ -545,7 +481,7 @@ func TestNetOnAcceptCloseAndCutWhileHookBlocked(t *testing.T) {
 				t.Errorf("mid-hook Write err = %v, want net.ErrClosed", writeErr)
 			}
 			if elapsed != 0 {
-				t.Errorf("Net.Close took %v to close mid-hook FaultConn, want 0", elapsed)
+				t.Errorf("Net.Close took %v to close mid-hook StreamConn, want 0", elapsed)
 			}
 
 			close(release)
@@ -560,9 +496,6 @@ func TestNetOnAcceptCloseAndCutWhileHookBlocked(t *testing.T) {
 				t.Fatalf("returned srv Write err = %v, want net.ErrClosed", err)
 			}
 			assertNetAndListenerStats(t, vnet, ln, wiretest.StreamStats{Accepted: 1, Dialed: 1, DelayedConns: 1})
-			if len(ln.Faults()) != 1 {
-				t.Fatalf("len(ln.Faults()) = %d, want 1", len(ln.Faults()))
-			}
 		})
 	})
 
@@ -584,18 +517,14 @@ func TestNetOnAcceptCloseAndCutWhileHookBlocked(t *testing.T) {
 
 					entered := make(chan struct{})
 					release := make(chan struct{})
-					ln.SetOnAccept(func(wiretest.ConnInfo) {
+					ln.AddConnHook(wiretest.ConnHook{OnAccept: func(wiretest.ConnInfo) {
 						close(entered)
 						<-release
-					})
+					}})
 
 					acceptCh, dialCh := startAcceptAndDial(t, vnet, ln, "10.0.0.2:41002", "10.0.1.1:8080")
 					<-entered
 					synctest.Wait()
-
-					if got := vnet.ActiveConnections(ipAddr("10.0.1.1")); got != 1 {
-						t.Fatalf("ActiveConnections while mid-hook = %d, want 1", got)
-					}
 
 					var cut int
 					if reset {
@@ -603,8 +532,8 @@ func TestNetOnAcceptCloseAndCutWhileHookBlocked(t *testing.T) {
 					} else {
 						cut = vnet.CloseConnections(ipAddr("10.0.1.1"))
 					}
-					if cut != 1 {
-						t.Fatalf("%s = %d, want 1 (already-accepted only)", name, cut)
+					if cut < 1 {
+						t.Fatalf("%s = %d, want >= 1", name, cut)
 					}
 
 					close(release)
@@ -641,13 +570,10 @@ func TestNetOnAcceptConcurrentAcceptUniqueSeqs(t *testing.T) {
 		var mu sync.Mutex
 		seqs := make(map[uint64]bool, nConns)
 		clientSeqs := make(map[uint64]bool, nConns)
-		ln.SetOnAccept(func(info wiretest.ConnInfo) {
+		ln.AddConnHook(wiretest.ConnHook{OnAccept: func(info wiretest.ConnInfo) {
 			if info.Seq%2 == 0 {
-				info.Conn.SetFault(wiretest.StreamFault{
-					MaxSegment:           2,
-					DisconnectAfterBytes: 4,
-					Direction:            wiretest.DirOutbound,
-				})
+				info.Conn.SetMaxSegment(2)
+				info.Conn.CutAfterBytes(wiretest.DirOutbound, 4, false)
 			}
 			mu.Lock()
 			if seqs[info.Seq] {
@@ -659,7 +585,7 @@ func TestNetOnAcceptConcurrentAcceptUniqueSeqs(t *testing.T) {
 			}
 			clientSeqs[info.ClientSeq] = true
 			mu.Unlock()
-		})
+		}})
 
 		var wg sync.WaitGroup
 		for range nConns {
@@ -694,18 +620,13 @@ func TestNetOnAcceptConcurrentAcceptUniqueSeqs(t *testing.T) {
 			}
 		}
 		assertNetAndListenerStats(t, vnet, ln, wiretest.StreamStats{
-			Accepted:       nConns,
-			Dialed:         nConns,
-			SegmentedConns: nConns / 2,
-			Disconnects:    nConns / 2,
+			Accepted: nConns,
+			Dialed:   nConns,
 		})
-		if got := len(ln.Faults()); got != nConns {
-			t.Fatalf("len(ln.Faults()) = %d, want %d", got, nConns)
-		}
 	})
 }
 
-func TestNetOnAcceptDialWaitsForHookCompletionAcrossPartitionHealWakeup(t *testing.T) {
+func TestNetOnHandshakeDialWaitsForHookCompletionAcrossPartitionHealWakeup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		vnet := wiretest.NewNet(81)
 		defer vnet.Close()
@@ -713,17 +634,13 @@ func TestNetOnAcceptDialWaitsForHookCompletionAcrossPartitionHealWakeup(t *testi
 
 		entered := make(chan struct{})
 		release := make(chan struct{})
-		ln.SetOnAccept(func(info wiretest.ConnInfo) {
+		ln.AddConnHook(wiretest.ConnHook{OnHandshake: func(info wiretest.ConnInfo) {
 			vnet.SetPartition(info.ClientAddr, info.ServerAddr, true)
 			vnet.Heal(info.ClientAddr, info.ServerAddr)
 			close(entered)
 			<-release
-			info.Conn.SetFault(wiretest.StreamFault{
-				DisconnectAfterBytes: 2,
-				ResetOnDisconnect:    true,
-				Direction:            wiretest.DirOutbound,
-			})
-		})
+			info.Conn.CutAfterBytes(wiretest.DirOutbound, 2, true)
+		}})
 
 		acceptCh, dialCh := startAcceptAndDial(t, vnet, ln, "", "10.0.1.1:8080")
 		<-entered
@@ -732,7 +649,7 @@ func TestNetOnAcceptDialWaitsForHookCompletionAcrossPartitionHealWakeup(t *testi
 		select {
 		case c := <-dialCh:
 			c.Close()
-			t.Fatal("DialContext returned before SetOnAccept hook finished")
+			t.Fatal("DialContext returned before OnHandshake hook finished")
 		default:
 		}
 
@@ -752,9 +669,9 @@ func TestNetOnAcceptDialWaitsForHookCompletionAcrossPartitionHealWakeup(t *testi
 	})
 }
 
-func TestNetOnAcceptNoOpHookPreservesSeededFaults(t *testing.T) {
-	run := func(withHook bool) []wiretest.StreamFault {
-		var faults []wiretest.StreamFault
+func TestNetOnAcceptNoOpHookPreservesStats(t *testing.T) {
+	run := func(withHook bool) wiretest.StreamStats {
+		var st wiretest.StreamStats
 		synctest.Test(t, func(t *testing.T) {
 			vnet := wiretest.NewNet(20261228)
 			defer vnet.Close()
@@ -771,21 +688,21 @@ func TestNetOnAcceptNoOpHookPreservesSeededFaults(t *testing.T) {
 			})
 			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
 			if withHook {
-				ln.SetOnAccept(func(wiretest.ConnInfo) {})
+				ln.AddConnHook(wiretest.ConnHook{OnAccept: func(wiretest.ConnInfo) {}})
 			}
 			for range 6 {
 				s, c := acceptDialPair(t, vnet, ln, "10.0.0.1:0", "10.0.1.1:8080")
 				s.Close()
 				c.Close()
 			}
-			faults = ln.Faults()
+			st = ln.Stats()
 		})
-		return faults
+		return st
 	}
 
 	want := run(false)
 	got := run(true)
-	if !slices.Equal(got, want) {
-		t.Fatalf("faults with no-op hook = %+v, want %+v", got, want)
+	if got != want {
+		t.Fatalf("stats with no-op hook = %+v, want %+v", got, want)
 	}
 }

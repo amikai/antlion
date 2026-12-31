@@ -15,6 +15,7 @@ import (
 
 	"github.com/amikai/testkit/tacacstest"
 	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/wrap"
 )
 
 type decodedTACACSFrame struct {
@@ -76,12 +77,12 @@ func TestMetamorphicTACACSStreamSegmentationAndPipelining(t *testing.T) {
 
 			pipeline := bytes.Join(frames, nil)
 
-			runWithFault := func(fault wiretest.StreamFault, byteByByteWrite bool) ([]decodedTACACSFrame, int) {
+			runWithFault := func(fault wrap.StreamFault, byteByByteWrite bool) ([]decodedTACACSFrame, int) {
 				rawLn := wiretest.NewPipeListener()
 				var ln net.Listener = rawLn
 				var dial func(context.Context, string, string) (net.Conn, error) = rawLn.DialContext
-				if fault != (wiretest.StreamFault{}) {
-					fln := wiretest.WrapListener(rawLn, fault)
+				if fault != (wrap.StreamFault{}) {
+					fln := wrap.WrapListener(rawLn, fault)
 					ln = fln
 					dial = fln.DialContext
 				}
@@ -132,12 +133,12 @@ func TestMetamorphicTACACSStreamSegmentationAndPipelining(t *testing.T) {
 				return out, srv.RequestCount()
 			}
 
-			baseOut, baseCnt := runWithFault(wiretest.StreamFault{}, false)
-			oneByteOut, oneByteCnt := runWithFault(wiretest.StreamFault{
+			baseOut, baseCnt := runWithFault(wrap.StreamFault{}, false)
+			oneByteOut, oneByteCnt := runWithFault(wrap.StreamFault{
 				MaxSegment: 1,
 				Direction:  wiretest.DirBoth,
 			}, true)
-			randSegOut, randSegCnt := runWithFault(wiretest.StreamFault{
+			randSegOut, randSegCnt := runWithFault(wrap.StreamFault{
 				MaxSegment: randSeg,
 				Delay:      time.Millisecond,
 				Direction:  wiretest.DirBoth,

@@ -49,7 +49,7 @@ func runRealTime(t *testing.T, opts minio.Options, f func(t *testing.T, srv *ser
 	defer srv.http.Close()
 
 	transport := &http.Transport{
-		DialContext:        vnet.Dialer("10.0.0.1").DialContext,
+		DialContext:        vnet.NewHost("10.0.0.1").DialContext,
 		DisableCompression: true,
 	}
 	defer transport.CloseIdleConnections()

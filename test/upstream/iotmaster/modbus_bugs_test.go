@@ -15,6 +15,7 @@ import (
 
 	"github.com/amikai/testkit/modbustest"
 	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/wrap"
 
 	"github.com/god-jason/iot-master/pkg/protocol"
 	"github.com/god-jason/iot-master/pkg/protocol/modbus"
@@ -83,7 +84,7 @@ func TestModbusRTUFragmentedReadResponseDestroyed(t *testing.T) {
 		srvRaw, cliRaw := wiretest.NewPipePair()
 		// Segment inbound reads on the client side into 8-byte chunks with a 10ms gap,
 		// so a 13-byte FC3 read response (addr+fc+byteCount+8B data+2B CRC) arrives as 8B then 5B.
-		cliConn := wiretest.WrapConn(cliRaw, wiretest.StreamFault{
+		cliConn := wrap.WrapConn(cliRaw, wrap.StreamFault{
 			MaxSegment: 8,
 			Delay:      10 * time.Millisecond,
 			Direction:  wiretest.DirInbound,

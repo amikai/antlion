@@ -1,4 +1,4 @@
-package wiretest
+package wiretest_test
 
 import (
 	"context"
@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/internal/leaktest"
+	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/wrap"
 )
 
 func TestMain(m *testing.M) {
@@ -19,20 +21,20 @@ func TestMain(m *testing.M) {
 func TestBlockedFaultStreamsAndPacketsCloseNoLeak(t *testing.T) {
 	base := leaktest.Snapshot()
 
-	acceptLn := NewPipeListener()
-	dialLn := NewPipeListener()
+	acceptLn := wiretest.NewPipeListener()
+	dialLn := wiretest.NewPipeListener()
 
-	srvRaw, cliRaw := NewPipePair()
+	srvRaw, cliRaw := wiretest.NewPipePair()
 	if _, err := cliRaw.Write([]byte("inbound-stream")); err != nil {
 		t.Fatalf("cliRaw.Write: %v", err)
 	}
-	fc := WrapConn(srvRaw, StreamFault{Delay: time.Hour, Direction: DirBoth})
+	fc := wrap.WrapConn(srvRaw, wrap.StreamFault{Delay: time.Hour, Direction: wiretest.DirBoth})
 
-	srvPC, cliPC := NewPacketPair(19000, 19001)
+	srvPC, cliPC := wiretest.NewPacketPair(19000, 19001)
 	if _, err := cliPC.WriteTo([]byte("inbound-packet"), srvPC.LocalAddr()); err != nil {
 		t.Fatalf("cliPC.WriteTo: %v", err)
 	}
-	fpc := WrapPacketConn(srvPC, PacketFault{Delay: time.Hour, Direction: DirBoth})
+	fpc := wrap.WrapPacketConn(srvPC, wrap.PacketFault{Delay: time.Hour, Direction: wiretest.DirBoth})
 
 	ops := []func() error{
 		func() error {
@@ -129,12 +131,12 @@ func TestBlockedFaultStreamsAndPacketsCloseNoLeak(t *testing.T) {
 func TestNetBlockedOperationsCloseNoLeak(t *testing.T) {
 	base := leaktest.Snapshot()
 
-	vnet := NewNet(4242)
-	vnet.SetPacketConfig(PacketConfig{
+	vnet := wiretest.NewNet(4242)
+	vnet.SetPacketConfig(wiretest.PacketConfig{
 		MinDelay: time.Hour,
 		MaxDelay: time.Hour,
 	})
-	vnet.SetStreamConfig(StreamConfig{
+	vnet.SetStreamConfig(wiretest.StreamConfig{
 		MinDelay:       time.Hour,
 		MaxDelay:       time.Hour,
 		ReadBufferSize: 16,
@@ -148,6 +150,7 @@ func TestNetBlockedOperationsCloseNoLeak(t *testing.T) {
 
 	acceptLn := vnet.MustListen("tcp", "127.0.0.1:19200")
 	unacceptedLn := vnet.MustListen("tcp", "127.0.0.1:19201")
+	unacceptedLn.SetConfig(wiretest.StreamConfig{HandshakeDelay: time.Hour})
 	partLn := vnet.MustListen("tcp", "127.0.0.1:19202")
 	activeLn := vnet.MustListen("tcp", "127.0.0.1:19203")
 

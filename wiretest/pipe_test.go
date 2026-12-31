@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/wrap"
 )
 
 func TestPipeListenerAddr(t *testing.T) {
@@ -297,11 +298,11 @@ func TestPipePairDirectAndComparability(t *testing.T) {
 }
 
 func TestPipeConnDefaultBufferAndSynchronousEcho(t *testing.T) {
-	if wiretest.DefaultPipeBufferSize != 64<<10 {
-		t.Fatalf("DefaultPipeBufferSize = %d, want %d", wiretest.DefaultPipeBufferSize, 64<<10)
+	if wiretest.DefaultPipeBufferSize != 256<<10 {
+		t.Fatalf("DefaultPipeBufferSize = %d, want %d", wiretest.DefaultPipeBufferSize, 256<<10)
 	}
 
-	t.Run("Default64KiBBackpressure", func(t *testing.T) {
+	t.Run("Default256KiBBackpressure", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			srv, cli := wiretest.NewPipePair()
 			defer srv.Close()
@@ -349,7 +350,7 @@ func TestPipeConnDefaultBufferAndSynchronousEcho(t *testing.T) {
 	t.Run("SynchronousEchoWithMaxSegmentAndDelay", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			const delay = 5 * time.Millisecond
-			ln := wiretest.WrapListener(wiretest.NewPipeListener(), wiretest.StreamFault{
+			ln := wrap.WrapListener(wiretest.NewPipeListener(), wrap.StreamFault{
 				MaxSegment: 7,
 				Delay:      delay,
 				Direction:  wiretest.DirBoth,
@@ -1340,7 +1341,7 @@ func TestFaultConnHalfCloseAndBufferSize(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			peer, local := wiretest.NewPipePair()
 			defer peer.Close()
-			fc := wiretest.WrapConn(local, wiretest.StreamFault{
+			fc := wrap.WrapConn(local, wrap.StreamFault{
 				Delay:      100 * time.Millisecond,
 				MaxSegment: 4,
 				Direction:  wiretest.DirInbound,
@@ -1379,7 +1380,7 @@ func TestFaultConnHalfCloseAndBufferSize(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			peer, local := wiretest.NewPipePair()
 			defer peer.Close()
-			fc := wiretest.WrapConn(local, wiretest.StreamFault{})
+			fc := wrap.WrapConn(local, wrap.StreamFault{})
 			defer fc.Close()
 
 			if err := fc.SetReadBufferSize(3); err != nil {
@@ -1410,7 +1411,7 @@ func TestFaultConnHalfCloseAndBufferSize(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			peer, local := wiretest.NewPipePair()
 			defer peer.Close()
-			fc := wiretest.WrapConn(local, wiretest.StreamFault{
+			fc := wrap.WrapConn(local, wrap.StreamFault{
 				Delay:     time.Second,
 				Direction: wiretest.DirInbound,
 			})
@@ -1442,7 +1443,7 @@ func TestFaultConnHalfCloseAndBufferSize(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			peer, local := wiretest.NewPipePair()
 			defer peer.Close()
-			fc := wiretest.WrapConn(local, wiretest.StreamFault{
+			fc := wrap.WrapConn(local, wrap.StreamFault{
 				Delay:     time.Second,
 				Direction: wiretest.DirOutbound,
 			})
@@ -1491,7 +1492,7 @@ func TestFaultConnHalfCloseAndBufferSize(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			peer, local := net.Pipe()
 			defer peer.Close()
-			fc := wiretest.WrapConn(local, wiretest.StreamFault{
+			fc := wrap.WrapConn(local, wrap.StreamFault{
 				Delay:     50 * time.Millisecond,
 				Direction: wiretest.DirInbound,
 			})
@@ -1537,8 +1538,8 @@ func TestFaultConnHalfCloseAndBufferSize(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			peer, local := net.Pipe()
 			defer peer.Close()
-			inner := wiretest.WrapConn(local, wiretest.StreamFault{})
-			outer := wiretest.WrapConn(inner, wiretest.StreamFault{
+			inner := wrap.WrapConn(local, wrap.StreamFault{})
+			outer := wrap.WrapConn(inner, wrap.StreamFault{
 				Delay:     50 * time.Millisecond,
 				Direction: wiretest.DirInbound,
 			})
@@ -1587,7 +1588,7 @@ func TestFaultConnHalfCloseAndBufferSize(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			peer, local := wiretest.NewPipePair()
 			defer peer.Close()
-			fc := wiretest.WrapConn(local, wiretest.StreamFault{
+			fc := wrap.WrapConn(local, wrap.StreamFault{
 				DisconnectAfterBytes: 3,
 				Direction:            wiretest.DirOutbound,
 			})
@@ -1626,7 +1627,7 @@ func TestResetAfterCloseKeepsUnreadPeerData(t *testing.T) {
 		wrap func(*wiretest.StreamConn) resetConn
 	}{
 		{"PipeConn", func(c *wiretest.StreamConn) resetConn { return c }},
-		{"FaultConn", func(c *wiretest.StreamConn) resetConn { return wiretest.WrapConn(c, wiretest.StreamFault{}) }},
+		{"FaultConn", func(c *wiretest.StreamConn) resetConn { return wrap.WrapConn(c, wrap.StreamFault{}) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pipe, cli := wiretest.NewPipePair()
@@ -1874,7 +1875,7 @@ func TestFaultConnReset(t *testing.T) {
 			peer, local := wiretest.NewPipePair()
 			defer peer.Close()
 
-			fc := wiretest.WrapConn(local, wiretest.StreamFault{
+			fc := wrap.WrapConn(local, wrap.StreamFault{
 				Delay:     5 * time.Second,
 				Direction: wiretest.DirOutbound,
 			})
@@ -1919,7 +1920,7 @@ func TestFaultConnReset(t *testing.T) {
 			peer, local := wiretest.NewPipePair()
 			defer peer.Close()
 
-			fc := wiretest.WrapConn(local, wiretest.StreamFault{
+			fc := wrap.WrapConn(local, wrap.StreamFault{
 				DisconnectAfterBytes: 5,
 				ResetOnDisconnect:    true,
 				Direction:            wiretest.DirOutbound,
@@ -1954,7 +1955,7 @@ func TestFaultConnReset(t *testing.T) {
 				peer, local := wiretest.NewPipePair()
 				defer peer.Close()
 
-				fc := wiretest.WrapConn(local, wiretest.StreamFault{
+				fc := wrap.WrapConn(local, wrap.StreamFault{
 					DisconnectAfterBytes: 4,
 					ResetOnDisconnect:    true,
 					Direction:            wiretest.DirOutbound,
@@ -1985,14 +1986,14 @@ func TestFaultConnReset(t *testing.T) {
 	})
 
 	t.Run("DecoratorOverUnsupportedResetFallsBackToClose", func(t *testing.T) {
-		type decoratedFaultConn struct{ *wiretest.FaultConn }
+		type decoratedFaultConn struct{ *wrap.Conn }
 
 		synctest.Test(t, func(t *testing.T) {
 			peer, local := net.Pipe()
 			defer peer.Close()
 
-			inner := wiretest.WrapConn(local, wiretest.StreamFault{})
-			outer := wiretest.WrapConn(decoratedFaultConn{inner}, wiretest.StreamFault{
+			inner := wrap.WrapConn(local, wrap.StreamFault{})
+			outer := wrap.WrapConn(decoratedFaultConn{inner}, wrap.StreamFault{
 				DisconnectAfterBytes: 3,
 				ResetOnDisconnect:    true,
 				Direction:            wiretest.DirOutbound,
@@ -2024,7 +2025,7 @@ func TestFaultConnReset(t *testing.T) {
 			peer, local := net.Pipe()
 			defer peer.Close()
 
-			fc := wiretest.WrapConn(local, wiretest.StreamFault{
+			fc := wrap.WrapConn(local, wrap.StreamFault{
 				DisconnectAfterBytes: 3,
 				ResetOnDisconnect:    true,
 				Direction:            wiretest.DirOutbound,
@@ -2053,7 +2054,7 @@ func TestFaultConnReset(t *testing.T) {
 			defer peer.Close()
 			defer local.Close()
 
-			fc := wiretest.WrapConn(local, wiretest.StreamFault{})
+			fc := wrap.WrapConn(local, wrap.StreamFault{})
 			if err := fc.Reset(); !errors.Is(err, errors.ErrUnsupported) {
 				t.Fatalf("Reset on net.Pipe = %v, want ErrUnsupported", err)
 			}
@@ -2358,7 +2359,7 @@ func TestPipeConnDeadlineAfterCloseAndReset(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					peer, local := wiretest.NewPipePair()
 					defer peer.Close()
-					fc := wiretest.WrapConn(local, wiretest.StreamFault{})
+					fc := wrap.WrapConn(local, wrap.StreamFault{})
 
 					if err := fc.CloseRead(); err != nil {
 						t.Fatal(err)
@@ -2654,7 +2655,7 @@ func TestPipeConnSetLinger(t *testing.T) {
 			if err := raw1.SetLinger(-1); err != nil {
 				t.Fatal(err)
 			}
-			fc1 := wiretest.WrapConn(raw1, wiretest.StreamFault{})
+			fc1 := wrap.WrapConn(raw1, wrap.StreamFault{})
 			if _, err := fc1.Write([]byte("discarded-by-reset")); err != nil {
 				t.Fatal(err)
 			}
@@ -2671,7 +2672,7 @@ func TestPipeConnSetLinger(t *testing.T) {
 			if err := raw2.SetLinger(0); err != nil {
 				t.Fatal(err)
 			}
-			fc2 := wiretest.WrapConn(raw2, wiretest.StreamFault{})
+			fc2 := wrap.WrapConn(raw2, wrap.StreamFault{})
 			if _, err := fc2.Write([]byte("discarded-by-linger-zero")); err != nil {
 				t.Fatal(err)
 			}

@@ -38,7 +38,7 @@ func runAWS(t *testing.T, f func(t *testing.T, srv *server, tm *transfermanager.
 		defer srv.http.Close()
 
 		transport := &http.Transport{
-			DialContext:        vnet.Dialer("10.0.0.1").DialContext,
+			DialContext:        vnet.NewHost("10.0.0.1").DialContext,
 			DisableCompression: true,
 		}
 		defer transport.CloseIdleConnections()

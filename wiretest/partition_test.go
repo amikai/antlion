@@ -596,19 +596,19 @@ func TestPartitionValidationAndClosedNet(t *testing.T) {
 			{"halves_both_empty", "PartitionHalves requires non-empty groups", func() {
 				c.vnet.PartitionHalves(nil, nil)
 			}},
-			{"halves_nil_addr", "PartitionHalves requires valid address", func() {
+			{"halves_nil_addr", "PartitionHalves received nil address", func() {
 				c.vnet.PartitionHalves([]net.Addr{nil}, []net.Addr{a1})
 			}},
-			{"halves_typed_nil", "PartitionHalves requires valid address", func() {
+			{"halves_typed_nil", "PartitionHalves received invalid TCPAddr", func() {
 				c.vnet.PartitionHalves([]net.Addr{typedNilTCP}, []net.Addr{a1})
 			}},
-			{"halves_bad_ip", "PartitionHalves requires valid address", func() {
+			{"halves_bad_ip", "PartitionHalves received invalid TCPAddr", func() {
 				c.vnet.PartitionHalves([]net.Addr{badIP}, []net.Addr{a1})
 			}},
-			{"halves_malformed", "PartitionHalves requires valid address", func() {
+			{"halves_malformed", "PartitionHalves received invalid address", func() {
 				c.vnet.PartitionHalves([]net.Addr{rawStringAddr("not-an-addr")}, []net.Addr{a1})
 			}},
-			{"halves_unspecified_zero", "PartitionHalves requires valid address", func() {
+			{"halves_unspecified_zero", "PartitionHalves received invalid address", func() {
 				c.vnet.PartitionHalves([]net.Addr{rawStringAddr("0.0.0.0:0")}, []net.Addr{a1})
 			}},
 			{"halves_dup_exact", "PartitionHalves has overlapping addresses", func() {
@@ -632,7 +632,7 @@ func TestPartitionValidationAndClosedNet(t *testing.T) {
 			{"halves_port_covered_by_wildcard", "PartitionHalves has overlapping addresses", func() {
 				c.vnet.PartitionHalves([]net.Addr{a1}, []net.Addr{hostIP})
 			}},
-			{"bridge_nil", "PartitionBridge requires valid address", func() {
+			{"bridge_nil", "PartitionBridge received nil address", func() {
 				c.vnet.PartitionBridge(nil, []net.Addr{a1}, []net.Addr{a2})
 			}},
 			{"bridge_empty_a", "PartitionBridge requires non-empty groups", func() {
@@ -641,7 +641,7 @@ func TestPartitionValidationAndClosedNet(t *testing.T) {
 			{"bridge_empty_b", "PartitionBridge requires non-empty groups", func() {
 				c.vnet.PartitionBridge(a1, []net.Addr{a2}, nil)
 			}},
-			{"bridge_invalid_member", "PartitionBridge requires valid address", func() {
+			{"bridge_invalid_member", "PartitionBridge received invalid address", func() {
 				c.vnet.PartitionBridge(a1, []net.Addr{rawStringAddr("0.0.0.0:0")}, []net.Addr{a2})
 			}},
 			{"bridge_overlap_a", "PartitionBridge has overlapping addresses", func() {
@@ -659,7 +659,7 @@ func TestPartitionValidationAndClosedNet(t *testing.T) {
 			{"ring_2", "PartitionMajoritiesRing requires at least 3 nodes, got 2", func() {
 				c.vnet.PartitionMajoritiesRing(a1, a2)
 			}},
-			{"ring_nil", "PartitionMajoritiesRing requires valid address", func() {
+			{"ring_nil", "PartitionMajoritiesRing received nil address", func() {
 				c.vnet.PartitionMajoritiesRing(a1, nil, a3)
 			}},
 			{"ring_overlap", "PartitionMajoritiesRing has overlapping addresses", func() {
@@ -686,7 +686,7 @@ func TestPartitionValidationAndClosedNet(t *testing.T) {
 		assertPanicsWith(t, "closed_halves_empty", "PartitionHalves requires non-empty groups", func() {
 			c.vnet.PartitionHalves(nil, []net.Addr{a1})
 		})
-		assertPanicsWith(t, "closed_bridge_nil", "PartitionBridge requires valid address", func() {
+		assertPanicsWith(t, "closed_bridge_nil", "PartitionBridge received nil address", func() {
 			c.vnet.PartitionBridge(nil, []net.Addr{a1}, []net.Addr{a2})
 		})
 		assertPanicsWith(t, "closed_ring_2", "PartitionMajoritiesRing requires at least 3 nodes, got 2", func() {

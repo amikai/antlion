@@ -123,7 +123,7 @@ func runSNMPDST(t *testing.T, seed uint64, steps int) snmpSimResult {
 
 		agentConn := vnet.MustListenPacket("udp", "127.0.0.1:16100")
 		agent := snmptest.NewUnstartedAgent(t)
-		agent.Conn = agentConn
+		agent.PacketConn = agentConn
 		agent.Set(oidSysDescr, snmptest.OctetString("dst-router"))
 		agent.SetReadOnly(oidReadOnly, snmptest.ObjectID("1.3.6.1.4.1.8072.3.2.10"))
 		agent.SetUser(authUser)
@@ -131,7 +131,7 @@ func runSNMPDST(t *testing.T, seed uint64, steps int) snmpSimResult {
 
 		trapConn := vnet.MustListenPacket("udp", "127.0.0.1:16200")
 		trapRecv := snmptest.NewUnstartedTrapReceiver(t)
-		trapRecv.Conn = trapConn
+		trapRecv.PacketConn = trapConn
 		trapRecv.SetUser(authUser)
 		trapRecv.SetUser(privUser)
 
@@ -609,7 +609,7 @@ func TestDSTSNMPChaos(t *testing.T) {
 			})
 
 			agent := snmptest.NewUnstartedAgent(t)
-			agent.Conn = vnet.MustListenPacket("udp", "127.0.0.1:16100")
+			agent.PacketConn = vnet.MustListenPacket("udp", "127.0.0.1:16100")
 			agent.Set("1.3.6.1.2.1.1.1.0", snmptest.OctetString("concurrent-snmp"))
 			agent.Start()
 			defer agent.Close()
@@ -731,7 +731,7 @@ func runRADIUSDST(t *testing.T, seed uint64, steps int) radiusSimResult {
 		srvConn := vnet.MustListenPacket("udp", "127.0.0.1:18120")
 		srv := radiustest.NewUnstartedServer(t)
 		srv.Secret = secret
-		srv.Conn = srvConn
+		srv.PacketConn = srvConn
 		srv.SetUser("pap-alice", "pap-s3cret", radiustest.StringAttr(radiustest.AttrFilterID, "pap-ok"))
 		srv.SetUser("chap-bob", "chap-s3cret", radiustest.StringAttr(radiustest.AttrFilterID, "chap-ok"))
 		srv.SetUser(`CORP\ms-carol`, "ms-s3cret-99", radiustest.StringAttr(radiustest.AttrFilterID, "ms-ok"))
@@ -1079,7 +1079,7 @@ func runNTPAndSyslogUDPDST(t *testing.T, seed uint64, steps int) ntpSyslogSimRes
 
 		ntpConn := vnet.MustListenPacket("udp", "127.0.0.1:12300")
 		ntpSrv := ntptest.NewUnstartedServer(t)
-		ntpSrv.Conn = ntpConn
+		ntpSrv.PacketConn = ntpConn
 		activeOffset := 3 * time.Second
 		ntpSrv.SetOffset(activeOffset)
 		ntpSrv.SetOnPacket(func(ex *ntptest.Exchange) {
@@ -1761,18 +1761,39 @@ func runStreamProtocolsDST(t *testing.T, seed uint64, rounds int, extraHandshake
 
 		checkSMTPAtomicity := func(name string, srv *smtptest.Server, acked []string, wantTLS bool) {
 			msgs := srv.Messages()
-			if len(msgs) != len(acked) {
-				t.Fatalf("%s SMTP atomicity violated: server recorded %d messages, client received 250 for %d (%v)",
-					name, len(msgs), len(acked), acked)
-			}
+			// Under mid-reply disconnects, the server may commit a message and
+			// lose the 250 reply on the wire before the client sees it, so every
+			// acked tag must appear in order with no lost, corrupted, or
+			// duplicated messages.
+			seen := make(map[string]bool, len(msgs))
+			ai := 0
 			for i, m := range msgs {
-				tag := acked[i]
-				if !strings.Contains(string(m.Data), "Subject: "+tag+"\r\n") || !strings.Contains(string(m.Data), "\r\n.dot-stuffed-"+tag+"\r\n") {
-					t.Fatalf("%s message[%d] corrupted or mismatched tag %q: %q", name, i, tag, string(m.Data))
-				}
+				data := string(m.Data)
 				if wantTLS && (m.TLS == nil || m.AuthUser != "mailer") {
 					t.Fatalf("%s message[%d] missing TLS/AuthUser metadata: %+v", name, i, m)
 				}
+				_, rest, ok := strings.Cut(data, "Subject: ")
+				if !ok {
+					t.Fatalf("%s message[%d] missing Subject header: %q", name, i, data)
+				}
+				tag, _, ok := strings.Cut(rest, "\r\n")
+				if !ok || tag == "" {
+					t.Fatalf("%s message[%d] malformed Subject header: %q", name, i, data)
+				}
+				if seen[tag] {
+					t.Fatalf("%s duplicate message[%d] for tag %q", name, i, tag)
+				}
+				seen[tag] = true
+				if !strings.Contains(data, "\r\n.dot-stuffed-"+tag+"\r\n") {
+					t.Fatalf("%s message[%d] corrupted for tag %q: %q", name, i, tag, data)
+				}
+				if ai < len(acked) && tag == acked[ai] {
+					ai++
+				}
+			}
+			if ai != len(acked) {
+				t.Fatalf("%s SMTP durability violated: server recorded %d messages, client received 250 for %d (%v), matched %d",
+					name, len(msgs), len(acked), acked, ai)
 			}
 		}
 		checkSMTPAtomicity("Plaintext", smtpPlain, ackPlain, false)
@@ -1984,11 +2005,31 @@ func TestDSTSMTPOutboundDisconnectAtLeastOnce(t *testing.T) {
 		var committedCount int
 		var st wiretest.StreamStats
 		synctest.Test(t, func(t *testing.T) {
-			ln := wiretest.NewStreamListener(seed, cfg)
-			ln.SetOnAccept(func(info wiretest.ConnInfo) {
-				f := info.Conn.Fault()
-				f.Direction = wiretest.DirOutbound
-				info.Conn.SetFault(f)
+			netCfg := cfg
+			netCfg.DisconnectRate = 0
+			netCfg.MinDisconnectByte = 0
+			netCfg.MaxDisconnectByte = 0
+			netCfg.ResetRate = 0
+
+			vn := wiretest.NewNet(seed)
+			defer vn.Close()
+			vn.SetStreamConfig(netCfg)
+			ln := vn.MustListen("tcp", "127.0.0.1:0")
+			ln.AddConnHook(wiretest.ConnHook{
+				OnAccept: func(info wiretest.ConnInfo) {
+					if cfg.DisconnectRate <= 0 {
+						return
+					}
+					rng := rand.New(rand.NewPCG(seed^0x6f757464697363, info.Seq))
+					if rng.Float64() >= cfg.DisconnectRate {
+						return
+					}
+					minB := max(cfg.MinDisconnectByte, 1)
+					maxB := max(cfg.MaxDisconnectByte, minB)
+					cutoff := minB + rng.Int64N(maxB-minB+1)
+					useReset := cfg.ResetRate > 0 && rng.Float64() < cfg.ResetRate
+					info.Conn.CutAfterBytes(wiretest.DirOutbound, cutoff, useReset)
+				},
 			})
 			defer ln.Close()
 

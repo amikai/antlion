@@ -94,7 +94,7 @@ func TestFranzGoGroupTransactSessionRevoke(t *testing.T) {
 						kgo.ConsumeTopics("topic"),
 						tt.balancer,
 						kgo.DisableClientMetrics(),
-						kgo.Dialer(vnet.Dialer(ip).DialContext),
+						kgo.Dialer(vnet.NewHost(ip).DialContext),
 					}
 				}
 

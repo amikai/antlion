@@ -122,11 +122,13 @@ type bubbleState struct {
 	dialsStarted int64
 	lastErr      string
 
-	dialInFlight  bool
-	dialWaitStage string
-	dialCancel    context.CancelFunc
-	dialResCh     chan dialOutcome
-	cliConn       net.Conn
+	dialInFlight           bool
+	dialWaitStage          string
+	dialCancel             context.CancelFunc
+	dialResCh              chan dialOutcome
+	cliConn                net.Conn
+	backlogReset           bool
+	backlogResetUnverified bool
 
 	acceptInFlight bool
 	acceptResCh    chan acceptOutcome
@@ -165,14 +167,13 @@ func (s *bubbleState) settle() error {
 				s.lastErr = classifyDialErr(res.err)
 			} else {
 				s.cliConn = res.conn
+				s.backlogReset = false
+				s.backlogResetUnverified = false
 				s.lastErr = "none"
 			}
 		default:
 			if s.isBlocked() {
-				switch s.dialWaitStage {
-				case "await_accept":
-					s.dialWaitStage = "queued_blocked"
-				case "handshaking":
+				if s.dialWaitStage == "handshaking" {
 					s.dialWaitStage = "handshaking_blocked"
 				}
 			} else {
@@ -180,11 +181,7 @@ func (s *bubbleState) settle() error {
 				case "blocked":
 					if s.handshakeEnabled {
 						s.dialWaitStage = "handshaking"
-					} else {
-						s.dialWaitStage = "await_accept"
 					}
-				case "handshaking_done_blocked", "queued_blocked":
-					s.dialWaitStage = "await_accept"
 				case "handshaking_blocked":
 					s.dialWaitStage = "handshaking"
 				}
@@ -197,6 +194,7 @@ func (s *bubbleState) settle() error {
 			s.acceptInFlight = false
 			if res.err == nil {
 				s.srvConn = res.conn
+				s.lastErr = "none"
 			} else if s.listenerOpen || !errors.Is(res.err, net.ErrClosed) {
 				if s.unexpectedErr == nil {
 					s.unexpectedErr = fmt.Errorf("unexpected Accept error: %w", res.err)
@@ -205,11 +203,43 @@ func (s *bubbleState) settle() error {
 		default:
 		}
 	}
+	if s.backlogResetUnverified && s.cliConn != nil && !s.isS2CBlocked() {
+		if err := s.verifyBacklogReset(); err != nil && s.unexpectedErr == nil {
+			s.unexpectedErr = err
+		}
+	}
 	synctest.Wait()
 	return s.unexpectedErr
 }
 
+func (s *bubbleState) verifyBacklogReset() error {
+	s.backlogResetUnverified = false
+	readCh := make(chan error, 1)
+	conn := s.cliConn
+	go func() {
+		var buf [1]byte
+		_, err := conn.Read(buf[:])
+		readCh <- err
+	}()
+	synctest.Wait()
+	select {
+	case err := <-readCh:
+		if !errors.Is(err, syscall.ECONNRESET) {
+			return fmt.Errorf("backlog connection after listener.Close returned %v, want ECONNRESET", err)
+		}
+		return nil
+	default:
+		_ = conn.SetReadDeadline(time.Now())
+		synctest.Wait()
+		err := <-readCh
+		_ = conn.SetReadDeadline(time.Time{})
+		return fmt.Errorf("backlog connection Read blocked after listener.Close (deadline err: %v)", err)
+	}
+}
+
 func (s *bubbleState) closeConns() error {
+	s.backlogReset = false
+	s.backlogResetUnverified = false
 	var closeErr error
 	if s.cliConn != nil {
 		if err := s.cliConn.Close(); err != nil {
@@ -247,17 +277,25 @@ func (s *bubbleState) isBlocked() bool {
 	return s.partC2S || s.partS2C || s.isolatedCli || s.holdC2S || s.holdS2C
 }
 
+func (s *bubbleState) isS2CBlocked() bool {
+	return s.partS2C || s.isolatedCli || s.holdS2C
+}
+
 func (s *bubbleState) snapshot() (map[string]any, error) {
 	if s.unexpectedErr != nil {
 		return nil, s.unexpectedErr
 	}
-	if (s.cliConn != nil) != (s.srvConn != nil) {
-		return nil, fmt.Errorf("asymmetric connection state: cliConn=%v srvConn=%v", s.cliConn != nil, s.srvConn != nil)
+	if s.srvConn != nil && s.cliConn == nil {
+		return nil, fmt.Errorf("asymmetric connection state: cliConn=false srvConn=true")
 	}
 	var dialState string
 	switch {
-	case s.cliConn != nil:
+	case s.cliConn != nil && s.srvConn != nil:
 		dialState = "open"
+	case s.cliConn != nil && s.backlogReset:
+		dialState = "backlog_reset"
+	case s.cliConn != nil:
+		dialState = "backlog"
 	case s.dialInFlight:
 		dialState = s.dialWaitStage
 	default:
@@ -589,7 +627,7 @@ func (a *NetSwitchRoleAdapter) ActionStartDial(_ []mbt.Arg) (any, error) {
 		case s.handshakeEnabled && s.listenerOpen && !s.refusedSrv:
 			s.dialWaitStage = "handshaking"
 		default:
-			s.dialWaitStage = "await_accept"
+			s.dialWaitStage = "completing"
 		}
 		resCh := s.dialResCh
 		vnet := s.vnet
@@ -610,7 +648,7 @@ func (a *NetSwitchRoleAdapter) ActionAdvanceHandshake(_ []mbt.Arg) (any, error) 
 		if s.dialWaitStage == "handshaking_blocked" {
 			s.dialWaitStage = "handshaking_done_blocked"
 		} else if s.dialWaitStage == "handshaking" {
-			s.dialWaitStage = "await_accept"
+			s.dialWaitStage = "completing"
 		}
 		return s.settle()
 	})
@@ -652,7 +690,7 @@ func (a *NetSwitchRoleAdapter) ActionProbeDuplicatePort(_ []mbt.Arg) (any, error
 
 func (a *NetSwitchRoleAdapter) ActionStartAccept(_ []mbt.Arg) (any, error) {
 	return nil, a.do(func(s *bubbleState) error {
-		if !s.listenerOpen || s.acceptInFlight || s.cliConn != nil {
+		if !s.listenerOpen || s.acceptInFlight || (s.cliConn != nil && s.srvConn != nil) {
 			return nil
 		}
 		s.acceptInFlight = true
@@ -681,7 +719,7 @@ func (a *NetSwitchRoleAdapter) ActionCancelDial(_ []mbt.Arg) (any, error) {
 
 func (a *NetSwitchRoleAdapter) ActionTimeoutDial(_ []mbt.Arg) (any, error) {
 	return nil, a.do(func(s *bubbleState) error {
-		if !s.dialInFlight || (s.dialWaitStage == "handshaking" && s.acceptInFlight) {
+		if !s.dialInFlight || s.dialWaitStage == "handshaking" {
 			return nil
 		}
 		time.Sleep(dialTimeout + time.Second)
@@ -691,7 +729,7 @@ func (a *NetSwitchRoleAdapter) ActionTimeoutDial(_ []mbt.Arg) (any, error) {
 
 func (a *NetSwitchRoleAdapter) ActionCloseConn(_ []mbt.Arg) (any, error) {
 	return nil, a.do(func(s *bubbleState) error {
-		if s.cliConn == nil && s.srvConn == nil {
+		if s.srvConn == nil && !s.backlogReset {
 			return nil
 		}
 		closeErr := s.closeConns()
@@ -705,8 +743,14 @@ func (a *NetSwitchRoleAdapter) ActionCloseConn(_ []mbt.Arg) (any, error) {
 
 func (a *NetSwitchRoleAdapter) ActionCloseListener(_ []mbt.Arg) (any, error) {
 	return nil, a.do(func(s *bubbleState) error {
+		wasOpen := s.listenerOpen
 		err := s.ln.Close()
 		s.listenerOpen = false
+		if wasOpen && s.cliConn != nil && s.srvConn == nil {
+			s.backlogReset = true
+			s.backlogResetUnverified = true
+			s.lastErr = "reset"
+		}
 		settleErr := s.settle()
 		if err != nil {
 			return err

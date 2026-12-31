@@ -811,7 +811,9 @@ func TestDSTRestconfChaos(t *testing.T) {
 
 	t.Run("ConcurrentClientGoroutinesOptimisticCAS", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			ln := wiretest.NewStreamListener(20261220, wiretest.StreamConfig{
+			vn := wiretest.NewNet(20261220)
+			defer vn.Close()
+			vn.SetStreamConfig(wiretest.StreamConfig{
 				MinDelay:          time.Millisecond,
 				MaxDelay:          3 * time.Millisecond,
 				MaxJitter:         time.Millisecond,
@@ -822,6 +824,7 @@ func TestDSTRestconfChaos(t *testing.T) {
 				MaxDisconnectByte: 280,
 				ResetRate:         0.50,
 			})
+			ln := vn.MustListen("tcp", "127.0.0.1:0")
 			defer ln.Close()
 
 			casStore := newDSTRESTCONFStore(nil)

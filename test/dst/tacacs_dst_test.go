@@ -442,7 +442,9 @@ func TestDSTTACACSChaos(t *testing.T) {
 	t.Run("ConcurrentClientGoroutinesSingleConnect", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			const secret = "concurrent-tacacs-key"
-			ln := wiretest.NewStreamListener(20261220, wiretest.StreamConfig{
+			vn := wiretest.NewNet(20261220)
+			defer vn.Close()
+			vn.SetStreamConfig(wiretest.StreamConfig{
 				MinDelay:          time.Millisecond,
 				MaxDelay:          3 * time.Millisecond,
 				MinSegment:        1,
@@ -452,6 +454,7 @@ func TestDSTTACACSChaos(t *testing.T) {
 				MaxDisconnectByte: 120,
 				ResetRate:         0.50,
 			})
+			ln := vn.MustListen("tcp", "127.0.0.1:0")
 			defer ln.Close()
 
 			srv := tacacstest.NewUnstartedServer(t)

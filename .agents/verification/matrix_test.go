@@ -76,6 +76,7 @@ func TestVerificationMatrix(t *testing.T) {
 		{"WiretestScheduler", "WiretestSchedulerThorough", "wiretest-synchronization", wire},
 		{"WiretestFaultTeardown", "WiretestFaultTeardownThorough", "wiretest-synchronization", wire},
 		{"WiretestDialQueue", "WiretestDialQueueThorough", "wiretest-synchronization", wire},
+		{"StreamctlGate", "StreamctlGateThorough", "wiretest-synchronization", wire},
 		{"NetconfSessionProtocol", "NetconfThorough", "netconftest-session-protocol", netconf},
 		{"NetconfTimeout", "", "netconftest-session-protocol", netconf},
 		{"WaitForNotification", "WaitForNotificationThorough", "waitfor-notification", waitfor},
@@ -145,6 +146,9 @@ func TestVerificationMatrix(t *testing.T) {
 		case "WiretestDialQueue":
 			want = append(want, "SPECIFICATION DialQueueSpec")
 			want = append(want, checkProgress("Dial queue liveness", dialQueueControls)...)
+		case "StreamctlGate":
+			want = append(want, "SPECIFICATION GateSpec")
+			want = append(want, checkProgress("Streamctl gate liveness", gateControls)...)
 		case "NetconfTimeout":
 			// These two invariants share the session model's documented rows.
 			want = append(want, "SPECIFICATION TimeoutSpec", "INVARIANT ConfirmedCommitSafety", "INVARIANT RunningLockExcludesForeignConfirmedCommit", "INVARIANT CandidateLockAndRollbackSafety")

@@ -473,7 +473,7 @@ func TestTrapReceiverEdgeCasesAndTransportErrors(t *testing.T) {
 		srvConn, cliConn := wiretest.NewPacketPair(16401, 16402)
 		defer cliConn.Close()
 		delayed := &scriptedPacketConn{PacketConn: srvConn, closeDelay: 50 * time.Millisecond}
-		zeroRecv := &TrapReceiver{Conn: delayed}
+		zeroRecv := &TrapReceiver{PacketConn: delayed}
 		zeroRecv.Start()
 		if !bytes.Equal(zeroRecv.EngineID(), defaultTrapEngineID) {
 			t.Fatalf("zeroRecv EngineID = %x, want %x", zeroRecv.EngineID(), defaultTrapEngineID)
@@ -644,7 +644,7 @@ func TestTrapReceiverEdgeCasesAndTransportErrors(t *testing.T) {
 		srvConn, cliConn := wiretest.NewPacketPair(16411, 16412)
 		defer cliConn.Close()
 		r := NewUnstartedTrapReceiver(t)
-		r.Conn = srvConn
+		r.PacketConn = srvConn
 		r.Start()
 		defer r.Close()
 
@@ -685,7 +685,7 @@ func TestTrapReceiverEdgeCasesAndTransportErrors(t *testing.T) {
 		defer cliConn.Close()
 		rShort := NewUnstartedTrapReceiver(t)
 		rShort.t = spy
-		rShort.Conn = &scriptedPacketConn{PacketConn: srvConn, shortWrite: true}
+		rShort.PacketConn = &scriptedPacketConn{PacketConn: srvConn, shortWrite: true}
 		rShort.Start()
 		infWire, _ := (Packet{Version: Version2c, Community: "public", PDUType: PDUInformRequest, RequestID: 1}).MarshalBinary()
 		_, _ = cliConn.Write(infWire)
@@ -710,7 +710,7 @@ func TestTrapReceiverEdgeCasesAndTransportErrors(t *testing.T) {
 	defer cliConn2.Close()
 	readBoom := errors.New("trap socket read boom")
 	rFail := NewUnstartedTrapReceiver(nil)
-	rFail.Conn = &scriptedPacketConn{PacketConn: srvConn2, readErr: readBoom}
+	rFail.PacketConn = &scriptedPacketConn{PacketConn: srvConn2, readErr: readBoom}
 	rFail.Start()
 	defer rFail.Close()
 	if _, err := rFail.WaitFor(ctx, func(Trap) bool { return true }); !errors.Is(err, readBoom) {
@@ -729,7 +729,7 @@ func TestTrapReceiverStandaloneOnTrapPanicAndGoexit(t *testing.T) {
 		defer cliConn.Close()
 
 		recv := NewUnstartedTrapReceiver(nil)
-		recv.Conn = srvConn
+		recv.PacketConn = srvConn
 		recv.SetOnTrap(func(ex *TrapExchange) {
 			switch ex.Trap.Seq {
 			case 1:

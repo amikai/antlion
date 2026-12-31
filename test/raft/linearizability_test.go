@@ -74,7 +74,7 @@ func TestRetryAfterLostReply(t *testing.T) {
 		vnet, servers := startCluster(t, 1, noMistake)
 		leader := waitLeader(t, servers)
 		target := serverHost(leader)
-		alice, bob := vnet.Dialer(clientHost(0).String()), vnet.Dialer(clientHost(1).String())
+		alice, bob := vnet.NewHost(clientHost(0).String()), vnet.NewHost(clientHost(1).String())
 		first := request{ID: "alice-1", Key: "key", Write: true, Value: "first"}
 		second := request{ID: "bob-1", Key: "key", Write: true, Value: "second"}
 		read := request{Key: "key"}
@@ -241,14 +241,14 @@ func runClient(ctx context.Context, vnet *wiretest.Net, seed uint64, id int, h *
 
 type client struct {
 	id     int
-	dialer *wiretest.Dialer
+	dialer *wiretest.Host
 	rng    *rand.Rand
 	target int // the server that answered last
 }
 
 func newClient(vnet *wiretest.Net, seed uint64, id int) *client {
 	rng := rand.New(rand.NewPCG(seed, uint64(id+1)))
-	return &client{id: id, dialer: vnet.Dialer(clientHost(id).String()), rng: rng, target: rng.IntN(serverCount)}
+	return &client{id: id, dialer: vnet.NewHost(clientHost(id).String()), rng: rng, target: rng.IntN(serverCount)}
 }
 
 // do records req in h and reports whether it succeeded. Like a real client, it

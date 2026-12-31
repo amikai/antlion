@@ -136,7 +136,7 @@ func promptForSSHMode(mode string) string {
 	}
 }
 
-func runSSHDST(t *testing.T, seed uint64, steps int) sshSimResult {
+func runSSHDST(t *testing.T, seed uint64, steps int, chaos bool) sshSimResult {
 	t.Helper()
 	var res sshSimResult
 
@@ -147,17 +147,20 @@ func runSSHDST(t *testing.T, seed uint64, steps int) sshSimResult {
 
 		vnet := wiretest.NewNet(seed)
 		defer vnet.Close()
-		vnet.SetStreamConfig(wiretest.StreamConfig{
-			MinDelay:          time.Millisecond,
-			MaxDelay:          3 * time.Millisecond,
-			MaxJitter:         time.Millisecond,
-			MinSegment:        48,
-			MaxSegment:        256,
-			DisconnectRate:    0.35,
-			MinDisconnectByte: 1800,
-			MaxDisconnectByte: 4200,
-			ResetRate:         0.50,
-		})
+		cfg := wiretest.StreamConfig{
+			MinDelay:   time.Millisecond,
+			MaxDelay:   3 * time.Millisecond,
+			MinSegment: 48,
+			MaxSegment: 256,
+		}
+		if chaos {
+			cfg.MaxJitter = time.Millisecond
+			cfg.DisconnectRate = 0.35
+			cfg.MinDisconnectByte = 1800
+			cfg.MaxDisconnectByte = 4200
+			cfg.ResetRate = 0.50
+		}
+		vnet.SetStreamConfig(cfg)
 
 		const srvBind = "10.0.0.1:2222"
 		ln := vnet.MustListen("tcp", srvBind)
@@ -572,8 +575,8 @@ func commandsBySession(cmds []sshtest.Command) []sshtest.Command {
 
 func checkSSHChaosSeed(t *testing.T, seed uint64, steps int) {
 	t.Helper()
-	r1 := runSSHDST(t, seed, steps)
-	r2 := runSSHDST(t, seed, steps)
+	r1 := runSSHDST(t, seed, steps, false)
+	r2 := runSSHDST(t, seed, steps, false)
 	if r1.netStats != r2.netStats || r1.lnStats != r2.lnStats {
 		t.Fatalf("seed %d SSH StreamStats diverged:\nrun1=(net=%+v, ln=%+v)\nrun2=(net=%+v, ln=%+v)",
 			seed, r1.netStats, r1.lnStats, r2.netStats, r2.lnStats)
@@ -597,6 +600,17 @@ func TestDSTSSHChaos(t *testing.T) {
 			seed := rapid.Uint64().Draw(rt, "seed")
 			steps := rapid.IntRange(6, 12).Draw(rt, "steps")
 			checkSSHChaosSeed(t, seed, steps)
+		})
+	})
+
+	// Disconnects and jitter can race concurrent x/crypto/ssh goroutines
+	// (client EOF/reset vs server runShell reading the same virtual instant),
+	// so assert safety and heal-recovery invariants rather than exact replay.
+	t.Run("DisconnectAndJitterChaosRapid", func(t *testing.T) {
+		rapid.Check(t, func(rt *rapid.T) {
+			seed := rapid.Uint64().Draw(rt, "seed")
+			steps := rapid.IntRange(6, 12).Draw(rt, "steps")
+			_ = runSSHDST(t, seed, steps, true)
 		})
 	})
 

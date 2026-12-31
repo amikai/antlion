@@ -85,7 +85,7 @@ type fencedWriteReq struct {
 type fencedWriteResp struct{ Accepted bool }
 
 type fencedClient struct {
-	dialer     *wiretest.Dialer
+	dialer     *wiretest.Host
 	token      uint64
 	leaseUntil time.Time
 	isolated   bool
@@ -122,7 +122,7 @@ func newFencedMachine(ignoreFencing bool) *fencedMachine {
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &fencedMachine{vnet: vnet, ctx: ctx, cancel: cancel, ignoreFencing: ignoreFencing}
 	for i := range m.clients {
-		m.clients[i] = &fencedClient{dialer: vnet.Dialer(fmt.Sprintf("10.0.0.%d", i+1))}
+		m.clients[i] = &fencedClient{dialer: vnet.NewHost(fmt.Sprintf("10.0.0.%d", i+1))}
 	}
 
 	var holder int
@@ -319,7 +319,7 @@ func fencedServe[Req, Resp any](wg *sync.WaitGroup, ln net.Listener, handle func
 	})
 }
 
-func fencedCall[Resp any](ctx context.Context, d *wiretest.Dialer, addr string, req any) (Resp, error) {
+func fencedCall[Resp any](ctx context.Context, d *wiretest.Host, addr string, req any) (Resp, error) {
 	var resp Resp
 	conn, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {

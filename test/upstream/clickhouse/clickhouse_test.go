@@ -33,7 +33,7 @@ func run(t *testing.T, maxOpenConns int, f func(t *testing.T, srv *server, clien
 	synctest.Test(t, func(t *testing.T) {
 		vnet := wiretest.NewNet(1)
 		srv := newServer(vnet.MustListen("tcp", serverAddr))
-		d := vnet.Dialer("10.0.0.1")
+		d := vnet.NewHost("10.0.0.1")
 		client, err := clickhouse.Open(&clickhouse.Options{
 			Addr:         []string{serverAddr},
 			MaxOpenConns: maxOpenConns,

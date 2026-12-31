@@ -1,0 +1,766 @@
+package wrap
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"math/rand/v2"
+	"net"
+	"syscall"
+	"time"
+
+	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/internal/streamctl"
+)
+
+var _ net.Conn = (*Conn)(nil)
+
+// Conn wraps a [net.Conn] with deterministic stream faults.
+type Conn struct {
+	wrapperGate
+	c                net.Conn
+	fault            StreamFault
+	inRNG            *rand.PCG
+	outRNG           *rand.PCG
+	baseStream       uint64
+	transferred      int64
+	disconnectReset  bool
+	closeMu          lock.Mutex
+	lingerMu         lock.ChanMutex
+	closeInFlight    chan struct{}
+	closedUnderlying bool
+	closeErr         error
+
+	pending    []byte
+	pendingErr error
+	deliverAt  time.Time
+}
+
+// WrapConn returns a [Conn] that applies fault to c.
+func WrapConn(c net.Conn, fault StreamFault) *Conn {
+	return wrapConn(c, fault, 0)
+}
+
+func wrapConn(c net.Conn, fault StreamFault, baseStream uint64) *Conn {
+	if c == nil {
+		panic("wiretest: WrapConn requires non-nil Conn")
+	}
+	validateStreamFault(fault)
+	f := &Conn{
+		c:          c,
+		fault:      fault,
+		inRNG:      newPCG(fault.Seed, baseStream),
+		outRNG:     newPCG(fault.Seed, baseStream+1),
+		baseStream: baseStream,
+		lingerMu:   lock.NewChanMutex(),
+	}
+	f.wrapperGate = newWrapperGate(f, true)
+	f.gate.SetDisconnectResetHook(f.disconnectResetConn)
+	streamctl.Register(f, f.gate)
+	return f
+}
+
+// SetFault replaces the active fault configuration, re-seeds the PRNGs, and
+// resets the transferred byte counter. Call SetFault between operations; it
+// does not wake an active delay wait. If called while an operation is already
+// in flight, an active [Conn.Write] chunk does not re-evaluate its captured
+// delay or chunk size, an active or buffered [Conn.Read] does not
+// retroactively re-segment or re-delay already-read bytes, and completed bytes
+// count toward the active fault's DisconnectAfterBytes threshold.
+func (f *Conn) SetFault(fault StreamFault) {
+	validateStreamFault(fault)
+	f.mu.Lock()
+	f.fault = fault
+	f.inRNG = newPCG(fault.Seed, f.baseStream)
+	f.outRNG = newPCG(fault.Seed, f.baseStream+1)
+	f.transferred = 0
+	f.mu.Unlock()
+}
+
+// Fault returns a copy of the active [StreamFault] configuration.
+func (f *Conn) Fault() StreamFault {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fault
+}
+
+func (f *Conn) clampDisconnectLocked(bufLen int) int {
+	limit := bufLen
+	if f.fault.DisconnectAfterBytes > 0 {
+		rem := f.fault.DisconnectAfterBytes - f.transferred
+		if rem < 0 {
+			rem = 0
+		}
+		if int64(limit) > rem {
+			limit = int(rem)
+		}
+	}
+	return limit
+}
+
+func (f *Conn) clampLenLocked(bufLen int) int {
+	limit := f.clampDisconnectLocked(bufLen)
+	if f.fault.MaxSegment > 0 && limit > f.fault.MaxSegment {
+		limit = f.fault.MaxSegment
+	}
+	return limit
+}
+
+func (f *Conn) waitStallUnlock(isRead bool) {
+	snap := f.gate.Inspect(streamctl.Snapshot{})
+	ds := dirSnapOf(snap, isRead)
+	if !ds.Stalled || snap.Gate != streamctl.GateOpen || ds.Closed {
+		f.mu.Unlock()
+		return
+	}
+	dl, localWake := f.deadlineLocked(isRead)
+	closedCh := snap.ClosedCh
+	dirClosedCh := ds.ClosedCh
+	gateWake := ds.Wake
+	f.mu.Unlock()
+	waitDeadline(dl, closedCh, dirClosedCh, localWake, gateWake)
+}
+
+func (f *Conn) disconnectResetConn() error {
+	f.mu.Lock()
+	if f.gate.MarkDisconnected() || f.gate.Inspect(streamctl.Snapshot{}).Gate == streamctl.GateDisconnected {
+		f.disconnectReset = true
+	}
+	f.pending = nil
+	f.pendingErr = nil
+	f.deliverAt = time.Time{}
+	f.mu.Unlock()
+	_, err := f.teardownUnderlying(true, true)
+	return err
+}
+
+func (f *Conn) disconnectDropLocked(action wiretest.DropAction) (needClose, useReset bool) {
+	needClose = f.gate.MarkDisconnected()
+	if needClose && action == wiretest.DropReset {
+		f.disconnectReset = true
+		useReset = true
+	}
+	f.pending = nil
+	f.pendingErr = nil
+	f.deliverAt = time.Time{}
+	return needClose, useReset
+}
+
+func (f *Conn) teardownDropUnlock(action wiretest.DropAction) {
+	needClose, useReset := f.disconnectDropLocked(action)
+	f.mu.Unlock()
+	if needClose {
+		_, _ = f.teardownUnderlying(useReset, true)
+	}
+}
+
+func (f *Conn) finishDropUnlock(action wiretest.DropAction) error {
+	f.teardownDropUnlock(action)
+	if action == wiretest.DropReset {
+		return syscall.ECONNRESET
+	}
+	return io.EOF
+}
+
+// Fail sets dir to return err immediately on subsequent reads or writes until
+// cleared with a nil error or replaced by [Conn.Stall]. Passing nil restores
+// normal traffic (clearing either a failure error or a stall) and wakes any
+// stalled operations in dir. Closed connections and expired deadlines still
+// take precedence over the injected error.
+//
+// In-flight underlying Read or Write calls and active [StreamFault] delay
+// waits are not interrupted; a delay wait checks Fail before issuing the next
+// underlying transfer. Fail does not reset [StreamFault] counters or PRNG
+// state, and [Conn.SetFault] leaves Fail state intact. Fail panics if dir is
+// invalid.
+func (f *Conn) Fail(dir wiretest.Direction, err error) {
+	validateDirection(dir)
+	if dirInbound(dir) {
+		f.gate.Fail(true, err)
+	}
+	if dirOutbound(dir) {
+		f.gate.Fail(false, err)
+	}
+}
+
+// Stall blocks subsequent reads or writes in dir until cleared with on=false,
+// replaced by [Conn.Fail], interrupted by the direction's deadline, or woken by
+// closing or resetting the connection. The other direction continues normally.
+// Calling Stall(dir, false) clears an active stall without clearing an injected
+// [Conn.Fail] error.
+//
+// In-flight underlying Read or Write calls and active [StreamFault] delay
+// waits are not interrupted. Stall does not reset [StreamFault] counters or
+// PRNG state, and [Conn.SetFault] leaves Stall state intact. Stall panics if
+// dir is invalid.
+func (f *Conn) Stall(dir wiretest.Direction, on bool) {
+	validateDirection(dir)
+	if dirInbound(dir) {
+		f.gate.Stall(true, on)
+	}
+	if dirOutbound(dir) {
+		f.gate.Stall(false, on)
+	}
+}
+
+// DropNext arms a one-shot drop for the next non-empty transfer in dir. With
+// [wiretest.DirBoth], inbound and outbound drops arm independently. Passing
+// [wiretest.DropNone] disarms dir.
+//
+// On [wiretest.DirOutbound], the next non-empty Write payload is not forwarded
+// to the underlying connection: [wiretest.DropSilent] returns (len(p), nil)
+// (even if an earlier [StreamFault.MaxSegment] chunk already wrote bytes) and
+// keeps the connection open, while [wiretest.DropClose] and
+// [wiretest.DropReset] close or reset the connection and return any previously
+// written byte count with [wiretest.ErrDisconnected].
+//
+// On [wiretest.DirInbound], the next non-empty Read waits for data from the
+// underlying connection (or consumes staged delay bytes without interrupting an
+// active delay wait), ignores [StreamFault.MaxSegment] while reading, discards
+// those bytes without writing into the caller's slice (or scrubs them with
+// zeros if DropNext was armed after Read was already blocked in the underlying
+// connection), and either continues reading ([wiretest.DropSilent], or returns
+// the underlying error if the same Read also returned one) or closes or resets
+// the connection and returns (0, [io.EOF]) for [wiretest.DropClose] or
+// (0, [syscall.ECONNRESET]) for [wiretest.DropReset] (even when an underlying
+// connection without Reset or SetLinger falls back to Close). A Read that
+// returns (0, [io.EOF]) or another error with 0 bytes does not consume the
+// armed drop. Subsequent operations observe [wiretest.ErrDisconnected].
+//
+// Dropped bytes do not count toward [StreamFault.DisconnectAfterBytes].
+// DropNext leaves [Conn.Fail] and [Conn.Stall] state intact, and
+// [Conn.SetFault] leaves armed drops intact. DropNext panics if dir or action
+// is invalid.
+func (f *Conn) DropNext(dir wiretest.Direction, action wiretest.DropAction) {
+	validateDirection(dir)
+	validateDropAction(action)
+	if dirInbound(dir) {
+		f.gate.ArmDrop(true, uint8(action))
+	}
+	if dirOutbound(dir) {
+		f.gate.ArmDrop(false, uint8(action))
+	}
+}
+
+func (f *Conn) teardownUnderlying(useReset, allowFallback bool) (bool, error) {
+	for {
+		f.closeMu.Lock()
+		if f.closedUnderlying {
+			err := f.closeErr
+			f.closeMu.Unlock()
+			return true, err
+		}
+		if wait := f.closeInFlight; wait != nil {
+			f.closeMu.Unlock()
+			<-wait
+			continue
+		}
+		resetFn, hasReset := resetUnderlyingConn(f.c)
+		if useReset && !hasReset && !allowFallback {
+			f.closeMu.Unlock()
+			return false, fmt.Errorf("wiretest: underlying conn does not support Reset: %w", errors.ErrUnsupported)
+		}
+		inFlight := make(chan struct{})
+		f.closeInFlight = inFlight
+		f.closeMu.Unlock()
+
+		return f.runTeardown(inFlight, useReset, allowFallback, resetFn, hasReset)
+	}
+}
+
+func (f *Conn) runTeardown(inFlight chan struct{}, useReset, allowFallback bool, resetFn func() (bool, error), hasReset bool) (closed bool, err error) {
+	defer func() {
+		f.closeMu.Lock()
+		if closed {
+			f.closedUnderlying = true
+			f.closeErr = err
+		}
+		f.closeInFlight = nil
+		close(inFlight)
+		f.closeMu.Unlock()
+	}()
+	f.lingerMu.Lock()
+	defer f.lingerMu.Unlock()
+	if useReset && hasReset {
+		var unsupported bool
+		unsupported, err = resetFn()
+		if !unsupported {
+			return true, err
+		}
+		if !allowFallback {
+			return false, err
+		}
+	}
+	return true, f.c.Close()
+}
+
+func (f *Conn) recordTransferred(inbound bool, n int) {
+	f.mu.Lock()
+	needClose := false
+	useReset := false
+	dirMatch := dirOutbound(f.fault.Direction)
+	if inbound {
+		dirMatch = dirInbound(f.fault.Direction)
+	}
+	if dirMatch && f.fault.DisconnectAfterBytes > 0 {
+		f.transferred += int64(n)
+		if f.transferred >= f.fault.DisconnectAfterBytes {
+			needClose = f.gate.MarkDisconnected()
+			if needClose {
+				f.disconnectReset = f.fault.ResetOnDisconnect
+				useReset = f.disconnectReset
+			}
+		}
+	}
+	f.mu.Unlock()
+	if needClose {
+		_, _ = f.teardownUnderlying(useReset, true)
+	}
+}
+
+func (f *Conn) drainPendingLocked(b []byte) (int, error) {
+	f.deliverAt = time.Time{}
+	maxCopy := len(b)
+	if dirInbound(f.fault.Direction) && maxCopy > 0 {
+		maxCopy = f.clampDisconnectLocked(maxCopy)
+	}
+	k := copy(b[:maxCopy], f.pending)
+	f.pending = f.pending[k:]
+	var err error
+	if len(f.pending) == 0 {
+		f.pending = nil
+		err = f.pendingErr
+		f.pendingErr = nil
+	}
+	return k, err
+}
+
+// Read reads from the connection with inbound faults applied. Concurrent Read
+// calls are serialized without guaranteeing strict FIFO order. If an inbound
+// delay is interrupted by a read deadline, the buffered bytes (and any
+// trailing [io.EOF]) are retained with their original delivery time for a later
+// Read.
+//
+// Bytes already read from the underlying connection into the inbound delay
+// staging buffer drain before a subsequent peer Reset or network isolation
+// takes effect on the next underlying read. Local [Conn.Close], [Conn.Reset],
+// [Conn.CloseRead], or an injected disconnect discards staged bytes immediately.
+func (f *Conn) Read(b []byte) (int, error) {
+	dirSnap, err := f.gate.AcquireDir(true, f.inspectDeadlines)
+	if err != nil {
+		return 0, err
+	}
+	defer f.releaseDir(true)
+
+	if pre := f.gate.PreTransferHook(); pre != nil {
+		handled, n, perr := pre(true, b, dirSnap)
+		if handled {
+			return n, perr
+		}
+	}
+
+	for {
+		f.mu.Lock()
+		snap, err := f.checkLocked(true)
+		if err != nil {
+			f.mu.Unlock()
+			return 0, err
+		}
+		if snap.Read.Failing {
+			err := snap.Read.FailErr
+			f.mu.Unlock()
+			return 0, err
+		}
+		if snap.Read.Stalled {
+			f.waitStallUnlock(true)
+			continue
+		}
+		drop := wiretest.DropAction(snap.Read.PendingDrop)
+		if len(f.pending) > 0 {
+			if drop != wiretest.DropNone && len(b) > 0 {
+				if rawAct, consumed := f.gate.TakeDrop(true); rawAct != 0 {
+					if consumed != nil {
+						consumed.Store(true)
+					}
+					act := wiretest.DropAction(rawAct)
+					if act == wiretest.DropSilent {
+						err := f.pendingErr
+						f.pending = nil
+						f.pendingErr = nil
+						f.deliverAt = time.Time{}
+						f.mu.Unlock()
+						if err != nil {
+							return 0, err
+						}
+						continue
+					}
+					return 0, f.finishDropUnlock(act)
+				}
+			}
+			deliverAt := f.deliverAt
+			f.mu.Unlock()
+			if err := f.waitUntil(deliverAt, true); err != nil {
+				return 0, err
+			}
+			f.mu.Lock()
+			snap, err = f.checkLocked(true)
+			if err != nil {
+				f.mu.Unlock()
+				return 0, err
+			}
+			if snap.Read.Failing || snap.Read.Stalled || (snap.Read.PendingDrop != 0 && len(b) > 0) {
+				f.mu.Unlock()
+				continue
+			}
+			k, err := f.drainPendingLocked(b)
+			f.mu.Unlock()
+			if k > 0 {
+				f.recordTransferred(true, k)
+			}
+			return k, err
+		}
+		readBuf := b
+		useScratch := drop != wiretest.DropNone && len(b) > 0
+		if useScratch {
+			readBuf = make([]byte, len(b))
+		} else if dirInbound(f.fault.Direction) && len(readBuf) > 0 {
+			readBuf = readBuf[:f.clampLenLocked(len(readBuf))]
+		}
+		f.mu.Unlock()
+
+		n, err := f.c.Read(readBuf)
+		if n == 0 && err != nil {
+			if gateErr := f.dirErr(true); gateErr != nil {
+				return 0, gateErr
+			}
+			return 0, err
+		}
+
+		f.mu.Lock()
+		snap = f.gate.Inspect(streamctl.Snapshot{})
+		if gateErr := dirStateErr(snap, true); gateErr != nil {
+			f.mu.Unlock()
+			return 0, gateErr
+		}
+		if snap.Read.PendingDrop != 0 && len(b) > 0 && n > 0 {
+			if rawAct, consumed := f.gate.TakeDrop(true); rawAct != 0 {
+				if consumed != nil {
+					consumed.Store(true)
+				}
+				act := wiretest.DropAction(rawAct)
+				clear(readBuf[:n])
+				if act == wiretest.DropSilent {
+					f.mu.Unlock()
+					if err != nil {
+						return 0, err
+					}
+					continue
+				}
+				return 0, f.finishDropUnlock(act)
+			}
+		}
+		enabled := dirInbound(f.fault.Direction)
+		var delay time.Duration
+		if enabled && n > 0 {
+			delay = nextDelay(f.inRNG, f.fault.Delay, f.fault.Jitter, f.fault.TailRate, f.fault.TailDelay)
+			if txDur := serializationDuration(n, f.fault.Bandwidth); txDur > 0 {
+				if delay > math.MaxInt64-txDur {
+					delay = math.MaxInt64
+				} else {
+					delay += txDur
+				}
+			}
+		}
+		if delay > 0 {
+			f.pending = append([]byte(nil), readBuf[:n]...)
+			f.pendingErr = err
+			f.deliverAt = time.Now().Add(delay)
+			f.mu.Unlock()
+			continue
+		}
+		retN := n
+		retErr := err
+		if useScratch && enabled && n > 0 {
+			retN = f.clampLenLocked(n)
+			if retN < n {
+				f.pending = append([]byte(nil), readBuf[retN:n]...)
+				f.pendingErr = err
+				f.deliverAt = time.Time{}
+				retErr = nil
+			}
+		}
+		f.mu.Unlock()
+
+		if useScratch && retN > 0 {
+			copy(b, readBuf[:retN])
+		}
+		if retN > 0 {
+			f.recordTransferred(true, retN)
+		}
+		return retN, retErr
+	}
+}
+
+// Write writes to the connection with outbound faults applied. Concurrent Write
+// calls are serialized without guaranteeing strict FIFO order.
+func (f *Conn) Write(p []byte) (int, error) {
+	dirSnap, err := f.gate.AcquireDir(false, f.inspectDeadlines)
+	if err != nil {
+		return 0, err
+	}
+	defer f.releaseDir(false)
+
+	if pre := f.gate.PreTransferHook(); pre != nil {
+		handled, n, perr := pre(false, p, dirSnap)
+		if handled {
+			return n, perr
+		}
+	}
+
+	totalWritten := 0
+	for {
+		f.mu.Lock()
+		snap, err := f.checkLocked(false)
+		if err != nil {
+			f.mu.Unlock()
+			return totalWritten, err
+		}
+		if snap.Write.Failing {
+			err := snap.Write.FailErr
+			f.mu.Unlock()
+			return totalWritten, err
+		}
+		if snap.Write.Stalled {
+			f.waitStallUnlock(false)
+			continue
+		}
+		remaining := len(p) - totalWritten
+		if snap.Write.PendingDrop != 0 && remaining > 0 {
+			if rawAct, consumed := f.gate.TakeDrop(false); rawAct != 0 {
+				if consumed != nil {
+					consumed.Store(true)
+				}
+				act := wiretest.DropAction(rawAct)
+				if act == wiretest.DropSilent {
+					f.mu.Unlock()
+					return len(p), nil
+				}
+				f.teardownDropUnlock(act)
+				return totalWritten, wiretest.ErrDisconnected
+			}
+		}
+		enabled := dirOutbound(f.fault.Direction)
+		chunkLen := remaining
+		var delay time.Duration
+		if enabled && chunkLen > 0 {
+			chunkLen = f.clampLenLocked(chunkLen)
+			delay = nextDelay(f.outRNG, f.fault.Delay, f.fault.Jitter, f.fault.TailRate, f.fault.TailDelay)
+			if txDur := serializationDuration(chunkLen, f.fault.Bandwidth); txDur > 0 {
+				if delay > math.MaxInt64-txDur {
+					delay = math.MaxInt64
+				} else {
+					delay += txDur
+				}
+			}
+		}
+		f.mu.Unlock()
+
+		if delay > 0 {
+			if err := f.waitDelay(delay, false); err != nil {
+				return totalWritten, err
+			}
+			f.mu.Lock()
+			snap, err = f.checkLocked(false)
+			if err != nil {
+				f.mu.Unlock()
+				return totalWritten, err
+			}
+			if snap.Write.Failing || snap.Write.Stalled || snap.Write.PendingDrop != 0 {
+				f.mu.Unlock()
+				continue
+			}
+			f.mu.Unlock()
+		}
+
+		n, err := f.c.Write(p[totalWritten : totalWritten+chunkLen])
+		totalWritten += n
+		if n > 0 {
+			f.recordTransferred(false, n)
+		}
+		if err != nil {
+			if gateErr := f.dirErr(false); gateErr != nil {
+				return totalWritten, gateErr
+			}
+			return totalWritten, err
+		}
+		if totalWritten >= len(p) {
+			return totalWritten, nil
+		}
+	}
+}
+
+// Close closes the underlying [net.Conn] at most once and unblocks pending
+// operations with [net.ErrClosed]. Close is safe to call concurrently and
+// returns the cached result of the underlying Close call, including when an
+// injected [StreamFault.DisconnectAfterBytes] or [Conn.DropNext]
+// ([wiretest.DropClose] or [wiretest.DropReset]) closed it earlier.
+func (f *Conn) Close() error {
+	f.mu.Lock()
+	useReset := f.disconnectReset
+	f.gate.MarkClosed()
+	f.pending = nil
+	f.pendingErr = nil
+	f.deliverAt = time.Time{}
+	f.mu.Unlock()
+	_, err := f.teardownUnderlying(useReset, true)
+	return err
+}
+
+type (
+	readCloserConn  interface{ CloseRead() error }
+	writeCloserConn interface{ CloseWrite() error }
+	resetterConn    interface{ Reset() error }
+	lingerConn      interface{ SetLinger(int) error }
+	readBufferSizer interface{ SetReadBufferSize(int) error }
+)
+
+func resetUnderlyingConn(c net.Conn) (func() (bool, error), bool) {
+	if rc, ok := c.(resetterConn); ok {
+		return func() (bool, error) {
+			err := rc.Reset()
+			return errors.Is(err, errors.ErrUnsupported), err
+		}, true
+	}
+	if lc, ok := c.(lingerConn); ok {
+		return func() (bool, error) {
+			if err := lc.SetLinger(0); err != nil {
+				if errors.Is(err, errors.ErrUnsupported) {
+					return true, err
+				}
+				return false, errors.Join(err, c.Close())
+			}
+			return false, c.Close()
+		}, true
+	}
+	return nil, false
+}
+
+// Reset aborts the connection by forwarding Reset to the underlying [net.Conn]
+// when supported (calling Reset() error if implemented, or SetLinger(0)
+// followed by Close() for connections such as [*net.TCPConn] that implement
+// SetLinger(int) error), marking [Conn] closed, discarding any staged [Conn]
+// read buffers, and waking pending operations with [net.ErrClosed]. The peer
+// observes [syscall.ECONNRESET] and loses unread buffered data. Like
+// [Conn.Close], the underlying Close or Reset runs at most once and its result
+// is cached. If the underlying Conn supports neither method or its Reset or
+// SetLinger(0) returns an error matching [errors.ErrUnsupported], Reset returns
+// an error wrapping [errors.ErrUnsupported] and leaves [Conn] state unchanged.
+func (f *Conn) Reset() error {
+	closed, err := f.teardownUnderlying(true, false)
+	if !closed {
+		return err
+	}
+	f.mu.Lock()
+	f.gate.MarkClosed()
+	f.pending = nil
+	f.pendingErr = nil
+	f.deliverAt = time.Time{}
+	f.mu.Unlock()
+	return err
+}
+
+// CloseRead forwards CloseRead to the underlying [net.Conn] and, on success,
+// marks the inbound half of [Conn] closed, discards any staged [Conn] read
+// buffers, and wakes pending inbound fault waits with [net.ErrClosed]. If an
+// in-flight underlying Read is woken by the underlying CloseRead before [Conn]
+// updates its gate state, it may return the underlying error; subsequent
+// [Conn.Read] calls return [net.ErrClosed] (or [wiretest.ErrDisconnected] after
+// an injected disconnect). If the underlying Conn lacks CloseRead or returns an
+// error, [Conn] state is left unchanged.
+func (f *Conn) CloseRead() error {
+	cr, ok := f.c.(readCloserConn)
+	if !ok {
+		return fmt.Errorf("wiretest: underlying conn does not support CloseRead: %w", errors.ErrUnsupported)
+	}
+	if err := cr.CloseRead(); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	f.gate.MarkReadClosed()
+	f.pending = nil
+	f.pendingErr = nil
+	f.deliverAt = time.Time{}
+	f.mu.Unlock()
+	return nil
+}
+
+// CloseWrite forwards CloseWrite to the underlying [net.Conn] and, on success,
+// marks the outbound half of [Conn] closed and wakes pending outbound fault
+// waits with [net.ErrClosed]. If an in-flight underlying Write is woken by the
+// underlying CloseWrite before [Conn] updates its gate state, it may return the
+// underlying error; subsequent [Conn.Write] calls return [net.ErrClosed] (or
+// [wiretest.ErrDisconnected] after an injected disconnect). If the underlying
+// Conn lacks CloseWrite or returns an error, [Conn] state is left unchanged.
+func (f *Conn) CloseWrite() error {
+	cw, ok := f.c.(writeCloserConn)
+	if !ok {
+		return fmt.Errorf("wiretest: underlying conn does not support CloseWrite: %w", errors.ErrUnsupported)
+	}
+	if err := cw.CloseWrite(); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	f.gate.MarkWriteClosed()
+	f.mu.Unlock()
+	return nil
+}
+
+// SetLinger forwards linger configuration to the underlying [net.Conn] when
+// supported, or returns [errors.ErrUnsupported]. It serializes with underlying
+// teardown so a concurrent SetLinger cannot overwrite SetLinger(0) before
+// Close runs during a fallback reset.
+func (f *Conn) SetLinger(sec int) error {
+	lc, ok := f.c.(lingerConn)
+	if !ok {
+		return fmt.Errorf("wiretest: underlying conn does not support SetLinger: %w", errors.ErrUnsupported)
+	}
+	f.lingerMu.Lock()
+	defer f.lingerMu.Unlock()
+	return lc.SetLinger(sec)
+}
+
+// SetReadBufferSize forwards dynamic read-buffer sizing to the underlying
+// [net.Conn] when supported, or returns [errors.ErrUnsupported].
+func (f *Conn) SetReadBufferSize(size int) error {
+	rs, ok := f.c.(readBufferSizer)
+	if !ok {
+		return fmt.Errorf("wiretest: underlying conn does not support SetReadBufferSize: %w", errors.ErrUnsupported)
+	}
+	return rs.SetReadBufferSize(size)
+}
+
+func (f *Conn) LocalAddr() net.Addr  { return f.c.LocalAddr() }
+func (f *Conn) RemoteAddr() net.Addr { return f.c.RemoteAddr() }
+
+// SetDeadline forwards t to the underlying [net.Conn] and, on success, updates
+// the wrapper's read and write deadlines. Concurrent deadline updates are not
+// serialized across the underlying connection and the wrapper.
+func (f *Conn) SetDeadline(t time.Time) error {
+	return f.setDeadline(t, f.c.SetDeadline)
+}
+
+// SetReadDeadline forwards t to the underlying [net.Conn] and, on success,
+// updates the wrapper's read deadline. Concurrent deadline updates are not
+// serialized across the underlying connection and the wrapper.
+func (f *Conn) SetReadDeadline(t time.Time) error {
+	return f.setReadDeadline(t, f.c.SetReadDeadline)
+}
+
+// SetWriteDeadline forwards t to the underlying [net.Conn] and, on success,
+// updates the wrapper's write deadline. Concurrent deadline updates are not
+// serialized across the underlying connection and the wrapper.
+func (f *Conn) SetWriteDeadline(t time.Time) error {
+	return f.setWriteDeadline(t, f.c.SetWriteDeadline)
+}

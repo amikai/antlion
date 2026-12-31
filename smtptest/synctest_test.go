@@ -19,6 +19,7 @@ import (
 
 	"github.com/amikai/testkit/smtptest"
 	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/wrap"
 )
 
 func TestSynctestInMemoryListener(t *testing.T) {
@@ -313,7 +314,7 @@ func TestPipeListenerAddr(t *testing.T) {
 
 func TestSynctestWireFaultMidStreamDisconnect(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		fln := wiretest.WrapListener(wiretest.NewPipeListener(), wiretest.StreamFault{
+		fln := wrap.WrapListener(wiretest.NewPipeListener(), wrap.StreamFault{
 			Delay:                20 * time.Millisecond,
 			DisconnectAfterBytes: 350,
 		})

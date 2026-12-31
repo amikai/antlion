@@ -94,7 +94,7 @@ func newNode(t *testing.T, vnet *wiretest.Net, ip string) *node {
 	require.NoError(t, err)
 	up, err := upgrader.New([]sec.SecureTransport{secure}, muxers, nil, nil, nil)
 	require.NoError(t, err)
-	d := vnet.Dialer(ip)
+	d := vnet.NewHost(ip)
 	stock, err := tcp.NewTCPTransport(up, nil, nil, tcp.WithDialerForAddr(func(ma.Multiaddr) (tcp.ContextDialer, error) {
 		return d, nil
 	}))

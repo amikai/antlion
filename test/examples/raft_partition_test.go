@@ -85,7 +85,7 @@ func raftStartServer(t *testing.T, vnet *wiretest.Net, i int) (*raft.Raft, *raft
 	self := cluster.Servers[i-1]
 	logger := hclog.NewNullLogger()
 	trans := raft.NewNetworkTransportWithConfig(&raft.NetworkTransportConfig{
-		Stream:  raftStreamLayer{vnet.MustListen("tcp", string(self.Address)), vnet.Dialer(raftHost(i).String())},
+		Stream:  raftStreamLayer{vnet.MustListen("tcp", string(self.Address)), vnet.NewHost(raftHost(i).String())},
 		MaxPool: 3,
 		Timeout: 10 * time.Second,
 		Logger:  logger,
@@ -115,7 +115,7 @@ func raftWaitLeader(timeout time.Duration, servers ...*raft.Raft) *raft.Raft {
 
 type raftStreamLayer struct {
 	net.Listener
-	dialer *wiretest.Dialer
+	dialer *wiretest.Host
 }
 
 func (s raftStreamLayer) Dial(addr raft.ServerAddress, timeout time.Duration) (net.Conn, error) {

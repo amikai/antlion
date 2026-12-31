@@ -41,7 +41,7 @@ func bidirectionalClient(handler http.HandlerFunc, credentials aws.CredentialsPr
 	vnet := wiretest.NewNet(1)
 	srv := &http.Server{Handler: handler, Protocols: http2}
 	go srv.Serve(vnet.MustListen("tcp", serverAddr))
-	transport := &http.Transport{Protocols: http2, DialContext: vnet.Dialer("10.0.0.1").DialContext}
+	transport := &http.Transport{Protocols: http2, DialContext: vnet.NewHost("10.0.0.1").DialContext}
 	client := bedrockruntime.New(bedrockruntime.Options{
 		BaseEndpoint: aws.String("http://" + serverAddr),
 		Region:       "us-east-1",

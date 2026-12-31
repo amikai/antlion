@@ -1,12 +1,9 @@
 package wiretest
 
 import (
-	"bytes"
 	"context"
+	"errors"
 	"io"
-	"math"
-	"math/bits"
-	"math/rand/v2"
 	"net"
 	"os"
 	"slices"
@@ -15,70 +12,34 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/testkit/wiretest/internal/core"
 	"github.com/amikai/testkit/wiretest/internal/streamctl"
 )
 
-// DefaultPipeBufferSize is the default per-direction read buffer capacity in
-// bytes for connections created by [NewPipePair] and [NewPipeListener].
-const DefaultPipeBufferSize = 64 << 10
-
-// FaultControl is implemented by [*StreamConn] and [*FaultConn] to provide
-// live fault injection and stream control across both virtual and wrapped OS
-// connections.
-type FaultControl interface {
-	net.Conn
-	CloseRead() error
-	CloseWrite() error
-	Reset() error
-	SetLinger(int) error
-	SetReadBufferSize(int) error
-	Fail(dir Direction, err error)
-	Stall(dir Direction, on bool)
-	DropNext(dir Direction, action DropAction)
-	Fault() StreamFault
-	SetFault(fault StreamFault)
-}
+// DefaultPipeBufferSize is the default per-direction single-pool buffer
+// capacity for [StreamConn] pairs: 256 KiB.
+const DefaultPipeBufferSize = core.DefaultPipeBufSize
 
 var (
+	_ net.Conn     = (*StreamConn)(nil)
 	_ net.Listener = (*PipeListener)(nil)
-	_ FaultControl = (*StreamConn)(nil)
-	_ FaultControl = (*FaultConn)(nil)
 )
 
-func normalizeBufferSize(size int) int {
-	if size < 0 {
-		return math.MaxInt
-	}
-	return size
-}
+type pipeAddr struct{}
 
-// serializationDuration computes the time required to serialize size bytes at
-// bps bytes/sec without intermediate int64 overflow.
-func serializationDuration(size int, bps int64) time.Duration {
-	if size <= 0 || bps <= 0 {
-		return 0
-	}
-	b := int64(size)
-	secs := b / bps
-	rem := b % bps
-	const maxSecs = math.MaxInt64 / int64(time.Second)
-	if secs > maxSecs {
-		return math.MaxInt64
-	}
-	hi, lo := bits.Mul64(uint64(rem), uint64(time.Second))
-	remNs, _ := bits.Div64(hi, lo, uint64(bps))
-	secNs := secs * int64(time.Second)
-	if int64(remNs) > math.MaxInt64-secNs {
-		return math.MaxInt64
-	}
-	return time.Duration(secNs + int64(remNs))
-}
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "localhost:0" }
 
-func addDurationClamped(t time.Time, d time.Duration) time.Time {
-	if d <= 0 {
-		return t
+func chanClosed(ch <-chan struct{}) bool {
+	if ch == nil {
+		return false
 	}
-	return t.Add(d)
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
 }
 
 type pendingPipeDial struct {
@@ -88,15 +49,11 @@ type pendingPipeDial struct {
 	claimed  bool
 }
 
-// PipeListener is an in-memory [net.Listener] whose [PipeListener.Accept] and
-// [PipeListener.DialContext] methods pair callers over buffered, full-duplex
-// [StreamConn] streams. [PipeListener.Accept] and [PipeListener.DialContext]
-// block only on channels, so they are durably blocking inside a
-// [testing/synctest] bubble and let the bubble's fake clock advance. When used
-// inside a [testing/synctest] bubble, create the listener inside that bubble.
+// PipeListener accepts zero-fault in-memory [*StreamConn] connections paired
+// directly through [PipeListener.DialContext] without a [Net] switch.
 type PipeListener struct {
-	closed   chan struct{}
 	mu       lock.Mutex
+	closed   chan struct{}
 	isClosed bool
 	deadline time.Time
 	wake     chan struct{}
@@ -117,14 +74,12 @@ func NewPipeListener() *PipeListener {
 
 // SetReadBufferSize sets the initial read buffer size applied to connections
 // created by subsequent [PipeListener.DialContext] calls. A negative size
-// removes the buffer limit; zero blocks non-empty peer writes until
-// [StreamConn.SetReadBufferSize] increases the limit.
+// removes the limit; zero blocks non-empty peer writes until grown.
 func (l *PipeListener) SetReadBufferSize(size int) {
 	l.bufSize.Store(int64(normalizeBufferSize(size)))
 }
 
-// SetDeadline sets the deadline associated with the listener. A zero time value
-// disables the deadline. After [PipeListener.Close], it returns
+// SetDeadline sets the listener accept deadline. After Close, it returns
 // [net.ErrClosed].
 func (l *PipeListener) SetDeadline(t time.Time) error {
 	l.mu.Lock()
@@ -133,15 +88,13 @@ func (l *PipeListener) SetDeadline(t time.Time) error {
 		return net.ErrClosed
 	}
 	l.deadline = t
-	notifyChan(&l.wake)
+	core.NotifyChan(&l.wake)
 	l.mu.Unlock()
 	return nil
 }
 
-// Accept waits for a [PipeListener.DialContext] call and returns the server end
-// ([*StreamConn]) of the paired stream. After [PipeListener.Close] it returns
-// [net.ErrClosed]. If the deadline set by [PipeListener.SetDeadline] expires,
-// Accept returns a [*net.OpError] wrapping [os.ErrDeadlineExceeded].
+// Accept waits for a [PipeListener.DialContext] call and returns the server
+// [*StreamConn].
 func (l *PipeListener) Accept() (net.Conn, error) {
 	srvConn, accepted, err := l.acceptClaim()
 	if err != nil {
@@ -151,8 +104,6 @@ func (l *PipeListener) Accept() (net.Conn, error) {
 	return srvConn, nil
 }
 
-// acceptClaim claims a pending dial from l without releasing DialContext yet;
-// callers must close accepted after initializing fault state and hooks.
 func (l *PipeListener) acceptClaim() (*StreamConn, chan struct{}, error) {
 	for {
 		l.mu.Lock()
@@ -204,9 +155,8 @@ func (l *PipeListener) acceptClaim() (*StreamConn, chan struct{}, error) {
 	}
 }
 
-// Close stops the listener and unblocks pending [PipeListener.Accept] and
-// [PipeListener.DialContext] calls with [net.ErrClosed]. Connections already
-// accepted stay open. Close is idempotent.
+// Close closes the listener and unblocks pending Accept and DialContext calls
+// with [net.ErrClosed]. Already accepted connections stay open.
 func (l *PipeListener) Close() error {
 	l.mu.Lock()
 	if !l.isClosed {
@@ -221,18 +171,12 @@ func (l *PipeListener) Close() error {
 // Addr returns a fixed address with network "pipe" and string "localhost:0".
 func (l *PipeListener) Addr() net.Addr { return pipeAddr{} }
 
-// DialContext waits for [PipeListener.Accept] and returns the client end
-// ([*StreamConn]) of a new buffered stream, ignoring network and address. The
-// connection is always raw, so TLS clients perform their own handshake. It
-// returns [net.ErrClosed] after [PipeListener.Close], or ctx.Err() if ctx ends
-// before [PipeListener.Accept] takes the connection. Canceling ctx after
-// DialContext returns does not affect the connection. Inside a
-// [testing/synctest] bubble, if ctx.Done() is non-nil, the cancellation channel
-// must have been created inside the same bubble (deriving via
-// [context.WithValue] from a parent created outside the bubble still inherits
-// the parent's Done channel); [context.Background] and [context.TODO] remain
-// safe.
-func (l *PipeListener) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+// DialContext pairs the caller with [PipeListener.Accept] over a fresh
+// [*StreamConn] stream.
+func (l *PipeListener) DialContext(ctx context.Context, _, _ string) (net.Conn, error) {
+	if ctx == nil {
+		panic("wiretest: nil Context")
+	}
 	l.mu.Lock()
 	if l.isClosed {
 		l.mu.Unlock()
@@ -243,7 +187,8 @@ func (l *PipeListener) DialContext(ctx context.Context, network, address string)
 		return nil, err
 	}
 	ctxDone := ctx.Done()
-	srvConn, cliConn := newPipePair(int(l.bufSize.Load()))
+	buf := int(l.bufSize.Load())
+	srvConn, cliConn := newAddressedPipePair(buf, buf, pipeAddr{}, pipeAddr{}, nil)
 	pd := &pendingPipeDial{
 		srvConn:  srvConn,
 		accepted: make(chan struct{}),
@@ -263,7 +208,7 @@ func (l *PipeListener) DialContext(ctx context.Context, network, address string)
 		return nil, ctx.Err()
 	}
 	l.pending = append(l.pending, pd)
-	notifyChan(&l.wake)
+	core.NotifyChan(&l.wake)
 	l.mu.Unlock()
 
 	var err error
@@ -291,1620 +236,766 @@ func (l *PipeListener) DialContext(ctx context.Context, network, address string)
 	return nil, err
 }
 
-// NewPipePair returns a connected pair of buffered in-memory stream
-// connections initialized with [DefaultPipeBufferSize] read buffers.
+// StreamConn is the single full-duplex stream connection type across both
+// [NewPipePair]/[PipeListener] and [Net]. Live endpoint controls run through
+// the shared [streamctl.Gate]; outbound shaping runs through an optional
+// [StreamOutboundPolicy].
+type StreamConn struct {
+	end        *core.PipeEnd
+	peer       *StreamConn
+	gate       *streamctl.Gate
+	netName    string
+	localAddr  net.Addr
+	remoteAddr net.Addr
+
+	ctrlMu            lock.Mutex
+	lingerZero        bool
+	maxSeg            int
+	rxCutSet          bool
+	rxCutRem          int64
+	rxCutReset        bool
+	txCutSet          bool
+	txCutRem          int64
+	txCutReset        bool
+	policy            StreamOutboundPolicy
+	keepAliveOn       bool
+	keepAliveCfg      net.KeepAliveConfig
+	writeSeq          uint64
+	onWriteActivity   func(seq uint64, at time.Time)
+	onKeepAliveChange func(on bool, cfg net.KeepAliveConfig)
+	onDisconnect      func(useReset bool)
+	onReset           func()
+	disconnectFired   bool
+}
+
+// NewPipePair returns a connected pair of zero-fault in-memory [*StreamConn]
+// endpoints backed by [DefaultPipeBufferSize] buffers.
 func NewPipePair() (srv, cli *StreamConn) {
-	return newPipePair(DefaultPipeBufferSize)
+	return newAddressedPipePair(DefaultPipeBufferSize, DefaultPipeBufferSize, pipeAddr{}, pipeAddr{}, nil)
 }
 
-func newPipePair(bufSize int) (srv, cli *StreamConn) {
-	return newAddressedPipePair(bufSize, bufSize, nil, nil, nil)
-}
-
-func newAddressedPipePair(srvToCliBufSize, cliToSrvBufSize int, srvAddr, cliAddr *net.TCPAddr, onBothClosed func()) (srv, cli *StreamConn) {
-	tracker := newPairCloseTracker(onBothClosed)
-	hSrvToCli := newPipeHalf(normalizeBufferSize(srvToCliBufSize), 0, tracker)
-	hCliToSrv := newPipeHalf(normalizeBufferSize(cliToSrvBufSize), 1, tracker)
-	var netName string
-	if srvAddr != nil || cliAddr != nil {
-		netName = "tcp"
+func newAddressedPipePair(srvBuf, cliBuf int, srvAddr, cliAddr net.Addr, onBothClosed func()) (srv, cli *StreamConn) {
+	srvEnd, cliEnd := core.NewPipePair(DefaultPipeBufferSize, onBothClosed)
+	if srvBuf != DefaultPipeBufferSize {
+		srvEnd.SetReadBufferSize(srvBuf)
+	}
+	if cliBuf != DefaultPipeBufferSize {
+		cliEnd.SetReadBufferSize(cliBuf)
+	}
+	netName := "pipe"
+	if srvAddr != nil && srvAddr.Network() != "" {
+		netName = srvAddr.Network()
 	}
 	srv = &StreamConn{
-		r:          hCliToSrv,
-		w:          hSrvToCli,
+		end:        srvEnd,
 		netName:    netName,
-		localAddr:  cloneTCPAddr(srvAddr),
-		remoteAddr: cloneTCPAddr(cliAddr),
+		localAddr:  srvAddr,
+		remoteAddr: cliAddr,
 	}
 	cli = &StreamConn{
-		r:          hSrvToCli,
-		w:          hCliToSrv,
+		end:        cliEnd,
 		netName:    netName,
-		localAddr:  cloneTCPAddr(cliAddr),
-		remoteAddr: cloneTCPAddr(srvAddr),
+		localAddr:  cliAddr,
+		remoteAddr: srvAddr,
 	}
-	hSrvToCli.txConn = srv
-	hSrvToCli.rxConn = cli
-	hCliToSrv.txConn = cli
-	hCliToSrv.rxConn = srv
+	srv.peer = cli
+	cli.peer = srv
+	srv.gate = streamctl.NewGate(srv, true)
+	cli.gate = streamctl.NewGate(cli, true)
+	srv.gate.SetDisconnectResetHook(func() error { return srv.disconnect(true, true) })
+	cli.gate.SetDisconnectResetHook(func() error { return cli.disconnect(true, true) })
+	streamctl.Register(srv, srv.gate)
+	streamctl.Register(cli, cli.gate)
 	return srv, cli
 }
 
-func cloneTCPAddr(addr *net.TCPAddr) *net.TCPAddr {
-	if addr == nil {
-		return nil
-	}
-	return &net.TCPAddr{
-		IP:   append(net.IP(nil), addr.IP...),
-		Port: addr.Port,
-		Zone: addr.Zone,
-	}
-}
-
-type pairCloseTracker struct {
-	rem atomic.Int32
-	fn  func()
-}
-
-func newPairCloseTracker(fn func()) *pairCloseTracker {
-	if fn == nil {
-		return nil
-	}
-	t := &pairCloseTracker{fn: fn}
-	t.rem.Store(4)
-	return t
-}
-
-func (t *pairCloseTracker) dec() bool {
-	return t != nil && t.rem.Add(-1) == 0
-}
-
-func (t *pairCloseTracker) fire() {
-	if t != nil {
-		t.fn()
-	}
-}
-
-// StreamConn is a buffered, full-duplex in-memory [net.Conn] supporting TCP
-// half-close semantics ([StreamConn.CloseRead] and [StreamConn.CloseWrite]),
-// dynamic read-buffer backpressure, asynchronous inflight delay and bandwidth
-// pacing, and live fault injection ([StreamConn.Fail], [StreamConn.Stall],
-// [StreamConn.DropNext], [StreamConn.SetFault], and [StreamConn.Reset]).
-// Concurrent [StreamConn.Read] and [StreamConn.Write] calls execute
-// independently on opposite halves; concurrent [StreamConn.Write] calls
-// serialize without interleaving partial chunks, and blocking waits use
-// bubble-local channels and timers so they remain durably blocking under
-// [testing/synctest].
-type StreamConn struct {
-	r, w       *pipeHalf
-	netName    string
-	localAddr  *net.TCPAddr
-	remoteAddr *net.TCPAddr
-
-	// epFault is guarded by lockHalves() on writes and mirrored into
-	// r.rxFault / w.txFault so Read locks only r.mu and Write locks only w.mu.
-	epFault     StreamFault
-	transferred atomic.Int64
-}
-
-func (c *StreamConn) networkName() string {
-	if c.netName != "" {
-		return c.netName
-	}
-	return "pipe"
-}
-
-func (c *StreamConn) sourceAddr() net.Addr {
-	if c.localAddr != nil {
-		return cloneTCPAddr(c.localAddr)
-	}
-	return pipeAddr{}
-}
-
-func (c *StreamConn) destAddr() net.Addr {
-	if c.remoteAddr != nil {
-		return cloneTCPAddr(c.remoteAddr)
-	}
-	return pipeAddr{}
-}
-
-func (c *StreamConn) wrapErr(op string, err error) error {
-	if err == nil || err == io.EOF || err == ErrDisconnected {
-		return err
-	}
-	switch err {
-	case net.ErrClosed, os.ErrDeadlineExceeded, syscall.ECONNRESET, syscall.EPIPE:
-		return &net.OpError{Op: op, Net: c.networkName(), Source: c.sourceAddr(), Addr: c.destAddr(), Err: err}
+func baseSnapFromCore(ps core.PipeSnapshot) streamctl.Snapshot {
+	var st streamctl.GateState
+	switch ps.State {
+	case core.LifeClosed:
+		st = streamctl.GateClosed
+	case core.LifeDisconnected:
+		st = streamctl.GateDisconnected
+	case core.LifeAborted:
+		st = streamctl.GateAborted
 	default:
-		return err
-	}
-}
-
-// Read reads from the connection's inbound half, draining any ready or inflight
-// bytes written before peer [StreamConn.CloseWrite] or [StreamConn.Close]
-// before returning [io.EOF]. If the peer aborted the connection with
-// [StreamConn.Reset], unread buffered and inflight bytes are discarded and Read
-// returns [syscall.ECONNRESET]. Error checks prioritize local read close
-// ([net.ErrClosed] or [ErrDisconnected]), then an expired read deadline
-// ([os.ErrDeadlineExceeded], even if unread data or peer close/reset is
-// present), then local [StreamConn.Fail] / [StreamConn.Stall], then peer
-// [StreamConn.Reset] ([syscall.ECONNRESET]), before reading buffered data or
-// returning [io.EOF].
-func (c *StreamConn) Read(b []byte) (int, error) {
-	n, peerReset, err := c.r.read(c, b)
-	if peerReset {
-		c.w.noteWriteReset()
-	}
-	return n, c.wrapErr("read", err)
-}
-
-// Write writes p to the peer's inbound half, asynchronously queueing delayed or
-// bandwidth-paced chunks into the half's inflight queue and returning
-// immediately while buffer space remains. Write blocks only when the peer's
-// read buffer (ready + inflight + dead bytes) is full or [StreamConn.Stall] is
-// active, until space is drained, buffer size grows, a deadline expires, or
-// either side closes. Error checks prioritize local write close
-// ([net.ErrClosed] or [ErrDisconnected]), then peer [StreamConn.Reset]
-// ([syscall.ECONNRESET]) or peer read close ([syscall.EPIPE]), then an expired
-// write deadline ([os.ErrDeadlineExceeded]), then local [StreamConn.Fail] /
-// [StreamConn.Stall]; concurrent Write calls serialize so multi-chunk writes do
-// not interleave, and zero-length writes observe closed, reset, deadline, fail,
-// and stall states.
-func (c *StreamConn) Write(p []byte) (int, error) {
-	n, peerReset, err := c.w.write(c, p)
-	if peerReset {
-		c.r.noteReadReset()
-	}
-	return n, c.wrapErr("write", err)
-}
-
-// CloseRead shuts down the reading side of the connection, discards unread
-// buffered and inflight bytes, wakes blocked local readers with
-// [net.ErrClosed], and wakes blocked peer writers with [syscall.EPIPE].
-// CloseRead leaves the connection open for outbound writes, deadline updates,
-// and [StreamConn.SetLinger], and is idempotent.
-func (c *StreamConn) CloseRead() error {
-	c.r.closeRead()
-	return nil
-}
-
-// CloseWrite shuts down the writing side of the connection without discarding
-// already-buffered or inflight peer reads, waking local writers with
-// [net.ErrClosed] and allowing the peer to drain buffered and inflight data
-// before observing [io.EOF]. CloseWrite leaves the connection open for inbound
-// reads, deadline updates, and [StreamConn.SetLinger], and is idempotent.
-func (c *StreamConn) CloseWrite() error {
-	c.w.closeWrite()
-	return nil
-}
-
-// Close shuts down both halves of the connection and marks the connection
-// closed so subsequent [StreamConn.SetDeadline], [StreamConn.SetReadDeadline],
-// [StreamConn.SetWriteDeadline], and [StreamConn.SetLinger] calls return a
-// [*net.OpError] wrapping [net.ErrClosed]. If [StreamConn.SetLinger] armed a
-// zero linger while at least one half remained open locally, Close aborts the
-// connection like [StreamConn.Reset]. Otherwise Close performs a graceful FIN
-// close, discarding unread local inbound bytes while preserving
-// already-delivered and inflight outbound bytes for the peer to drain before
-// [io.EOF]. Close is idempotent and always returns nil.
-func (c *StreamConn) Close() error {
-	fire := false
-	first, second := c.lockHalves()
-	c.r.readConnState = connLifeClosed
-	c.w.writeConnState = connLifeClosed
-	if c.r.lingerZero && (!c.r.readClosed || !c.w.writeClosed) {
-		f1 := c.r.resetReadLocked()
-		f2 := c.w.resetWriteLocked()
-		fire = f1 || f2
-	} else if !c.r.lingerZero {
-		f1 := c.r.closeReadLocked()
-		f2 := c.w.closeWriteLocked()
-		fire = f1 || f2
-	}
-	second.mu.Unlock()
-	first.mu.Unlock()
-	if fire {
-		c.r.tracker.fire()
-	}
-	return nil
-}
-
-func (c *StreamConn) lockHalves() (first, second *pipeHalf) {
-	first, second = c.r, c.w
-	if first.order > second.order {
-		first, second = second, first
-	}
-	first.mu.Lock()
-	second.mu.Lock()
-	return first, second
-}
-
-// Reset aborts the connection like a TCP RST: it atomically closes both halves
-// locally (waking local callers with [net.ErrClosed] and causing subsequent
-// deadline and linger setters to fail with [net.ErrClosed]), discards buffered
-// and inflight unread bytes in both directions, and wakes peer
-// [StreamConn.Read] and [StreamConn.Write] calls with [syscall.ECONNRESET]
-// instead of [io.EOF] or [syscall.EPIPE]. After [StreamConn.Close], or once
-// both halves are closed locally, Reset leaves half buffers and peer signals
-// unchanged (so the peer can still drain bytes written before the close) while
-// still marking the local endpoint closed for subsequent deadline and linger
-// setters. Reset is idempotent and always returns nil.
-func (c *StreamConn) Reset() error {
-	fire := false
-	first, second := c.lockHalves()
-	c.r.readConnState = connLifeClosed
-	c.w.writeConnState = connLifeClosed
-	if !c.r.readClosed || !c.w.writeClosed {
-		f1 := c.r.resetReadLocked()
-		f2 := c.w.resetWriteLocked()
-		fire = f1 || f2
-	}
-	second.mu.Unlock()
-	first.mu.Unlock()
-	if fire {
-		c.r.tracker.fire()
-	}
-	return nil
-}
-
-// disconnect transitions c from open to disconnected (for DisconnectAfterBytes,
-// DropClose, DropReset, and explore partial-reset). When deferResetOnInflight
-// is true and c.w has inflight chunks queued, the reset marker is appended to
-// c.w.inflight at lastDeliverAt so the peer drains already-sent inflight bytes
-// before observing ECONNRESET.
-func (c *StreamConn) disconnect(useReset, deferResetOnInflight bool) {
-	fire := false
-	first, second := c.lockHalves()
-	if c.r.readConnState == connLifeOpen && c.w.writeConnState == connLifeOpen {
-		c.r.readConnState = connLifeDisconnected
-		c.w.writeConnState = connLifeDisconnected
-		if !c.r.readClosed || !c.w.writeClosed {
-			if useReset {
-				if deferResetOnInflight && len(c.w.inflight) > 0 {
-					resetAt := c.w.lastDeliverAt
-					c.r.peerResetAt = resetAt
-					f1 := c.r.closeReadLocked()
-					c.w.inflight = append(c.w.inflight, inflightChunk{
-						deliverAt: resetAt,
-						reset:     true,
-					})
-					notifyChan(&c.w.readable)
-					f2 := c.w.closeWriteLocked()
-					fire = f1 || f2
-				} else {
-					f1 := c.r.resetReadLocked()
-					f2 := c.w.resetWriteLocked()
-					fire = f1 || f2
-				}
-			} else {
-				f1 := c.r.closeReadLocked()
-				f2 := c.w.closeWriteLocked()
-				fire = f1 || f2
-			}
-		}
-	}
-	second.mu.Unlock()
-	first.mu.Unlock()
-	if fire {
-		c.r.tracker.fire()
-	}
-}
-
-func (c *StreamConn) LocalAddr() net.Addr  { return c.sourceAddr() }
-func (c *StreamConn) RemoteAddr() net.Addr { return c.destAddr() }
-
-// SetLinger sets the behavior of [StreamConn.Close]. If sec == 0,
-// [StreamConn.Close] aborts the connection like [StreamConn.Reset], discarding
-// unread buffered and inflight data in both directions and waking peer
-// operations with [syscall.ECONNRESET]. If sec < 0 (the default) or sec > 0,
-// [StreamConn.Close] performs a graceful FIN close so already-written outbound
-// bytes remain available for the peer to drain before [io.EOF]. After
-// [StreamConn.Close], [StreamConn.Reset], or an injected disconnect, SetLinger
-// returns a [*net.OpError] wrapping [net.ErrClosed].
-func (c *StreamConn) SetLinger(sec int) error {
-	first, second := c.lockHalves()
-	closed := c.r.readConnState != connLifeOpen || c.w.writeConnState != connLifeOpen
-	if !closed {
-		c.r.lingerZero = sec == 0
-	}
-	second.mu.Unlock()
-	first.mu.Unlock()
-	if closed {
-		return &net.OpError{Op: "set", Net: c.networkName(), Source: c.sourceAddr(), Addr: c.destAddr(), Err: net.ErrClosed}
-	}
-	return nil
-}
-
-// SetDeadline sets both the read and write deadlines atomically with respect
-// to concurrent deadline setters on this connection. After [StreamConn.Close],
-// [StreamConn.Reset], or an injected disconnect, it leaves deadlines unchanged
-// and returns a [*net.OpError] wrapping [net.ErrClosed].
-func (c *StreamConn) SetDeadline(t time.Time) error {
-	first, second := c.lockHalves()
-	closed := c.r.readConnState != connLifeOpen || c.w.writeConnState != connLifeOpen
-	if !closed {
-		c.r.setReadDeadlineLocked(t)
-		c.w.setWriteDeadlineLocked(t)
-	}
-	second.mu.Unlock()
-	first.mu.Unlock()
-	if closed {
-		return &net.OpError{Op: "set", Net: c.networkName(), Source: nil, Addr: c.sourceAddr(), Err: net.ErrClosed}
-	}
-	return nil
-}
-
-// SetReadDeadline sets the deadline for future and pending [StreamConn.Read]
-// calls. After [StreamConn.Close], [StreamConn.Reset], or an injected
-// disconnect, it leaves the deadline unchanged and returns a [*net.OpError]
-// wrapping [net.ErrClosed].
-func (c *StreamConn) SetReadDeadline(t time.Time) error {
-	if !c.r.setReadDeadline(t) {
-		return &net.OpError{Op: "set", Net: c.networkName(), Source: nil, Addr: c.sourceAddr(), Err: net.ErrClosed}
-	}
-	return nil
-}
-
-// SetWriteDeadline sets the deadline for future and pending [StreamConn.Write]
-// calls. After [StreamConn.Close], [StreamConn.Reset], or an injected
-// disconnect, it leaves the deadline unchanged and returns a [*net.OpError]
-// wrapping [net.ErrClosed].
-func (c *StreamConn) SetWriteDeadline(t time.Time) error {
-	if !c.w.setWriteDeadline(t) {
-		return &net.OpError{Op: "set", Net: c.networkName(), Source: nil, Addr: c.sourceAddr(), Err: net.ErrClosed}
-	}
-	return nil
-}
-
-// SetReadBufferSize dynamically adjusts the inbound read buffer capacity in
-// bytes. Negative values remove the limit; zero blocks peer writes until
-// increased. Shrinking preserves already-buffered and inflight unread bytes and
-// applies backpressure until drained below size; growing wakes blocked peer
-// writers. SetReadBufferSize always returns nil.
-func (c *StreamConn) SetReadBufferSize(size int) error {
-	c.r.setBufferSize(normalizeBufferSize(size))
-	return nil
-}
-
-// SetFault replaces the endpoint's active [StreamFault] configuration, re-seeds
-// its PRNGs, and resets its transferred byte counter. When called on a
-// [Net]-backed connection, it overrides any currently drawn fault on this
-// connection (including clearing it with a zero [StreamFault]) until a future
-// [Net.SetLinkStreamConfig], [Net.ClearLinkStreamConfig], or
-// [Net.SetStreamConfig] updates the link's physical parameters. SetFault panics
-// if fault is invalid.
-func (c *StreamConn) SetFault(fault StreamFault) {
-	validateStreamFault(fault)
-	c.applyFault(fault, true)
-}
-
-func (c *StreamConn) applyFault(fault StreamFault, explicit bool) {
-	first, second := c.lockHalves()
-	c.epFault = fault
-	c.transferred.Store(0)
-
-	inActive := fault.Direction.inbound()
-	outActive := fault.Direction.outbound()
-
-	if inActive && fault.active() {
-		c.r.rxFault = halfFaultCfg{
-			active:               true,
-			delay:                fault.Delay,
-			jitter:               fault.Jitter,
-			tailRate:             fault.TailRate,
-			tailDelay:            fault.TailDelay,
-			bandwidth:            fault.Bandwidth,
-			maxSegment:           fault.MaxSegment,
-			disconnectAfterBytes: fault.DisconnectAfterBytes,
-			resetOnDisconnect:    fault.ResetOnDisconnect,
-			rng:                  newRNG(fault.Seed, 0),
-		}
-	} else {
-		c.r.rxFault = halfFaultCfg{}
-	}
-	if outActive && fault.active() {
-		c.w.txFault = halfFaultCfg{
-			active:               true,
-			delay:                fault.Delay,
-			jitter:               fault.Jitter,
-			tailRate:             fault.TailRate,
-			tailDelay:            fault.TailDelay,
-			bandwidth:            fault.Bandwidth,
-			maxSegment:           fault.MaxSegment,
-			disconnectAfterBytes: fault.DisconnectAfterBytes,
-			resetOnDisconnect:    fault.ResetOnDisconnect,
-			rng:                  newRNG(fault.Seed, 1),
-		}
-	} else {
-		c.w.txFault = halfFaultCfg{}
-	}
-	if explicit {
-		// Suppress link-level physical & one-shot faults on both halves so
-		// single-direction SetFault replaces any Net-drawn faults on the
-		// opposite direction as well, until a later Net config change.
-		c.r.linkPhysSuppressed = true
-		c.r.linkOneShotSuppressed = true
-		c.w.linkPhysSuppressed = true
-		c.w.linkOneShotSuppressed = true
-	}
-	second.mu.Unlock()
-	first.mu.Unlock()
-}
-
-// initAcceptedFault initializes c's endpoint fault from a listener accept draw
-// without suppressing future live Net.SetLinkStreamConfig updates.
-func (c *StreamConn) initAcceptedFault(fault StreamFault, linkDriven bool) {
-	first, second := c.lockHalves()
-	c.epFault = fault
-	c.transferred.Store(0)
-
-	inActive := fault.Direction.inbound()
-	outActive := fault.Direction.outbound()
-	inDelay := fault.Delay
-	inJitter := fault.Jitter
-	inTailRate := fault.TailRate
-	inTailDelay := fault.TailDelay
-	inBW := fault.Bandwidth
-	outDelay := fault.Delay
-	outJitter := fault.Jitter
-	outTailRate := fault.TailRate
-	outTailDelay := fault.TailDelay
-	outBW := fault.Bandwidth
-	if linkDriven {
-		// On Net-backed streams, continuous physical timing comes from each
-		// pipeHalf's live linkPhys so SetLinkStreamConfig takes effect
-		// immediately without double-delaying. Keep one-shot segmentation and
-		// disconnect thresholds on the endpoint fault.
-		inDelay, inJitter, inTailRate, inTailDelay, inBW = 0, 0, 0, 0, 0
-		outDelay, outJitter, outTailRate, outTailDelay, outBW = 0, 0, 0, 0, 0
-	}
-
-	if inActive && (inDelay > 0 || inJitter > 0 || (inTailRate > 0 && inTailDelay > 0) || inBW > 0 || fault.MaxSegment > 0 || fault.DisconnectAfterBytes > 0) {
-		c.r.rxFault = halfFaultCfg{
-			active:               true,
-			delay:                inDelay,
-			jitter:               inJitter,
-			tailRate:             inTailRate,
-			tailDelay:            inTailDelay,
-			bandwidth:            inBW,
-			maxSegment:           fault.MaxSegment,
-			disconnectAfterBytes: fault.DisconnectAfterBytes,
-			resetOnDisconnect:    fault.ResetOnDisconnect,
-			rng:                  newRNG(fault.Seed, 0),
-		}
-	} else {
-		c.r.rxFault = halfFaultCfg{}
-	}
-	if outActive && (outDelay > 0 || outJitter > 0 || (outTailRate > 0 && outTailDelay > 0) || outBW > 0 || fault.MaxSegment > 0 || fault.DisconnectAfterBytes > 0) {
-		c.w.txFault = halfFaultCfg{
-			active:               true,
-			delay:                outDelay,
-			jitter:               outJitter,
-			tailRate:             outTailRate,
-			tailDelay:            outTailDelay,
-			bandwidth:            outBW,
-			maxSegment:           fault.MaxSegment,
-			disconnectAfterBytes: fault.DisconnectAfterBytes,
-			resetOnDisconnect:    fault.ResetOnDisconnect,
-			rng:                  newRNG(fault.Seed, 1),
-		}
-	} else {
-		c.w.txFault = halfFaultCfg{}
-	}
-	second.mu.Unlock()
-	first.mu.Unlock()
-}
-
-// Fault returns a copy of the active [StreamFault] configuration.
-func (c *StreamConn) Fault() StreamFault {
-	first, second := c.lockHalves()
-	f := c.epFault
-	second.mu.Unlock()
-	first.mu.Unlock()
-	return f
-}
-
-// Fail sets dir to return err immediately on subsequent reads or writes until
-// cleared with a nil error or replaced by [StreamConn.Stall]. Passing nil
-// restores normal traffic (clearing either a failure error or a stall) and
-// wakes any stalled operations in dir. Closed connections and expired deadlines
-// still take precedence over the injected error. Fail panics if dir is invalid.
-func (c *StreamConn) Fail(dir Direction, err error) {
-	if !dir.valid() {
-		panic("wiretest: invalid Direction")
-	}
-	mode := dirModeOpen
-	if err != nil {
-		mode = dirModeFail
-	}
-	first, second := c.lockHalves()
-	if dir.inbound() {
-		if c.r.rxCtrl.mode != mode || err != nil {
-			c.r.rxCtrl.mode = mode
-			c.r.rxCtrl.err = err
-			notifyChan(&c.r.readWake)
-		}
-	}
-	if dir.outbound() {
-		if c.w.txCtrl.mode != mode || err != nil {
-			c.w.txCtrl.mode = mode
-			c.w.txCtrl.err = err
-			notifyChan(&c.w.writeWake)
-		}
-	}
-	second.mu.Unlock()
-	first.mu.Unlock()
-}
-
-// Stall blocks subsequent reads or writes in dir until cleared with on=false,
-// replaced by [StreamConn.Fail], interrupted by the direction's deadline, or
-// woken by closing or resetting the connection. The other direction continues
-// normally. Calling Stall(dir, false) clears an active stall without clearing
-// an injected [StreamConn.Fail] error. Stall panics if dir is invalid.
-func (c *StreamConn) Stall(dir Direction, on bool) {
-	if !dir.valid() {
-		panic("wiretest: invalid Direction")
-	}
-	first, second := c.lockHalves()
-	if dir.inbound() {
-		changed := false
-		if on {
-			if c.r.rxCtrl.mode != dirModeStall || c.r.rxCtrl.err != nil {
-				c.r.rxCtrl.mode = dirModeStall
-				c.r.rxCtrl.err = nil
-				changed = true
-			}
-		} else if c.r.rxCtrl.mode == dirModeStall {
-			c.r.rxCtrl.mode = dirModeOpen
-			changed = true
-		}
-		if changed {
-			notifyChan(&c.r.readWake)
-		}
-	}
-	if dir.outbound() {
-		changed := false
-		if on {
-			if c.w.txCtrl.mode != dirModeStall || c.w.txCtrl.err != nil {
-				c.w.txCtrl.mode = dirModeStall
-				c.w.txCtrl.err = nil
-				changed = true
-			}
-		} else if c.w.txCtrl.mode == dirModeStall {
-			c.w.txCtrl.mode = dirModeOpen
-			changed = true
-		}
-		if changed {
-			notifyChan(&c.w.writeWake)
-		}
-	}
-	second.mu.Unlock()
-	first.mu.Unlock()
-}
-
-// DropNext arms a one-shot drop for the next non-empty transfer in dir. With
-// [DirBoth], inbound and outbound drops arm independently. Passing [DropNone]
-// disarms dir. DropNext panics if dir or action is invalid.
-func (c *StreamConn) DropNext(dir Direction, action DropAction) {
-	if !dir.valid() {
-		panic("wiretest: invalid Direction")
-	}
-	if !action.valid() {
-		panic("wiretest: invalid DropAction")
-	}
-	first, second := c.lockHalves()
-	if dir.inbound() {
-		c.r.rxCtrl.setDrop(action, nil)
-	}
-	if dir.outbound() {
-		c.w.txCtrl.setDrop(action, nil)
-	}
-	second.mu.Unlock()
-	first.mu.Unlock()
-}
-
-type connLifeState uint8
-
-const (
-	connLifeOpen connLifeState = iota
-	connLifeClosed
-	connLifeDisconnected
-)
-
-type linkStreamPhys struct {
-	minDelay       time.Duration
-	maxDelay       time.Duration
-	maxJitter      time.Duration
-	tailRate       float64
-	tailDelay      time.Duration
-	bandwidth      int64
-	readBufferSize int
-}
-
-func linkPhysFromConfig(cfg StreamConfig) linkStreamPhys {
-	return linkStreamPhys{
-		minDelay:       cfg.MinDelay,
-		maxDelay:       cfg.MaxDelay,
-		maxJitter:      cfg.MaxJitter,
-		tailRate:       cfg.TailRate,
-		tailDelay:      cfg.TailDelay,
-		bandwidth:      cfg.Bandwidth,
-		readBufferSize: cfg.ReadBufferSize,
-	}
-}
-
-type inflightChunk struct {
-	data      []byte
-	deliverAt time.Time
-	reset     bool
-}
-
-type halfFaultCfg struct {
-	active               bool
-	delay                time.Duration
-	jitter               time.Duration
-	tailRate             float64
-	tailDelay            time.Duration
-	bandwidth            int64
-	maxSegment           int
-	disconnectAfterBytes int64
-	resetOnDisconnect    bool
-	rng                  *rand.Rand
-}
-
-// pipeHalf carries bytes, EOF, and RST from its writer to its reader. blocked
-// says that the network stops that direction. revBlocked says that it stops the
-// opposite direction, which carries the reader's close and RST to the writer.
-// readErr and writeErr keep the peer signal that a Read or Write already
-// returned, because a later partition cannot take it back.
-type pipeHalf struct {
-	order          uint8
-	tracker        *pairCloseTracker
-	txConn         *StreamConn
-	rxConn         *StreamConn
-	mu             lock.Mutex
-	buf            bytes.Buffer
-	bufMax         int
-	inflight       []inflightChunk
-	inflightBytes  int
-	txBusyUntil    time.Time
-	lastDeliverAt  time.Time
-	deadBytes      int
-	blocked        bool
-	revBlocked     bool
-	readErr        error
-	writeErr       error
-	readClosed     bool
-	writeClosed    bool
-	readConnState  connLifeState
-	writeConnState connLifeState
-	lingerZero     bool
-	readReset      bool
-	writeReset     bool
-	peerResetAt    time.Time
-	readClosedCh   chan struct{}
-	writeClosedCh  chan struct{}
-	readable       chan struct{}
-	writable       chan struct{}
-	readDeadline   time.Time
-	writeDeadline  time.Time
-	readWake       chan struct{}
-	writeWake      chan struct{}
-	writeBusy      bool
-	writeFree      chan struct{}
-
-	// Live endpoint controls for the reader (rxCtrl) and writer (txCtrl).
-	rxCtrl dirFault
-	txCtrl dirFault
-
-	// Explicit endpoint StreamFault mirrors (set under lockHalves).
-	rxFault halfFaultCfg
-	txFault halfFaultCfg
-
-	// Continuous physical link parameters pushed live by Net under
-	// Net.mu -> pipeHalf.mu.
-	hasLinkPhys        bool
-	lastNetPhys        linkStreamPhys
-	linkPhysSuppressed bool
-	linkDelay          time.Duration
-	linkJitter         time.Duration
-	linkTailRate       float64
-	linkTailDelay      time.Duration
-	linkBandwidth      int64
-	linkRNG            *rand.Rand
-
-	// Per-half one-shot link faults for asymmetric SetLinkStreamConfig
-	// overrides (drawn once at dial/accept, never reset by live updates).
-	linkOneShotSuppressed bool
-	linkMaxSegment        int
-	linkDiscBytes         int64
-	linkDiscReset         bool
-	linkDiscTransferred   int64
-}
-
-func newPipeHalf(bufMax int, order uint8, tracker *pairCloseTracker) *pipeHalf {
-	return &pipeHalf{
-		order:         order,
-		tracker:       tracker,
-		bufMax:        bufMax,
-		readClosedCh:  make(chan struct{}),
-		writeClosedCh: make(chan struct{}),
-		readable:      make(chan struct{}),
-		writable:      make(chan struct{}),
-		readWake:      make(chan struct{}),
-		writeWake:     make(chan struct{}),
-		writeFree:     make(chan struct{}),
-	}
-}
-
-func (h *pipeHalf) initLinkRNG(seed uint64) {
-	h.mu.Lock()
-	h.linkRNG = newRNG(seed, uint64(h.order))
-	h.mu.Unlock()
-}
-
-type drawnLinkPhys struct {
-	delay     time.Duration
-	jitter    time.Duration
-	tailRate  float64
-	tailDelay time.Duration
-	bandwidth int64
-}
-
-func (f *halfFaultCfg) clearPhys() {
-	f.delay = 0
-	f.jitter = 0
-	f.tailRate = 0
-	f.tailDelay = 0
-	f.bandwidth = 0
-	f.active = f.active && (f.maxSegment > 0 || f.disconnectAfterBytes > 0)
-}
-
-// setLinkPhys updates the continuous physical link parameters on h under
-// Net.mu -> pipeHalf.mu. Unchanged configs are a no-op so PRNG state and
-// explicit endpoint overrides stay intact across SetPartition/Hold/Heal calls.
-func (h *pipeHalf) setLinkPhys(phys linkStreamPhys, initial bool) drawnLinkPhys {
-	h.mu.Lock()
-	if !initial && h.hasLinkPhys && h.lastNetPhys == phys {
-		res := drawnLinkPhys{
-			delay:     h.linkDelay,
-			jitter:    h.linkJitter,
-			tailRate:  h.linkTailRate,
-			tailDelay: h.linkTailDelay,
-			bandwidth: h.linkBandwidth,
-		}
-		h.mu.Unlock()
-		return res
-	}
-	prevBuf := h.lastNetPhys.readBufferSize
-	h.hasLinkPhys = true
-	h.lastNetPhys = phys
-	if !initial {
-		h.linkPhysSuppressed = false
-		// Clear any explicit SetFault physical timing so live Net physical
-		// updates cleanly replace it instead of summing or blocking heal.
-		h.txFault.clearPhys()
-		h.rxFault.clearPhys()
-	}
-
-	// Draw base delay and jitter for this physical config.
-	if h.linkRNG == nil {
-		h.linkRNG = newRNG(0, uint64(h.order))
-	}
-	minD := phys.minDelay
-	maxD := max(phys.maxDelay, minD)
-	delay := minD
-	if span := maxD - minD; span > 0 {
-		delay += drawDurationInclusive(h.linkRNG, span)
-	}
-	var jitter time.Duration
-	if phys.maxJitter > 0 {
-		jitter = drawDurationInclusive(h.linkRNG, phys.maxJitter)
-		if jitter > 0 && delay > math.MaxInt64-(jitter-1) {
-			jitter = 0
-		}
-	}
-	tailDelay := phys.tailDelay
-	if phys.tailRate > 0 && tailDelay > 0 {
-		maxBase := delay
-		if jitter > 0 {
-			maxBase += jitter - 1
-		}
-		if maxBase == math.MaxInt64 {
-			tailDelay = 0
-		} else if tailDelay > math.MaxInt64-maxBase {
-			tailDelay = math.MaxInt64 - maxBase
-		}
-	}
-	h.linkDelay = delay
-	h.linkJitter = jitter
-	h.linkTailRate = phys.tailRate
-	h.linkTailDelay = tailDelay
-	h.linkBandwidth = phys.bandwidth
-
-	if !initial && phys.readBufferSize != prevBuf {
-		newMax := DefaultPipeBufferSize
-		if phys.readBufferSize != 0 {
-			newMax = normalizeBufferSize(phys.readBufferSize)
-		}
-		h.bufMax = newMax
-		if h.buf.Len()+h.inflightBytes+h.deadBytes < h.bufMax {
-			notifyChan(&h.writable)
-		}
-	}
-	res := drawnLinkPhys{
-		delay:     h.linkDelay,
-		jitter:    h.linkJitter,
-		tailRate:  h.linkTailRate,
-		tailDelay: h.linkTailDelay,
-		bandwidth: h.linkBandwidth,
-	}
-	h.mu.Unlock()
-	return res
-}
-
-func (h *pipeHalf) initLinkPhysFromDrawn(phys linkStreamPhys, delay, jitter, tailDelay time.Duration, seed uint64) {
-	h.mu.Lock()
-	h.hasLinkPhys = true
-	h.lastNetPhys = phys
-	h.linkPhysSuppressed = false
-	h.linkDelay = delay
-	h.linkJitter = jitter
-	h.linkTailRate = phys.tailRate
-	h.linkTailDelay = tailDelay
-	h.linkBandwidth = phys.bandwidth
-	h.linkRNG = newRNG(seed, uint64(h.order))
-	h.mu.Unlock()
-}
-
-func (h *pipeHalf) setLinkOneShot(maxSeg int, discBytes int64, discReset bool) {
-	h.mu.Lock()
-	h.linkMaxSegment = maxSeg
-	h.linkDiscBytes = discBytes
-	h.linkDiscReset = discReset
-	h.linkDiscTransferred = 0
-	h.mu.Unlock()
-}
-
-func (h *pipeHalf) setBlocked(v, rev bool) {
-	h.mu.Lock()
-	h.blocked, h.revBlocked = v, rev
-	if !v || !rev {
-		notifyChan(&h.readWake)
-		notifyChan(&h.writeWake)
-	}
-	if !v && !rev {
-		h.deadBytes = 0
-		if h.buf.Len()+h.inflightBytes < h.bufMax {
-			notifyChan(&h.writable)
-		}
-	}
-	h.mu.Unlock()
-}
-
-func (h *pipeHalf) localReadErrLocked() error {
-	if h.readConnState == connLifeDisconnected {
-		return ErrDisconnected
-	}
-	if h.readClosed {
-		return net.ErrClosed
-	}
-	if !h.readDeadline.IsZero() && !time.Now().Before(h.readDeadline) {
-		return os.ErrDeadlineExceeded
-	}
-	return nil
-}
-
-func (h *pipeHalf) writeErrLocked() error {
-	if h.writeConnState == connLifeDisconnected {
-		return ErrDisconnected
-	}
-	if h.writeClosed {
-		return net.ErrClosed
-	}
-	if !h.peerResetAt.IsZero() {
-		if time.Now().Before(h.peerResetAt) {
-			if h.writeErr != nil {
-				return h.writeErr
-			}
-			if !h.writeDeadline.IsZero() && !time.Now().Before(h.writeDeadline) {
-				return os.ErrDeadlineExceeded
-			}
-			return nil
-		}
-		h.peerResetAt = time.Time{}
-		h.readReset = true
-	}
-	// A plain close shows up only as the answer to data that reached the peer,
-	// so it needs both directions.
-	if !h.revBlocked && h.readReset {
-		h.writeErr = syscall.ECONNRESET
-	} else if !h.blocked && !h.revBlocked && h.readClosed {
-		h.writeErr = syscall.EPIPE
-	}
-	if h.writeErr != nil {
-		return h.writeErr
-	}
-	if !h.writeDeadline.IsZero() && !time.Now().Before(h.writeDeadline) {
-		return os.ErrDeadlineExceeded
-	}
-	return nil
-}
-
-// noteReadReset and noteWriteReset carry an RST that one half returned to the
-// other half of the same endpoint, since an RST ends both directions.
-func (h *pipeHalf) noteReadReset() {
-	h.mu.Lock()
-	if h.readErr != syscall.ECONNRESET {
-		h.readErr = syscall.ECONNRESET
-		notifyChan(&h.readWake)
-	}
-	h.mu.Unlock()
-}
-
-func (h *pipeHalf) noteWriteReset() {
-	h.mu.Lock()
-	if h.writeErr != syscall.ECONNRESET {
-		h.writeErr = syscall.ECONNRESET
-		notifyChan(&h.writeWake)
-	}
-	h.mu.Unlock()
-}
-
-func (h *pipeHalf) acquireWrite() error {
-	for {
-		h.mu.Lock()
-		if err := h.writeErrLocked(); err != nil {
-			h.mu.Unlock()
-			return err
-		}
-		if !h.writeBusy {
-			h.writeBusy = true
-			h.mu.Unlock()
-			return nil
-		}
-		dl, free, wake := h.writeDeadline, h.writeFree, h.writeWake
-		peerResetAt := h.peerResetAt
-		readClosedCh := h.readClosedCh
-		if h.revBlocked || h.readClosed {
-			readClosedCh = nil
-		}
-		h.mu.Unlock()
-		waitTarget := dl
-		if !peerResetAt.IsZero() && (waitTarget.IsZero() || peerResetAt.Before(waitTarget)) {
-			waitTarget = peerResetAt
-		}
-		waitDeadline(waitTarget, h.writeClosedCh, readClosedCh, free, wake)
-	}
-}
-
-func (h *pipeHalf) releaseWrite() {
-	h.mu.Lock()
-	h.writeBusy = false
-	notifyChan(&h.writeFree)
-	h.mu.Unlock()
-}
-
-// flushDueLocked promotes all inflight chunks whose deliverAt <= now into
-// h.buf. When a due disconnect reset marker is reached, it discards h.buf and
-// marks h.writeReset so subsequent reads observe syscall.ECONNRESET.
-func (h *pipeHalf) flushDueLocked(now time.Time) {
-	i := 0
-	for i < len(h.inflight) && !h.inflight[i].deliverAt.After(now) {
-		ch := h.inflight[i]
-		if ch.reset {
-			h.buf = bytes.Buffer{}
-			h.writeReset = true
-			i++
-			break
-		}
-		if len(ch.data) > 0 {
-			_, _ = h.buf.Write(ch.data)
-			h.inflightBytes -= len(ch.data)
-		}
-		i++
-	}
-	if i > 0 {
-		clear(h.inflight[:i])
-		h.inflight = h.inflight[i:]
-		if len(h.inflight) == 0 {
-			h.inflight = nil
-		}
-	}
-}
-
-// scheduleChunkLocked computes the sender serialization completion time
-// (txBusyUntil) and receiver FIFO arrival time (lastDeliverAt) for a chunk.
-func (h *pipeHalf) scheduleChunkLocked(now time.Time, chunkLen int, propDelay time.Duration, bps int64) time.Time {
-	txDur := serializationDuration(chunkLen, bps)
-	departAt := now
-	if h.txBusyUntil.After(departAt) {
-		departAt = h.txBusyUntil
-	}
-	departAt = addDurationClamped(departAt, txDur)
-	h.txBusyUntil = departAt
-
-	deliverAt := addDurationClamped(departAt, propDelay)
-	if h.lastDeliverAt.After(deliverAt) {
-		deliverAt = h.lastDeliverAt
-	}
-	h.lastDeliverAt = deliverAt
-	return deliverAt
-}
-
-func (h *pipeHalf) effectiveTimingLocked() (propDelay time.Duration, bps int64) {
-	// Sum active propagation delays and pick the tightest positive bandwidth
-	// bottleneck across the link layer and endpoint tx/rx fault layers.
-	var delay time.Duration
-	addDelay := func(d time.Duration) {
-		if d <= 0 {
-			return
-		}
-		if delay > math.MaxInt64-d {
-			delay = math.MaxInt64
-		} else {
-			delay += d
-		}
-	}
-	applyBW := func(bw int64) {
-		if bw <= 0 {
-			return
-		}
-		if bps == 0 || bw < bps {
-			bps = bw
-		}
-	}
-
-	if h.hasLinkPhys && !h.linkPhysSuppressed {
-		addDelay(nextDelay(h.linkRNG, h.linkDelay, h.linkJitter, h.linkTailRate, h.linkTailDelay))
-		applyBW(h.linkBandwidth)
-	}
-	if h.txFault.active {
-		addDelay(nextDelay(h.txFault.rng, h.txFault.delay, h.txFault.jitter, h.txFault.tailRate, h.txFault.tailDelay))
-		applyBW(h.txFault.bandwidth)
-	}
-	if h.rxFault.active {
-		addDelay(nextDelay(h.rxFault.rng, h.rxFault.delay, h.rxFault.jitter, h.rxFault.tailRate, h.rxFault.tailDelay))
-		applyBW(h.rxFault.bandwidth)
-	}
-	return delay, bps
-}
-
-func (h *pipeHalf) txMaxSegLocked() int {
-	seg := 0
-	if !h.linkOneShotSuppressed && h.linkMaxSegment > 0 {
-		seg = h.linkMaxSegment
-	}
-	if h.txFault.active && h.txFault.maxSegment > 0 {
-		if seg == 0 || h.txFault.maxSegment < seg {
-			seg = h.txFault.maxSegment
-		}
-	}
-	if h.rxFault.active && h.rxFault.maxSegment > 0 {
-		if seg == 0 || h.rxFault.maxSegment < seg {
-			seg = h.rxFault.maxSegment
-		}
-	}
-	return seg
-}
-
-func (h *pipeHalf) rxMaxSegLocked() int {
-	seg := 0
-	if !h.linkOneShotSuppressed && h.linkMaxSegment > 0 {
-		seg = h.linkMaxSegment
-	}
-	if h.rxFault.active && h.rxFault.maxSegment > 0 {
-		if seg == 0 || h.rxFault.maxSegment < seg {
-			seg = h.rxFault.maxSegment
-		}
-	}
-	return seg
-}
-
-func (h *pipeHalf) read(c *StreamConn, b []byte) (int, bool, error) {
-	for {
-		h.mu.Lock()
-		if err := h.localReadErrLocked(); err != nil {
-			h.mu.Unlock()
-			return 0, false, err
-		}
-		if h.rxCtrl.mode == dirModeFail {
-			err := h.rxCtrl.err
-			h.mu.Unlock()
-			return 0, false, err
-		}
-		if h.rxCtrl.mode == dirModeStall {
-			dl, wake := h.readDeadline, h.readWake
-			closedCh := h.readClosedCh
-			h.mu.Unlock()
-			waitDeadline(dl, closedCh, wake, nil, nil)
-			continue
-		}
-
-		blocked := h.blocked
-		var nextDeliver time.Time
-		if !blocked {
-			if h.writeReset {
-				h.readErr = syscall.ECONNRESET
-				h.mu.Unlock()
-				return 0, true, syscall.ECONNRESET
-			}
-			if err := h.readErr; err != nil {
-				h.mu.Unlock()
-				return 0, err == syscall.ECONNRESET, err
-			}
-			h.flushDueLocked(time.Now())
-			if h.writeReset {
-				h.readErr = syscall.ECONNRESET
-				h.mu.Unlock()
-				return 0, true, syscall.ECONNRESET
-			}
-			if h.buf.Len() > 0 {
-				if h.rxCtrl.drop != DropNone && len(b) > 0 {
-					action := h.rxCtrl.drop
-					h.rxCtrl.drop = DropNone
-					h.rxCtrl.markDropConsumed()
-					discard := min(len(b), h.buf.Len())
-					h.buf.Next(discard)
-					if h.buf.Len()+h.inflightBytes+h.deadBytes < h.bufMax {
-						notifyChan(&h.writable)
-					}
-					h.mu.Unlock()
-					if action == DropSilent {
-						continue
-					}
-					c.disconnect(action == DropReset, false)
-					if action == DropReset {
-						return 0, false, syscall.ECONNRESET
-					}
-					return 0, false, io.EOF
-				}
-				readSlice := b
-				if len(readSlice) > 0 {
-					if maxSeg := h.rxMaxSegLocked(); maxSeg > 0 && len(readSlice) > maxSeg {
-						readSlice = readSlice[:maxSeg]
-					}
-					if h.rxFault.active && h.rxFault.disconnectAfterBytes > 0 {
-						rem := h.rxFault.disconnectAfterBytes - c.transferred.Load()
-						if rem <= 0 {
-							discReset := h.rxFault.resetOnDisconnect
-							h.mu.Unlock()
-							c.disconnect(discReset, false)
-							return 0, false, ErrDisconnected
-						}
-						if int64(len(readSlice)) > rem {
-							readSlice = readSlice[:int(rem)]
-						}
-					}
-				}
-				n, _ := h.buf.Read(readSlice)
-				if n > 0 && h.buf.Len()+h.inflightBytes+h.deadBytes < h.bufMax {
-					notifyChan(&h.writable)
-				}
-				var triggerDisc, discReset bool
-				if n > 0 && h.rxFault.active && h.rxFault.disconnectAfterBytes > 0 {
-					if c.transferred.Add(int64(n)) >= h.rxFault.disconnectAfterBytes {
-						triggerDisc = true
-						discReset = h.rxFault.resetOnDisconnect
-					}
-				}
-				h.mu.Unlock()
-				if triggerDisc {
-					c.disconnect(discReset, false)
-				}
-				return n, false, nil
-			}
-			if len(h.inflight) > 0 {
-				nextDeliver = h.inflight[0].deliverAt
-			} else if h.writeClosed {
-				h.readErr = io.EOF
-				h.mu.Unlock()
-				return 0, false, io.EOF
-			}
-		} else if err := h.readErr; err != nil {
-			h.mu.Unlock()
-			return 0, err == syscall.ECONNRESET, err
-		}
-
-		dl, readable, wake := h.readDeadline, h.readable, h.readWake
-		writeClosedCh := h.writeClosedCh
-		if blocked {
-			writeClosedCh = nil
-			readable = nil
-		} else if h.writeClosed && len(h.inflight) > 0 {
-			// writeClosedCh is already closed while inflight chunks remain;
-			// disable it so select sleeps until nextDeliver instead of spinning
-			// and freezing the testing/synctest clock.
-			writeClosedCh = nil
-		}
-		h.mu.Unlock()
-
-		waitTarget := dl
-		if !nextDeliver.IsZero() && (waitTarget.IsZero() || nextDeliver.Before(waitTarget)) {
-			waitTarget = nextDeliver
-		}
-		waitDeadline(waitTarget, h.readClosedCh, writeClosedCh, readable, wake)
-	}
-}
-
-func (h *pipeHalf) write(c *StreamConn, p []byte) (int, bool, error) {
-	if err := h.acquireWrite(); err != nil {
-		return 0, err == syscall.ECONNRESET, err
-	}
-	defer h.releaseWrite()
-
-	total := 0
-	for {
-		h.mu.Lock()
-		if err := h.writeErrLocked(); err != nil {
-			h.mu.Unlock()
-			return total, err == syscall.ECONNRESET, err
-		}
-		if h.txCtrl.mode == dirModeFail {
-			err := h.txCtrl.err
-			h.mu.Unlock()
-			return total, false, err
-		}
-		if h.txCtrl.mode == dirModeStall {
-			dl, wake := h.writeDeadline, h.writeWake
-			peerResetAt := h.peerResetAt
-			readClosedCh := h.readClosedCh
-			if h.revBlocked || h.readClosed {
-				readClosedCh = nil
-			}
-			h.mu.Unlock()
-			waitTarget := dl
-			if !peerResetAt.IsZero() && (waitTarget.IsZero() || peerResetAt.Before(waitTarget)) {
-				waitTarget = peerResetAt
-			}
-			waitDeadline(waitTarget, h.writeClosedCh, readClosedCh, wake, nil)
-			continue
-		}
-		remaining := len(p) - total
-		if h.txCtrl.drop != DropNone && remaining > 0 {
-			action := h.txCtrl.drop
-			h.txCtrl.drop = DropNone
-			h.txCtrl.markDropConsumed()
-			h.mu.Unlock()
-			if action == DropSilent {
-				return len(p), false, nil
-			}
-			c.disconnect(action == DropReset, false)
-			return total, false, ErrDisconnected
-		}
-		if total == len(p) {
-			h.mu.Unlock()
-			return total, false, nil
-		}
-
-		used := h.buf.Len() + h.inflightBytes + h.deadBytes
-		if avail := h.bufMax - used; avail > 0 {
-			chunk := min(avail, remaining)
-			if maxSeg := h.txMaxSegLocked(); maxSeg > 0 && chunk > maxSeg {
-				chunk = maxSeg
-			}
-
-			// Clamp chunk against endpoint DisconnectAfterBytes and/or per-half
-			// link disconnect budget.
-			if h.txFault.active && h.txFault.disconnectAfterBytes > 0 {
-				rem := h.txFault.disconnectAfterBytes - c.transferred.Load()
-				if rem <= 0 {
-					discReset := h.txFault.resetOnDisconnect
-					h.mu.Unlock()
-					c.disconnect(discReset, true)
-					return total, false, ErrDisconnected
-				}
-				if int64(chunk) > rem {
-					chunk = int(rem)
-				}
-			}
-			if !h.linkOneShotSuppressed && h.linkDiscBytes > 0 {
-				rem := h.linkDiscBytes - h.linkDiscTransferred
-				if rem <= 0 {
-					discReset := h.linkDiscReset
-					h.mu.Unlock()
-					c.disconnect(discReset, true)
-					return total, false, ErrDisconnected
-				}
-				if int64(chunk) > rem {
-					chunk = int(rem)
-				}
-			}
-
-			if h.readClosed {
-				h.deadBytes += chunk
-				total += chunk
-			} else {
-				now := time.Now()
-				propDelay, bps := h.effectiveTimingLocked()
-				deliverAt := h.scheduleChunkLocked(now, chunk, propDelay, bps)
-				if !deliverAt.After(now) && len(h.inflight) == 0 {
-					n, _ := h.buf.Write(p[total : total+chunk])
-					total += n
-				} else {
-					cp := append([]byte(nil), p[total:total+chunk]...)
-					h.inflight = append(h.inflight, inflightChunk{
-						data:      cp,
-						deliverAt: deliverAt,
-					})
-					h.inflightBytes += chunk
-					total += chunk
-				}
-				notifyChan(&h.readable)
-			}
-
-			var triggerDisc, discReset bool
-			if h.txFault.active && h.txFault.disconnectAfterBytes > 0 {
-				if c.transferred.Add(int64(chunk)) >= h.txFault.disconnectAfterBytes {
-					triggerDisc = true
-					discReset = h.txFault.resetOnDisconnect
-				}
-			}
-			if !h.linkOneShotSuppressed && h.linkDiscBytes > 0 {
-				h.linkDiscTransferred += int64(chunk)
-				if h.linkDiscTransferred >= h.linkDiscBytes {
-					triggerDisc = true
-					if h.linkDiscReset {
-						discReset = true
-					}
-				}
-			}
-
-			if triggerDisc {
-				h.mu.Unlock()
-				c.disconnect(discReset, true)
-				if total == len(p) {
-					return total, false, nil
-				}
-				continue
-			}
-			if total == len(p) {
-				h.mu.Unlock()
-				return total, false, nil
-			}
-			// More bytes remain and space may still be available for the next
-			// segment chunk; re-enter the loop without blocking.
-			if avail > chunk {
-				h.mu.Unlock()
-				continue
-			}
-		}
-
-		dl, writable, wake := h.writeDeadline, h.writable, h.writeWake
-		peerResetAt := h.peerResetAt
-		readClosedCh := h.readClosedCh
-		if h.revBlocked || h.readClosed {
-			readClosedCh = nil
-		}
-		h.mu.Unlock()
-
-		waitTarget := dl
-		if !peerResetAt.IsZero() && (waitTarget.IsZero() || peerResetAt.Before(waitTarget)) {
-			waitTarget = peerResetAt
-		}
-		waitDeadline(waitTarget, h.writeClosedCh, readClosedCh, writable, wake)
-	}
-}
-
-func (h *pipeHalf) closeReadLocked() bool {
-	if !h.readClosed {
-		h.readClosed = true
-		if h.blocked || h.revBlocked {
-			h.deadBytes += h.buf.Len() + h.inflightBytes
-		}
-		h.buf = bytes.Buffer{}
-		h.inflight = nil
-		h.inflightBytes = 0
-		close(h.readClosedCh)
-		return h.tracker.dec()
-	}
-	return false
-}
-
-func (h *pipeHalf) closeRead() {
-	h.mu.Lock()
-	fire := h.closeReadLocked()
-	h.mu.Unlock()
-	if fire {
-		h.tracker.fire()
-	}
-}
-
-func (h *pipeHalf) closeWriteLocked() bool {
-	if !h.writeClosed {
-		h.writeClosed = true
-		close(h.writeClosedCh)
-		return h.tracker.dec()
-	}
-	return false
-}
-
-func (h *pipeHalf) closeWrite() {
-	h.mu.Lock()
-	fire := h.closeWriteLocked()
-	h.mu.Unlock()
-	if fire {
-		h.tracker.fire()
-	}
-}
-
-func (h *pipeHalf) resetReadLocked() bool {
-	h.readReset = true
-	if h.blocked || h.revBlocked {
-		h.deadBytes += h.buf.Len() + h.inflightBytes
-	}
-	h.buf = bytes.Buffer{}
-	h.inflight = nil
-	h.inflightBytes = 0
-	if !h.readClosed {
-		h.readClosed = true
-		close(h.readClosedCh)
-		return h.tracker.dec()
-	}
-	// Writers no longer watch readClosedCh after an earlier close.
-	notifyChan(&h.writeWake)
-	return false
-}
-
-func (h *pipeHalf) resetWriteLocked() bool {
-	h.writeReset = true
-	h.buf = bytes.Buffer{}
-	h.inflight = nil
-	h.inflightBytes = 0
-	if !h.writeClosed {
-		h.writeClosed = true
-		close(h.writeClosedCh)
-		return h.tracker.dec()
-	}
-	// Readers waiting on inflight chunks after an earlier CloseWrite do not
-	// watch writeClosedCh, so wake them explicitly.
-	notifyChan(&h.readWake)
-	return false
-}
-
-func (h *pipeHalf) setBufferSize(size int) {
-	h.mu.Lock()
-	h.bufMax = size
-	if h.buf.Len()+h.inflightBytes+h.deadBytes < h.bufMax {
-		notifyChan(&h.writable)
-	}
-	h.mu.Unlock()
-}
-
-func (h *pipeHalf) setReadDeadlineLocked(t time.Time) {
-	h.readDeadline = t
-	notifyChan(&h.readWake)
-}
-
-func (h *pipeHalf) setWriteDeadlineLocked(t time.Time) {
-	h.writeDeadline = t
-	notifyChan(&h.writeWake)
-}
-
-func (h *pipeHalf) setReadDeadline(t time.Time) bool {
-	h.mu.Lock()
-	closed := h.readConnState != connLifeOpen
-	if !closed {
-		h.setReadDeadlineLocked(t)
-	}
-	h.mu.Unlock()
-	return !closed
-}
-
-func (h *pipeHalf) setWriteDeadline(t time.Time) bool {
-	h.mu.Lock()
-	closed := h.writeConnState != connLifeOpen
-	if !closed {
-		h.setWriteDeadlineLocked(t)
-	}
-	h.mu.Unlock()
-	return !closed
-}
-
-type pipeAddr struct{}
-
-func (pipeAddr) Network() string { return "pipe" }
-func (pipeAddr) String() string  { return "localhost:0" }
-
-func toStreamGateState(st connLifeState) streamctl.GateState {
-	switch st {
-	case connLifeClosed:
-		return streamctl.GateClosed
-	case connLifeDisconnected:
-		return streamctl.GateDisconnected
-	default:
-		return streamctl.GateOpen
-	}
-}
-
-type streamConnBackend struct {
-	c *StreamConn
-}
-
-func (b streamConnBackend) Key() any { return b.c }
-
-func (b streamConnBackend) Inspect() streamctl.Snapshot {
-	first, second := b.c.lockHalves()
-	gate := b.c.r.readConnState
-	if gate == connLifeOpen {
-		gate = b.c.w.writeConnState
-	}
-	snap := streamctl.Snapshot{
-		Gate: toStreamGateState(gate),
+		st = streamctl.GateOpen
+	}
+	return streamctl.Snapshot{
+		Gate:     st,
+		AbortErr: ps.AbortErr,
+		ClosedCh: ps.ClosedCh,
 		Read: streamctl.DirSnapshot{
-			Closed:      b.c.r.readClosed,
-			ClosedCh:    b.c.r.readClosedCh,
-			Failing:     b.c.r.rxCtrl.mode == dirModeFail,
-			FailErr:     b.c.r.rxCtrl.err,
-			Stalled:     b.c.r.rxCtrl.mode == dirModeStall,
-			PendingDrop: uint8(b.c.r.rxCtrl.drop),
-			Deadline:    b.c.r.readDeadline,
-			Wake:        b.c.r.readWake,
+			Closed:   ps.Read.Closed,
+			ClosedCh: ps.Read.ClosedCh,
+			Deadline: ps.Read.Deadline,
+			Wake:     ps.Read.Wake,
 		},
 		Write: streamctl.DirSnapshot{
-			Closed:      b.c.w.writeClosed,
-			ClosedCh:    b.c.w.writeClosedCh,
-			Failing:     b.c.w.txCtrl.mode == dirModeFail,
-			FailErr:     b.c.w.txCtrl.err,
-			Stalled:     b.c.w.txCtrl.mode == dirModeStall,
-			PendingDrop: uint8(b.c.w.txCtrl.drop),
-			Deadline:    b.c.w.writeDeadline,
-			Wake:        b.c.w.writeWake,
+			Closed:   ps.Write.Closed,
+			ClosedCh: ps.Write.ClosedCh,
+			Deadline: ps.Write.Deadline,
+			Wake:     ps.Write.Wake,
 		},
 	}
-	second.mu.Unlock()
-	first.mu.Unlock()
-	return snap
 }
 
-func (b streamConnBackend) TakeOutboundDrop(expected uint8) bool {
-	b.c.w.mu.Lock()
-	matched := expected != 0 && b.c.w.txCtrl.drop == DropAction(expected)
-	if matched {
-		b.c.w.txCtrl.setDrop(DropNone, nil)
-	}
-	b.c.w.mu.Unlock()
-	return matched
+func (c *StreamConn) inspectBase() streamctl.Snapshot {
+	return baseSnapFromCore(c.end.Snapshot())
 }
 
-func (b streamConnBackend) ArmDrop(isRead bool, action uint8) (uint64, *atomic.Bool) {
-	act := DropAction(action)
-	if !act.valid() {
-		panic("wiretest: invalid DropAction")
+func cloneAddr(a net.Addr) net.Addr {
+	switch v := a.(type) {
+	case *net.TCPAddr:
+		return &net.TCPAddr{IP: append(net.IP(nil), v.IP...), Port: v.Port, Zone: v.Zone}
+	case *net.UDPAddr:
+		return cloneUDPAddr(v)
+	case *net.IPAddr:
+		return &net.IPAddr{IP: append(net.IP(nil), v.IP...), Zone: v.Zone}
+	default:
+		return a
 	}
-	consumed := new(atomic.Bool)
-	if isRead {
-		b.c.r.mu.Lock()
-		token := b.c.r.rxCtrl.setDrop(act, consumed)
-		b.c.r.mu.Unlock()
-		return token, consumed
-	}
-	b.c.w.mu.Lock()
-	token := b.c.w.txCtrl.setDrop(act, consumed)
-	b.c.w.mu.Unlock()
-	return token, consumed
 }
 
-func (b streamConnBackend) ClearDropIfToken(isRead bool, token uint64) {
-	if token == 0 {
-		return
-	}
-	if isRead {
-		b.c.r.mu.Lock()
-		if b.c.r.rxCtrl.dropToken == token {
-			b.c.r.rxCtrl.setDrop(DropNone, nil)
-		}
-		b.c.r.mu.Unlock()
-		return
-	}
-	b.c.w.mu.Lock()
-	if b.c.w.txCtrl.dropToken == token {
-		b.c.w.txCtrl.setDrop(DropNone, nil)
-	}
-	b.c.w.mu.Unlock()
-}
+// LocalAddr returns the local network address.
+func (c *StreamConn) LocalAddr() net.Addr { return cloneAddr(c.localAddr) }
 
-func (b streamConnBackend) DisconnectReset() error {
-	b.c.disconnect(true, false)
+// RemoteAddr returns the remote network address.
+func (c *StreamConn) RemoteAddr() net.Addr { return cloneAddr(c.remoteAddr) }
+
+// SetLinger configures Close behavior for sec == 0 (immediate RST via
+// AbortPeer) versus non-zero (graceful FIN).
+func (c *StreamConn) SetLinger(sec int) error {
+	if c.end.Snapshot().State != core.LifeOpen {
+		return c.setSockOptClosedErr()
+	}
+	c.ctrlMu.Lock()
+	c.lingerZero = sec == 0
+	c.ctrlMu.Unlock()
 	return nil
+}
+
+// SetReadBufferSize dynamically resizes the inbound buffer capacity. A negative
+// value removes the cap; zero blocks non-empty peer writes until grown.
+func (c *StreamConn) SetReadBufferSize(size int) error {
+	c.end.SetReadBufferSize(size)
+	return nil
+}
+
+func (c *StreamConn) setOpClosedErr() error {
+	return &net.OpError{Op: "set", Net: c.netName, Addr: cloneAddr(c.localAddr), Err: net.ErrClosed}
+}
+
+func (c *StreamConn) setSockOptClosedErr() error {
+	return &net.OpError{Op: "set", Net: c.netName, Source: cloneAddr(c.localAddr), Addr: cloneAddr(c.remoteAddr), Err: net.ErrClosed}
+}
+
+// SetDeadline sets both read and write deadlines.
+func (c *StreamConn) SetDeadline(t time.Time) error {
+	if err := c.end.SetDeadline(t); err != nil {
+		return c.setOpClosedErr()
+	}
+	c.gate.NotifyDeadline(true)
+	c.gate.NotifyDeadline(false)
+	return nil
+}
+
+// SetReadDeadline sets the read deadline.
+func (c *StreamConn) SetReadDeadline(t time.Time) error {
+	if err := c.end.SetReadDeadline(t); err != nil {
+		return c.setOpClosedErr()
+	}
+	c.gate.NotifyDeadline(true)
+	return nil
+}
+
+// SetWriteDeadline sets the write deadline.
+func (c *StreamConn) SetWriteDeadline(t time.Time) error {
+	if err := c.end.SetWriteDeadline(t); err != nil {
+		return c.setOpClosedErr()
+	}
+	c.gate.NotifyDeadline(false)
+	return nil
+}
+
+// SetKeepAlive toggles opt-in TCP keep-alive probing.
+func (c *StreamConn) SetKeepAlive(keepalive bool) error {
+	if c.end.Snapshot().State != core.LifeOpen {
+		return c.setSockOptClosedErr()
+	}
+	c.ctrlMu.Lock()
+	c.keepAliveOn = keepalive
+	cfg := c.keepAliveCfg
+	fn := c.onKeepAliveChange
+	c.ctrlMu.Unlock()
+	if fn != nil {
+		fn(keepalive, cfg)
+	}
+	return nil
+}
+
+// SetKeepAlivePeriod sets the keep-alive idle duration. Matching Go's
+// (*net.TCPConn).SetKeepAlivePeriod, negative durations leave the period
+// unchanged and return nil, while zero selects the default 15s idle period.
+func (c *StreamConn) SetKeepAlivePeriod(d time.Duration) error {
+	if c.end.Snapshot().State != core.LifeOpen {
+		return c.setSockOptClosedErr()
+	}
+	if d < 0 {
+		return nil
+	}
+	c.ctrlMu.Lock()
+	if d == 0 {
+		c.keepAliveCfg.Idle = 15 * time.Second
+	} else {
+		c.keepAliveCfg.Idle = d
+	}
+	on := c.keepAliveOn
+	cfg := c.keepAliveCfg
+	fn := c.onKeepAliveChange
+	c.ctrlMu.Unlock()
+	if fn != nil {
+		fn(on, cfg)
+	}
+	return nil
+}
+
+// SetKeepAliveConfig configures opt-in TCP keep-alive parameters.
+func (c *StreamConn) SetKeepAliveConfig(cfg net.KeepAliveConfig) error {
+	if c.end.Snapshot().State != core.LifeOpen {
+		return c.setSockOptClosedErr()
+	}
+	c.ctrlMu.Lock()
+	c.keepAliveOn = cfg.Enable
+	c.keepAliveCfg = cfg
+	fn := c.onKeepAliveChange
+	c.ctrlMu.Unlock()
+	if fn != nil {
+		fn(cfg.Enable, cfg)
+	}
+	return nil
+}
+
+// Fail injects or clears a sticky directional error through [streamctl.Gate].
+func (c *StreamConn) Fail(dir Direction, err error) {
+	validateDirection(dir)
+	if dir.includesRead() {
+		c.gate.Fail(true, err)
+	}
+	if dir.includesWrite() {
+		c.gate.Fail(false, err)
+	}
+}
+
+// Stall pauses or resumes reads and/or writes through [streamctl.Gate].
+func (c *StreamConn) Stall(dir Direction, on bool) {
+	validateDirection(dir)
+	if dir.includesRead() {
+		c.gate.Stall(true, on)
+	}
+	if dir.includesWrite() {
+		c.gate.Stall(false, on)
+	}
+}
+
+// DropNext arms a one-shot drop action on the next non-empty transfer in dir.
+// Passing [DropNone] clears any pending drop.
+func (c *StreamConn) DropNext(dir Direction, action DropAction) {
+	validateDirection(dir)
+	validateDropAction(action)
+	if dir.includesRead() {
+		c.gate.ArmDrop(true, uint8(action))
+	}
+	if dir.includesWrite() {
+		c.gate.ArmDrop(false, uint8(action))
+	}
+}
+
+// CutAfterBytes configures a byte threshold after which the connection
+// disconnects cleanly (reset == false) or with TCP RST (reset == true).
+// Passing n == 0 clears the cut for dir; negative n panics.
+func (c *StreamConn) CutAfterBytes(dir Direction, n int64, reset bool) {
+	validateDirection(dir)
+	if n < 0 {
+		panic("wiretest: negative CutAfterBytes")
+	}
+	c.ctrlMu.Lock()
+	if dir.includesRead() {
+		c.rxCutSet = n > 0
+		c.rxCutRem = n
+		c.rxCutReset = reset
+	}
+	if dir.includesWrite() {
+		c.txCutSet = n > 0
+		c.txCutRem = n
+		c.txCutReset = reset
+	}
+	c.ctrlMu.Unlock()
+}
+
+// SetMaxSegment caps the bytes transferred per single Read and Write call.
+// Passing 0 disables the cap; negative values panic.
+func (c *StreamConn) SetMaxSegment(n int) {
+	if n < 0 {
+		panic("wiretest: negative SetMaxSegment")
+	}
+	c.ctrlMu.Lock()
+	c.maxSeg = n
+	c.ctrlMu.Unlock()
+}
+
+func (c *StreamConn) setOutboundPolicy(p StreamOutboundPolicy) {
+	c.ctrlMu.Lock()
+	c.policy = p
+	c.ctrlMu.Unlock()
+}
+
+func (c *StreamConn) setWriteActivityHook(fn func(seq uint64, at time.Time)) {
+	c.ctrlMu.Lock()
+	c.onWriteActivity = fn
+	c.ctrlMu.Unlock()
+}
+
+func (c *StreamConn) setKeepAliveHook(fn func(on bool, cfg net.KeepAliveConfig)) {
+	c.ctrlMu.Lock()
+	c.onKeepAliveChange = fn
+	c.ctrlMu.Unlock()
+}
+
+func (c *StreamConn) setDisconnectHook(fn func(useReset bool)) {
+	c.ctrlMu.Lock()
+	c.onDisconnect = fn
+	c.ctrlMu.Unlock()
+}
+
+func (c *StreamConn) setResetHook(fn func()) {
+	c.ctrlMu.Lock()
+	c.onReset = fn
+	c.ctrlMu.Unlock()
+}
+
+func (c *StreamConn) setWriteBlocked(fwd, rev bool) bool {
+	return c.end.SetWriteBlocked(fwd, rev)
+}
+
+func (c *StreamConn) abortLocal(err error) error {
+	return c.end.AbortLocal(err)
+}
+
+func (c *StreamConn) abortPeer(err error, afterInflight bool) error {
+	return c.end.AbortPeer(err, afterInflight)
+}
+
+// Close closes the connection. If SetLinger(0) was configured before closing
+// and the halves are not already closed, Close aborts the peer with ECONNRESET.
+func (c *StreamConn) Close() error {
+	c.ctrlMu.Lock()
+	lingerZero := c.lingerZero
+	c.ctrlMu.Unlock()
+	var err error
+	if lingerZero {
+		snap := c.end.Snapshot()
+		if !snap.Read.Closed || !snap.Write.Closed {
+			err = c.end.AbortPeer(syscall.ECONNRESET, false)
+		} else {
+			err = c.end.Close()
+		}
+	} else {
+		err = c.end.Close()
+	}
+	c.gate.MarkClosed()
+	return err
+}
+
+// CloseRead closes the reading side of the connection.
+func (c *StreamConn) CloseRead() error {
+	err := c.end.CloseRead()
+	c.gate.MarkReadClosed()
+	return err
+}
+
+// CloseWrite sends a graceful FIN while preserving buffered/inflight bytes for
+// the peer to drain before io.EOF.
+func (c *StreamConn) CloseWrite() error {
+	err := c.end.CloseWriteAt(time.Time{})
+	c.gate.MarkWriteClosed()
+	return err
+}
+
+// Reset aborts both directions with syscall.ECONNRESET.
+func (c *StreamConn) Reset() error {
+	wasOpen := c.end.Snapshot().State == core.LifeOpen
+	err := c.end.AbortPeer(syscall.ECONNRESET, false)
+	c.gate.MarkClosed()
+	if wasOpen && err == nil {
+		c.ctrlMu.Lock()
+		fn := c.onReset
+		c.ctrlMu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	}
+	return err
+}
+
+func (c *StreamConn) disconnect(useReset, afterInflight bool) error {
+	if c.end.Snapshot().State != core.LifeOpen {
+		return nil
+	}
+	var peerErr error
+	if useReset {
+		peerErr = syscall.ECONNRESET
+	}
+	err := c.end.Disconnect(ErrDisconnected, peerErr, useReset, afterInflight)
+	c.gate.MarkDisconnected()
+	c.ctrlMu.Lock()
+	var fn func(bool)
+	if !c.disconnectFired {
+		c.disconnectFired = true
+		fn = c.onDisconnect
+	}
+	c.ctrlMu.Unlock()
+	if fn != nil {
+		fn(useReset)
+	}
+	return err
+}
+
+func (c *StreamConn) readCap(bufLen int) int {
+	capLen := bufLen
+	c.ctrlMu.Lock()
+	if c.maxSeg > 0 && c.maxSeg < capLen {
+		capLen = c.maxSeg
+	}
+	if c.rxCutSet && int64(capLen) > c.rxCutRem {
+		capLen = int(c.rxCutRem)
+	}
+	c.ctrlMu.Unlock()
+	if c.peer != nil {
+		if sc, ok := c.peer.ctrlPolicy().(StreamReadSegmenter); ok {
+			if peerSeg := sc.MaxReadSegment(); peerSeg > 0 && peerSeg < capLen {
+				capLen = peerSeg
+			}
+		}
+	}
+	return capLen
+}
+
+func (c *StreamConn) recordReadBytes(n int) (disconnect, reset bool) {
+	if n <= 0 {
+		return false, false
+	}
+	c.ctrlMu.Lock()
+	if c.rxCutSet {
+		c.rxCutRem -= int64(n)
+		if c.rxCutRem <= 0 {
+			c.rxCutSet = false
+			c.rxCutRem = 0
+			disconnect = true
+			reset = c.rxCutReset
+		}
+	}
+	c.ctrlMu.Unlock()
+	return disconnect, reset
+}
+
+func (c *StreamConn) wrapIOErr(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		return err
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, ErrDisconnected) {
+		return err
+	}
+	if errors.Is(err, net.ErrClosed) || errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ETIMEDOUT) {
+		return &net.OpError{Op: op, Net: c.netName, Source: cloneAddr(c.localAddr), Addr: cloneAddr(c.remoteAddr), Err: err}
+	}
+	return err
+}
+
+// Read reads bytes from the stream, enforcing Fail/Stall/DropNext via
+// [streamctl.Gate] and honoring cancel priority before reading ready data.
+func (c *StreamConn) Read(b []byte) (int, error) {
+	for {
+		snap, err := c.gate.AcquireDir(true, c.inspectBase)
+		if err != nil {
+			return 0, c.wrapIOErr("read", err)
+		}
+		if pre := c.gate.PreTransferHook(); pre != nil {
+			handled, n, perr := pre(true, b, snap)
+			if handled {
+				c.gate.ReleaseDir(true)
+				return n, c.wrapIOErr("read", perr)
+			}
+			full := c.gate.Inspect(c.inspectBase())
+			if full.Gate != streamctl.GateOpen || full.Read.Closed {
+				c.gate.ReleaseDir(true)
+				if full.Gate == streamctl.GateDisconnected {
+					return 0, ErrDisconnected
+				}
+				if full.Gate == streamctl.GateAborted {
+					aerr := full.AbortErr
+					if aerr == nil {
+						aerr = syscall.ETIMEDOUT
+					}
+					return 0, c.wrapIOErr("read", aerr)
+				}
+				return 0, c.wrapIOErr("read", net.ErrClosed)
+			}
+			snap = full.Read
+		}
+		if snap.Failing {
+			c.gate.ReleaseDir(true)
+			return 0, snap.FailErr
+		}
+		if snap.Stalled {
+			core.WaitDeadline(snap.Deadline, snap.ClosedCh, snap.Wake, snap.BaseWake, snap.CancelCh)
+			c.gate.ReleaseDir(true)
+			continue
+		}
+
+		readSlice := b
+		var dropScratch []byte
+		if len(b) > 0 && snap.PendingDrop != 0 {
+			dropScratch = make([]byte, len(b))
+			readSlice = dropScratch
+		} else if len(b) > 0 {
+			readSlice = b[:c.readCap(len(b))]
+		}
+		n, rerr := c.end.Read(readSlice, snap.CancelCh)
+		if errors.Is(rerr, core.ErrCanceled) {
+			c.gate.ReleaseDir(true)
+			continue
+		}
+		if dropScratch != nil && n > 0 {
+			act, consumed := c.gate.TakeDrop(true)
+			if act != 0 {
+				if consumed != nil {
+					consumed.Store(true)
+				}
+				switch DropAction(act) {
+				case DropSilent:
+					c.gate.ReleaseDir(true)
+					continue
+				case DropReset:
+					_ = c.disconnect(true, false)
+					c.gate.ReleaseDir(true)
+					return 0, c.wrapIOErr("read", syscall.ECONNRESET)
+				case DropClose:
+					_ = c.disconnect(false, false)
+					c.gate.ReleaseDir(true)
+					return 0, io.EOF
+				}
+			}
+			copy(b, dropScratch[:n])
+		}
+		if n > 0 {
+			if disc, reset := c.recordReadBytes(n); disc {
+				_ = c.disconnect(reset, false)
+			}
+		}
+		c.gate.ReleaseDir(true)
+		return n, c.wrapIOErr("read", rerr)
+	}
+}
+
+func (c *StreamConn) planOutbound(now time.Time, chunk []byte) (plan ChunkPlan) {
+	c.ctrlMu.Lock()
+	pol := c.policy
+	maxSeg := c.maxSeg
+	cutSet := c.txCutSet
+	cutRem := c.txCutRem
+	cutReset := c.txCutReset
+	c.ctrlMu.Unlock()
+
+	if maxSeg > 0 && len(chunk) > maxSeg {
+		chunk = chunk[:maxSeg]
+	}
+	if cutSet && cutRem < int64(len(chunk)) {
+		if cutRem <= 0 {
+			chunk = chunk[:0]
+		} else {
+			chunk = chunk[:int(cutRem)]
+		}
+	}
+
+	plan = ChunkPlan{Size: len(chunk), DeliverAt: now}
+	if pol != nil {
+		plan = pol.PlanChunk(now, chunk)
+		if plan.Size < 0 {
+			plan.Size = 0
+		}
+		if plan.Size == 0 && !plan.Disconnect {
+			plan.Size = len(chunk)
+		}
+		if plan.Size > len(chunk) {
+			plan.Size = len(chunk)
+		}
+	}
+	if maxSeg > 0 && plan.Size > maxSeg {
+		plan.Size = maxSeg
+	}
+	if cutSet && int64(plan.Size) >= cutRem {
+		plan.Size = int(cutRem)
+		plan.Disconnect = true
+		plan.Reset = cutReset
+	}
+	return plan
+}
+
+func (c *StreamConn) recordWriteBytes(n int) (seq uint64, fn func(uint64, time.Time)) {
+	if n <= 0 {
+		return 0, nil
+	}
+	c.ctrlMu.Lock()
+	if c.txCutSet {
+		c.txCutRem -= int64(n)
+		if c.txCutRem <= 0 {
+			c.txCutSet = false
+			c.txCutRem = 0
+		}
+	}
+	c.writeSeq++
+	seq = c.writeSeq
+	fn = c.onWriteActivity
+	c.ctrlMu.Unlock()
+	return seq, fn
+}
+
+// Write writes bytes to the stream using two-phase reserved writes so
+// outbound policies execute strictly outside core locks and never retry on
+// concurrent buffer shrinking.
+func (c *StreamConn) Write(p []byte) (int, error) {
+	total := 0
+	rem := p
+	for {
+		snap, err := c.gate.AcquireDir(false, c.inspectBase)
+		if err != nil {
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				if werr := c.end.WriteErr(); werr != nil && !errors.Is(werr, os.ErrDeadlineExceeded) {
+					return total, c.wrapIOErr("write", werr)
+				}
+			}
+			return total, c.wrapIOErr("write", err)
+		}
+		if pre := c.gate.PreTransferHook(); pre != nil {
+			handled, n, perr := pre(false, rem, snap)
+			if handled {
+				c.gate.ReleaseDir(false)
+				return total + n, c.wrapIOErr("write", perr)
+			}
+			full := c.gate.Inspect(c.inspectBase())
+			if full.Gate != streamctl.GateOpen || full.Write.Closed {
+				c.gate.ReleaseDir(false)
+				if full.Gate == streamctl.GateDisconnected {
+					return total, ErrDisconnected
+				}
+				if full.Gate == streamctl.GateAborted {
+					aerr := full.AbortErr
+					if aerr == nil {
+						aerr = syscall.ETIMEDOUT
+					}
+					return total, c.wrapIOErr("write", aerr)
+				}
+				return total, c.wrapIOErr("write", net.ErrClosed)
+			}
+			snap = full.Write
+		}
+		if snap.Failing {
+			c.gate.ReleaseDir(false)
+			return total, snap.FailErr
+		}
+		if snap.Stalled {
+			core.WaitDeadline(snap.Deadline, snap.ClosedCh, snap.Wake, snap.BaseWake, snap.CancelCh)
+			c.gate.ReleaseDir(false)
+			continue
+		}
+		if len(rem) > 0 && snap.PendingDrop != 0 {
+			act, consumed := c.gate.TakeDrop(false)
+			if act != 0 {
+				if consumed != nil {
+					consumed.Store(true)
+				}
+				switch DropAction(act) {
+				case DropSilent:
+					c.gate.ReleaseDir(false)
+					return total + len(rem), nil
+				case DropClose:
+					_ = c.disconnect(false, false)
+					c.gate.ReleaseDir(false)
+					return total, ErrDisconnected
+				case DropReset:
+					_ = c.disconnect(true, false)
+					c.gate.ReleaseDir(false)
+					return total, ErrDisconnected
+				}
+			}
+		}
+
+		if err := c.end.AcquireWriter(snap.CancelCh); err != nil {
+			c.gate.ReleaseDir(false)
+			if errors.Is(err, core.ErrCanceled) {
+				continue
+			}
+			return total, c.wrapIOErr("write", err)
+		}
+
+		if len(rem) == 0 {
+			c.end.ReleaseWriter()
+			c.gate.ReleaseDir(false)
+			return total, nil
+		}
+
+		canceled := false
+		for len(rem) > 0 {
+			avail, werr := c.end.WaitWritable(len(rem), snap.CancelCh)
+			if werr != nil {
+				if errors.Is(werr, core.ErrCanceled) {
+					canceled = true
+					break
+				}
+				c.end.ReleaseWriter()
+				c.gate.ReleaseDir(false)
+				return total, c.wrapIOErr("write", werr)
+			}
+			now := time.Now()
+			plan := c.planOutbound(now, rem[:avail])
+			if plan.Disconnect && plan.Size == 0 {
+				c.end.ReleaseWriteReservation()
+				c.end.ReleaseWriter()
+				_ = c.disconnect(plan.Reset, true)
+				c.gate.ReleaseDir(false)
+				return total, ErrDisconnected
+			}
+			written, cerr := c.end.CommitWrite(rem[:plan.Size], plan.DeliverAt)
+			total += written
+			rem = rem[written:]
+			seq, actFn := c.recordWriteBytes(written)
+			if actFn != nil {
+				actFn(seq, now)
+			}
+			if cerr != nil {
+				c.end.ReleaseWriter()
+				c.gate.ReleaseDir(false)
+				return total, c.wrapIOErr("write", cerr)
+			}
+			if plan.Disconnect {
+				c.end.ReleaseWriter()
+				_ = c.disconnect(plan.Reset, true)
+				c.gate.ReleaseDir(false)
+				if len(rem) == 0 {
+					return total, nil
+				}
+				return total, ErrDisconnected
+			}
+		}
+		c.end.ReleaseWriter()
+		c.gate.ReleaseDir(false)
+		if !canceled {
+			return total, nil
+		}
+	}
 }

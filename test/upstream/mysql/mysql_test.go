@@ -190,7 +190,7 @@ func openDB(t *testing.T, vnet *wiretest.Net, addr string, edit func(*mysql.Conf
 	cfg.Net = "tcp"
 	cfg.Addr = addr
 	cfg.DBName = "test"
-	cfg.DialFunc = vnet.Dialer("10.0.0.2").DialContext
+	cfg.DialFunc = vnet.NewHost("10.0.0.2").DialContext
 	if edit != nil {
 		edit(cfg)
 	}
