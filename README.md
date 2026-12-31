@@ -1,12 +1,19 @@
-<img src="docs/antlion.svg" width="128" alt="antlion">
+<p align="center">
+  <img src="docs/antlion.svg" width="120" alt="antlion">
+</p>
 
-# antlion
+<h1 align="center">antlion</h1>
 
-[![go.dev reference](https://img.shields.io/badge/go.dev-reference-007d9c?logo=go&logoColor=white&style=flat-square)](https://pkg.go.dev/github.com/amikai/antlion)
-[![Latest Release](https://img.shields.io/github/v/release/amikai/antlion?style=flat-square)](https://github.com/amikai/antlion/releases/latest)
-[![Build Status](https://github.com/amikai/antlion/actions/workflows/main.yml/badge.svg?branch=main)](https://github.com/amikai/antlion/actions/workflows/main.yml)
+<p align="center">
+  <a href="https://pkg.go.dev/github.com/amikai/antlion"><img src="https://img.shields.io/badge/go.dev-reference-007d9c?logo=go&logoColor=white&style=flat-square" alt="go.dev reference"></a>
+  <a href="https://github.com/amikai/antlion/releases/latest"><img src="https://img.shields.io/github/v/release/amikai/antlion?style=flat-square" alt="Latest Release"></a>
+  <a href="https://github.com/amikai/antlion/actions/workflows/main.yml"><img src="https://img.shields.io/github/actions/workflow/status/amikai/antlion/main.yml?branch=main&style=flat-square&label=build" alt="Build Status"></a>
+</p>
 
-Named for the ambush predator that waits in a sand pit, `antlion` turns Go's `testing/synctest` virtual clock into a deterministic hourglass for network fault injection ([`wiretest`](./wiretest)), paired with 11 `httptest`-style protocol test doubles. Testing third-party Go clients against it has turned up [216 bugs across 82 Go repositories](#bugs-found-in-real-go-clients).
+<p align="center">
+  Deterministic virtual networking and fault injection for Go's <code>testing/synctest</code> (<a href="./wiretest"><code>wiretest</code></a>), plus 11 <code>httptest</code>-style protocol test doubles.<br>
+  Named for the ambush predator in a sand pit, it turns virtual time into a repeatable hourglass for finding <a href="#bugs-found-in-real-go-clients">216 bugs across 82 Go repositories</a>.
+</p>
 
 The root module requires Go 1.26+ and depends only on the Go standard library and `golang.org/x`. `wiretest` has zero external dependencies.
 
