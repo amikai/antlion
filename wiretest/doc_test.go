@@ -177,23 +177,6 @@ func hasIgnoreBuildConstraint(src string) bool {
 	return false
 }
 
-func countPackageExamples(p *doc.Package) int {
-	n := len(p.Examples)
-	for _, fn := range p.Funcs {
-		n += len(fn.Examples)
-	}
-	for _, typ := range p.Types {
-		n += len(typ.Examples)
-		for _, fn := range typ.Funcs {
-			n += len(fn.Examples)
-		}
-		for _, m := range typ.Methods {
-			n += len(m.Examples)
-		}
-	}
-	return n
-}
-
 type namedDoc struct {
 	where string
 	text  string
@@ -294,17 +277,30 @@ func collectValueSpecDocs(relDir string, decl *ast.GenDecl) []namedDoc {
 	return out
 }
 
+func countNonEmptyLines(s string) int {
+	n := 0
+	for line := range strings.SplitSeq(s, "\n") {
+		if strings.TrimSpace(line) != "" {
+			n++
+		}
+	}
+	return n
+}
+
 func auditPublicPackageDocs(pkgs []publicPkgDoc) []string {
 	var errs []string
 	for _, pd := range pkgs {
 		p := pd.pkg
 		if strings.TrimSpace(p.Doc) == "" {
 			errs = append(errs, fmt.Sprintf("%s: missing package doc comment", pd.relDir))
-		} else if !strings.Contains(p.Doc, "# Core concepts") {
-			errs = append(errs, fmt.Sprintf("%s: package doc missing '# Core concepts' high-level guide", pd.relDir))
+		} else if lines := countNonEmptyLines(p.Doc); lines > 40 {
+			errs = append(errs, fmt.Sprintf("%s: package overview has %d non-empty lines (max 40; move type-specific details onto the types)", pd.relDir, lines))
 		}
-		if countPackageExamples(p) == 0 {
-			errs = append(errs, fmt.Sprintf("%s: has 0 runnable GoDoc examples", pd.relDir))
+		if len(p.Examples) == 0 {
+			errs = append(errs, fmt.Sprintf("%s: has 0 top-level Overview GoDoc examples (func Example or func Example_suffix)", pd.relDir))
+		}
+		if pd.relDir == "wiretest" && len(p.Examples) < 4 {
+			errs = append(errs, fmt.Sprintf("wiretest: has %d top-level Overview examples, want at least 4 covering non-Net transports too", len(p.Examples)))
 		}
 
 		for _, nd := range collectPublicDocs(pd) {
@@ -449,7 +445,8 @@ func TestPublicGoDoc(t *testing.T) {
 
 func TestPublicGoDocAuditCatchesPlantedViolations(t *testing.T) {
 	fset := token.NewFileSet()
-	const src = `// Package sample leaks Layer 1A and Net.mu and [BrokenSymbol].
+	longOverview := strings.Repeat("// Line of bloated overview detail.\n", 45)
+	src := longOverview + `// Package sample leaks Layer 1A and Net.mu and [BrokenSymbol].
 package sample
 
 // Widget is documented.
@@ -475,7 +472,8 @@ func (Widget) MissingDoc() {}
 	}})
 	joined := strings.Join(errs, "\n")
 	for _, want := range []string{
-		"has 0 runnable GoDoc examples",
+		"package overview has 46 non-empty lines (max 40",
+		"has 0 top-level Overview GoDoc examples",
 		`leaks internal detail "Layer 1A"`,
 		`leaks internal detail "Net.mu"`,
 		"undocumented struct field Widget.Undocumented",

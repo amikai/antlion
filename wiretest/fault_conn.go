@@ -16,7 +16,18 @@ import (
 
 var _ net.Conn = (*FaultConn)(nil)
 
-// FaultConn wraps a [net.Conn] with deterministic stream faults.
+// FaultConn wraps any [net.Conn] (including real OS sockets or virtual pipes)
+// with deterministic [StreamFault] rules and live directional controls
+// ([FaultConn.Stall], [FaultConn.Fail], [FaultConn.DropNext], and
+// [FaultConn.Reset]).
+//
+// After [FaultConn.CloseRead] or [FaultConn.CloseWrite], subsequent local Read
+// or Write calls return [net.ErrClosed] even when wrapping a real
+// [*net.TCPConn]. Unlike [StreamConn], [FaultConn.Write] waits synchronously on
+// the caller's goroutine for outbound [StreamFault.Delay] and
+// [StreamFault.Bandwidth]; inside [testing/synctest.Test], create FaultConn
+// within the bubble and avoid holding a [sync.Mutex] across a delayed Write, or
+// enable outbound delay via [FaultConn.SetFault] after handshake completes.
 type FaultConn struct {
 	wrapperGate
 	c                net.Conn

@@ -103,10 +103,45 @@ func (u Unit) Clear() {
 
 // Server is an in-process Modbus TCP and Modbus/TCP Security (MBAPS) server.
 //
+// # Supported Modbus surface
+//
+//   - Transport and framing: 7-byte MBAP header plus PDU framing over TCP
+//     (Modbus Messaging on TCP/IP V1.0b) and TLS 1.2+ or mTLS (Modbus/TCP
+//     Security Protocol V21), including client X.509 Role OID
+//     (1.3.6.1.4.1.50316.802.1) issuance ([Server.IssueClientCertWithRole]) and
+//     inspection ([CertRole], [Exchange.ClientRole],
+//     [RecordedRequest.ClientRole]).
+//   - Data access function codes (Modbus Application Protocol V1.1b3):
+//     [FuncReadCoils] (0x01), [FuncReadDiscreteInputs] (0x02),
+//     [FuncReadHoldingRegisters] (0x03), [FuncReadInputRegisters] (0x04),
+//     [FuncWriteSingleCoil] (0x05), [FuncWriteSingleRegister] (0x06),
+//     [FuncWriteMultipleCoils] (0x0F), [FuncWriteMultipleRegisters] (0x10),
+//     [FuncMaskWriteRegister] (0x16), and [FuncReadWriteMultipleRegisters]
+//     (0x17, atomic write-before-read).
+//   - Device identification: [FuncEncapsulatedInterface] (0x2B) with MEI type
+//     [MEIReadDeviceID] (0x0E) supporting Basic, Regular, Extended, and
+//     Specific object access ([Server.SetDeviceIdentification]).
+//   - Data model and multi-unit gateways: sparse 64K default tables with
+//     optional [Server.SetStrictAddressing], isolated per-unit tables via
+//     [Server.Unit], unit allowlists returning
+//     [ExceptionGatewayTargetDeviceFailedToRespond] (0x0B) via
+//     [Server.SetAllowedUnits], and 32-bit and 64-bit [WordOrder] register
+//     codecs.
+//   - Out of scope: physical RS-232 or RS-485 serial lines, Modbus RTU CRC-16,
+//     Modbus ASCII, serial-line-only diagnostics (0x07, 0x08, 0x0B, 0x0C,
+//     0x11), File Record access (0x14, 0x15), FIFO Queue (0x18), and a
+//     built-in Role-to-FunctionCode policy engine (inspect
+//     [Exchange.ClientRole] in [Server.SetOnRequest] for custom authorization).
+//
+// # testing/synctest
+//
 // [NewServer], [NewTLSServer], [NewMTLSServer], and [Server.Start] with a nil
 // [Server.Listener] bind real OS sockets and must not be used inside a
-// [testing/synctest] bubble. See the package documentation for use inside a
-// bubble.
+// [testing/synctest] bubble. Inside a bubble, construct a Server with
+// [NewUnstartedServer], assign an in-memory listener from
+// [github.com/amikai/antlion/wiretest] to [Server.Listener] before calling
+// [Server.Start], and dial through the virtual network or listener DialContext
+// method.
 type Server struct {
 	// Addr is the dialable host:port populated by [Server.Start].
 	Addr string

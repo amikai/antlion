@@ -129,9 +129,24 @@ func (e *Exchange) SendRaw(b []byte) {
 
 // Server is an in-process NTPv4 server-mode UDP test double.
 //
-// [NewServer] and [Server.Start] with a nil [Server.PacketConn]
-// bind real UDP sockets and must not be used inside a [testing/synctest]
-// bubble. See the package documentation for use inside a bubble.
+// Server handles RFC 5905 Mode 3 client requests for NTP versions 1 through 4
+// and replies with Mode 4 server packets. It supports symmetric key
+// authentication ([Server.SetKey], [Server.SetRequireAuth]) using MD5, SHA-1,
+// SHA-256, SHA-512 (RFC 5905 section 7.3), and AES-128 and AES-256 CMAC
+// (RFC 8573), plus crypto-NAK fault injection ([Exchange.CryptoNAK]). Other
+// modes and versions are discarded without a reply. Extension fields after the
+// 48-byte header remain in [Exchange.RequestRaw] and are never reflected in
+// replies (RFC 7822 section 4). Symmetric active and passive modes, broadcast,
+// control (Mode 6), private (Mode 7), Autokey (RFC 5906), and NTS (RFC 8915)
+// are out of scope.
+//
+// # testing/synctest
+//
+// [NewServer] and [Server.Start] with a nil [Server.PacketConn] bind real UDP
+// sockets and must not be used inside a [testing/synctest] bubble. Inside a
+// bubble, construct a Server with [NewUnstartedServer] and assign an in-memory
+// UDP endpoint from [github.com/amikai/antlion/wiretest] to [Server.PacketConn]
+// before calling [Server.Start].
 type Server struct {
 	// Addr is the dialable UDP address populated by [Server.Start] (read-only
 	// afterward). Unspecified addresses rewrite to 127.0.0.1:<port> or

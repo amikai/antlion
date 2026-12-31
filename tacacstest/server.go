@@ -22,13 +22,37 @@ import (
 	"github.com/amikai/antlion/internal/tlstest"
 )
 
-// Server is an in-process TACACS+ server supporting TCP (RFC 8907) and TLS
+// Server is an in-process TACACS+ server supporting TCP (RFC 8907) and TLS 1.3
 // (RFC 9887).
+//
+// # Supported TACACS+ surface
+//
+//   - Transport and framing: TCP (RFC 8907) and TLS 1.3 (RFC 9887), 12-byte
+//     header encoding and decoding, MD5 pseudo-pad body obfuscation (RFC 8907
+//     section 4.5), [FlagUnencrypted] handling, and single-connect negotiation
+//     ([FlagSingleConnect], section 4.3).
+//   - Authentication: ASCII multi-round login (with empty or pre-filled user
+//     and abort flag) and enable service, PAP single-round login, and
+//     constant-time CHAP MD5 verification.
+//   - Authorization and accounting: user lookup returning
+//     [AuthorStatusPassAdd] with configured AV pairs or [AuthorStatusFail],
+//     and Start, Stop, and Watchdog accounting requests returning
+//     [AcctStatusSuccess].
+//   - Out of scope: legacy RFC 1492 TACACS, vendor-specific AV pair semantics,
+//     MS-CHAP, MS-CHAPv2, ARAP, a built-in RBAC policy engine, and
+//     authentication actions other than [AuthenActionLogin] (START packets with
+//     [AuthenActionChPass], [AuthenActionSendAuth], or undefined actions return
+//     [AuthenStatusFail] per RFC 8907 section 5.4.2).
+//
+// # testing/synctest
 //
 // [NewServer], [NewTLSServer], [NewMTLSServer], and [Server.Start] with a nil
 // [Server.Listener] bind real OS sockets and must not be used inside a
-// [testing/synctest] bubble. See the package documentation for use inside a
-// bubble.
+// [testing/synctest] bubble. Inside a bubble, construct a Server with
+// [NewUnstartedServer], assign an in-memory listener from
+// [github.com/amikai/antlion/wiretest] to [Server.Listener] before calling
+// [Server.Start], and dial through the virtual network or listener DialContext
+// method.
 type Server struct {
 	// Addr is the dialable host:port populated by [Server.Start].
 	Addr string

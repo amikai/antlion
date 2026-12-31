@@ -1,16 +1,16 @@
-// Package sshtest provides an in-process fake CLI device reached over SSH, such
-// as a router or switch, for testing clients that automate command lines.
+// Package sshtest provides an in-process fake CLI device reached over SSH for
+// testing clients that automate router and switch command lines.
 //
-// Use [NewServer] in tests and [Server.SetModes] to give it the prompts and
-// modes of a device, or [NewUnstartedServer] to configure fields before
-// [Server.Start]. The server has canned output, not a command parser: a line is
-// looked up exactly as sent, so the test decides what the device knows.
-//
-// # Core concepts
+// Use [NewServer] and [Server.SetModes] in loopback tests, or
+// [NewUnstartedServer] to inject a [github.com/amikai/antlion/wiretest]
+// listener for [testing/synctest] or configure [Server.Banner] and
+// [Server.UnknownOutput] before [Server.Start].
 //
 //   - [Server] accepts SSH password logins, serves interactive shell and
 //     one-shot exec channels, maps exact command lines to canned responses
-//     ([Server.SetOutput]), and issues client configs ([Server.ClientConfig]).
+//     ([Server.SetOutput]), and builds client configs ([Server.ClientConfig]).
+//     See [Server] for shell line handling, exec behavior, and
+//     [testing/synctest] setup.
 //   - [Mode] defines a CLI prompt, optional enable [Mode.Password], and command
 //     transitions ([Mode.Next]) registered via [Server.SetModes].
 //   - [Exchange] and [Chunk] are passed to [Server.SetOnCommand] to compute
@@ -18,40 +18,4 @@
 //     [Exchange.ExitStatus], or drop the session.
 //   - [Command] records received shell and exec commands for assertions via
 //     [Server.Commands], [Server.WaitForCommand], and [Server.ResetCommands].
-//
-// # Shell sessions
-//
-// A shell starts in the first mode passed to [Server.SetModes] (by default a
-// single "exec" mode with prompt "device#") and prints [Server.Banner] and the
-// mode's prompt. CR, LF, and CRLF each end a line. There is no line editing:
-// every other byte, backspace included, is part of the line. Typed bytes,
-// except passwords, are echoed unless [Server.SetEcho] turns that off. An empty
-// line only prints the prompt again.
-//
-// A line prints the text set with [Server.SetOutput], moves to the mode named by
-// [Mode.Next], or both. A line in neither prints [Server.UnknownOutput]. Moving
-// to a mode later in the list passed to [Server.SetModes] asks for its
-// [Mode.Password].
-//
-// # Exec requests
-//
-// Each exec request runs one command without echo, prompt, or modes, then
-// reports [Exchange.ExitStatus], which is 0 by default, also for an unknown
-// command.
-//
-// # Scope
-//
-// The server knows no vendor commands, command abbreviations, tab completion, or
-// --More-- paging. It does not support public-key or keyboard-interactive login,
-// SFTP, SCP, port forwarding, or Telnet. Use [Server.SetOnCommand] to compute
-// output, change modes, or inject faults.
-//
-// # testing/synctest
-//
-// Inside a [testing/synctest] bubble, use the in-memory transports from
-// [github.com/amikai/antlion/wiretest]. Construct a [Server] with
-// [NewUnstartedServer], assign a listener from wiretest.NewNet (via MustListen)
-// or wiretest.NewPipeListener to [Server.Listener] before calling
-// [Server.Start], and dial through wiretest.Net.DialContext or the listener's
-// DialContext method.
 package sshtest

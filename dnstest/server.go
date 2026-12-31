@@ -34,10 +34,37 @@ const (
 // Server is an in-process DNS server supporting UDP, TCP, DNS-over-TLS (DoT,
 // RFC 7858), and DNS-over-HTTPS (DoH, RFC 8484).
 //
+// # Supported DNS surface
+//
+//   - Record types: A, AAAA, CNAME, PTR, NS, TXT, MX, SRV, SOA, CAA, SVCB,
+//     HTTPS, and EDNS0 OPT. A query with an EDNS version other than 0 gets
+//     BADVERS.
+//   - Zone semantics: case-insensitive FQDN matching, CNAME chaining (up to 8
+//     hops), NODATA (NOERROR with empty answer) when a name exists for other
+//     types or only has names below it (RFC 8020 section 3.1), and NXDOMAIN
+//     when a name does not exist.
+//   - Transports and framing: UDP 512-byte (or EDNS0 and
+//     [Server.SetUDPSizeLimit]) truncation setting TC=1, RFC 1035 section 4.2.2
+//     2-byte length-prefixed TCP and DoT framing, RFC 8484 DNS-over-HTTPS GET
+//     and POST over HTTP/2 and HTTP/1.1, and DNS name-compression decoding with
+//     pointer-loop guards.
+//   - Fault injection: [Server.SetDelay], [Server.SetUDPSizeLimit], and
+//     [Server.SetOnQuery] ([Exchange.Drop], [Exchange.SendRaw],
+//     [Exchange.SetRCode], [Exchange.Delay]).
+//
+// # testing/synctest
+//
 // [NewServer], [NewUDPServer], [NewTCPServer], [NewTLSServer],
 // [NewMTLSServer], [NewDoHServer], and [Server.Start] with nil
-// [Server.PacketConn] and [Server.Listener] bind
-// real OS sockets and must not be used inside a [testing/synctest] bubble.
+// [Server.PacketConn] and [Server.Listener] bind real OS sockets and must not
+// be used inside a [testing/synctest] bubble. Inside a bubble, construct a
+// Server with [NewUnstartedServer], bind endpoints from
+// [github.com/amikai/antlion/wiretest] to [Server.PacketConn] and
+// [Server.Listener], and call [Server.Start]. [Server.Resolver] and
+// [Server.HTTPClient] route queries over virtual transports that implement
+// DialContext, and [Server.Resolver] can be passed to
+// [github.com/amikai/antlion/wiretest.Net.SetResolver] for virtual name
+// resolution.
 type Server struct {
 	// Addr is the dialable host:port populated by [Server.Start].
 	Addr string

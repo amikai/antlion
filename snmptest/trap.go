@@ -103,14 +103,35 @@ func (e *TrapExchange) SetError(status ErrorStatus, index int32) {
 	e.rawResp = nil
 }
 
-// TrapReceiver is an in-process SNMPv1/v2c/v3 Trap and Inform receiver test
-// double. It automatically acknowledges v2c and v3 InformRequests (including
-// SNMPv3 engine discovery and USM authentication/encryption).
+// TrapReceiver is an in-process SNMPv1, SNMPv2c, and SNMPv3 Trap and Inform
+// receiver test double.
+//
+// TrapReceiver captures SNMPv1 traps (mapping [Trap.TrapOID] per RFC 3584),
+// SNMPv2c traps and informs, and SNMPv3 traps and informs, and acknowledges
+// informs automatically. An SNMPv3 inform without the reportable flag is
+// acknowledged using the engineID it carries even when different from
+// [TrapReceiver.EngineID]. Malformed datagrams and failed SNMPv3 trap
+// authentications are recorded with [Trap.Raw] and [Trap.ParseErr] populated.
+// A reportable SNMPv3 message for another engine that cannot be decrypted is
+// treated as an inform discovery probe, answered with a Report PDU, and not
+// recorded as a trap.
+//
+// TrapReceiver tracks the engine boots and engine time of each SNMPv3 sender
+// across [TrapReceiver.Reset] calls. An authenticated trap whose boots
+// decreased or whose engine time lags by more than 150 seconds is recorded
+// with [ErrNotInTimeWindow] (RFC 3414 section 3.2). A reportable message
+// carrying [TrapReceiver.EngineID] is checked against the receiver's own
+// clock, so sender engine time must advance alongside virtual time inside a
+// [testing/synctest] bubble.
+//
+// # testing/synctest
 //
 // [NewTrapReceiver] and [TrapReceiver.Start] with a nil
 // [TrapReceiver.PacketConn] bind real UDP sockets and must not be used inside a
-// [testing/synctest] bubble. See the package documentation for use inside a
-// bubble.
+// [testing/synctest] bubble. Inside a bubble, construct a TrapReceiver with
+// [NewUnstartedTrapReceiver] and assign an in-memory UDP endpoint from
+// [github.com/amikai/antlion/wiretest] to [TrapReceiver.PacketConn] before
+// calling [TrapReceiver.Start].
 type TrapReceiver struct {
 	// Addr is the dialable UDP address populated by [TrapReceiver.Start]
 	// (read-only afterward). Unspecified addresses rewrite to 127.0.0.1:<port>

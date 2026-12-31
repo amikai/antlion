@@ -89,6 +89,13 @@ func ParseStep(raw string) (Step, error) {
 
 // Plan is an immutable sequence of fault steps for one iteration.
 // The zero value is the 0-fault baseline plan ("none").
+//
+// [Plan.String] formats the baseline plan as "none" and non-empty plans as
+// comma-separated "<site>@<at>=<action>" [Step] tokens where at is the 1-based
+// site occurrence count and reserved delimiter bytes are escaped as uppercase
+// %XX. Set [ReplayEnvVar] ("WIRETEST_EXPLORE_REPLAY") or call [Replay] to run
+// a single plan; replay fails with [FailureReplay] if any scheduled step goes
+// unfired during a passing run.
 type Plan struct {
 	steps []Step
 }

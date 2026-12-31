@@ -1,24 +1,9 @@
-// Package pcapng writes [wiretest.Net] trace events as Wireshark-compatible
+// Package pcapng exports [wiretest.Net] trace events as Wireshark-compatible
 // PCAPNG captures using only the Go standard library.
 //
-// # Core concepts
-//
-//   - [Writer] implements [wiretest.Observer]. Attach a [*Writer] created by
-//     [NewWriter] to a virtual network with [wiretest.Net.AddObserver] and call
-//     [Writer.Flush] after the scenario completes.
-//   - UDP packet events ([wiretest.TracePacketSent],
-//     [wiretest.TracePacketDelivered], [wiretest.TracePacketDropped], and
-//     related packet kinds) are written as IPv4 or IPv6 UDP Enhanced Packet
-//     Blocks carrying the observed payload bytes.
-//   - TCP connection lifecycle events ([wiretest.TraceConnDialed],
-//     [wiretest.TraceConnEstablished], [wiretest.TraceConnAccepted],
-//     [wiretest.TraceConnClosed], [wiretest.TraceConnReset], and
-//     [wiretest.TraceConnTimedOut]) are written as synthetic IPv4 or IPv6 TCP
-//     frames with matching SYN, SYN+ACK, ACK, FIN, or RST flags.
-//   - Every packet block records nanosecond timestamps from
-//     [wiretest.TraceEvent.At] and an opt_comment annotation containing the
-//     event kind, sequence number, flight delay, and reason tag. Topology-only
-//     events (partition, hold, and host crash or pause updates) are omitted.
+// Create a [*Writer] with [NewWriter], attach it to a virtual network with
+// [wiretest.Net.AddObserver], and call [Writer.Flush] after the scenario
+// completes. See [Writer] for UDP and TCP Enhanced Packet Block details.
 package pcapng
 
 import (
@@ -71,11 +56,22 @@ const (
 
 var _ wiretest.Observer = (*Writer)(nil)
 
-// Writer implements [wiretest.Observer] and encodes observed events as PCAPNG
-// Enhanced Packet Blocks with synthetic IP/UDP framing for packet events,
-// synthetic IP/TCP framing with flags for connection lifecycle events,
-// nanosecond virtual timestamps, and opt_comment annotations. Non-packet
-// topology events (partition, hold, host crash/pause) are skipped.
+// Writer implements [wiretest.Observer] and encodes observed [wiretest.Net]
+// events as PCAPNG Enhanced Packet Blocks:
+//
+//   - UDP packet events ([wiretest.TracePacketSent],
+//     [wiretest.TracePacketDelivered], [wiretest.TracePacketDropped], and
+//     related packet kinds) are written as IPv4 or IPv6 UDP blocks carrying the
+//     observed payload bytes.
+//   - TCP connection lifecycle events ([wiretest.TraceConnDialed],
+//     [wiretest.TraceConnEstablished], [wiretest.TraceConnAccepted],
+//     [wiretest.TraceConnClosed], [wiretest.TraceConnReset], and
+//     [wiretest.TraceConnTimedOut]) are written as synthetic IPv4 or IPv6 TCP
+//     frames with matching SYN, SYN+ACK, ACK, FIN, or RST flags.
+//   - Every block records nanosecond timestamps from [wiretest.TraceEvent.At]
+//     and an opt_comment annotation containing the event kind, sequence number,
+//     flight delay, and reason tag. Topology-only events (partition, hold, and
+//     host crash or pause updates) are omitted.
 //
 // Writer is safe for concurrent use. Attach it to a [wiretest.Net] with
 // [wiretest.Net.AddObserver] and call [Writer.Flush] when done.
