@@ -9,7 +9,9 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -23,25 +25,39 @@ import (
 // each time.
 func TestNetWakeOrderIsStable(t *testing.T) {
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "net.go", nil, 0)
+	matches, err := filepath.Glob("net*.go")
 	if err != nil {
-		t.Fatalf("parse net.go: %v", err)
+		t.Fatalf("glob net*.go: %v", err)
 	}
-	ast.Inspect(file, func(node ast.Node) bool {
-		rs, ok := node.(*ast.RangeStmt)
-		if !ok {
+	parsed := 0
+	for _, name := range matches {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		parsed++
+		ast.Inspect(file, func(node ast.Node) bool {
+			rs, ok := node.(*ast.RangeStmt)
+			if !ok {
+				return true
+			}
+			sel, ok := rs.X.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			switch sel.Sel.Name {
+			case "streams", "tcpListeners", "udpEndpoints":
+				t.Errorf("%s: direct range over %s; use sortedStreamsLocked or valuesByAddr", fset.Position(rs.Pos()), sel.Sel.Name)
+			}
 			return true
-		}
-		sel, ok := rs.X.(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		switch sel.Sel.Name {
-		case "streams", "tcpListeners", "udpEndpoints":
-			t.Errorf("%s: direct range over %s; use sortedStreamsLocked or valuesByAddr", fset.Position(rs.Pos()), sel.Sel.Name)
-		}
-		return true
-	})
+		})
+	}
+	if parsed == 0 {
+		t.Fatal("parsed zero net*.go files")
+	}
 
 	n := NewNet(1)
 	defer n.Close()

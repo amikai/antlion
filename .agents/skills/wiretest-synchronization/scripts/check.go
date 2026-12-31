@@ -48,7 +48,11 @@ var coveredFiles = []coveredFile{
 	{path: "wiretest/internal/streamctl/gate.go", sha256: "00564fc73cc088f3fc0e337da671bade5780b34b99dedfaad8144a0a9294e25d"},
 	// Layer 1A: Switch skeleton.
 	{path: "wiretest/host.go", sha256: "1fdbc53ed18f7a39c4f3d3b4bbef14abdf72e5df93e4c3ee5b6123069a8e4380"},
-	{path: "wiretest/net.go", sha256: "ecb6d46c12ca7c620bc62dab6fafe0f820d656460eea3f975d07a02a16860a23"},
+	{path: "wiretest/net.go", sha256: "86ecbc4ab7866461b4ac24edc1664fd57c74beeb80fe8b8634f65861bca57bf4"},
+	{path: "wiretest/net_dial.go", sha256: "001e00cc5b8d83e930711e5508d0b99db171edc30c9ac001f364ec7a09488945"},
+	{path: "wiretest/net_listener.go", sha256: "b94d3b804993675c21da050e145b2415079bc81f992493e59e96962ce989cb02"},
+	{path: "wiretest/net_packet.go", sha256: "89dcb95ef6eae45096c083ef363b50b5d878962a2137b8aad2f4a0dae6e5429f"},
+	{path: "wiretest/net_topology.go", sha256: "f40df1047efd963d81061cf9e88a70f25523512b3fb54c0e3f8b23207477198a"},
 	{path: "wiretest/packet.go", sha256: "7a240ec70affe3ac55a189ea0ada8dacb89b4df44d013736e3716ff4d1013a7f"},
 	{path: "wiretest/pipe.go", sha256: "0fa5b1d2858bcb02bd0c334460a03dbd78b978469ee956a048afac8c0a5659ea"},
 	// Layer 2: OS socket wrapper teardown (S11).
@@ -702,9 +706,21 @@ func extractCodeFacts(repoRoot string) (extractedFacts, error) {
 	if err != nil {
 		return extractedFacts{}, err
 	}
-	netFile, err := parseGo(fset, repoRoot, "wiretest", "net.go")
-	if err != nil {
-		return extractedFacts{}, err
+	var netDecls []ast.Decl
+	var netPkgName *ast.Ident
+	for _, name := range []string{"net.go", "net_dial.go", "net_listener.go", "net_packet.go", "net_topology.go"} {
+		f, err := parseGo(fset, repoRoot, "wiretest", name)
+		if err != nil {
+			return extractedFacts{}, err
+		}
+		if netPkgName == nil {
+			netPkgName = f.Name
+		}
+		netDecls = append(netDecls, f.Decls...)
+	}
+	netFile := &ast.File{
+		Name:  netPkgName,
+		Decls: netDecls,
 	}
 	wrapConn, err := parseGo(fset, repoRoot, "wiretest", "fault_conn.go")
 	if err != nil {

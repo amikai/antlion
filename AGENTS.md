@@ -18,7 +18,7 @@
 ## Editing formally verified code
 
 - Before editing covered files, load every matching skill under `.agents/skills/`:
-  - For `wiretest/host.go`, `wiretest/packet.go`, `wiretest/pipe.go`, `wiretest/net.go`, `wiretest/fault.go`, `wiretest/fault_conn.go`, `wiretest/fault_packet.go`, `wiretest/internal/core/`, or `wiretest/internal/streamctl/gate.go`, load `wiretest-synchronization`. For `wiretest/net.go`, also load `wiretest-fizzbee-mbt`.
+  - For `wiretest/host.go`, `wiretest/packet.go`, `wiretest/pipe.go`, `wiretest/net*.go`, `wiretest/fault.go`, `wiretest/fault_conn.go`, `wiretest/fault_packet.go`, `wiretest/internal/core/`, or `wiretest/internal/streamctl/gate.go`, load `wiretest-synchronization`. For `wiretest/net.go`, `wiretest/net_dial.go`, `wiretest/net_listener.go`, or `wiretest/net_topology.go`, also load `wiretest-fizzbee-mbt`.
   - For `netconftest/server.go`, `netconftest/session.go`, or `netconftest/ops.go`, load `netconftest-session-protocol`.
   - For any of the 11 `*test` protocol server packages, including `netconftest/server.go` and `netconftest/session.go`, load `waitfor-notification`.
 - Pinned SHA-256 digests live solely in each skill's `scripts/check.go` `coveredFiles` slice. After editing or resolving rebase conflicts in covered files, run `--thorough` first, update `coveredFiles` in `scripts/check.go`, and then rerun with `--thorough --strict-drift`. Add `--check-scaffold` to both commands for `wiretest-fizzbee-mbt`.

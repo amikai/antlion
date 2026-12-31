@@ -1,6 +1,6 @@
 ---
 name: wiretest-fizzbee-mbt
-description: Formally checks wiretest.Net TCP dial, partition, isolation, hold, release, accept, cancel, timeout, port reuse, and StreamStats behavior with FizzBee and executes model-based tests against real wiretest.Net inside testing/synctest bubbles. Run whenever editing or reviewing wiretest/net.go.
+description: Formally checks wiretest.Net TCP dial, partition, isolation, hold, release, accept, cancel, timeout, port reuse, and StreamStats behavior with FizzBee and executes model-based tests against real wiretest.Net inside testing/synctest bubbles. Run whenever editing or reviewing wiretest/{net,net_dial,net_listener,net_topology}.go.
 ---
 
 # Wiretest TCP dial FizzBee model check and model-based testing
@@ -9,9 +9,12 @@ This skill checks the TCP dial, link fault, listener accept, teardown, port reus
 
 ## Coverage and sync record
 
-The pinned LF-normalized SHA-256 digest lives solely in `scripts/check.go` (`coveredFiles`), enforced in CI with `--strict-drift`. Advance it only after `model/WiretestNetDial.fizz` and `mbt/wiretest_net_dial_adapters.go` match the updated Go code and pass `--thorough --check-scaffold`, then rerun with `--thorough --strict-drift --check-scaffold`.
+The pinned LF-normalized SHA-256 digests live solely in `scripts/check.go` (`coveredFiles`), enforced in CI with `--strict-drift`. Advance them only after `model/WiretestNetDial.fizz` and `mbt/wiretest_net_dial_adapters.go` match the updated Go code and pass `--thorough --check-scaffold`, then rerun with `--thorough --strict-drift --check-scaffold`.
 
-- `wiretest/net.go`: `(*Net).Listen`, `(*Net).listenOnHost`, `(*Net).DialFromContext`, `(*Net).dialFromHostContext`, `(*Net).dialTCP`, `(*Net).waitHandshakeDelayLocked`, `(*Net).dialFailure`, `(*Net).syncPendingDialsLocked`, `(*Net).refusePendingDialsLocked`, `(*Net).isRefusedLocked`, `(tcpDialQueue).refuseLocked`, `(*Net).removeStream`, `(*Net).releaseClientPortLocked`, `(*Net).recordTCPBlockedTimeoutLocked`, `(*Net).SetPartition`, `(*Net).Isolate`, `(*Net).Rejoin`, `(*Net).HealAll`, `(*Net).RefuseDials`, `(*Net).AllowDials`, `(*Net).Hold`, `(*Net).Release`, `(*Net).ReleaseAll`, `(*Net).StreamStats`, `(*StreamListener).Accept`, `(*StreamListener).Close`, and `(*StreamListener).Stats` (plus `(*Net).SetLinkStreamConfig` and `(*Net).ClearLinkStreamConfig` in `wiretest/policy.go`).
+- `wiretest/net.go`: `(*Net).StreamStats`.
+- `wiretest/net_dial.go`: `(*Net).DialFromContext`, `(*Net).dialFromHostContext`, `(*Net).dialTCP`, `(*Net).waitHandshakeDelayLocked`, `(*Net).dialFailure`, `(tcpDialQueue).refuseLocked`, `(*Net).releaseClientPortLocked`, `(*Net).recordTCPBlockedTimeoutLocked`.
+- `wiretest/net_listener.go`: `(*Net).Listen`, `(*Net).listenOnHost`, `(*Net).removeStream`, `(*StreamListener).Accept`, `(*StreamListener).Close`, `(*StreamListener).Stats`.
+- `wiretest/net_topology.go`: `(*Net).syncPendingDialsLocked`, `(*Net).refusePendingDialsLocked`, `(*Net).isRefusedLocked`, `(*Net).SetPartition`, `(*Net).Isolate`, `(*Net).Rejoin`, `(*Net).HealAll`, `(*Net).RefuseDials`, `(*Net).AllowDials`, `(*Net).Hold`, `(*Net).Release`, `(*Net).ReleaseAll` (plus `(*Net).SetLinkStreamConfig` and `(*Net).ClearLinkStreamConfig` in `wiretest/policy.go`).
 
 Pinned tool versions and archive SHA-256 digests live in `scripts/check.go`:
 
@@ -27,7 +30,7 @@ Run the default model check, scaffold check, and Go MBT suite from the repositor
 go run ./.agents/skills/wiretest-fizzbee-mbt/scripts/check.go --strict-drift --check-scaffold
 ```
 
-Before you commit changes to `wiretest/net.go`, run the thorough sweep:
+Before you commit changes to `wiretest/{net,net_dial,net_listener,net_topology}.go`, run the thorough sweep:
 
 ```sh
 go run ./.agents/skills/wiretest-fizzbee-mbt/scripts/check.go --thorough --strict-drift --check-scaffold
@@ -51,7 +54,7 @@ To replay a single failing sequential trace reported by `fizzbee-mbt-runner`, pa
 go run ./.agents/skills/wiretest-fizzbee-mbt/scripts/check.go --seq-seed <seed> --max-parallel-runs 0
 ```
 
-Pass `--states-dir /path/to/out` to reuse a previously exported FizzBee state graph without re-running `fizz` (mutually exclusive with `--model-only` and `--export-dir`). Pass `--overlay /path/to/overlay.json` to test a temporary mutation of `wiretest/net.go` without modifying tracked files. Set `FIZZBEE_ARCHIVE` or `FIZZBEE_MBT_ARCHIVE` to point at pre-downloaded release tarballs; `scripts/check.go` verifies their SHA-256 digests before extraction.
+Pass `--states-dir /path/to/out` to reuse a previously exported FizzBee state graph without re-running `fizz` (mutually exclusive with `--model-only` and `--export-dir`). Pass `--overlay /path/to/overlay.json` to test a temporary mutation of `wiretest/net*.go` without modifying tracked files. Set `FIZZBEE_ARCHIVE` or `FIZZBEE_MBT_ARCHIVE` to point at pre-downloaded release tarballs; `scripts/check.go` verifies their SHA-256 digests before extraction.
 
 ## Verified properties and harms
 
@@ -83,5 +86,5 @@ The FizzBee model `model/WiretestNetDial.fizz` checks 11 safety invariants acros
 
 1. Replay the failing trace with `--seq-seed <seed> --max-parallel-runs 0` and read the mismatched role field and action history printed by `fizzbee-mbt-runner`.
 2. Reproduce the exact sequence inside a `synctest.Test` in `wiretest/net_test.go`.
-3. If `wiretest.Net` misclassifies a timeout counter, leaks a client TCP port, skips a partition or hold block, leaves an accept goroutine stuck, or panics on bubble teardown, fix `wiretest/net.go`. Never weaken an assertion in `model/WiretestNetDial.fizz` or mask a real counter in `mbt/wiretest_net_dial_adapters.go`.
-4. If an intentional change in `wiretest/net.go` alters documented behavior, update `model/WiretestNetDial.fizz`, regenerate `mbt/wiretest_net_dial_interfaces.go` and `mbt/wiretest_net_dial_test.go` with `fizz mbt-scaffold` and `gofmt`, update `mbt/wiretest_net_dial_adapters.go`, rerun `--thorough --check-scaffold`, update the pinned SHA-256 digest in `scripts/check.go`, and confirm `--thorough --strict-drift --check-scaffold` passes.
+3. If `wiretest.Net` misclassifies a timeout counter, leaks a client TCP port, skips a partition or hold block, leaves an accept goroutine stuck, or panics on bubble teardown, fix the corresponding `wiretest/net*.go` file. Never weaken an assertion in `model/WiretestNetDial.fizz` or mask a real counter in `mbt/wiretest_net_dial_adapters.go`.
+4. If an intentional change in `wiretest/{net,net_dial,net_listener,net_topology}.go` alters documented behavior, update `model/WiretestNetDial.fizz`, regenerate `mbt/wiretest_net_dial_interfaces.go` and `mbt/wiretest_net_dial_test.go` with `fizz mbt-scaffold` and `gofmt`, update `mbt/wiretest_net_dial_adapters.go`, rerun `--thorough --check-scaffold`, update the pinned SHA-256 digests in `scripts/check.go`, and confirm `--thorough --strict-drift --check-scaffold` passes.

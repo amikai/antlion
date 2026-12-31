@@ -1,0 +1,728 @@
+package wiretest
+
+import (
+	"net"
+	"net/netip"
+	"slices"
+	"syscall"
+	"time"
+
+	"github.com/amikai/antlion/wiretest/internal/core"
+)
+
+func (n *Net) isHostPausedLocked(hid hostID) bool {
+	hs := n.hosts[hid]
+	return hs != nil && hs.paused
+}
+
+func (n *Net) isHostIsolatedLocked(hid hostID) bool {
+	hs := n.hosts[hid]
+	return hs != nil && hs.isolated
+}
+
+func (n *Net) clearHostIsolationForSelectorLocked(sel netip.AddrPort) {
+	for _, hs := range n.hosts {
+		if !hs.isolated || len(hs.ips) == 0 {
+			continue
+		}
+		for _, ip := range hs.ips {
+			if selectorCovers(sel, netip.AddrPortFrom(ip, 0)) {
+				hs.isolated = false
+				break
+			}
+		}
+	}
+}
+
+func matchesAddrSet(m map[netip.AddrPort]bool, ap netip.AddrPort) bool {
+	if len(m) == 0 {
+		return false
+	}
+	if m[ap] || m[netip.AddrPortFrom(ap.Addr(), 0)] {
+		return true
+	}
+	unspec := netip.IPv4Unspecified()
+	if ap.Addr().Is6() {
+		unspec = netip.IPv6Unspecified()
+	}
+	return m[netip.AddrPortFrom(unspec, ap.Port())] || m[netip.AddrPortFrom(unspec, 0)]
+}
+
+func (n *Net) isPartitionedLocked(from, to netip.AddrPort) bool {
+	if matchesAddrSet(n.isolated, from) || matchesAddrSet(n.isolated, to) {
+		return true
+	}
+	blocked, _ := lookupLinkValue(n.partitions, from, to)
+	return blocked
+}
+
+func (n *Net) isBlockedByPartOrPauseLocked(fromHost, toHost hostID, from, to netip.AddrPort) bool {
+	if n.isHostPausedLocked(fromHost) || n.isHostPausedLocked(toHost) {
+		return true
+	}
+	selfLoop := fromHost == toHost && from.Addr().IsLoopback() && (to.Addr().IsLoopback() || to.Addr().IsUnspecified())
+	if !selfLoop && (n.isHostIsolatedLocked(fromHost) || n.isHostIsolatedLocked(toHost)) {
+		return true
+	}
+	return n.isPartitionedLocked(from, to)
+}
+
+func (n *Net) isHeldLocked(from, to netip.AddrPort) bool {
+	held, _ := lookupLinkValue(n.holds, from, to)
+	return held
+}
+
+func (n *Net) isRefusedLocked(cliAP, srvAP netip.AddrPort) bool {
+	return matchesAddrSet(n.refused, cliAP) || matchesAddrSet(n.refused, srvAP)
+}
+
+func (n *Net) setHostPaused(hid hostID, paused bool) {
+	var post []traceDispatch
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return
+	}
+	hs := n.hosts[hid]
+	if hs == nil {
+		n.mu.Unlock()
+		return
+	}
+	hs.paused = paused
+	reason := "resume"
+	if paused {
+		reason = "pause"
+	}
+	var hostFrom netip.AddrPort
+	if len(hs.ips) > 0 {
+		hostFrom = netip.AddrPortFrom(hs.ips[0], 0)
+	}
+	n.recordTraceLocked(&post, TraceEvent{
+		At:     time.Now(),
+		Kind:   TraceHostPaused,
+		From:   hostFrom,
+		Reason: reason,
+	}, nil)
+	healResets := n.syncActiveStreamsLocked()
+	core.NotifyChan(&n.partWake)
+	n.mu.Unlock()
+	n.applyHealResets(healResets)
+	n.dispatchTrace(post)
+}
+
+func (n *Net) crashHost(hid hostID) {
+	var (
+		crashConns []*StreamConn
+		backlog    []*StreamConn
+		post       []traceDispatch
+	)
+	now := time.Now()
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return
+	}
+	var crashFrom netip.AddrPort
+	if hs := n.hosts[hid]; hs != nil {
+		hs.paused = false
+		hs.crashGen++
+		if len(hs.ips) > 0 {
+			crashFrom = netip.AddrPortFrom(hs.ips[0], 0)
+		}
+	}
+	for _, ln := range valuesByAddr(n.tcpListeners) {
+		if ln.host == hid {
+			delete(n.tcpListeners, hostAddrPort{host: ln.host, ap: ln.ap})
+			ln.closed = true
+			close(ln.closedCh)
+			for _, pd := range ln.pending {
+				if pd.srvConn != nil {
+					backlog = append(backlog, pd.srvConn)
+					if st := n.streams[pd.srvConn]; st != nil {
+						st.srvCrashed = true
+						if st.cliHost == hid && !st.cliCrashed {
+							st.cliCrashed = true
+							backlog = append(backlog, st.cliConn)
+						}
+						n.recordTraceLocked(&post, TraceEvent{
+							At:     now,
+							Kind:   TraceConnReset,
+							From:   st.cliAP,
+							To:     st.srvAP,
+							Reason: "crash",
+						}, nil)
+					}
+				}
+			}
+			ln.pending = nil
+		}
+	}
+	for _, ep := range valuesByAddr(n.udpEndpoints) {
+		if ep.host == hid {
+			delete(n.udpEndpoints, hostAddrPort{host: ep.host, ap: ep.ap})
+			ep.closeLocked()
+		}
+	}
+	for k := range n.tcpClientPorts {
+		if k.host == hid {
+			delete(n.tcpClientPorts, k)
+		}
+	}
+	for _, st := range n.sortedStreamsLocked() {
+		if !st.accepted && st.ln != nil && st.ln.host == hid {
+			continue
+		}
+		var hit bool
+		if st.cliHost == hid && !st.cliCrashed {
+			st.cliCrashed = true
+			crashConns = append(crashConns, st.cliConn)
+			hit = true
+		}
+		if st.srvHost == hid && !st.srvCrashed {
+			st.srvCrashed = true
+			crashConns = append(crashConns, st.srvConn)
+			hit = true
+		}
+		if hit {
+			n.recordTraceLocked(&post, TraceEvent{
+				At:     now,
+				Kind:   TraceConnReset,
+				From:   st.cliAP,
+				To:     st.srvAP,
+				Reason: "crash",
+			}, nil)
+		}
+	}
+	for _, pd := range n.blockedDials {
+		if pd.cliHost == hid && pd.closeErr == nil {
+			pd.closeErr = syscall.ECONNRESET
+			core.NotifyChan(&pd.blockWake)
+		}
+	}
+	n.syncActiveStreamsLocked()
+	n.blockedDials.refuseLocked(func(pd *pendingTCPDial) bool {
+		return pd.srvHost == hid
+	})
+	for _, pd := range n.blockedDials {
+		if pd.ln != nil && pd.ln.host == hid && !pd.ended() {
+			pd.ln = nil
+		}
+	}
+	n.held = slices.DeleteFunc(n.held, func(hp heldPacket) bool {
+		return hp.fromHost == hid || hp.toHost == hid
+	})
+	var keep []core.Event[scheduledEvent]
+	for {
+		ev, ok := n.events.Pop()
+		if !ok {
+			break
+		}
+		if ev.Item.kind == evPacketDeliver && (ev.Item.pkt.fromHost == hid || ev.Item.pkt.toHost == hid) {
+			n.inFlightPackets--
+			continue
+		}
+		if ev.Item.stream != nil && (ev.Item.stream.cliHost == hid || ev.Item.stream.srvHost == hid) {
+			continue
+		}
+		keep = append(keep, ev)
+	}
+	for _, ev := range keep {
+		n.events.Push(ev.At, ev.Item)
+	}
+	n.recordTraceLocked(&post, TraceEvent{
+		At:     now,
+		Kind:   TraceHostCrashed,
+		From:   crashFrom,
+		Reason: "crash",
+	}, nil)
+	core.NotifyChan(&n.partWake)
+	n.mu.Unlock()
+
+	for _, sc := range backlog {
+		_ = sc.abortPeer(syscall.ECONNRESET, false)
+		sc.gate.MarkClosed()
+	}
+	for _, sc := range crashConns {
+		_ = sc.abortPeer(syscall.ECONNRESET, false)
+		sc.gate.MarkClosed()
+	}
+	n.dispatchTrace(post)
+}
+
+// SetPartition toggles a directed blackhole partition between from and to.
+func (n *Net) SetPartition(from, to net.Addr, blocked bool) {
+	lk := linkKey{
+		from: mustAddrSelector("SetPartition", from),
+		to:   mustAddrSelector("SetPartition", to),
+	}
+	var post []traceDispatch
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return
+	}
+	if blocked {
+		n.partitions[lk] = true
+	} else {
+		delete(n.partitions, lk)
+	}
+	reason := "heal"
+	if blocked {
+		reason = "partition"
+	}
+	n.recordTraceLocked(&post, TraceEvent{
+		At:     time.Now(),
+		Kind:   TracePartitionChanged,
+		From:   lk.from,
+		To:     lk.to,
+		Reason: reason,
+	}, nil)
+	healResets := n.syncActiveStreamsLocked()
+	core.NotifyChan(&n.partWake)
+	n.mu.Unlock()
+	n.applyHealResets(healResets)
+	n.dispatchTrace(post)
+}
+
+// Isolate blackholes all traffic to and from addr.
+func (n *Net) Isolate(addr net.Addr) {
+	sel := mustAddrSelector("Isolate", addr)
+	var post []traceDispatch
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return
+	}
+	n.isolated[sel] = true
+	n.recordTraceLocked(&post, TraceEvent{
+		At:     time.Now(),
+		Kind:   TracePartitionChanged,
+		From:   sel,
+		Reason: "isolate",
+	}, nil)
+	n.syncActiveStreamsLocked()
+	core.NotifyChan(&n.partWake)
+	n.mu.Unlock()
+	n.dispatchTrace(post)
+}
+
+// Rejoin removes the exact isolation rule on addr.
+func (n *Net) Rejoin(addr net.Addr) {
+	sel := mustAddrSelector("Rejoin", addr)
+	var post []traceDispatch
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return
+	}
+	delete(n.isolated, sel)
+	n.clearHostIsolationForSelectorLocked(sel)
+	n.recordTraceLocked(&post, TraceEvent{
+		At:     time.Now(),
+		Kind:   TracePartitionChanged,
+		From:   sel,
+		Reason: "rejoin",
+	}, nil)
+	healResets := n.syncActiveStreamsLocked()
+	core.NotifyChan(&n.partWake)
+	n.mu.Unlock()
+	n.applyHealResets(healResets)
+	n.dispatchTrace(post)
+}
+
+// Hold stalls outbound datagrams and TCP writes along the directed link
+// (from -> to) until Release or ReleaseAll.
+func (n *Net) Hold(from, to net.Addr) {
+	lk := linkKey{
+		from: mustAddrSelector("Hold", from),
+		to:   mustAddrSelector("Hold", to),
+	}
+	var post []traceDispatch
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return
+	}
+	n.holds[lk] = true
+	n.recordTraceLocked(&post, TraceEvent{
+		At:     time.Now(),
+		Kind:   TraceHoldChanged,
+		From:   lk.from,
+		To:     lk.to,
+		Reason: "hold",
+	}, nil)
+	n.syncActiveStreamsLocked()
+	core.NotifyChan(&n.partWake)
+	n.mu.Unlock()
+	n.dispatchTrace(post)
+}
+
+// Release lifts Hold rules covered by (from -> to) and schedules held UDP
+// datagrams. Returns the number of packets released.
+func (n *Net) Release(from, to net.Addr) int {
+	sel := linkKey{
+		from: mustAddrSelector("Release", from),
+		to:   mustAddrSelector("Release", to),
+	}
+	var post []traceDispatch
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return 0
+	}
+	for lk := range n.holds {
+		if sel.covers(lk) {
+			delete(n.holds, lk)
+		}
+	}
+	var toRelease []heldPacket
+	var kept []heldPacket
+	for _, hp := range n.held {
+		if sel.covers(hp.link) && !n.isHeldLocked(hp.link.from, hp.link.to) {
+			toRelease = append(toRelease, hp)
+		} else {
+			kept = append(kept, hp)
+		}
+	}
+	n.held = kept
+	released, aborts := n.scheduleReleasedLocked(time.Now(), toRelease, &post)
+	n.recordTraceLocked(&post, TraceEvent{
+		At:     time.Now(),
+		Kind:   TraceHoldChanged,
+		From:   sel.from,
+		To:     sel.to,
+		Reason: "release",
+	}, nil)
+	healResets := n.syncActiveStreamsLocked()
+	core.NotifyChan(&n.partWake)
+	n.mu.Unlock()
+	if len(aborts) > 0 {
+		n.abortStreamLocalAfterUnlock(aborts)
+	}
+	n.applyHealResets(healResets)
+	n.dispatchTrace(post)
+	return released
+}
+
+// ReleaseAll lifts all Hold rules and schedules all held UDP datagrams.
+func (n *Net) ReleaseAll() int {
+	var post []traceDispatch
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return 0
+	}
+	clear(n.holds)
+	toRelease := n.held
+	n.held = nil
+	released, aborts := n.scheduleReleasedLocked(time.Now(), toRelease, &post)
+	n.recordTraceLocked(&post, TraceEvent{
+		At:     time.Now(),
+		Kind:   TraceHoldChanged,
+		Reason: "release-all",
+	}, nil)
+	healResets := n.syncActiveStreamsLocked()
+	core.NotifyChan(&n.partWake)
+	n.mu.Unlock()
+	n.finishPostUnlock(post, aborts)
+	n.applyHealResets(healResets)
+	return released
+}
+
+// Heal removes partition and isolation rules covering any selector in addrs.
+func (n *Net) Heal(addrs ...net.Addr) {
+	if len(addrs) == 0 {
+		return
+	}
+	sels := mustAddrSelectors("Heal", addrs)
+	var post []traceDispatch
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return
+	}
+	for lk := range n.partitions {
+		for _, sel := range sels {
+			if selectorCovers(sel, lk.from) || selectorCovers(sel, lk.to) {
+				delete(n.partitions, lk)
+				break
+			}
+		}
+	}
+	for iso := range n.isolated {
+		for _, sel := range sels {
+			if selectorCovers(sel, iso) {
+				delete(n.isolated, iso)
+				break
+			}
+		}
+	}
+	for _, sel := range sels {
+		n.clearHostIsolationForSelectorLocked(sel)
+		n.recordTraceLocked(&post, TraceEvent{
+			At:     time.Now(),
+			Kind:   TracePartitionChanged,
+			From:   sel,
+			Reason: "heal",
+		}, nil)
+	}
+	healResets := n.syncActiveStreamsLocked()
+	core.NotifyChan(&n.partWake)
+	n.mu.Unlock()
+	n.applyHealResets(healResets)
+	n.dispatchTrace(post)
+}
+
+// HealAll removes all partition and isolation rules.
+func (n *Net) HealAll() {
+	var post []traceDispatch
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return
+	}
+	clear(n.partitions)
+	clear(n.isolated)
+	for _, hs := range n.hosts {
+		hs.isolated = false
+	}
+	n.recordTraceLocked(&post, TraceEvent{
+		At:     time.Now(),
+		Kind:   TracePartitionChanged,
+		Reason: "heal-all",
+	}, nil)
+	healResets := n.syncActiveStreamsLocked()
+	core.NotifyChan(&n.partWake)
+	n.mu.Unlock()
+	n.applyHealResets(healResets)
+	n.dispatchTrace(post)
+}
+
+// RefuseDials refuses subsequent and unblocked pending TCP dials touching any
+// selector in addrs with syscall.ECONNREFUSED.
+func (n *Net) RefuseDials(addrs ...net.Addr) {
+	if len(addrs) == 0 {
+		return
+	}
+	sels := mustAddrSelectors("RefuseDials", addrs)
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return
+	}
+	for _, sel := range sels {
+		n.refused[sel] = true
+	}
+	n.refusePendingDialsLocked()
+	n.mu.Unlock()
+}
+
+// AllowDials removes refusal rules covered by any selector in addrs.
+func (n *Net) AllowDials(addrs ...net.Addr) {
+	if len(addrs) == 0 {
+		return
+	}
+	sels := mustAddrSelectors("AllowDials", addrs)
+	n.mu.Lock()
+	for ap := range n.refused {
+		if matchesAnySelector(sels, ap) {
+			delete(n.refused, ap)
+		}
+	}
+	n.mu.Unlock()
+}
+
+// CloseConnections closes accepted live TCP streams touching any selector in
+// addrs. Passing no addrs is a no-op returning 0.
+func (n *Net) CloseConnections(addrs ...net.Addr) int {
+	return n.cutConnections("CloseConnections", false, addrs...)
+}
+
+// ResetConnections resets accepted live TCP streams touching any selector in
+// addrs. Passing no addrs is a no-op returning 0.
+func (n *Net) ResetConnections(addrs ...net.Addr) int {
+	return n.cutConnections("ResetConnections", true, addrs...)
+}
+
+func (n *Net) cutConnections(method string, reset bool, addrs ...net.Addr) int {
+	if len(addrs) == 0 {
+		return 0
+	}
+	sels := mustAddrSelectors(method, addrs)
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return 0
+	}
+	type target struct {
+		srv, cli           *StreamConn
+		closeSrv, closeCli bool
+	}
+	var targets []target
+	for _, st := range n.sortedStreamsLocked() {
+		if !st.accepted {
+			continue
+		}
+		closeSrv := matchesAnySelector(sels, st.srvAP)
+		closeCli := matchesAnySelector(sels, st.cliAP)
+		if closeSrv || closeCli {
+			targets = append(targets, target{srv: st.srvConn, cli: st.cliConn, closeSrv: closeSrv, closeCli: closeCli})
+		}
+	}
+	n.mu.Unlock()
+
+	for _, t := range targets {
+		if reset {
+			if t.closeSrv {
+				_ = t.srv.Reset()
+			}
+			if t.closeCli {
+				_ = t.cli.Reset()
+			}
+		} else {
+			if t.closeSrv {
+				_ = t.srv.Close()
+			}
+			if t.closeCli {
+				_ = t.cli.Close()
+			}
+		}
+	}
+	return len(targets)
+}
+
+func (n *Net) syncActiveStreamsLocked() (healResets []*activeStream) {
+	for _, st := range n.sortedStreamsLocked() {
+		if n.syncOneStreamLocked(st) {
+			healResets = append(healResets, st)
+		}
+	}
+	n.syncPendingDialsLocked()
+	n.refusePendingDialsLocked()
+	return healResets
+}
+
+func (n *Net) syncOneStreamLocked(st *activeStream) (healReset bool) {
+	wasBlocked := st.cliToSrvBlocked || st.srvToCliBlocked
+	wasPartBlocked := st.cliToSrvPartBlocked || st.srvToCliPartBlocked
+	c2sPart := n.isBlockedByPartOrPauseLocked(st.cliHost, st.srvHost, st.cliAP, st.srvAP)
+	s2cPart := n.isBlockedByPartOrPauseLocked(st.srvHost, st.cliHost, st.srvAP, st.cliAP)
+	c2s := c2sPart || n.isHeldLocked(st.cliAP, st.srvAP)
+	s2c := s2cPart || n.isHeldLocked(st.srvAP, st.cliAP)
+	st.cliToSrvPartBlocked = c2sPart
+	st.srvToCliPartBlocked = s2cPart
+	st.cliToSrvBlocked = c2s
+	st.srvToCliBlocked = s2c
+	cliHadInflight := st.cliConn.setWriteBlocked(c2s, s2c)
+	srvHadInflight := st.srvConn.setWriteBlocked(s2c, c2s)
+	nowBlocked := c2s || s2c
+	nowPartBlocked := c2sPart || s2cPart
+
+	if !wasPartBlocked && nowPartBlocked {
+		if (cliHadInflight && c2sPart) || (srvHadInflight && s2cPart) {
+			st.dirty = true
+		}
+	}
+	if wasPartBlocked && !nowPartBlocked && st.dirty {
+		st.dirty = false
+		if !st.cliCrashed && !st.srvCrashed {
+			c2sCfg := n.effectiveStreamCfgForHalfLocked(st, true)
+			s2cCfg := n.effectiveStreamCfgForHalfLocked(st, false)
+			if c2sCfg.HealReset || s2cCfg.HealReset {
+				healReset = true
+			}
+		}
+	}
+	if wasBlocked && !nowBlocked {
+		st.cliUnackedSeq = 0
+		st.cliUnackedSince = time.Time{}
+		st.cliBlackholeSeq = 0
+		st.srvUnackedSeq = 0
+		st.srvUnackedSince = time.Time{}
+		st.srvBlackholeSeq = 0
+		st.cliKeepAliveGen++
+		st.srvKeepAliveGen++
+	} else if !wasBlocked && nowBlocked {
+		now := time.Now()
+		if cliHadInflight {
+			if st.cliUnackedSeq == 0 {
+				st.synthEpochSeq++
+				st.cliUnackedSeq = (uint64(1) << 63) | st.synthEpochSeq
+				st.cliUnackedSince = now
+			}
+		}
+		if srvHadInflight {
+			if st.srvUnackedSeq == 0 {
+				st.synthEpochSeq++
+				st.srvUnackedSeq = (uint64(1) << 63) | st.synthEpochSeq
+				st.srvUnackedSince = now
+			}
+		}
+		if st.cliUnackedSeq != 0 {
+			n.armBlackholeCheckLocked(st, true)
+		}
+		if st.srvUnackedSeq != 0 {
+			n.armBlackholeCheckLocked(st, false)
+		}
+		if st.cliKeepAliveOn {
+			n.armKeepAliveLocked(st, true)
+		}
+		if st.srvKeepAliveOn {
+			n.armKeepAliveLocked(st, false)
+		}
+	}
+	return healReset
+}
+
+func (n *Net) applyHealResets(streams []*activeStream) {
+	if len(streams) == 0 {
+		return
+	}
+	var post []traceDispatch
+	now := time.Now()
+	n.mu.Lock()
+	for _, st := range streams {
+		n.recordTraceLocked(&post, TraceEvent{
+			At:     now,
+			Kind:   TraceConnReset,
+			From:   st.cliAP,
+			To:     st.srvAP,
+			Reason: "heal-reset",
+		}, nil)
+	}
+	n.mu.Unlock()
+	for _, st := range streams {
+		_ = st.cliConn.abortLocal(syscall.ECONNRESET)
+		st.cliConn.gate.NotifyDeadline(true)
+		st.cliConn.gate.NotifyDeadline(false)
+		_ = st.srvConn.abortLocal(syscall.ECONNRESET)
+		st.srvConn.gate.NotifyDeadline(true)
+		st.srvConn.gate.NotifyDeadline(false)
+	}
+	n.dispatchTrace(post)
+}
+
+func (n *Net) syncPendingDialsLocked() {
+	for _, pd := range n.blockedDials {
+		if pd.ended() {
+			continue
+		}
+		part := n.isBlockedByPartOrPauseLocked(pd.cliHost, pd.srvHost, pd.cliAP, pd.srvAP) || n.isBlockedByPartOrPauseLocked(pd.srvHost, pd.cliHost, pd.srvAP, pd.cliAP)
+		held := !part && (n.isHeldLocked(pd.cliAP, pd.srvAP) || n.isHeldLocked(pd.srvAP, pd.cliAP))
+		wasBlocked := pd.blocked
+		pd.blocked = part || held
+		if pd.blocked {
+			pd.blockedByPart = part
+		}
+		if wasBlocked != pd.blocked {
+			core.NotifyChan(&pd.blockWake)
+		}
+	}
+}
+
+func (n *Net) refusePendingDialsLocked() {
+	match := func(pd *pendingTCPDial) bool {
+		return n.isRefusedLocked(pd.cliAP, pd.srvAP)
+	}
+	n.blockedDials.refuseLocked(match)
+}
