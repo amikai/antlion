@@ -611,10 +611,17 @@ func verifySHA256(path, wantHex string) (bool, error) {
 func runTLCSpec(jarPath, stageDir string, workers int, specName, cfgName string) bool {
 	metaDir := filepath.Join(stageDir, ".tlc-"+strings.TrimSuffix(specName, ".tla"))
 	defer func() { _ = os.RemoveAll(metaDir) }()
+	javaTmp, err := os.MkdirTemp("", "antlion-tlc-tmp-*")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "FAIL (%s): create java.io.tmpdir: %v\n", cfgName, err)
+		return false
+	}
+	defer func() { _ = os.RemoveAll(javaTmp) }()
 
 	start := time.Now()
 	cmd := exec.Command(
 		"java",
+		"-Djava.io.tmpdir="+javaTmp,
 		"-XX:+UseParallelGC",
 		"-cp", jarPath,
 		"tlc2.TLC",
@@ -666,7 +673,7 @@ func reportTLCResult(cfgName string, elapsed time.Duration, raw string, runErr e
 	for _, ln := range errLines {
 		fmt.Fprintln(os.Stderr, ln)
 	}
-	if len(errLines) == 0 {
+	if len(errLines) == 0 || strings.Contains(raw, "Parsing or semantic analysis failed.") {
 		fmt.Fprintln(os.Stderr, raw)
 	}
 	return false
