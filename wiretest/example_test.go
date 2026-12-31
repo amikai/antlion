@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"syscall"
+	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/amikai/antlion/ntptest"
@@ -17,6 +19,125 @@ import (
 )
 
 func Example() {
+	vnet := wiretest.NewNet(42)
+	defer vnet.Close()
+
+	srvHost := vnet.NewHost("10.0.0.1")
+	ln := srvHost.MustListen("tcp", "10.0.0.1:8080")
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, "ok")
+		}),
+	}
+	go srv.Serve(ln)
+	defer srv.Close()
+
+	cliHost := vnet.NewHost("10.0.0.2")
+	client := &http.Client{
+		Transport: &http.Transport{DialContext: cliHost.DialContext},
+	}
+	defer client.CloseIdleConnections()
+
+	resp, err := client.Get("http://10.0.0.1:8080/health")
+	if err != nil {
+		panic(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	cliHost.Isolate()
+	outageCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(outageCtx, http.MethodGet, "http://10.0.0.1:8080/health", nil)
+	if err != nil {
+		panic(err)
+	}
+	_, outageErr := client.Do(req)
+
+	vnet.HealAll()
+	resp2, err := client.Get("http://10.0.0.1:8080/health")
+	if err != nil {
+		panic(err)
+	}
+	body2, _ := io.ReadAll(resp2.Body)
+	_ = resp2.Body.Close()
+
+	fmt.Println("healthy:", string(body))
+	fmt.Println("isolated failed:", outageErr != nil)
+	fmt.Println("healed:", string(body2))
+	// Output:
+	// healthy: ok
+	// isolated failed: true
+	// healed: ok
+}
+
+func Example_synctest() {
+	var t testing.T
+	synctest.Test(&t, func(t *testing.T) {
+		vnet := wiretest.NewNet(42)
+		defer vnet.Close()
+
+		srv := vnet.NewHost("10.0.0.1")
+		ln := srv.MustListen("tcp", "10.0.0.1:9000")
+		defer ln.Close()
+
+		cli := vnet.NewHost("10.0.0.2")
+		cli.Isolate()
+
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		_, err := cli.DialContext(ctx, "tcp", "10.0.0.1:9000")
+
+		fmt.Println("virtual elapsed:", time.Since(start), "timeout:", errors.Is(err, context.DeadlineExceeded))
+	})
+	// Output:
+	// virtual elapsed: 30s timeout: true
+}
+
+func ExampleHost() {
+	vnet := wiretest.NewNet(1)
+	defer vnet.Close()
+
+	nodeA := vnet.NewHost("10.0.0.1")
+	nodeB := vnet.NewHost("10.0.0.2")
+
+	loopA := nodeA.MustListenPacket("udp", "127.0.0.1:7000")
+	loopB := nodeB.MustListenPacket("udp", "127.0.0.1:7000")
+	defer loopA.Close()
+	defer loopB.Close()
+
+	ln := nodeA.MustListen("tcp", "10.0.0.1:8000")
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			accepted <- c
+		}
+	}()
+
+	conn, err := nodeB.Dial("tcp", "10.0.0.1:8000")
+	if err != nil {
+		panic(err)
+	}
+	defer conn.Close()
+	<-accepted
+
+	nodeA.Crash()
+
+	var buf [16]byte
+	_, readErr := conn.Read(buf[:])
+	rebound := nodeA.MustListen("tcp", "10.0.0.1:8000")
+	defer rebound.Close()
+
+	fmt.Println("peer reset on crash:", errors.Is(readErr, syscall.ECONNRESET))
+	fmt.Println("rebound:", rebound.Addr().String())
+	// Output:
+	// peer reset on crash: true
+	// rebound: 10.0.0.1:8000
+}
+
+func ExampleWrapListener() {
 	ln := wiretest.WrapListener(wiretest.NewPipeListener(), wiretest.StreamFault{
 		MaxSegment: 8,
 	})
@@ -350,6 +471,29 @@ func ExampleWrapConn_syslogTCPDisconnect() {
 	// frame2 disconnected: true
 }
 
+func ExampleNewPipePair() {
+	srv, cli := wiretest.NewPipePair()
+	defer srv.Close()
+	defer cli.Close()
+
+	cli.DropNext(wiretest.DirOutbound, wiretest.DropSilent)
+	if _, err := cli.Write([]byte("lost-attempt")); err != nil {
+		panic(err)
+	}
+	if _, err := cli.Write([]byte("delivered-retry")); err != nil {
+		panic(err)
+	}
+
+	buf := make([]byte, 32)
+	n, err := srv.Read(buf)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(string(buf[:n]))
+	// Output:
+	// delivered-retry
+}
+
 func ExampleStreamConn_Reset() {
 	srv, cli := wiretest.NewPipePair()
 	defer srv.Close()
@@ -463,4 +607,73 @@ func ExampleNet_grayFailureAndHoldRelease() {
 	// Output:
 	// primary: false secondary: true req-secondary
 	// held: 2 released: 2 burst: burst-1 burst-2
+}
+
+func ExampleNet_PartitionHalves() {
+	vnet := wiretest.NewNet(1)
+	defer vnet.Close()
+
+	n1 := vnet.MustListenPacket("udp", "10.0.0.1:9000")
+	n2 := vnet.MustListenPacket("udp", "10.0.0.2:9000")
+	n3 := vnet.MustListenPacket("udp", "10.0.0.3:9000")
+
+	vnet.PartitionHalves(
+		[]net.Addr{n1.LocalAddr(), n2.LocalAddr()},
+		[]net.Addr{n3.LocalAddr()},
+	)
+
+	_, _ = n1.WriteTo([]byte("quorum"), n2.LocalAddr())
+	_, _ = n1.WriteTo([]byte("blocked"), n3.LocalAddr())
+
+	var buf [16]byte
+	_, _, n2Got := n2.TryReadFrom(buf[:])
+	_, _, n3Got := n3.TryReadFrom(buf[:])
+	fmt.Println("n1->n2:", n2Got, "n1->n3:", n3Got)
+	// Output:
+	// n1->n2: true n1->n3: false
+}
+
+func ExampleNet_AddPacketHook() {
+	vnet := wiretest.NewNet(1)
+	defer vnet.Close()
+
+	srv := vnet.MustListenPacket("udp", "10.0.0.1:5300")
+	cli := vnet.MustListenPacket("udp", "10.0.0.2:40000")
+
+	remove := vnet.AddPacketHook(func(info wiretest.PacketInfo) wiretest.PacketAction {
+		if info.Seq == 1 {
+			return wiretest.PacketAction{}.Drop()
+		}
+		return wiretest.PacketAction{}
+	})
+	defer remove()
+
+	_, _ = cli.WriteTo([]byte("try-1"), srv.LocalAddr())
+	_, _ = cli.WriteTo([]byte("try-2"), srv.LocalAddr())
+
+	var buf [16]byte
+	n, _, ok := srv.TryReadFrom(buf[:])
+	fmt.Println("delivered:", ok, string(buf[:n]), "dropped:", vnet.PacketStats().Dropped)
+	// Output:
+	// delivered: true try-2 dropped: 1
+}
+
+func ExampleTraceBuffer() {
+	vnet := wiretest.NewNet(1)
+	defer vnet.Close()
+
+	tb := wiretest.NewTraceBuffer(16)
+	remove := vnet.AddObserver(tb)
+	defer remove()
+
+	srv := vnet.MustListenPacket("udp", "10.0.0.1:9000")
+	cli := vnet.MustListenPacket("udp", "10.0.0.2:40000")
+	_, _ = cli.WriteTo([]byte("ping"), srv.LocalAddr())
+
+	events := tb.Events()
+	fmt.Println("events:", len(events),
+		events[0].Kind == wiretest.TracePacketSent,
+		events[1].Kind == wiretest.TracePacketDelivered)
+	// Output:
+	// events: 2 true true
 }

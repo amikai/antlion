@@ -6,11 +6,23 @@
 // Use [NewServer], [NewTCPServer], [NewTLSServer], or [NewMTLSServer] in tests,
 // or [NewUnstartedServer] to configure
 // [Server.PacketConn], [Server.Listener], [Server.TLS], [Server.Secret],
-// users, or runtime controls before [Server.Start]. Verified requests are recorded for inspection
-// via [Server.Requests], [Server.ResetRequests], and [Server.WaitForRequest]
-// (including [RecordedRequest.TLS] on RadSec connections), while
-// [Server.RequestCount] counts all received packets/frames (including discarded
-// packets). Use [Server.SetOnPacket] to inspect or mutate individual replies.
+// users, or runtime controls before [Server.Start].
+//
+// # Core concepts
+//
+//   - [Server] answers Access-Request, Accounting-Request, Status-Server,
+//     CoA-Request, and Disconnect-Request packets over UDP, TCP, or RadSec
+//     TLS/mTLS, and provides [Server.Dial] and [Server.DialTLS] client helpers.
+//   - [Exchange] is passed to [Server.SetOnPacket] to inspect attributes,
+//     override reply codes or attributes, inject delays or drops, or send raw
+//     bytes.
+//   - [RecordedRequest] entries capture verified requests (including
+//     [RecordedRequest.TLS] on RadSec connections) via [Server.Requests],
+//     [Server.WaitForRequest], and [Server.ResetRequests], while
+//     [Server.RequestCount] counts all received datagrams and frames.
+//   - [Packet], [ParsePacket], [Attribute], and [VendorAttribute] helpers
+//     ([StringAttr], [Uint32Attr], [IPv4Attr], [VSA]) encode and decode RADIUS
+//     wire packets.
 //
 // # Scope
 //

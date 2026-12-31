@@ -201,7 +201,7 @@ type Message struct {
 	Timestamp      time.Time   // zero when NILVALUE "-" or unparsed; year 0000 UTC for RFC 3164 Stamp
 	Hostname       string      // empty when NILVALUE "-" or omitted
 	AppName        string      // RFC 5424 APP-NAME or RFC 3164 TAG
-	ProcID         string      // RFC 5424 PROCID or RFC 3164 [PID]
+	ProcID         string      // RFC 5424 PROCID or RFC 3164 bracketed PID
 	MsgID          string      // RFC 5424 MSGID
 	StructuredData []SDElement // RFC 5424 SD-ELEMENTs
 	HasBOM         bool        // true if RFC 5424 MSG started with a UTF-8 BOM

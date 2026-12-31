@@ -10,8 +10,11 @@ import (
 
 // Step schedules Action on the At-th (1-based) occurrence of Site within a run.
 type Step struct {
-	Site   string
-	At     uint64
+	// Site is the fault site identifier.
+	Site string
+	// At is the 1-based occurrence count of Site at which Action fires.
+	At uint64
+	// Action is the fault action token to inject (for example, "drop" or "reset").
 	Action string
 }
 

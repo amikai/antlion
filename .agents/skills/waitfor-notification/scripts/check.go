@@ -36,26 +36,26 @@ type coveredFile struct {
 
 var coveredFiles = []coveredFile{
 	{path: "dnstest/core.go", sha256: "d770ede892885755c85155db95b4202b4b2d0300128e4dce84491d461b601adf"},
-	{path: "dnstest/server.go", sha256: "0aac40a2ca6afec2c13c70e8108e95a49b14da31830df57e5ccbd8f61a53479d"},
+	{path: "dnstest/server.go", sha256: "587ec42f3b8c9c7f21f3f59d7098b36649f27de4f01336b34594d696ec123551"},
 	{path: "modbustest/server.go", sha256: "936c9a90c395edb8d6dd2a535b55890f041e3fab1c4fb0cbc475e6d933381402"},
 	{path: "modbustest/server_core.go", sha256: "13cd0f98a009fe98b049938b3f4a7aeec6668d792f7d7e60fd7536740bf924a0"},
 	{path: "netconftest/server.go", sha256: "1de9c65a972fc6142f136a692b86937689db663fb2a1b9e45984524870f5f5bc"},
 	{path: "netconftest/session.go", sha256: "85c077f77ffd24dae739ce38ae8470899e288ca74e15ce7a536bdb4be65b13a3"},
-	{path: "ntptest/server.go", sha256: "fd9c0c2197a06661ddfb8f048ae5328384ebc4ec6fb6d5cb8147e1d9fa22a89d"},
+	{path: "ntptest/server.go", sha256: "b60b0a0cba45dcb6ded057c9da9061dc824ea96287f9a242d0b2a87e2af0ba5e"},
 	{path: "ntptest/server_core.go", sha256: "00f8879c6f43444e0df9dfb2145566ccdf9cbc356b5860d0a285174177c520fb"},
 	{path: "radiustest/server.go", sha256: "abbcbe313628f8cf45ed22928463d4b257c2e0b7cb985c71bd187979d9b45ea4"},
 	{path: "radiustest/server_core.go", sha256: "efd0e3800a847d13cd5ffbaa9029fecc48cdb07bc85314d21880209e5c14a0db"},
-	{path: "restconftest/server.go", sha256: "39bfba3adcf2a7b0564476b73d79d0c1766dc61e0ddf1ca2d8b7634783104d73"},
-	{path: "smtptest/server.go", sha256: "b4073857c0d6a67ac4cecedeba57db34c37b56d49a45ad6bffe9cb44bd7bc627"},
+	{path: "restconftest/server.go", sha256: "9fa0fde41244907fcaa5ca0d3aed0222ab8579901c39ceaa229df01c3d0fbfdf"},
+	{path: "smtptest/server.go", sha256: "e8855ba84373374f13b4d974ac1294d32c346666f7e3c1e6bb0ff1b333931788"},
 	{path: "snmptest/agent.go", sha256: "5d3b69b2dc7712180541415991b7c2380e1384927d223f2294310c66d582ed89"},
 	{path: "snmptest/agent_core.go", sha256: "7b73f53bc83131f63e12ec69adf3d431d8f9cd0ca942444d868bee8aaf6baf0f"},
 	{path: "snmptest/trap.go", sha256: "c87d8b029e3410bfaa64d244f3d3df71fd5f6664c55e4057767749ad0fb743b7"},
 	{path: "snmptest/trap_core.go", sha256: "9ad25f5251eba21fdb67b03aaa7a77d83190f358aa603b2f9f5cde20adb378df"},
 	{path: "sshtest/server.go", sha256: "5a1d4821504ad29b2bebe19f735c9f5ade90d363147110162f0e0976a88b1955"},
 	{path: "sshtest/session.go", sha256: "559269eb46dd871ad946a495518a2818680f5ddebf0770fcdff5539c2bca8e8e"},
-	{path: "syslogtest/server.go", sha256: "6fd8169e24dfe3605a1d69a4132d405337559e7ce0c17107e8e4d99cccca18a1"},
+	{path: "syslogtest/server.go", sha256: "b72ac6ce4a1b7bb8686f58091397300266197fe40be6635dd338f55f11ad35e9"},
 	{path: "syslogtest/server_core.go", sha256: "8c94e05c7344e96d110191b76321397a3255aa9fd083f57f3d6aab9f8256c072"},
-	{path: "tacacstest/server.go", sha256: "baa0338d78e911fba8cc45dd1a49a1571c0ad39d5892d7a6ab4ff0067a8276e6"},
+	{path: "tacacstest/server.go", sha256: "78e01446c22ef59c7bc27a8034c19e042ec7dd54d3cf7eb5a2ddd783e14420aa"},
 }
 
 type waitStyle int

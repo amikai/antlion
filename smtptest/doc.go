@@ -6,6 +6,18 @@
 // [Server.Hostname], or [Server.MaxMessageSize] before
 // [Server.Start] or [Server.StartTLS].
 //
+// # Core concepts
+//
+//   - [Server] accepts plaintext, STARTTLS, or implicit TLS/mTLS SMTP
+//     connections, enforces RFC 5321 and BDAT framing, validates optional
+//     PLAIN, LOGIN, and CRAM-MD5 users, and logs redacted failure transcripts.
+//   - [Message] records each accepted transaction's envelope, authentication
+//     state, and raw DATA or BDAT payload, queried via [Server.Messages],
+//     [Server.Count], [Server.Wait], [Server.WaitFor], and [Server.Reset].
+//   - [Exchange] is passed to [Server.SetOnExchange] at each protocol [Stage]
+//     to override a [Reply], add latency, write raw bytes, or drop the
+//     connection.
+//
 // # Scope
 //
 // [Server] implements RFC 5321 commands (greeting, EHLO, HELO, MAIL including

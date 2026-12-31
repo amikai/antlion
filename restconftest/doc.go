@@ -7,6 +7,19 @@
 // to answer authenticated requests with an RFC 8040 501 operation-not-supported
 // error until [Server.SetHandler] installs one.
 //
+// # Core concepts
+//
+//   - [Server] wraps a caller-supplied [net/http.Handler] with HTTP, HTTPS, or
+//     mTLS transport, Basic/Bearer/client-cert authentication, a 10 MiB body
+//     limit, and a pre-configured [Server.Client].
+//   - [Exchange] is passed to [Server.SetOnRequest] to inspect the request and
+//     staged response, return an RFC 8040 error ([Exchange.RespondError]),
+//     delay or drop a reply, or send raw wire bytes ([Exchange.SendRaw]).
+//   - [RecordedRequest] entries capture requests for assertions via
+//     [Server.Requests], [Server.WaitForRequest], and [Server.ResetRequests].
+//   - [Error] and [WriteError] encode RFC 8040 yang-data+json and yang-data+xml
+//     error responses inside custom handlers.
+//
 // # YANG schema boundary
 //
 // restconftest has no YANG parser, schema compiler, or built-in RESTCONF

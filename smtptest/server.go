@@ -476,8 +476,8 @@ func (s *Server) Wait(ctx context.Context, n int) ([]Message, error) {
 
 // WaitFor blocks until an accepted message satisfies match, or until ctx is
 // canceled, the [Server] is closed, or the accept loop terminates unexpectedly.
-// Already-captured messages are checked first in arrival order. match is
-// evaluated outside Server's lock on detached [Message] copies. Calling
+// Already-captured messages are checked first in arrival order on detached
+// [Message] copies, and match may safely call other [Server] methods. Calling
 // [Server.Reset] concurrently with WaitFor may still return a message
 // snapshotted before the reset; call [Server.Reset] before starting the next
 // WaitFor to separate test phases.

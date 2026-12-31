@@ -39,14 +39,20 @@ var (
 )
 
 // TransferInfo describes one non-empty Read or Write call on a wrapped [Conn].
-// At is the 1-based transfer count in Dir on that [Conn].
 type TransferInfo struct {
-	Site       string
-	Dir        wiretest.Direction
-	At         uint64
-	Data       []byte
-	BufLen     int
-	LocalAddr  net.Addr
+	// Site is the stream fault site identifier for this direction.
+	Site string
+	// Dir is DirInbound for Read calls or DirOutbound for Write calls.
+	Dir wiretest.Direction
+	// At is the 1-based non-empty transfer count in Dir on this Conn.
+	At uint64
+	// Data is a copy of the write payload for DirOutbound, or nil for DirInbound.
+	Data []byte
+	// BufLen is the length in bytes of the caller's Read or Write slice.
+	BufLen int
+	// LocalAddr is the wrapped connection's local network address.
+	LocalAddr net.Addr
+	// RemoteAddr is the wrapped connection's remote network address.
 	RemoteAddr net.Addr
 }
 
@@ -941,11 +947,14 @@ func (l *Listener) DialContext(ctx context.Context, network, address string) (ne
 type DialFunc func(ctx context.Context, network, address string) (net.Conn, error)
 
 // DialInfo describes one intercepted client dial attempt in [T.WrapDialContext].
-// At is the 1-based dial attempt count on that wrapped [DialFunc].
 type DialInfo struct {
-	Site    string
-	At      uint64
+	// Site is the dial fault site identifier passed to T.WrapDialContext.
+	Site string
+	// At is the 1-based dial attempt count on this wrapped DialFunc.
+	At uint64
+	// Network is the network string passed to DialFunc (for example, "tcp").
 	Network string
+	// Address is the destination address passed to DialFunc.
 	Address string
 }
 

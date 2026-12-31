@@ -6,6 +6,21 @@
 // [NewUnstartedTrapReceiver] to configure fields before [Agent.Start] or
 // [TrapReceiver.Start].
 //
+// # Core concepts
+//
+//   - [Agent] serves an in-memory [OID] tree for SNMPv1, SNMPv2c, and SNMPv3
+//     USM ([V3User]) Get, GetNext, GetBulk, and atomic Set requests over UDP,
+//     recording queries as [RecordedRequest] values.
+//   - [TrapReceiver] captures SNMPv1, SNMPv2c, and SNMPv3 traps and informs as
+//     [Trap] records and acknowledges informs automatically.
+//   - [Value] constructors ([Integer], [OctetString], [Counter64], [ObjectID],
+//     and siblings) and [VarBind] build typed MIB objects via [Agent.Set] or
+//     dynamic handlers via [Agent.SetFunc].
+//   - [Exchange] and [TrapExchange] are passed to [Agent.SetOnPacket] and
+//     [TrapReceiver.SetOnTrap] to inspect PDUs, override responses, or inject
+//     drops and delays.
+//   - [Packet] and [ParsePacket] encode and decode ASN.1 BER SNMP wire frames.
+//
 // # Scope
 //
 // [Agent] serves Get, GetNext, GetBulk, and atomic two-phase Set over UDP for

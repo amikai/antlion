@@ -329,8 +329,8 @@ func (s *Server) SetDelay(d time.Duration) {
 	s.mu.Unlock()
 }
 
-// SetOnRequest registers a per-request hook invoked without holding the server
-// lock. Pass nil to restore default AAA behavior.
+// SetOnRequest registers a per-request hook that may safely call other [Server]
+// methods except [Server.Close]. Pass nil to restore default AAA behavior.
 func (s *Server) SetOnRequest(fn func(*Exchange)) {
 	s.mu.Lock()
 	s.onRequest = fn

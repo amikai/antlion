@@ -24,9 +24,8 @@ type datagram struct {
 }
 
 // PacketConn is a point-to-point in-memory datagram endpoint implementing
-// [net.PacketConn] and [net.Conn], backed by [core.PacketQueue] and
-// bubble-local channels and timers for [testing/synctest]. Each endpoint
-// buffers up to 64 datagrams before writes block.
+// [net.PacketConn] and [net.Conn], compatible with [testing/synctest]. Each
+// endpoint buffers up to 64 datagrams before peer writes block.
 type PacketConn struct {
 	mu                  *lock.Mutex
 	localAddr           *net.UDPAddr
@@ -74,10 +73,17 @@ func NewPacketPairWithAddrs(srvAddr, cliAddr *net.UDPAddr) (srv, cli *PacketConn
 	return srv, cli
 }
 
-func (c *PacketConn) Read(b []byte) (int, error)  { n, _, err := c.ReadFrom(b); return n, err }
+// Read reads the next queued datagram into b.
+func (c *PacketConn) Read(b []byte) (int, error) { n, _, err := c.ReadFrom(b); return n, err }
+
+// Write queues b as a single datagram to the paired endpoint.
 func (c *PacketConn) Write(b []byte) (int, error) { return c.WriteTo(b, c.peer.localAddr) }
-func (c *PacketConn) LocalAddr() net.Addr         { return cloneUDPAddr(c.localAddr) }
-func (c *PacketConn) RemoteAddr() net.Addr        { return cloneUDPAddr(c.peer.localAddr) }
+
+// LocalAddr returns the endpoint's local UDP address.
+func (c *PacketConn) LocalAddr() net.Addr { return cloneUDPAddr(c.localAddr) }
+
+// RemoteAddr returns the paired peer's UDP address.
+func (c *PacketConn) RemoteAddr() net.Addr { return cloneUDPAddr(c.peer.localAddr) }
 
 // DialContext rejects dial requests on a point-to-point [PacketConn] with a
 // [*net.OpError] that does not wrap [errors.ErrUnsupported], preventing callers
@@ -171,6 +177,7 @@ func (c *PacketConn) setClosedErr() error {
 	return &net.OpError{Op: "set", Net: "udp", Source: nil, Addr: cloneUDPAddr(c.localAddr), Err: net.ErrClosed}
 }
 
+// SetDeadline sets both read and write deadlines on c.
 func (c *PacketConn) SetDeadline(t time.Time) error {
 	c.mu.Lock()
 	if c.closed {
@@ -184,6 +191,7 @@ func (c *PacketConn) SetDeadline(t time.Time) error {
 	return nil
 }
 
+// SetReadDeadline sets the read deadline on c.
 func (c *PacketConn) SetReadDeadline(t time.Time) error {
 	c.mu.Lock()
 	if c.closed {
@@ -196,6 +204,7 @@ func (c *PacketConn) SetReadDeadline(t time.Time) error {
 	return nil
 }
 
+// SetWriteDeadline sets the write deadline on c.
 func (c *PacketConn) SetWriteDeadline(t time.Time) error {
 	c.mu.Lock()
 	if c.closed {

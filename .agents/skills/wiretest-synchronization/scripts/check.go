@@ -48,13 +48,13 @@ var coveredFiles = []coveredFile{
 	{path: "wiretest/internal/streamctl/gate.go", sha256: "00564fc73cc088f3fc0e337da671bade5780b34b99dedfaad8144a0a9294e25d"},
 	// Layer 1A: Switch skeleton.
 	{path: "wiretest/host.go", sha256: "f388ffe1b2e4bacf3990e6fa89985394f0276040e495059d4a71967fa86575f8"},
-	{path: "wiretest/net.go", sha256: "ce1a58b4e622104d791d5da8ac64f868ee8132a2578050254cbed85dc657c22a"},
-	{path: "wiretest/packet.go", sha256: "4ed2a971ce777c3b0439f39af7dd836326294e3be638f3b98035f940b276afe3"},
-	{path: "wiretest/pipe.go", sha256: "b3706b7525dfde1ade66e4088c12b9e95d5a6334ae34e2041b08b7bf5efe408d"},
+	{path: "wiretest/net.go", sha256: "9262b5b7395bbf049032cd5ae0dfcf95f79496bc20c8cb5bfad8a695ddf76238"},
+	{path: "wiretest/packet.go", sha256: "7a240ec70affe3ac55a189ea0ada8dacb89b4df44d013736e3716ff4d1013a7f"},
+	{path: "wiretest/pipe.go", sha256: "db9f635de86317c8740529aea187b0d817abb6d7b945b8176d549be21a73e13b"},
 	// Layer 2: OS socket wrapper teardown (S11).
-	{path: "wiretest/fault_conn.go", sha256: "bcca26758eeabdc57baf4b78c7a00ce70dd26b3b3ca6db02e33d7e4d5d47179e"},
-	{path: "wiretest/fault.go", sha256: "48a20070fc09741ede74a882bf55b28704e343add16773af23dba37b1a50622f"},
-	{path: "wiretest/fault_packet.go", sha256: "6e4189d9ea7e846ecf491156f5ffd034f5ed4c9d21d6b3b288783544857422a0"},
+	{path: "wiretest/fault_conn.go", sha256: "e1371aa892e95f497141b3611e9291303bd9d20c13b15eb3afa095525074cc9c"},
+	{path: "wiretest/fault.go", sha256: "316215146f9835068ce6c6067f8dbc8a3142a4237f1d4896052635ef27c7f9e7"},
+	{path: "wiretest/fault_packet.go", sha256: "9cbd8a9df1eb96db6b11b4bd5353377c3f5c0b498f705ac6150f06b473cf1047"},
 }
 
 type extractedFacts struct {

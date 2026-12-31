@@ -215,9 +215,9 @@ type hostPortKey struct {
 	ip   netip.Addr
 }
 
-// Net is the virtual IPv4/IPv6 network switch managing per-host namespaces,
-// bounded TCP accept backlogs, host crash/pause controls, policy and observer
-// hooks, and a lazy event scheduler.
+// Net is an in-memory IPv4 and IPv6 virtual network switch that routes TCP
+// streams and UDP datagrams across isolated [Host] namespaces with configurable
+// link faults, partitions, holds, hooks, and trace observers.
 type Net struct {
 	mu        lock.Mutex
 	seed      uint64
@@ -2883,8 +2883,9 @@ func (n *Net) HeldPackets() int {
 	return c
 }
 
-// Close shuts down the switch, closes all listeners, endpoints, and active
-// streams, cancels pending DNS lookups, and waits for the lazy scheduler.
+// Close shuts down the switch, closes all listeners, UDP endpoints, and active
+// TCP connections, cancels in-flight DNS lookups, and stops background packet
+// delivery. Close is idempotent.
 func (n *Net) Close() error {
 	n.mu.Lock()
 	if n.closed {
@@ -3128,8 +3129,11 @@ func (e *PacketEndpoint) acceptsFamily(is6 bool) bool {
 	return ip.Is6() == is6
 }
 
+// LocalAddr returns the endpoint's bound local UDP address.
 func (e *PacketEndpoint) LocalAddr() net.Addr { return cloneUDPAddr(e.localAddr) }
 
+// RemoteAddr returns the connected peer's UDP address for endpoints created via
+// Dial or DialContext, or nil for unconnected endpoints created via ListenPacket.
 func (e *PacketEndpoint) RemoteAddr() net.Addr {
 	if !e.connected {
 		return nil
@@ -3137,6 +3141,8 @@ func (e *PacketEndpoint) RemoteAddr() net.Addr {
 	return cloneUDPAddr(e.remoteAddr)
 }
 
+// DialContext connects to address on network from this endpoint's owning [Host]
+// and [Net].
 func (e *PacketEndpoint) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	if ctx == nil {
 		panic("wiretest: nil Context")
@@ -3150,11 +3156,14 @@ func (e *PacketEndpoint) DialContext(ctx context.Context, network, address strin
 	return e.net.dialFromHostContext(ctx, e.host, network, "", address)
 }
 
+// Read reads the next delivered datagram payload into b.
 func (e *PacketEndpoint) Read(b []byte) (int, error) {
 	n, _, err := e.ReadFrom(b)
 	return n, err
 }
 
+// Write sends b to the connected peer. On an unconnected endpoint created by
+// ListenPacket, Write fails with [syscall.EDESTADDRREQ].
 func (e *PacketEndpoint) Write(b []byte) (int, error) {
 	if !e.connected {
 		return 0, &net.OpError{Op: "write", Net: "udp", Source: cloneUDPAddr(e.localAddr), Err: errWriteUnconnected}
@@ -3186,6 +3195,8 @@ func (e *PacketEndpoint) opErr(op string, addr net.Addr, err error) error {
 	return &net.OpError{Op: op, Net: "udp", Source: cloneUDPAddr(e.localAddr), Addr: addr, Err: err}
 }
 
+// ReadFrom waits for and copies the next delivered datagram into p, returning
+// the number of bytes copied and the sender's UDP address.
 func (e *PacketEndpoint) ReadFrom(p []byte) (int, net.Addr, error) {
 	for {
 		e.net.mu.Lock()
@@ -3220,6 +3231,9 @@ func (e *PacketEndpoint) ReadFrom(p []byte) (int, net.Addr, error) {
 	}
 }
 
+// WriteTo sends p as a UDP datagram to addr (supporting unicast, broadcast, and
+// multicast targets). On a connected endpoint created by Dial or DialContext,
+// WriteTo fails with [net.ErrWriteToConnected].
 func (e *PacketEndpoint) WriteTo(p []byte, addr net.Addr) (int, error) {
 	if e.connected {
 		return 0, &net.OpError{Op: "write", Net: "udp", Source: cloneUDPAddr(e.localAddr), Addr: addr, Err: errWriteToConnected}
@@ -3598,6 +3612,8 @@ func (e *PacketEndpoint) closeLocked() {
 	}
 }
 
+// Close unbinds and closes the endpoint, discarding unread queued datagrams and
+// unblocking pending ReadFrom calls with [net.ErrClosed].
 func (e *PacketEndpoint) Close() error {
 	e.net.mu.Lock()
 	delete(e.net.udpEndpoints, hostAddrPort{host: e.host, ap: e.ap})
@@ -3610,6 +3626,7 @@ func (e *PacketEndpoint) setClosedErr() error {
 	return &net.OpError{Op: "set", Net: "udp", Addr: cloneUDPAddr(e.localAddr), Err: net.ErrClosed}
 }
 
+// SetDeadline sets both read and write deadlines on e.
 func (e *PacketEndpoint) SetDeadline(t time.Time) error {
 	e.net.mu.Lock()
 	if e.closed || e.net.closed {
@@ -3622,6 +3639,7 @@ func (e *PacketEndpoint) SetDeadline(t time.Time) error {
 	return nil
 }
 
+// SetReadDeadline sets the read deadline on e.
 func (e *PacketEndpoint) SetReadDeadline(t time.Time) error {
 	e.net.mu.Lock()
 	if e.closed || e.net.closed {
@@ -3634,6 +3652,7 @@ func (e *PacketEndpoint) SetReadDeadline(t time.Time) error {
 	return nil
 }
 
+// SetWriteDeadline sets the write deadline on e.
 func (e *PacketEndpoint) SetWriteDeadline(t time.Time) error {
 	e.net.mu.Lock()
 	if e.closed || e.net.closed {
@@ -3763,8 +3782,9 @@ func (l *StreamListener) DialContext(ctx context.Context, network, _ string) (ne
 	return l.net.dialFromHostContext(ctx, l.host, network, "", dst.String())
 }
 
-// Accept dequeues the next established connection from the bounded backlog and
-// runs OnAccept hooks strictly outside Net.mu and l.mu.
+// Accept waits for and returns the next established connection from the
+// listener's backlog in FIFO order, running any registered OnAccept hooks
+// before returning.
 func (l *StreamListener) Accept() (net.Conn, error) {
 	for {
 		var post []traceDispatch

@@ -6,6 +6,19 @@
 // [Server.Listener], [Server.TLS], [Server.Secret], users, delays, or hooks
 // before calling [Server.Start].
 //
+// # Core concepts
+//
+//   - [Server] serves TACACS+ authentication, authorization, and accounting
+//     sessions over TCP, TLS 1.3, or mTLS against configured user records and
+//     enable credentials.
+//   - [Exchange] is passed to [Server.SetOnRequest] to inspect decoded requests,
+//     send custom status replies or raw frames, inject delays or drops, or
+//     close the connection.
+//   - [RecordedRequest] entries capture frames for assertions via
+//     [Server.Requests], [Server.WaitForRequest], and [Server.ResetRequests].
+//   - [Header], [ParsePacket], [MarshalPacket], and typed Authen, Author, and
+//     Acct structs encode and decode TACACS+ wire packets.
+//
 // # Supported TACACS+ Surface
 //
 //   - Transport and framing: TCP (RFC 8907) and TLS 1.3 (RFC 9887), 12-byte
