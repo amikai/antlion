@@ -1,6 +1,6 @@
 # Examples
 
-The [`test/examples`](../test/examples) package holds sixteen standalone tests and one fuzz target across thirteen files in `package examples_test`. Every test passes without environment flags and exercises `wiretest` or a protocol test double with real Go client, server, or testing libraries.
+The [`test/examples`](../test/examples) package holds twenty-one standalone tests and one fuzz target across fourteen files in `package examples_test`. Every test passes without environment flags and exercises `wiretest` or a protocol test double with real Go client, server, or testing libraries.
 
 ## Running the examples
 
@@ -58,7 +58,7 @@ These two examples run real third-party clients against standalone protocol test
 
 ## Tool pairings
 
-These four examples run inside `testing/synctest` bubbles on `wiretest.Net` with property-based, cluster, metric, and filesystem test tools.
+These five examples run inside `testing/synctest` bubbles on `wiretest.Net` with property-based, cluster, metric, filesystem, and user-space TCP/IP tools.
 
 | Scenario | Partner tool | Test |
 | --- | --- | --- |
@@ -66,6 +66,7 @@ These four examples run inside `testing/synctest` bubbles on `wiretest.Net` with
 | Three-broker Kafka cluster with one broker and one consumer isolated, group rebalance to the survivor, and recovery after heal with no record delivered twice. | `franz-go/pkg/kfake` and `kgo` | [`TestKafkaKfakeBrokerOutageAndRebalance`](../test/examples/kafka_rebalance_test.go) |
 | HTTP failover client checking tail-latency histogram buckets, failover counters, and a connection leaked by an unclosed error body. | `prometheus/promhttp` and `testutil` | [`TestPromHTTPFailoverMetricsAndTailLatency`](../test/examples/promhttp_metrics_test.go), [`TestPromHTTPDetectsUnclosedErrorBodyLeak`](../test/examples/promhttp_metrics_test.go) |
 | `pkg/sftp` `io/fs` adapter checked with `fstest.TestFS` over 17-byte TCP segments, plus a planted `ReadDir` bug that misses `io.EOF`. | `testing/fstest` | [`TestSFTPFilesystemConformance`](../test/examples/sftp_fstest_test.go), [`TestSFTPFSTestCatchesReadDirEOFBug`](../test/examples/sftp_fstest_test.go) |
+| Cloud & OT showcases over user-space TCP/IP stacks wired on `wiretest.Net` `PacketEndpoint`s: real TCP RTO retransmission across a 5-second partition and Gilbert-Elliott burst loss, HTTP `/health`-green vs `/query`-stalled Path MTU blackhole, IPv4/UDP checksum rejection of corrupted wire frames, a dual-NIC IT/OT Modbus gateway surviving WAN outage and a PLC power-cycle RST without broadcast leakage, and IPv4 multicast (`224.0.0.251:5353`) discovery across one-way IGMP loss. | `gvisor.dev/gvisor` (`netstack`) | [`TestGVisorNetstackCloudTCPPartitionAndBurstLoss`](../test/examples/gvisor_netstack_test.go), [`TestGVisorNetstackCloudPMTUDBlackhole`](../test/examples/gvisor_netstack_test.go), [`TestGVisorNetstackCloudUDPChecksumDropsCorruptWire`](../test/examples/gvisor_netstack_test.go), [`TestGVisorNetstackOTDualNICGatewayAndPLCReboot`](../test/examples/gvisor_netstack_test.go), [`TestGVisorNetstackOTMulticastDiscoveryAndOneWayIGMP`](../test/examples/gvisor_netstack_test.go) |
 
 ## Linearizability testing
 
