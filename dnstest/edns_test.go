@@ -7,7 +7,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func TestExtendedRCodeReachesClient(t *testing.T) {

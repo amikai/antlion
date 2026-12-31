@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/stretchr/testify/require"
 )
@@ -26,15 +26,15 @@ import (
 // the trigger in a subprocess so a panic fails cleanly instead of crashing the
 // test binary.
 func TestPahoSharePrefixRoutePanic(t *testing.T) {
-	if os.Getenv("TESTKIT_PAHO_SUBPROCESS") != "" {
+	if os.Getenv("ANTLION_PAHO_SUBPROCESS") != "" {
 		runPahoSharePrefixRoutePanic(t)
 		return
 	}
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in eclipse-paho/paho.mqtt.golang v1.5.2, not reported yet: a route starting with \"$share\" without \"/\" panics in routeSplit on incoming PUBLISH")
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestPahoSharePrefixRoutePanic$")
-	cmd.Env = append(os.Environ(), "TESTKIT_PAHO_SUBPROCESS=1")
+	cmd.Env = append(os.Environ(), "ANTLION_PAHO_SUBPROCESS=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("paho client crashed on valid \"$share_stats\" route: %v\n%s", err, string(out))

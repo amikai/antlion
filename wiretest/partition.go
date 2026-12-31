@@ -6,7 +6,7 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/amikai/testkit/wiretest/internal/core"
+	"github.com/amikai/antlion/wiretest/internal/core"
 )
 
 // PartitionHalves adds symmetric directed [Net.SetPartition] rules blocking all

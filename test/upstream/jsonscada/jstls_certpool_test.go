@@ -16,7 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/riclolsen/json-scada/src/go-common/jstls"
 )
 

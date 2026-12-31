@@ -10,12 +10,12 @@ import (
 
 	gridx "github.com/grid-x/modbus"
 
-	"github.com/amikai/testkit/modbustest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/modbustest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func TestGridXReadDeviceIdentificationTruncatedTLVPanic(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in github.com/grid-x/modbus (client.go:584): ReadDeviceIdentification panics with index out of range on truncated object TLV")
 	}
 
@@ -55,7 +55,7 @@ func TestGridXReadDeviceIdentificationTruncatedTLVPanic(t *testing.T) {
 }
 
 func TestGridXReadFIFOQueueOffByOneAndSliceBoundsPanic(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in github.com/grid-x/modbus (client.go:491-499): ReadFIFOQueue rejects valid V1.1b3 §6.18 responses (len-1 vs len-2) and panics with slice bounds out of range")
 	}
 
@@ -112,7 +112,7 @@ func TestGridXReadFIFOQueueOffByOneAndSliceBoundsPanic(t *testing.T) {
 }
 
 func TestGridXReadDeviceIdentificationCyclicNextObjectIDUnboundedRecursion(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in github.com/grid-x/modbus (client.go:607-624): ReadDeviceIdentification recurses without bound when MoreFollows=0xFF repeats NextObjectID")
 	}
 

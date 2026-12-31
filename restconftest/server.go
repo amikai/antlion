@@ -19,9 +19,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/internal/lock"
-	"github.com/amikai/testkit/internal/nettest"
-	"github.com/amikai/testkit/internal/tlstest"
+	"github.com/amikai/antlion/internal/lock"
+	"github.com/amikai/antlion/internal/nettest"
+	"github.com/amikai/antlion/internal/tlstest"
 )
 
 // Server is an in-process HTTP/HTTPS test server shell for testing RESTCONF
@@ -284,7 +284,7 @@ func (s *Server) IssueClientCert(commonName string) tls.Certificate {
 
 // Client returns an [*http.Client] configured to trust this server's TLS
 // certificate when TLS is enabled, and to dial through [Server.Listener] when
-// it implements DialContext (such as a [github.com/amikai/testkit/wiretest]
+// it implements DialContext (such as a [github.com/amikai/antlion/wiretest]
 // virtual listener).
 func (s *Server) Client() *http.Client {
 	tlsCfg := s.ClientTLSConfig()

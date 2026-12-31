@@ -9,7 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/at-wat/mqtt-go"
 	"github.com/eclipse/paho.mqtt.golang/packets"
 	"github.com/stretchr/testify/require"
@@ -21,7 +21,7 @@ import (
 // the PUBREL again. The client no longer knows the ID and does not answer, so the
 // broker never releases the message.
 func TestMQTTGoRepeatedPubrel(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in at-wat/mqtt-go v0.19.6, https://github.com/at-wat/mqtt-go/issues/279: a PUBREL that the broker repeats after a reconnect gets no PUBCOMP")
 	}
 	received, err := reconnectDuringQoS2(t, func(conn net.Conn) {
@@ -36,7 +36,7 @@ func TestMQTTGoRepeatedPubrel(t *testing.T) {
 // it again. "Exactly once" then depends on the client, which forgets the message
 // when the connection breaks before the PUBREL.
 func TestMQTTGoReconnectBeforePubrel(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in at-wat/mqtt-go v0.19.6, https://github.com/at-wat/mqtt-go/issues/278: a QoS 2 message is lost when the connection breaks between PUBREC and PUBREL")
 	}
 	received, _ := reconnectDuringQoS2(t, func(net.Conn) {})

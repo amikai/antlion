@@ -13,8 +13,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/amikai/testkit/sshtest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/sshtest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 // routerModes is a device with a password-protected mode and a mode above it.

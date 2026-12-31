@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/wrap"
 	chclient "github.com/jpillora/chisel/client"
 	chserver "github.com/jpillora/chisel/server"
 	"github.com/stretchr/testify/assert"
@@ -22,7 +22,7 @@ import (
 
 func skipUpstreamBug(t *testing.T, status, symptom string) {
 	t.Helper()
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in jpillora/chisel v1.13.1, " + status + ": " + symptom)
 	}
 }

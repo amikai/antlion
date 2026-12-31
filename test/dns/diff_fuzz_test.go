@@ -9,7 +9,7 @@ import (
 
 	"github.com/miekg/dns"
 
-	"github.com/amikai/testkit/dnstest"
+	"github.com/amikai/antlion/dnstest"
 )
 
 type dnsFuzzCursor struct {

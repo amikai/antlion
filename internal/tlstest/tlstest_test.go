@@ -92,7 +92,7 @@ func TestSetupServerDecoupledPKIMatrix(t *testing.T) {
 
 	// 2. Non-verifying modes (RequestClientCert & RequireAnyClientCert) must NOT
 	// populate cfg.ClientCAs, so Go TLS clients can send self-signed certificates
-	// whose Issuer DN differs from "testkit client CA".
+	// whose Issuer DN differs from "antlion client CA".
 	selfSignedClient := makeSelfSignedClientCert(t, "self-signed-alice")
 	for _, mode := range []tls.ClientAuthType{tls.RequestClientCert, tls.RequireAnyClientCert} {
 		anyCfg := &tls.Config{ClientAuth: mode}

@@ -11,8 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/snmptest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/snmptest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func newInitializedGoSNMP(t *testing.T, timeout time.Duration, retries int) *gosnmp.GoSNMP {

@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/smtptest"
+	"github.com/amikai/antlion/smtptest"
 )
 
 func newJordanWrightMsg(to ...string) *email.Email {
@@ -37,7 +37,7 @@ func jordanWrightTarget(t *testing.T, srv *smtptest.Server) (string, smtp.Auth) 
 
 // GoDoc of Email.Sender: "override From as SMTP envelope sender (optional)".
 func TestJordanWrightEmailPoolSender(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/jordan-wright/email/issues/171")
 	}
 	srv := newServer(t, smtptest.NewSTARTTLSServer)
@@ -65,7 +65,7 @@ func TestJordanWrightEmailPoolSender(t *testing.T) {
 // without STARTTLS is also what a client sees when someone on the path strips
 // the extension.
 func TestJordanWrightEmailStartTLSNotOffered(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in jordan-wright/email 943e75f, not reported yet: SendWithStartTLS sends in plaintext when the server does not offer STARTTLS")
 	}
 	srv := smtptest.NewServer(t)

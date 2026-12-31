@@ -16,7 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/redis/rueidis"
 	"github.com/redis/rueidis/rueidislock"
 	"github.com/stretchr/testify/assert"
@@ -122,7 +122,7 @@ func TestRueidisLifetimeFastReply(t *testing.T) {
 // second and then sends them again on a new connection, INCR included and even
 // with DisableRetry. The first INCR has already been carried out.
 func TestRueidisLifetimeSlowReply(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in redis/rueidis v1.0.81, https://github.com/redis/rueidis/issues/1109: a write in flight when ConnLifetime expires runs twice")
 	}
 	testRueidisLifetime(t, 2*time.Second)
@@ -181,7 +181,7 @@ func TestRueidisReceiveReconnectRESP3(t *testing.T) {
 // drops a slow subscriber, Receive keeps trying on the dead connection for as
 // long as the connection for the other commands lives.
 func TestRueidisReceiveReconnectRESP2(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in redis/rueidis v1.0.81, https://github.com/redis/rueidis/issues/1110: with RESP2, Receive never recovers when the subscriber connection is lost")
 	}
 	testRueidisReceive(t, true)
@@ -241,7 +241,7 @@ func newRueidisLocker(t *testing.T, opt rueidis.ClientOption) rueidislock.Locker
 // lives on until 7.5s: extending the key waits for the validity it asks for,
 // not for the one it still has.
 func TestRueidisLockOneHolder(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in redis/rueidis v1.0.81, https://github.com/redis/rueidis/issues/1108: a rueidislock holder cut off from Redis keeps its lock after another client got it")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -322,7 +322,7 @@ func TestRueidisLockWaitHealthy(t *testing.T) {
 // Neither says what happens after a network error. The lock is free then, so no
 // notification comes, and WithContext waits forever.
 func TestRueidisLockWaitDuringRestart(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in redis/rueidis v1.0.81, https://github.com/redis/rueidis/issues/1111: rueidislock WithContext called during a short Redis outage waits forever for a free lock")
 	}
 	testRueidisLockWait(t, time.Second)

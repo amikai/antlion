@@ -11,7 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
@@ -23,7 +23,7 @@ import (
 // skipAWSBug takes the link of the upstream issue, or notReported.
 func skipAWSBug(t *testing.T, issue, symptom string) {
 	t.Helper()
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in aws/aws-sdk-go-v2 feature/s3/transfermanager v0.6.10, " + issue + ": " + symptom)
 	}
 }

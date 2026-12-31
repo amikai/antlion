@@ -6,7 +6,7 @@ import (
 	"runtime"
 	"weak"
 
-	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/antlion/internal/lock"
 )
 
 type cleanupKey struct {

@@ -1,4 +1,4 @@
-//go:build testkit_deadlock
+//go:build antlion_deadlock
 
 package lock_test
 
@@ -12,10 +12,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/antlion/internal/lock"
 )
 
-const helperEnv = "TESTKIT_DEADLOCK_HELPER"
+const helperEnv = "ANTLION_DEADLOCK_HELPER"
 
 func TestDeadlockEnabled(t *testing.T) {
 	if !lock.Enabled {

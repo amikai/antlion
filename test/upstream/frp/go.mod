@@ -1,12 +1,12 @@
 // A module of its own: frp brings many modules that the other tests do not need.
-module github.com/amikai/testkit/test/upstream/frp
+module github.com/amikai/antlion/test/upstream/frp
 
 go 1.27.5
 
-replace github.com/amikai/testkit => ../../../
+replace github.com/amikai/antlion => ../../../
 
 require (
-	github.com/amikai/testkit v0.0.0-00010101000000-000000000000
+	github.com/amikai/antlion v0.0.0-00010101000000-000000000000
 	github.com/fatedier/frp v0.62.2-0.20261230051719-ffbcb41cead4
 	github.com/fatedier/golib v0.8.5
 	github.com/fatedier/yamux v0.4.2

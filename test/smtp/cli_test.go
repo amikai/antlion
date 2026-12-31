@@ -15,8 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/smtptest"
-	"github.com/amikai/testkit/test/internal/clitest"
+	"github.com/amikai/antlion/smtptest"
+	"github.com/amikai/antlion/test/internal/clitest"
 )
 
 func runVetoed(t *testing.T, cmd clitest.Cmd, srv *smtptest.Server, fired *atomic.Int32, name string, args ...string) (string, int) {

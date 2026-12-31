@@ -13,11 +13,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/dnstest"
+	"github.com/amikai/antlion/dnstest"
 )
 
 func TestBlackboxExporterDNSOtherQuestion(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in prometheus/blackbox_exporter v0.30.0, not reported yet: the DNS probe succeeds on a response to another question")
 	}
 	srv := dnstest.NewServer(t)

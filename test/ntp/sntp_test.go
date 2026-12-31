@@ -17,8 +17,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/ntptest"
-	"github.com/amikai/testkit/test/internal/clitest"
+	"github.com/amikai/antlion/ntptest"
+	"github.com/amikai/antlion/test/internal/clitest"
 )
 
 var (

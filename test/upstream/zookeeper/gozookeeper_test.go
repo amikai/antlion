@@ -11,7 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/go-zookeeper/zk"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,7 +21,7 @@ import (
 // drops in between, Lock returns an error while the session, and with it the
 // node, lives on. The next Lock must not wait for that node.
 func TestGoZookeeperLockRetry(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/go-zookeeper/zk/issues/171")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -48,7 +48,7 @@ func TestGoZookeeperLockRetry(t *testing.T) {
 // instance whose node is gone, as it is after a session expired, does not have
 // the lock.
 func TestGoZookeeperUnlockWithoutNode(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/go-zookeeper/zk/issues/172")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -66,7 +66,7 @@ func TestGoZookeeperUnlockWithoutNode(t *testing.T) {
 // "On reconnect we need to check if a node with a GUID generated on create
 // exists." That must also work for a node directly below the root.
 func TestGoZookeeperProtectedCreateInRoot(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/go-zookeeper/zk/issues/173")
 	}
 	synctest.Test(t, func(t *testing.T) {

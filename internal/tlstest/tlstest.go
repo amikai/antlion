@@ -339,7 +339,7 @@ func generateClientCA(pkg string) (*x509.Certificate, *ecdsa.PrivateKey, error) 
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "testkit client CA"},
+		Subject:               pkix.Name{CommonName: "antlion client CA"},
 		NotBefore:             CertNotBefore,
 		NotAfter:              CertNotAfter,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,

@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/amikai/testkit/radiustest"
+	"github.com/amikai/antlion/radiustest"
 )
 
 func Example() {

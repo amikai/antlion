@@ -10,7 +10,7 @@ import (
 
 	"github.com/crewjam/rfc5424"
 
-	"github.com/amikai/testkit/syslogtest"
+	"github.com/amikai/antlion/syslogtest"
 )
 
 type sysFuzzCursor struct {

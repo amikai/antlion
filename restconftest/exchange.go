@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/amikai/testkit/internal/nettest"
-	"github.com/amikai/testkit/internal/tlstest"
+	"github.com/amikai/antlion/internal/nettest"
+	"github.com/amikai/antlion/internal/tlstest"
 )
 
 // RecordedRequest captures one HTTP request received by a [Server].

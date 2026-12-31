@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/modbustest"
+	"github.com/amikai/antlion/modbustest"
 	"github.com/evcc-io/evcc/util/modbus"
 )
 

@@ -1,6 +1,6 @@
 // A module of its own: Hollywood pulls in many modules that the other tests do
 // not need.
-module github.com/amikai/testkit/test/upstream/hollywood
+module github.com/amikai/antlion/test/upstream/hollywood
 
 go 1.27.5
 

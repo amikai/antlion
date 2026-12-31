@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/wrap"
 	"github.com/hashicorp/memberlist"
 	"github.com/olric-data/olric"
 	"github.com/olric-data/olric/config"
@@ -141,7 +141,7 @@ func getString(t *testing.T, dm olric.DMap, key string) string {
 // backups an entry with the new expiry and no value, and because that entry is
 // the newest one, every later Get returns it.
 func TestOlricExpireKeepsReplicatedValue(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in olric-data/olric v0.8.1, https://github.com/olric-data/olric/issues/305: Expire clears the value when ReplicaCount is above 1")
 	}
 	a, _ := startPair(t, 2, nil)
@@ -165,7 +165,7 @@ func TestOlricExpireKeepsReplicatedValue(t *testing.T) {
 // The holder can no longer release the lock, and nobody else can take it until
 // it times out.
 func TestOlricUnlockAfterLease(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in olric-data/olric v0.8.1, https://github.com/olric-data/olric/issues/305: a lock cannot be released after Lease when ReplicaCount is above 1")
 	}
 	a, _ := startPair(t, 2, nil)
@@ -185,7 +185,7 @@ func TestOlricUnlockAfterLease(t *testing.T) {
 // ReplicaCount: when another node owns the key, it forwards the call as a Put
 // without a value and without the expiry.
 func TestOlricEmbeddedExpireKeepsValue(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in olric-data/olric v0.8.1, not reported yet: Expire of the embedded client clears a value that another node owns")
 	}
 	a, _ := startPair(t, 1, nil)
@@ -206,7 +206,7 @@ func TestOlricEmbeddedExpireKeepsValue(t *testing.T) {
 // Delete looks only at the new owner, finds nothing there, and reports success.
 // The balancer then moves the deleted keys in.
 func TestOlricDeleteWhileRebalancing(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in olric-data/olric v0.8.1, not reported yet: Delete does nothing for keys that have not moved to their new owner yet")
 	}
 	const interval = 3 * time.Second
@@ -248,7 +248,7 @@ func TestOlricDeleteWhileRebalancing(t *testing.T) {
 // the same DMap every time, and the others keep their expired keys in memory
 // for as long as that DMap has one key in the partition.
 func TestOlricEvictsEveryDMap(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in olric-data/olric v0.8.1, not reported yet: expired keys are deleted from only one DMap per partition")
 	}
 	a := startNode(t, func(cfg *config.Config) { cfg.PartitionCount = 1 })
@@ -280,7 +280,7 @@ func TestOlricEvictsEveryDMap(t *testing.T) {
 // network error, so one frozen node stops all writes to the keys it backs up
 // until the cluster drops that node.
 func TestOlricWriteQuorumWithFrozenBackup(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in olric-data/olric v0.8.1, not reported yet: Put fails when a backup does not answer, although WriteQuorum is 1")
 	}
 	// Every connection that a node opens to another node.

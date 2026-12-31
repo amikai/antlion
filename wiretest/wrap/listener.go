@@ -7,7 +7,7 @@ import (
 	"net"
 	"time"
 
-	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/antlion/internal/lock"
 )
 
 var _ net.Listener = (*Listener)(nil)

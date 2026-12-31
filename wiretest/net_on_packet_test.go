@@ -14,7 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func recvAllNow(t *testing.T, ep *wiretest.PacketEndpoint) []string {

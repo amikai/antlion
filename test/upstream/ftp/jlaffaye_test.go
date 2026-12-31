@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/jlaffaye/ftp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,7 +19,7 @@ import (
 // DialWithLocation, meant for the local times of LIST, must not shift the
 // modify fact of MLSD. MDTM returns the same time and GetTime reads it as UTC.
 func TestJlaffayeMLSDTimeIsUTC(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/jlaffaye/ftp/issues/493")
 	}
 	conn := dial(t, ftp.DialWithLocation(time.FixedZone("UTC+8", 8*60*60)))
@@ -38,7 +38,7 @@ func TestJlaffayeMLSDTimeIsUTC(t *testing.T) {
 // A quote in the directory name is sent doubled, and the name ends at the
 // first single one (RFC 959 appendix II).
 func TestJlaffayeCurrentDirQuotes(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/jlaffaye/ftp/issues/494")
 	}
 	conn := dial(t)

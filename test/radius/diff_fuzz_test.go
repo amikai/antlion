@@ -13,7 +13,7 @@ import (
 	"layeh.com/radius/rfc2865"
 	"layeh.com/radius/rfc2869"
 
-	"github.com/amikai/testkit/radiustest"
+	"github.com/amikai/antlion/radiustest"
 )
 
 type radFuzzCursor struct {

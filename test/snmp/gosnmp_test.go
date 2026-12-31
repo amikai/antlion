@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/snmptest"
+	"github.com/amikai/antlion/snmptest"
 )
 
 func dialGoSNMP(t *testing.T, params *gosnmp.GoSNMP) *gosnmp.GoSNMP {
@@ -90,7 +90,7 @@ func TestGoSNMPAgentV1(t *testing.T) {
 		assert.Equal(t, gosnmp.NoError, pkt.Error)
 		require.Len(t, pkt.Variables, 2)
 		assert.Equal(t, oidSysDescr, trimDot(pkt.Variables[0].Name))
-		assert.Equal(t, []byte("testkit-snmp-agent"), pkt.Variables[0].Value)
+		assert.Equal(t, []byte("antlion-snmp-agent"), pkt.Variables[0].Value)
 		assert.Equal(t, -42, pkt.Variables[1].Value)
 
 		next, err := rc.GetNext([]string{oidSysDescr})
@@ -145,7 +145,7 @@ func TestGoSNMPAgentV1(t *testing.T) {
 
 		v, ok := agent.Get(oidSysDescr)
 		require.True(t, ok)
-		assert.Equal(t, "testkit-snmp-agent", v.String())
+		assert.Equal(t, "antlion-snmp-agent", v.String())
 	})
 
 	t.Run("community_enforcement", func(t *testing.T) {
@@ -249,7 +249,7 @@ func TestGoSNMPAgentV2c(t *testing.T) {
 		assert.Equal(t, gosnmp.NoSuchObject, pkt.Variables[0].Type)
 		assert.Equal(t, gosnmp.NoSuchInstance, pkt.Variables[1].Type)
 		assert.Equal(t, gosnmp.OctetString, pkt.Variables[2].Type)
-		assert.Equal(t, []byte("testkit-snmp-agent"), pkt.Variables[2].Value)
+		assert.Equal(t, []byte("antlion-snmp-agent"), pkt.Variables[2].Value)
 	})
 
 	t.Run("getnext_getbulk_walk_bulkwalk", func(t *testing.T) {
@@ -355,7 +355,7 @@ func TestGoSNMPAgentV3(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, gosnmp.NoError, pkt.Error)
 		require.Len(t, pkt.Variables, 1)
-		assert.Equal(t, []byte("testkit-snmp-agent"), pkt.Variables[0].Value)
+		assert.Equal(t, []byte("antlion-snmp-agent"), pkt.Variables[0].Value)
 	})
 
 	authCases := []struct {
@@ -389,7 +389,7 @@ func TestGoSNMPAgentV3(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, gosnmp.NoError, pkt.Error)
 			require.Len(t, pkt.Variables, 2)
-			assert.Equal(t, []byte("testkit-snmp-agent"), pkt.Variables[0].Value)
+			assert.Equal(t, []byte("antlion-snmp-agent"), pkt.Variables[0].Value)
 			assert.Equal(t, uint64(123456789012345), pkt.Variables[1].Value)
 		})
 	}
@@ -448,7 +448,7 @@ func TestGoSNMPAgentV3(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, gosnmp.NoError, pkt.Error)
 			require.Len(t, pkt.Variables, 2)
-			assert.Equal(t, []byte("testkit-snmp-agent"), pkt.Variables[0].Value)
+			assert.Equal(t, []byte("antlion-snmp-agent"), pkt.Variables[0].Value)
 			assert.Equal(t, "192.0.2.10", pkt.Variables[1].Value)
 
 			walked, err := c.WalkAll(oidTableRoot)
@@ -592,7 +592,7 @@ func TestGoSNMPFaultInjectionAndCapture(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, gosnmp.NoError, pkt.Error)
 		require.Len(t, pkt.Variables, 1)
-		assert.Equal(t, []byte("testkit-snmp-agent"), pkt.Variables[0].Value)
+		assert.Equal(t, []byte("antlion-snmp-agent"), pkt.Variables[0].Value)
 		assert.GreaterOrEqual(t, len(agent.Requests()), 2)
 	})
 

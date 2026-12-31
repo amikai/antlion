@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/smtptest"
+	"github.com/amikai/antlion/smtptest"
 )
 
 // newMailyak returns a message bound to srv. mailyak.New upgrades with STARTTLS
@@ -43,7 +43,7 @@ func newMailyak(t *testing.T, srv *smtptest.Server, implicitTLS bool, to ...stri
 // Send reports the attachment's read error, so the server must not have
 // accepted a message: a caller that retries would deliver a second one.
 func TestMailyakAttachmentReadError(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/domodwyer/mailyak/issues/93")
 	}
 	srv := newServer(t, smtptest.NewServer)

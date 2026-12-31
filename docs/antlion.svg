@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="48 48 416 416" width="512" height="512" role="img" aria-labelledby="title">
+  <title id="title">antlion</title>
+  <defs>
+    <!-- Single half-frame stroke path for guaranteed symmetry -->
+    <path id="glass-left" d="M192 164 V182 C192 218 238 233 238 256 C238 279 192 294 192 330 V348" />
+    <!-- Curved serrated antlion mandible emerging from the head shoulder -->
+    <path id="pincer-left" d="M234 326 C220 315 219 294 238 280 C235 286 235 290 240 291 C236 296 236 300 241 302 C236 307 237 315 244 322 Z" />
+  </defs>
+
+  <!-- Warm desert amber badge -->
+  <circle cx="256" cy="256" r="192" fill="#E5A93B" />
+
+  <!-- Hourglass frame -->
+  <g fill="#121929">
+    <rect x="177" y="149" width="158" height="18" rx="6" />
+    <rect x="177" y="345" width="158" height="18" rx="6" />
+  </g>
+  <g fill="none" stroke="#121929" stroke-width="11.5" stroke-linejoin="round" stroke-linecap="round">
+    <use href="#glass-left" />
+    <use href="#glass-left" transform="translate(512 0) scale(-1 1)" />
+  </g>
+
+  <!-- Upper sand wedge tapering smoothly toward the neck -->
+  <path fill="#121929" d="M214 205 H298 C286 218 263 233 257 251 C256.5 252.5 255.5 252.5 255 251 C249 233 226 218 214 205 Z" />
+
+  <!-- Falling sand grains -->
+  <circle cx="256" cy="269" r="4.6" fill="#121929" />
+  <circle cx="256" cy="287" r="4.6" fill="#121929" />
+
+  <!-- Antlion head dome and symmetrical serrated pincers -->
+  <g fill="#121929">
+    <path d="M225 346 A31 29 0 0 1 287 346 Z" />
+    <use href="#pincer-left" />
+    <use href="#pincer-left" transform="translate(512 0) scale(-1 1)" />
+  </g>
+
+  <!-- Deadpan cutout dot eyes -->
+  <circle cx="244" cy="332" r="4.6" fill="#E5A93B" />
+  <circle cx="268" cy="332" r="4.6" fill="#E5A93B" />
+</svg>

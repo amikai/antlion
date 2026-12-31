@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	simplemail "github.com/xhit/go-simple-mail/v2"
 
-	"github.com/amikai/testkit/smtptest"
+	"github.com/amikai/antlion/smtptest"
 )
 
 func newGoSimpleMailMsg(to ...string) *simplemail.Email {

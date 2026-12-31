@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/smtptest"
+	"github.com/amikai/antlion/smtptest"
 )
 
 // newMailyak returns a message bound to srv. mailyak.New upgrades with STARTTLS

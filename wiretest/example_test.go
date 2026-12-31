@@ -11,10 +11,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/amikai/testkit/ntptest"
-	"github.com/amikai/testkit/syslogtest"
-	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/ntptest"
+	"github.com/amikai/antlion/syslogtest"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func Example() {

@@ -15,7 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/fatedier/frp/client"
 	"github.com/fatedier/frp/pkg/auth"
 	"github.com/fatedier/frp/pkg/config/source"
@@ -40,7 +40,7 @@ import (
 
 func skipUpstreamBug(t *testing.T, issue int, symptom string) {
 	t.Helper()
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skipf("upstream bug in fatedier/frp ffbcb41 (also v0.73.0), https://github.com/fatedier/frp/issues/%d: %s", issue, symptom)
 	}
 }

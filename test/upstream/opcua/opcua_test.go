@@ -17,7 +17,7 @@ import (
 
 func skipOPCUABug(t *testing.T, issue, symptom string) {
 	t.Helper()
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in gopcua/opcua v0.9.6, " + issue + ": " + symptom)
 	}
 }

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/stretchr/testify/assert"
@@ -41,7 +41,7 @@ func TestGoIMAPIDResponseList(t *testing.T) {
 // readESearchResponse, which then calls dec.SP() again and returns early,
 // failing on every ESEARCH response that omits the optional (TAG ...) pair.
 func TestGoIMAPESearchWithoutCorrelator(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in emersion/go-imap v2.0.0-beta.10, not reported yet: imapclient fails on valid ESEARCH responses without the optional (TAG ...) correlator")
 	}
 	client := dialIMAP(t, "* OK [CAPABILITY IMAP4rev2] Ready\r\n", func(w io.Writer, tag, line string) {
@@ -81,7 +81,7 @@ func TestGoIMAPStatusInboxCaseInsensitive(t *testing.T) {
 // than N bytes, so msg.Collect returns a truncated body with a nil error (and
 // races with handleFetch on the shared bufio.Reader during discard).
 func TestGoIMAPTruncatedFetchLiteralErrors(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/emersion/go-imap/pull/780")
 	}
 	serverConn, clientConn := wiretest.NewPipePair()

@@ -11,7 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/raft"
 	"github.com/stretchr/testify/assert"
@@ -141,7 +141,7 @@ func TestRaftLeaderSilentDuringSnapshot(t *testing.T) {
 		{"during the snapshot", snapshotSize / 4},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.silentAt < snapshotSize && os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+			if tt.silentAt < snapshotSize && os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 				t.Skip("upstream bug in hashicorp/raft v1.8.0, https://github.com/hashicorp/raft/issues/779: a follower that receives a snapshot from a silent leader cannot vote")
 			}
 			synctest.Test(t, func(t *testing.T) {
@@ -201,7 +201,7 @@ func TestRaftLeaderSilentDuringSnapshot(t *testing.T) {
 // shut down, nobody reads that channel, and Error never returns. A program
 // that lets its reads finish before it exits then does not exit.
 func TestRaftVerifyLeaderDuringShutdown(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in hashicorp/raft v1.8.0, not reported yet: VerifyLeader blocks forever when the server shuts down")
 	}
 	// No synctest: the blocked goroutines would keep the bubble from ending.

@@ -3,7 +3,7 @@ package explore_test
 import (
 	"testing"
 
-	"github.com/amikai/testkit/internal/leaktest"
+	"github.com/amikai/antlion/internal/leaktest"
 )
 
 func TestMain(m *testing.M) {

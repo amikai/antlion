@@ -6,8 +6,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/snmptest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/snmptest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/gosnmp/gosnmp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

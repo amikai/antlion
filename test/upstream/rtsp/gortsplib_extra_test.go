@@ -10,8 +10,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/wrap"
 	"github.com/bluenviron/gortsplib/v5"
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/conn"
@@ -24,7 +24,7 @@ import (
 // TestBug1c_ClientPortOverflowServer checks whether Server accepts out-of-range
 // UDP client_port values (e.g. 70000-70001).
 func TestGortsplibClientPortOverflowServer(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in bluenviron/gortsplib/v5 e6753c8, not reported yet: server accepts UDP client_port > 65535")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -105,7 +105,7 @@ func TestGortsplibClientPortOverflowServer(t *testing.T) {
 
 // TestBug1d_Interleaved255WrapsRTCPToChannel0 checks interleaved=255-256 colliding RTCP with media0 channel 0.
 func TestGortsplibInterleaved255WrapsRTCPToChannel0(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in bluenviron/gortsplib/v5 e6753c8, not reported yet: server accepts interleaved=255-256 alongside 0-1")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -189,7 +189,7 @@ func TestGortsplibInterleaved255WrapsRTCPToChannel0(t *testing.T) {
 // TestBug20_ServerCloseBlocksOnStalledPeer checks whether Server.Close() blocks for
 // WriteTimeout when a client stops reading during an in-flight response.
 func TestGortsplibServerCloseBlocksOnStalledPeer(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in bluenviron/gortsplib/v5 e6753c8, not reported yet: Server.Close blocks for full WriteTimeout on stalled peer")
 	}
 	synctest.Test(t, func(t *testing.T) {

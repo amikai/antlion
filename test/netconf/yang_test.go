@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"nemith.io/netconf/rpc"
 
-	"github.com/amikai/testkit/netconftest"
+	"github.com/amikai/antlion/netconftest"
 )
 
 const netconfRouterYANG = `module example-router {

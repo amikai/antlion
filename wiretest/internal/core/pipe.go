@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/antlion/internal/lock"
 )
 
 // DefaultPipeBufSize is the default per-direction single-pool buffer capacity (256 KiB).

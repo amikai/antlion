@@ -1,5 +1,5 @@
-//go:build testkit_deadlock
+//go:build antlion_deadlock
 
 package lock
 
-var _ = useGoCTestRunCmdDeadlocktestInsteadOfBareTagsTestkitDeadlock
+var _ = useGoCTestRunCmdDeadlocktestInsteadOfBareTagsAntlionDeadlock

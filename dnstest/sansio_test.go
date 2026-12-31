@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/internal/nettest"
+	"github.com/amikai/antlion/internal/nettest"
 )
 
 func TestSansIOCoreHasNoIOOrClockDependencies(t *testing.T) {
@@ -32,7 +32,7 @@ func TestSansIOCoreHasNoIOOrClockDependencies(t *testing.T) {
 		"log":         true,
 		"testing":     true,
 		"sync":        true,
-		"github.com/amikai/testkit/internal/lock": true,
+		"github.com/amikai/antlion/internal/lock": true,
 	}
 
 	forbiddenTimeCalls := map[string]bool{

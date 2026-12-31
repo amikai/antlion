@@ -25,8 +25,8 @@ import (
 	gridx "github.com/grid-x/modbus"
 	"pgregory.net/rapid"
 
-	"github.com/amikai/testkit/modbustest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/modbustest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 type modbusDSTPKI struct {
@@ -296,7 +296,7 @@ func runModbusDST(t *testing.T, seed uint64, steps int) modbusSimResult {
 		applyGeneration := func(gen int) {
 			genWords := encodeModbusDSTGenRegs(gen)
 			devObjs := map[uint8]string{
-				0x00: "testkit",
+				0x00: "antlion",
 				0x01: "modbustest-dst",
 				0x02: fmt.Sprintf("gen-%d", gen),
 				0x80: extBanner,

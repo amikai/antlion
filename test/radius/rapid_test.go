@@ -17,8 +17,8 @@ import (
 	"layeh.com/radius/vendors/microsoft"
 	"pgregory.net/rapid"
 
-	"github.com/amikai/testkit/radiustest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/radiustest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 type modelUser struct {

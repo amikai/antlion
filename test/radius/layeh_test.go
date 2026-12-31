@@ -16,7 +16,7 @@ import (
 	"layeh.com/radius/rfc2869"
 	"layeh.com/radius/vendors/microsoft"
 
-	"github.com/amikai/testkit/radiustest"
+	"github.com/amikai/antlion/radiustest"
 )
 
 func mustDecodeHex16(t *testing.T, s string) [16]byte {

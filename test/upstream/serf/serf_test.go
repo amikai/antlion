@@ -11,7 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/hashicorp/memberlist"
 	"github.com/hashicorp/serf/serf"
 	"github.com/stretchr/testify/require"
@@ -131,7 +131,7 @@ func stop(members ...*serf.Serf) {
 // member lists anyway and never add it back, while memberlist below still counts
 // it as alive.
 func TestSerfPrunedLiveMemberRejoins(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in hashicorp/serf v0.11.0, not reported yet: a live member stays missing after force-leave -prune")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -161,7 +161,7 @@ func TestSerfPrunedLiveMemberRejoins(t *testing.T) {
 // and exit." When two members have the same name and there is no third member to
 // vote, neither has a majority, and both exit.
 func TestSerfNameConflictWithoutVotes(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in hashicorp/serf v0.11.0, not reported yet: a name conflict between the only two members shuts both down")
 	}
 	synctest.Test(t, func(t *testing.T) {

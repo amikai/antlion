@@ -17,8 +17,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/amikai/testkit/netconftest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/netconftest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 const subscribe = `<create-subscription xmlns="urn:ietf:params:xml:ns:netconf:notification:1.0"/>`

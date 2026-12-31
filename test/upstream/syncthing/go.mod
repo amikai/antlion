@@ -1,13 +1,13 @@
 // A module of its own: Syncthing is a program and pulls in many modules that
 // the other tests do not need.
-module github.com/amikai/testkit/test/upstream/syncthing
+module github.com/amikai/antlion/test/upstream/syncthing
 
 go 1.27.5
 
-replace github.com/amikai/testkit => ../../../
+replace github.com/amikai/antlion => ../../../
 
 require (
-	github.com/amikai/testkit v0.0.0-00010101000000-000000000000
+	github.com/amikai/antlion v0.0.0-00010101000000-000000000000
 	github.com/stretchr/testify v1.12.1
 	github.com/syncthing/syncthing v1.30.0-rc.1.0.20261208095134-4c7658921531
 )

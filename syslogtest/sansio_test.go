@@ -26,7 +26,7 @@ func TestSansIOCoreHasNoIOOrClockDependencies(t *testing.T) {
 		"log":         true,
 		"testing":     true,
 		"sync":        true,
-		"github.com/amikai/testkit/internal/lock": true,
+		"github.com/amikai/antlion/internal/lock": true,
 	}
 
 	forbiddenTimeCalls := map[string]bool{

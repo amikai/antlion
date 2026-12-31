@@ -14,8 +14,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/restconftest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/restconftest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func TestHandlerRawBytesAndEscapedPath(t *testing.T) {

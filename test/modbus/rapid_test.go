@@ -18,8 +18,8 @@ import (
 
 	"pgregory.net/rapid"
 
-	"github.com/amikai/testkit/modbustest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/modbustest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 type mbTransportMode uint8
@@ -313,7 +313,7 @@ func (m *modbusStateMachine) effectiveDeviceID() map[uint8]string {
 		return m.deviceID
 	}
 	return map[uint8]string{
-		0x00: "testkit",
+		0x00: "antlion",
 		0x01: "modbustest",
 		0x02: "v1.0",
 	}

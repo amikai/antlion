@@ -11,7 +11,7 @@ import (
 	"github.com/ThreeDotsLabs/watermill"
 	"github.com/ThreeDotsLabs/watermill-kafka/v3/pkg/kafka"
 	"github.com/ThreeDotsLabs/watermill/message"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/twmb/franz-go/pkg/kfake"
@@ -32,7 +32,7 @@ func TestKafkaPartitionAfterOutage(t *testing.T) {
 		{name: "long outage", outage: 3 * time.Second},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.outage > time.Second && os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+			if tt.outage > time.Second && os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 				t.Skip("upstream bug in ThreeDotsLabs/watermill-kafka v3.1.4, https://github.com/ThreeDotsLabs/watermill/issues/726: a subscriber without a consumer group stops for good once its unread errors fill a channel")
 			}
 			k := newKafka(t, 1)
@@ -69,7 +69,7 @@ func TestKafkaPartitionOffsetOutOfRange(t *testing.T) {
 		{name: "out of range", deleted: 2},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.deleted > 0 && os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+			if tt.deleted > 0 && os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 				t.Skip("upstream bug in ThreeDotsLabs/watermill-kafka v3.1.4, https://github.com/ThreeDotsLabs/watermill/issues/727: a subscriber without a consumer group never consumes a partition again after its offset was out of range")
 			}
 			k := newKafka(t, 2)

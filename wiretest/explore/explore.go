@@ -19,9 +19,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/internal/lock"
-	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/internal/streamctl"
+	"github.com/amikai/antlion/internal/lock"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/internal/streamctl"
 )
 
 const (
@@ -2054,10 +2054,10 @@ func stripRangeSuffix(fn string) string {
 }
 
 const (
-	explorePkgPrefix     = "github.com/amikai/testkit/wiretest/explore."
-	wiretestPkgPrefix    = "github.com/amikai/testkit/wiretest."
-	wiretestSubPkgPrefix = "github.com/amikai/testkit/wiretest/"
-	scenarioEntryFunc    = "github.com/amikai/testkit/wiretest/explore.runScenario"
+	explorePkgPrefix     = "github.com/amikai/antlion/wiretest/explore."
+	wiretestPkgPrefix    = "github.com/amikai/antlion/wiretest."
+	wiretestSubPkgPrefix = "github.com/amikai/antlion/wiretest/"
+	scenarioEntryFunc    = "github.com/amikai/antlion/wiretest/explore.runScenario"
 )
 
 func externalCallerFrame(helpers map[string]struct{}, forFaultPoint bool) runtime.Frame {

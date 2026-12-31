@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/dnstest"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/dnstest"
+	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func TestAdguardDNSProxyUpstreamInterop(t *testing.T) {

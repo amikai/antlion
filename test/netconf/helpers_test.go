@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/netconftest"
+	"github.com/amikai/antlion/netconftest"
 )
 
 const (

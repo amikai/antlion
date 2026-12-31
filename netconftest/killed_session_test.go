@@ -10,7 +10,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/amikai/testkit/netconftest"
+	"github.com/amikai/antlion/netconftest"
 )
 
 // pauseableConn lets a test pause server-side Reads to model an in-flight

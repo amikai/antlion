@@ -25,8 +25,8 @@ import (
 
 	"pgregory.net/rapid"
 
-	"github.com/amikai/testkit/tacacstest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/tacacstest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 var (

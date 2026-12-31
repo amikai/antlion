@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/go-mysql-org/go-mysql/replication"
 	"github.com/go-mysql-org/go-mysql/server"
@@ -222,7 +222,7 @@ func TestBackupHealthy(t *testing.T) {
 // follow over the transactions at its beginning. StartBackup returns no error,
 // and mysqlbinlog cannot read the file.
 func TestBackupSurvivesReconnect(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in go-mysql-org/go-mysql v1.17.1, https://github.com/go-mysql-org/go-mysql/issues/1308: a reconnect during StartBackup overwrites the start of the backup file")
 	}
 	requireBinlog(t, backup(t, true, false))
@@ -232,7 +232,7 @@ func TestBackupSurvivesReconnect(t *testing.T) {
 // to replicate. They are not part of the binlog, but the backup writes them to
 // the file, which mysqlbinlog then cannot read.
 func TestBackupLeavesOutHeartbeats(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in go-mysql-org/go-mysql v1.17.1, https://github.com/go-mysql-org/go-mysql/issues/1309: StartBackup writes heartbeat events to the backup file")
 	}
 	requireBinlog(t, backup(t, false, true))
@@ -297,7 +297,7 @@ func TestSyncReconnects(t *testing.T) {
 // semi-sync there is no attempt at all if the connection breaks before the
 // syncer has acknowledged an event: the failed ACK ends the stream.
 func TestSemiSyncReconnects(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in go-mysql-org/go-mysql v1.17.1, https://github.com/go-mysql-org/go-mysql/issues/1310: a semi-sync ACK on a broken connection ends the stream instead of reconnecting")
 	}
 	n, err := syncOverReset(t, true)

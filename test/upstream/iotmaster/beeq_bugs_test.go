@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/wrap"
 
 	"github.com/god-jason/iot-master/pkg/beeq"
 )

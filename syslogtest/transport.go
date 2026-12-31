@@ -3,7 +3,7 @@ package syslogtest
 import (
 	"net"
 
-	"github.com/amikai/testkit/internal/nettest"
+	"github.com/amikai/antlion/internal/nettest"
 )
 
 const readBufferSize = 65536

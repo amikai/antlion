@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
 
-	"github.com/amikai/testkit/sshtest"
+	"github.com/amikai/antlion/sshtest"
 )
 
 // newExecServer returns a server that knows "show version" and fails "reload"

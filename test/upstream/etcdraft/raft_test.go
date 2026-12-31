@@ -11,7 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.etcd.io/raft/v3"
@@ -54,7 +54,7 @@ func panicOf(f func()) (p any) {
 // then panics at the first committed entry or, when Config.Applied is set, never
 // hands out a committed entry. etcd's raft v3.5 accepts 0.
 func TestMaxSizePerMsgZero(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in etcd-io/raft v3.7.0, https://github.com/etcd-io/raft/issues/573: MaxSizePerMsg 0 panics or stops applying entries")
 	}
 	for _, applied := range []uint64{0, 1} {
@@ -87,7 +87,7 @@ func TestMaxSizePerMsgZero(t *testing.T) {
 // but raft panics when it is above the commit index that is on disk.
 // https://github.com/etcd-io/raft/pull/300 discusses the same gap for MustSync.
 func TestRestartAfterLostCommitIndex(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in etcd-io/raft v3.7.0, https://github.com/etcd-io/raft/issues/574: a node cannot restart when the commit index was not durable")
 	}
 	s := newStorage(t, 1)
@@ -216,7 +216,7 @@ func (p *peer) close() {
 // leader. Without StepDownOnRemoval, node 1 repeats the commit index, and they
 // elect one once node 1 is switched off.
 func TestLeaderRemovalLosesCommitIndex(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in etcd-io/raft v3.7.0, not reported yet: no leader after a removed leader steps down before the others know")
 	}
 	for _, stepDown := range []bool{false, true} {

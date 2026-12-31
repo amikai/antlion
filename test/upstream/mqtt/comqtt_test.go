@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	v5 "github.com/eclipse/paho.golang/packets"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
@@ -28,7 +28,7 @@ import (
 // PUBACK. MQTT 5, 4.1: the session state in the server includes "QoS 1 and QoS 2
 // messages pending transmission to the Client".
 func TestComqttQueuedMessageSurvivesRestart(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in wind-c/comqtt v2.6.8, https://github.com/wind-c/comqtt/issues/243: messages queued for an offline subscriber are lost when a broker with the Redis hook restarts")
 	}
 	store := miniredis.RunT(t)
@@ -64,7 +64,7 @@ func TestComqttQueuedMessageSurvivesRestart(t *testing.T) {
 // in 16 bits. With a Keep Alive of 43691 seconds the result is 0, so it closes the
 // connection at once. Every value above 43690 gives a limit that is too short.
 func TestComqttLongKeepAlive(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in wind-c/comqtt v2.6.8, not reported yet: a Keep Alive above 43690 seconds overflows, so the broker closes healthy connections early")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -81,7 +81,7 @@ func TestComqttLongKeepAlive(t *testing.T) {
 // a Reason Code of 128 or greater from the Client." The broker gives the client a
 // free slot whenever the client finishes a QoS 2 message of its own.
 func TestComqttReceiveMaximumWithOwnQoS2(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in wind-c/comqtt v2.6.8, not reported yet: a client that publishes with QoS 2 gets more unacknowledged messages than its Receive Maximum")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -105,7 +105,7 @@ func TestComqttReceiveMaximumWithOwnQoS2(t *testing.T) {
 // each message that has to wait for a free Receive Maximum slot, and then sends it
 // with its full original interval.
 func TestComqttExpiryBehindReceiveMaximum(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in wind-c/comqtt v2.6.8, not reported yet: an offline client later gets expired messages, once more messages wait than its Receive Maximum")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -166,7 +166,7 @@ func TestComqttQoS2AfterBrokenConnection(t *testing.T) {
 // while another client publishes, a slot gets lost. Soon none is left, and the
 // subscriber gets no more messages, although it has confirmed all of them.
 func TestComqttReceiveMaximumStall(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in wind-c/comqtt v2.6.8, https://github.com/wind-c/comqtt/issues/247: a subscriber with Receive Maximum 1 stops getting messages under load, although it confirms each one")
 	}
 	dial := comqttOnLoopback(t)
@@ -189,7 +189,7 @@ func TestComqttReceiveMaximumStall(t *testing.T) {
 // CONNACK, the broker throws the session away. The client loses its subscriptions
 // and all waiting messages.
 func TestComqttSessionAfterBrokenReconnect(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in wind-c/comqtt v2.6.8, https://github.com/wind-c/comqtt/issues/244: a session with its subscriptions and messages is gone after one reconnect that breaks before the CONNACK")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -215,7 +215,7 @@ func TestComqttSessionAfterBrokenReconnect(t *testing.T) {
 // when it finds no client for the subscription. It drops each message that arrives
 // then, although the publisher gets a PUBACK.
 func TestComqttMessagesDuringReconnect(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in wind-c/comqtt v2.6.8, https://github.com/wind-c/comqtt/issues/245: QoS 1 messages published while the subscriber reconnects to its session are lost")
 	}
 	dial := comqttOnLoopback(t)

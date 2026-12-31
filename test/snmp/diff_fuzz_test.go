@@ -10,7 +10,7 @@ import (
 
 	"github.com/gosnmp/gosnmp"
 
-	"github.com/amikai/testkit/snmptest"
+	"github.com/amikai/antlion/snmptest"
 )
 
 type fuzzByteReader struct {

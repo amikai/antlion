@@ -1,13 +1,13 @@
 // A module of its own: imroc/req v3.61.0 does not build with the quic-go version
 // that the other tests need (https://github.com/imroc/req/issues/549).
-module github.com/amikai/testkit/test/upstream/http
+module github.com/amikai/antlion/test/upstream/http
 
 go 1.27.5
 
-replace github.com/amikai/testkit => ../../../
+replace github.com/amikai/antlion => ../../../
 
 require (
-	github.com/amikai/testkit v0.0.0-00010101000000-000000000000
+	github.com/amikai/antlion v0.0.0-00010101000000-000000000000
 	github.com/failsafe-go/failsafe-go v0.9.9
 	github.com/go-resty/resty/v2 v2.17.2
 	github.com/hashicorp/go-retryablehttp v0.7.8

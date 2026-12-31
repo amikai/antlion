@@ -15,7 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/internal/nettest"
+	"github.com/amikai/antlion/internal/nettest"
 )
 
 type stubAddr string
@@ -194,8 +194,8 @@ func TestAddrToAddrPortAndDialableAddr(t *testing.T) {
 	if got := nettest.DialableAddr(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 2), Port: 5143}); got != "127.0.0.2:5143" {
 		t.Fatalf("DialableAddr(127.0.0.2:5143) = %q; want 127.0.0.2:5143", got)
 	}
-	if got := nettest.DialableAddr(stubAddr("/tmp/testkit.sock")); got != "/tmp/testkit.sock" {
-		t.Fatalf("DialableAddr(unix) = %q; want /tmp/testkit.sock", got)
+	if got := nettest.DialableAddr(stubAddr("/tmp/antlion.sock")); got != "/tmp/antlion.sock" {
+		t.Fatalf("DialableAddr(unix) = %q; want /tmp/antlion.sock", got)
 	}
 }
 

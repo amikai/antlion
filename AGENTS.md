@@ -29,4 +29,4 @@
 ## Code and test conventions
 
 - In root non-test files, `TestNoDirectSyncMutexInRootModule` requires `internal/lock` in place of `sync.Mutex` and `sync.RWMutex`. Use `lock.ChanMutex` when a lock is held across blocking stream operations or virtual delays so `testing/synctest` waiters stay durably blocked.
-- Keep open upstream bug tests under `test/upstream/` skipped unless `TESTKIT_UPSTREAM_BUGS` is set, and record each entry in `BUGS_FOUND.txt`.
+- Keep open upstream bug tests under `test/upstream/` skipped unless `ANTLION_UPSTREAM_BUGS` is set, and record each entry in `BUGS_FOUND.txt`.

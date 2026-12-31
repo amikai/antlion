@@ -25,7 +25,7 @@ const (
 // decompressed. The client joins them, but then passes the first packet, header
 // included, to bzip2 instead of the joined payload.
 func TestA2SCompressedSplitResponse(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in rumblefrog/go-a2s v1.0.3, not reported yet: a compressed response in several packets cannot be read")
 	}
 	server, err := net.ListenPacket("udp", "127.0.0.1:0")

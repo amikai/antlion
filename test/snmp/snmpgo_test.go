@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/snmptest"
+	"github.com/amikai/antlion/snmptest"
 )
 
 func openSNMPGo(t *testing.T, args snmpgo.SNMPArguments) *snmpgo.SNMP {
@@ -50,7 +50,7 @@ func TestSNMPGoAgentV1(t *testing.T) {
 		assert.Equal(t, oidSysDescr, vbs[0].Oid.String())
 		descr, ok := vbs[0].Variable.(*snmpgo.OctetString)
 		require.True(t, ok, "expected *snmpgo.OctetString, got %T", vbs[0].Variable)
-		assert.Equal(t, []byte("testkit-snmp-agent"), descr.Value)
+		assert.Equal(t, []byte("antlion-snmp-agent"), descr.Value)
 
 		assert.Equal(t, oidTypeInt, vbs[1].Oid.String())
 		intVal, ok := vbs[1].Variable.(*snmpgo.Integer)
@@ -195,7 +195,7 @@ func TestSNMPGoAgentV2c(t *testing.T) {
 		assert.Equal(t, oidSysDescr, vbs[2].Oid.String())
 		descr, ok := vbs[2].Variable.(*snmpgo.OctetString)
 		require.True(t, ok, "expected *snmpgo.OctetString, got %T", vbs[2].Variable)
-		assert.Equal(t, []byte("testkit-snmp-agent"), descr.Value)
+		assert.Equal(t, []byte("antlion-snmp-agent"), descr.Value)
 	})
 
 	t.Run("getnext_getbulk_and_bulkwalk_order", func(t *testing.T) {
@@ -282,7 +282,7 @@ func TestSNMPGoAgentV2c(t *testing.T) {
 			require.Len(t, pdu.VarBinds(), 1)
 			descr, ok := pdu.VarBinds()[0].Variable.(*snmpgo.OctetString)
 			require.True(t, ok)
-			assert.Equal(t, []byte("testkit-snmp-agent"), descr.Value)
+			assert.Equal(t, []byte("antlion-snmp-agent"), descr.Value)
 			assert.GreaterOrEqual(t, len(agent.Requests()), 2)
 		})
 
@@ -322,7 +322,7 @@ func TestSNMPGoAgentV3(t *testing.T) {
 		require.Len(t, pdu.VarBinds(), 1)
 		descr, ok := pdu.VarBinds()[0].Variable.(*snmpgo.OctetString)
 		require.True(t, ok)
-		assert.Equal(t, []byte("testkit-snmp-agent"), descr.Value)
+		assert.Equal(t, []byte("antlion-snmp-agent"), descr.Value)
 	})
 
 	authCases := []struct {
@@ -360,7 +360,7 @@ func TestSNMPGoAgentV3(t *testing.T) {
 
 			descr, ok := vbs[0].Variable.(*snmpgo.OctetString)
 			require.True(t, ok)
-			assert.Equal(t, []byte("testkit-snmp-agent"), descr.Value)
+			assert.Equal(t, []byte("antlion-snmp-agent"), descr.Value)
 
 			cnt64, ok := vbs[1].Variable.(*snmpgo.Counter64)
 			require.True(t, ok)
@@ -414,7 +414,7 @@ func TestSNMPGoAgentV3(t *testing.T) {
 
 			descr, ok := vbs[0].Variable.(*snmpgo.OctetString)
 			require.True(t, ok)
-			assert.Equal(t, []byte("testkit-snmp-agent"), descr.Value)
+			assert.Equal(t, []byte("antlion-snmp-agent"), descr.Value)
 
 			ipVal, ok := vbs[1].Variable.(*snmpgo.Ipaddress)
 			require.True(t, ok)

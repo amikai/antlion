@@ -12,8 +12,8 @@ import (
 	"golang.org/x/crypto/ssh"
 	"pgregory.net/rapid"
 
-	"github.com/amikai/testkit/netconftest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/netconftest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 const (

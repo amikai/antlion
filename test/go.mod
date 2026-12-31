@@ -1,8 +1,8 @@
-module github.com/amikai/testkit/test
+module github.com/amikai/antlion/test
 
 go 1.27.5
 
-replace github.com/amikai/testkit => ../
+replace github.com/amikai/antlion => ../
 
 require (
 	codeberg.org/miekg/dns v0.6.158
@@ -14,7 +14,7 @@ require (
 	github.com/Juniper/go-netconf v0.3.1
 	github.com/RackSec/srslog v0.0.0-20180709174129-a4725f04ec91
 	github.com/alicebob/miniredis/v2 v2.41.0
-	github.com/amikai/testkit v0.0.0-00010101000000-000000000000
+	github.com/amikai/antlion v0.0.0-00010101000000-000000000000
 	github.com/anishathalye/porcupine v1.3.1
 	github.com/apache/pulsar-client-go v0.21.0
 	github.com/appleboy/easyssh-proxy v1.5.4

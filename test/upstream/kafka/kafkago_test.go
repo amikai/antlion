@@ -9,7 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/segmentio/kafka-go"
 	"github.com/segmentio/kafka-go/sasl/plain"
 	"github.com/stretchr/testify/assert"
@@ -20,7 +20,7 @@ import (
 // SASL exchange is part of it, so a broker that accepts the connection but never
 // answers must not block the caller for longer.
 func TestKafkaGoDialSASLTimeout(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/segmentio/kafka-go/issues/1485")
 	}
 	const timeout = 3 * time.Second

@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	gomail "github.com/wneessen/go-mail"
 
-	"github.com/amikai/testkit/smtptest"
+	"github.com/amikai/antlion/smtptest"
 )
 
 func newSizedServer(t *testing.T, maxBytes int64) *smtptest.Server {

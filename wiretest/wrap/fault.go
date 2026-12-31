@@ -8,9 +8,9 @@ import (
 	"os"
 	"time"
 
-	"github.com/amikai/testkit/internal/lock"
-	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/internal/streamctl"
+	"github.com/amikai/antlion/internal/lock"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/internal/streamctl"
 )
 
 // PacketFault configures deterministic faults for a [PacketConn].

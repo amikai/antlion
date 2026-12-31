@@ -30,7 +30,7 @@ func rawEasySSH(t *testing.T, addr string, key ssh.PublicKey) *easyssh.MakeConfi
 // Connect returns no client on failure, so only easyssh can close the
 // connection.
 func TestEasySSHClosesConnectionWhenSessionFails(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/appleboy/easyssh-proxy/issues/106")
 	}
 	for _, tc := range []struct {
@@ -73,7 +73,7 @@ func TestEasySSHClosesConnectionWhenSessionFails(t *testing.T) {
 }
 
 func TestEasySSHTimeoutWithoutExitStatus(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/appleboy/easyssh-proxy/issues/105")
 	}
 	for _, tc := range []struct {

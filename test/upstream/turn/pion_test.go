@@ -8,7 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/pion/logging"
 	"github.com/pion/turn/v5"
 	"github.com/stretchr/testify/assert"
@@ -24,7 +24,7 @@ import (
 // 8, suggests that "the client refresh the allocation roughly 1 minute before
 // it expires".
 func TestPionRelaySurvivesShortOutage(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream problem in pion/turn v5.1.5, https://github.com/pion/turn/issues/641: a refresh that fails is not retried before the allocation expires, so a 12-second outage kills the relay minutes later")
 	}
 	synctest.Test(t, func(t *testing.T) {

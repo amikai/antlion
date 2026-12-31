@@ -5,7 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/amikai/testkit/dnstest"
+	"github.com/amikai/antlion/dnstest"
 )
 
 // answerOtherName makes srv answer every query with the question and the

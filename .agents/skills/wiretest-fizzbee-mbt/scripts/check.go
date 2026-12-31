@@ -40,7 +40,7 @@ type coveredFile struct {
 }
 
 var coveredFiles = []coveredFile{
-	{path: "wiretest/net.go", sha256: "996a8760ec40362178ecff4449cf042f19d206f471c6dab199d4585c012f9593"},
+	{path: "wiretest/net.go", sha256: "ce1a58b4e622104d791d5da8ac64f868ee8132a2578050254cbed85dc657c22a"},
 }
 
 type archiveSpec struct {
@@ -222,7 +222,7 @@ func resolvePaths() (repoRoot, skillDir string, err error) {
 
 func prepareStageDir(repoRoot, exportDir string) (string, func(), error) {
 	if exportDir == "" {
-		tmp, err := os.MkdirTemp("", "testkit-wiretest-fizzbee-*")
+		tmp, err := os.MkdirTemp("", "antlion-wiretest-fizzbee-*")
 		if err != nil {
 			return "", nil, err
 		}
@@ -281,12 +281,12 @@ func checkCoveredDigests(repoRoot string, strict bool) (string, error) {
 
 func cacheDir() string {
 	if home, err := os.UserHomeDir(); err == nil {
-		return filepath.Join(home, ".cache", "testkit-fizzbee")
+		return filepath.Join(home, ".cache", "antlion-fizzbee")
 	}
 	if base, err := os.UserCacheDir(); err == nil {
-		return filepath.Join(base, "testkit-fizzbee")
+		return filepath.Join(base, "antlion-fizzbee")
 	}
-	return filepath.Join(os.TempDir(), "testkit-fizzbee")
+	return filepath.Join(os.TempDir(), "antlion-fizzbee")
 }
 
 func resolveFizzBinary() (string, error) {
@@ -597,7 +597,7 @@ func runFizzModelCheck(ctx context.Context, fizzBin, stagedSpec, outDir string) 
 }
 
 func verifyScaffold(ctx context.Context, fizzBin, skillDir string) error {
-	tmpRoot, err := os.MkdirTemp("", "testkit-fizzbee-scaffold-*")
+	tmpRoot, err := os.MkdirTemp("", "antlion-fizzbee-scaffold-*")
 	if err != nil {
 		return err
 	}
@@ -727,7 +727,7 @@ func runMBTSuite(ctx context.Context, skillDir, serverBin, runnerBin, outDir, ab
 		return err
 	}
 
-	srvLogFile, err := os.CreateTemp("", "testkit-fizzbee-mbt-server-*.log")
+	srvLogFile, err := os.CreateTemp("", "antlion-fizzbee-mbt-server-*.log")
 	if err != nil {
 		return fmt.Errorf("create server log file: %w", err)
 	}

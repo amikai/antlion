@@ -1,16 +1,25 @@
-# testkit
+<p align="center">
+  <img src="docs/antlion.svg" width="120" alt="antlion">
+</p>
 
-[![go.dev reference](https://img.shields.io/badge/go.dev-reference-007d9c?logo=go&logoColor=white&style=flat-square)](https://pkg.go.dev/github.com/amikai/testkit)
-[![Latest Release](https://img.shields.io/github/v/release/amikai/testkit?style=flat-square)](https://github.com/amikai/testkit/releases/latest)
-[![Build Status](https://github.com/amikai/testkit/actions/workflows/main.yml/badge.svg?branch=main)](https://github.com/amikai/testkit/actions/workflows/main.yml)
+<h1 align="center">antlion</h1>
 
-Deterministic virtual networking and fault injection for Go's `testing/synctest` ([`wiretest`](./wiretest)), plus 11 `httptest`-style network protocol test doubles. Testing third-party Go clients against it has turned up [216 bugs across 82 Go repositories](#bugs-found-in-real-go-clients).
+<p align="center">
+  <a href="https://pkg.go.dev/github.com/amikai/antlion"><img src="https://img.shields.io/badge/go.dev-reference-007d9c?logo=go&logoColor=white&style=flat-square" alt="go.dev reference"></a>
+  <a href="https://github.com/amikai/antlion/releases/latest"><img src="https://img.shields.io/github/v/release/amikai/antlion?style=flat-square" alt="Latest Release"></a>
+  <a href="https://github.com/amikai/antlion/actions/workflows/main.yml"><img src="https://img.shields.io/github/actions/workflow/status/amikai/antlion/main.yml?branch=main&style=flat-square&label=build" alt="Build Status"></a>
+</p>
+
+<p align="center">
+  Deterministic virtual networking and fault injection for Go's <code>testing/synctest</code> (<a href="./wiretest"><code>wiretest</code></a>), plus 11 <code>httptest</code>-style protocol test doubles.<br>
+  Named for the ambush predator in a sand pit, it turns virtual time into a repeatable hourglass for finding <a href="#bugs-found-in-real-go-clients">216 bugs across 82 Go repositories</a>.
+</p>
 
 The root module requires Go 1.26+ and depends only on the Go standard library and `golang.org/x`. `wiretest` has zero external dependencies.
 
 ## Bugs found in real Go clients
 
-Running third-party Go clients against `wiretest` and the protocol doubles has turned up **216 bugs across 82 Go repositories** (128 reported upstream). Every case is tracked in [`BUGS_FOUND.txt`](./BUGS_FOUND.txt) with regression tests in [`test/upstream`](./test/upstream) (open bugs stay skipped unless `TESTKIT_UPSTREAM_BUGS=1` is set).
+Running third-party Go clients against `wiretest` and the protocol doubles has turned up **216 bugs across 82 Go repositories** (128 reported upstream). Every case is tracked in [`BUGS_FOUND.txt`](./BUGS_FOUND.txt) with regression tests in [`test/upstream`](./test/upstream) (open bugs stay skipped unless `ANTLION_UPSTREAM_BUGS=1` is set).
 
 Representative examples:
 
@@ -30,7 +39,7 @@ More runnable suites: [`test/examples/`](./test/examples) (client fault tests an
 
 - **Millisecond tests.** Virtual time skips idle waits, so 30-second timeouts, multi-minute outages, and retry backoffs finish in milliseconds without containers or `time.Sleep`.
 - **Drop-in wiring.** Pass `Host.DialContext` or `Net.DialContext` to standard-library or third-party Go clients with no production code changes.
-- **Seeded faults.** One seed gives each client the same packet loss, gray failures, and bimodal tail latency on every run. The seed does not fix goroutine scheduling order. Give links a small delay when a test depends on what arrives first ([details](https://pkg.go.dev/github.com/amikai/testkit/wiretest#hdr-Reproducible_event_order)).
+- **Seeded faults.** One seed gives each client the same packet loss, gray failures, and bimodal tail latency on every run. The seed does not fix goroutine scheduling order. Give links a small delay when a test depends on what arrives first ([details](https://pkg.go.dev/github.com/amikai/antlion/wiretest#hdr-Reproducible_event_order)).
 
 ```go
 func TestClientOutage(t *testing.T) {
@@ -93,7 +102,7 @@ func TestClientOutage(t *testing.T) {
 - **Seeded packet and stream faults.** Delay, jitter, bimodal tail latency, loss, duplication, truncation, corruption, stream segmentation, mid-connection disconnects, and TCP resets.
 - **Point-to-point wrappers.** Wrap virtual or real sockets directly for single-link faults (fail, stall, drop next reply, or reset) without a full switch.
 
-See the [wiretest package reference](https://pkg.go.dev/github.com/amikai/testkit/wiretest) for the full API and single-link wrapper examples.
+See the [wiretest package reference](https://pkg.go.dev/github.com/amikai/antlion/wiretest) for the full API and single-link wrapper examples.
 
 ![UDP packet routing through wiretest.Net and a three-agent SNMP failover test](docs/wiretest-gray-failure-flow.svg)
 
@@ -146,7 +155,7 @@ trap, err := recv.WaitFor(ctx, func(tr snmptest.Trap) bool {
 })
 ```
 
-Runnable GoDoc examples for every package live in each package's `example_test.go` and on [pkg.go.dev](https://pkg.go.dev/github.com/amikai/testkit).
+Runnable GoDoc examples for every package live in each package's `example_test.go` and on [pkg.go.dev](https://pkg.go.dev/github.com/amikai/antlion).
 
 ### Combining protocol doubles with `wiretest`
 
@@ -176,7 +185,7 @@ synctest.Test(t, func(t *testing.T) {
 
 ## Verification
 
-CI verifies `testkit` across four layers (full matrix and commands in [`.agents/verification/README.md`](./.agents/verification/README.md)):
+CI verifies `antlion` across four layers (full matrix and commands in [`.agents/verification/README.md`](./.agents/verification/README.md)):
 
 - **Formal models.** 8 TLA+ specifications and a FizzBee model with Go model-based tests run against real `wiretest.Net` instances inside `testing/synctest`.
 - **Model-to-code drift checks.** AST fact extraction runs on every PR, and weekly mutation suites verify that breaking lock-order, wakeup, or teardown guards fails TLC or `fizzbee-mbt`.

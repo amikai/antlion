@@ -12,7 +12,7 @@ a bounded comparison of NETCONF executions. They do not cover every Go execution
 Run from the repository root with Go and Java. Each TLA+ checker verifies its pinned
 TLC jar and downloads it if necessary. Use an absolute path for `TLA2TOOLS_JAR`
 when supplying the jar locally. The FizzBee checker verifies and downloads pinned
-`fizzbee` and `fizzbee-mbt` archives into `~/.cache/testkit-fizzbee`, or reads local
+`fizzbee` and `fizzbee-mbt` archives into `~/.cache/antlion-fizzbee`, or reads local
 archives from `FIZZBEE_ARCHIVE` and `FIZZBEE_MBT_ARCHIVE`.
 
 ```sh

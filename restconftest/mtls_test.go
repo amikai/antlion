@@ -15,8 +15,8 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/amikai/testkit/internal/tlstest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/internal/tlstest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func makeSelfSignedRESTCONFClientCert(t *testing.T, cn string) tls.Certificate {

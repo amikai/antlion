@@ -11,7 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/redis/go-redis/v9"
 	"github.com/redis/go-redis/v9/maintnotifications"
 	"github.com/stretchr/testify/assert"
@@ -126,7 +126,7 @@ func TestGoRedisPubSubReconnectAfterReset(t *testing.T) {
 // minute". A link that takes the PINGs but never answers them must therefore be
 // replaced.
 func TestGoRedisPubSubReconnectWithoutPong(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/redis/go-redis/issues/4620")
 	}
 	testPubSubReconnect(t, func(*wiretest.StreamConn) {})

@@ -22,11 +22,11 @@ jobs:
             .agents/skills/wiretest-fizzbee-mbt/mbt/go.sum
       - uses: actions/cache@v6
         with:
-          path: ~/.cache/testkit-tla
+          path: ~/.cache/antlion-tla
           key: tla2tools-v1.7.4
       - uses: actions/cache@v6
         with:
-          path: ~/.cache/testkit-fizzbee
+          path: ~/.cache/antlion-fizzbee
           key: fizzbee-v0.6.1-mbt-v0.2.0-${{ runner.os }}-${{ runner.arch }}
 
       - name: Check Go mutations against TLC and FizzBee

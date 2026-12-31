@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/amikai/testkit/snmptest"
+	"github.com/amikai/antlion/snmptest"
 )
 
 const (

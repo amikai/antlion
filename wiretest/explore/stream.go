@@ -13,10 +13,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/amikai/testkit/internal/lock"
-	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/internal/streamctl"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/internal/lock"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/internal/streamctl"
+	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 // FaultControl is the stream fault-control interface satisfied by

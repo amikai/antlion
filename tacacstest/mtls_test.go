@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/internal/tlstest"
-	"github.com/amikai/testkit/tacacstest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/internal/tlstest"
+	"github.com/amikai/antlion/tacacstest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func assertTACACSMTLSRejected(t *testing.T, addr string, cfg *tls.Config) {

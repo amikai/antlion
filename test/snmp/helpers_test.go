@@ -4,7 +4,7 @@ import (
 	"net/netip"
 	"testing"
 
-	"github.com/amikai/testkit/snmptest"
+	"github.com/amikai/antlion/snmptest"
 )
 
 const (
@@ -64,7 +64,7 @@ func newPopulatedAgent(t *testing.T) *snmptest.Agent {
 	agent.SetReadCommunity(testReadCommunity)
 	agent.SetWriteCommunity(testWriteCommunity)
 
-	agent.SetReadOnly(oidSysDescr, snmptest.OctetString("testkit-snmp-agent"))
+	agent.SetReadOnly(oidSysDescr, snmptest.OctetString("antlion-snmp-agent"))
 	agent.SetReadOnly(oidSysObjectID, snmptest.ObjectID("1.3.6.1.4.1.99999.0"))
 	agent.Set(oidSysUpTime, snmptest.TimeTicks(123456))
 	agent.Set(oidSysContact, snmptest.OctetString("ops@example.com"))

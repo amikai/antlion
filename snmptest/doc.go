@@ -48,8 +48,8 @@
 // # testing/synctest
 //
 // Inside a [testing/synctest] bubble, use the in-memory transports from
-// [github.com/amikai/testkit/wiretest] and fault-injection wrappers from
-// [github.com/amikai/testkit/wiretest/wrap]. Construct an [Agent] or [TrapReceiver]
+// [github.com/amikai/antlion/wiretest] and fault-injection wrappers from
+// [github.com/amikai/antlion/wiretest/wrap]. Construct an [Agent] or [TrapReceiver]
 // with [NewUnstartedAgent] or [NewUnstartedTrapReceiver] and assign a UDP
 // endpoint from wiretest.NewNet (via MustListenPacket) or
 // wiretest.NewPacketPair (optionally wrapped with wrap.WrapPacketConn) to

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/antlion/internal/lock"
 )
 
 type stallNotification struct {

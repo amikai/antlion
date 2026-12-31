@@ -9,7 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/eclipse/paho.golang/autopaho"
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
@@ -21,7 +21,7 @@ import (
 // server that is unreachable must not keep the client from the next one in
 // ServerUrls, also when AttemptConnection makes the connection.
 func TestAutopahoConnectTimeoutWithAttemptConnection(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in eclipse-paho/paho.golang v0.24.0, https://github.com/eclipse-paho/paho.golang/issues/383: ConnectTimeout does not reach AttemptConnection, so one unreachable server blocks the failover forever")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -48,7 +48,7 @@ func TestAutopahoConnectTimeoutWithAttemptConnection(t *testing.T) {
 // DISCONNECT packet will be passed", which is how a client asks the server to
 // publish its will. The server can only do so once the connection is gone.
 func TestAutopahoDisconnectWithoutPacket(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in eclipse-paho/paho.golang v0.24.0, https://github.com/eclipse-paho/paho.golang/issues/384: Disconnect leaves the connection open and keeps sending pings when DisconnectPacketBuilder returns nil")
 	}
 	synctest.Test(t, func(t *testing.T) {

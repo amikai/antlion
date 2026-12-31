@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/amikai/testkit/wiretest/explore"
+	"github.com/amikai/antlion/wiretest/explore"
 )
 
 func TestPlanRoundTripAndEscaping(t *testing.T) {

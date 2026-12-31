@@ -16,7 +16,7 @@ import (
 	"github.com/ThreeDotsLabs/watermill/message"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/alicebob/miniredis/v2/server"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -37,7 +37,7 @@ func TestRedisFanOutReconnect(t *testing.T) {
 		{name: "before the first message"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if !tt.first && os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+			if !tt.first && os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 				t.Skip("upstream bug in ThreeDotsLabs/watermill-redisstream v1.4.5, not reported yet: a fan-out subscriber that has received nothing yet skips the messages published while it reconnects")
 			}
 			testRedis(t, func(t *testing.T, vnet *wiretest.Net) {
@@ -86,7 +86,7 @@ func TestRedisRefusedClaims(t *testing.T) {
 		{name: "a full page", pending: batch},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.pending >= batch && os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+			if tt.pending >= batch && os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 				t.Skip("upstream bug in ThreeDotsLabs/watermill-redisstream v1.4.5, https://github.com/ThreeDotsLabs/watermill/issues/732: a new subscriber reads nothing while ShouldClaimPendingMessage refuses a full page of pending messages")
 			}
 			testRedis(t, func(t *testing.T, vnet *wiretest.Net) {

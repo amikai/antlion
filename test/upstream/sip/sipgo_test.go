@@ -10,7 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/emiago/sipgo"
 	"github.com/emiago/sipgo/sip"
 	"github.com/stretchr/testify/require"
@@ -21,7 +21,7 @@ import (
 // response. Bye takes the 100 as the final answer: it returns an error and leaves
 // the dialog confirmed, although the peer accepts the BYE.
 func TestSipgoByeAfterTrying(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in emiago/sipgo v1.7.6, not reported yet: Bye fails when the peer sends 100 Trying before 200 OK")
 	}
 	phone, err := net.ListenPacket("udp", "127.0.0.1:0")
@@ -65,7 +65,7 @@ func TestSipgoByeAfterTrying(t *testing.T) {
 // second interval is already 4 seconds, so a call on a lossy network is answered
 // seconds late.
 func TestSipgoAnswerRetransmissions(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in emiago/sipgo v1.7.6, https://github.com/emiago/sipgo/issues/426: a lost 200 OK for an INVITE is sent again after 0.5 s and then only every 4 s")
 	}
 	synctest.Test(t, func(t *testing.T) {

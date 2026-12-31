@@ -1,18 +1,18 @@
 // A module of its own: the agent builds only with the patched packages of its
 // extra directory, which would replace the AWS SDK of the other tests.
-module github.com/amikai/testkit/test/upstream/ssm
+module github.com/amikai/antlion/test/upstream/ssm
 
 go 1.27.5
 
 replace (
-	github.com/amikai/testkit => ../../../
+	github.com/amikai/antlion => ../../../
 	github.com/aws/aws-sdk-go-v2 => github.com/aws/amazon-ssm-agent/extra/aws-sdk-go-v2 v0.0.0-20261209200336-3f067584afc1
 	github.com/aws/aws-sdk-go-v2/service/ssm => github.com/aws/amazon-ssm-agent/extra/aws-sdk-go-v2/service/ssm v0.0.0-20261209200336-3f067584afc1
 	github.com/nightlyone/lockfile => github.com/aws/amazon-ssm-agent/extra/lockfile v0.0.0-20261209200336-3f067584afc1
 )
 
 require (
-	github.com/amikai/testkit v0.0.0-00010101000000-000000000000
+	github.com/amikai/antlion v0.0.0-00010101000000-000000000000
 	github.com/aws/amazon-ssm-agent v0.0.0-20261209200336-3f067584afc1
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3

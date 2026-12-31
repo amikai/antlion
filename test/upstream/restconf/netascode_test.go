@@ -10,11 +10,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/restconftest"
+	"github.com/amikai/antlion/restconftest"
 )
 
 func TestNetascodeNewClientInsecureFalseVerifiesTLS(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/netascode/go-restconf/issues/32")
 	}
 
@@ -39,7 +39,7 @@ func TestNetascodeNewClientInsecureFalseVerifiesTLS(t *testing.T) {
 }
 
 func TestNetascodeDiscoveryAcceptsDoubleQuotedXRDXML(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in github.com/netascode/go-restconf v0.1.18, not reported yet: discoverRestconfEndpoint regex requires single-quoted XRD XML attributes")
 	}
 
@@ -57,7 +57,7 @@ func TestNetascodeDiscoveryAcceptsDoubleQuotedXRDXML(t *testing.T) {
 }
 
 func TestNetascodeRequestTimeoutRespectsDuration(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in github.com/netascode/go-restconf v0.1.18, not reported yet: RequestTimeout multiplies time.Duration by time.Second again")
 	}
 

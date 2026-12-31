@@ -92,7 +92,7 @@ func TestIRCEventTagEscapes(t *testing.T) {
 }
 
 func skip(t *testing.T, problem string) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in thoj/go-ircevent 6fe0dcc, " + problem)
 	}
 }

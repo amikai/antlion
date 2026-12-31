@@ -1,9 +1,9 @@
-module github.com/amikai/testkit/fizzbee-mbt
+module github.com/amikai/antlion/fizzbee-mbt
 
 go 1.26.0
 
 require (
-	github.com/amikai/testkit v0.0.0-00010101000000-000000000000
+	github.com/amikai/antlion v0.0.0-00010101000000-000000000000
 	github.com/fizzbee-io/fizzbee/mbt/lib/go v0.0.0-20261225224720-8eb81595efe1
 )
 
@@ -17,4 +17,4 @@ require (
 	google.golang.org/protobuf v1.36.7 // indirect
 )
 
-replace github.com/amikai/testkit => ../../../..
+replace github.com/amikai/antlion => ../../../..

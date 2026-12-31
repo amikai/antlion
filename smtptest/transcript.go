@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/antlion/internal/lock"
 )
 
 const (

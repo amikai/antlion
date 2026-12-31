@@ -20,7 +20,7 @@ import (
 	"layeh.com/radius"
 	"layeh.com/radius/rfc2869"
 
-	"github.com/amikai/testkit/radiustest"
+	"github.com/amikai/antlion/radiustest"
 )
 
 const (

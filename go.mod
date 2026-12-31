@@ -1,4 +1,4 @@
-module github.com/amikai/testkit
+module github.com/amikai/antlion
 
 go 1.26.0
 

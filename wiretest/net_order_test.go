@@ -15,7 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest/internal/streamctl"
+	"github.com/amikai/antlion/wiretest/internal/streamctl"
 )
 
 // SetPartition, HealAll, CloseConnections, and Close wake blocked goroutines

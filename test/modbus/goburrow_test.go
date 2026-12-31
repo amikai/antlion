@@ -9,7 +9,7 @@ import (
 
 	gbmodbus "github.com/goburrow/modbus"
 
-	"github.com/amikai/testkit/modbustest"
+	"github.com/amikai/antlion/modbustest"
 )
 
 func TestGoburrowModbusInterop(t *testing.T) {

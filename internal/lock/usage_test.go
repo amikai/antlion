@@ -30,7 +30,7 @@ func TestNoDirectSyncMutexInRootModule(t *testing.T) {
 		t.Fatal("scanned 0 Go files in root module; check root path")
 	}
 	for _, v := range violations {
-		t.Errorf("%s: use github.com/amikai/testkit/internal/lock (lock.Mutex / lock.RWMutex) instead", v)
+		t.Errorf("%s: use github.com/amikai/antlion/internal/lock (lock.Mutex / lock.RWMutex) instead", v)
 	}
 }
 

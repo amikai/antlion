@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/bradfitz/gomemcache/memcache"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,7 +17,7 @@ import (
 // short server reply must return an error, not panic with slice bounds out of
 // range.
 func TestGoMemcacheIncrDecrShortReplyPanic(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in bradfitz/gomemcache 4d751bb, not reported yet: Increment/Decrement panic with slice bounds out of range on a short server reply")
 	}
 	for _, tt := range []struct {

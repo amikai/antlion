@@ -40,21 +40,21 @@ type coveredFile struct {
 var coveredFiles = []coveredFile{
 	// Layer 0: Core physics and virtual clock.
 	{path: "wiretest/internal/core/notify.go", sha256: "ee10a7e80763637a24281d16dc1aa83abb87f0af168c21cc8968b04e1ff0d98e"},
-	{path: "wiretest/internal/core/heap.go", sha256: "52a22e9f5ababc0519d5e34a5affbbd63acafaa60e4525e5949b04b67e4a764a"},
+	{path: "wiretest/internal/core/heap.go", sha256: "1efd9b930aaa8eae295fef2b77abeb95b6af6c60a51994ce44cfe49e30f83652"},
 	{path: "wiretest/internal/core/packet_queue.go", sha256: "e89ac40e54ab14096852ddd3df490fd6d9d1b9f69df1d0a8a31a747ffe81f705"},
-	{path: "wiretest/internal/core/pipe.go", sha256: "8038358cb3047b8411bd43a454a17652ced417ab95ba91f0eeb12b3618559d57"},
+	{path: "wiretest/internal/core/pipe.go", sha256: "9444240a9f15047dd082db51bea7321b1b36a30dfa9e21afea490cb10399b250"},
 	{path: "wiretest/internal/core/pipe_lifecycle.go", sha256: "1d1df178327b064ca556ac8d467c20408840bf2377be8ba7ed45042edff13c89"},
 	// Shared endpoint control gate (D13).
-	{path: "wiretest/internal/streamctl/gate.go", sha256: "e7bf8588a3ed8afd3c41b725128966ce34ecab2533b4ebeff94bc8015bb1e7e9"},
+	{path: "wiretest/internal/streamctl/gate.go", sha256: "00564fc73cc088f3fc0e337da671bade5780b34b99dedfaad8144a0a9294e25d"},
 	// Layer 1A: Switch skeleton.
-	{path: "wiretest/host.go", sha256: "c2d9b2b2a21884463d02c81620e284e314ca217dab718e7f26ea347737d8c23a"},
-	{path: "wiretest/net.go", sha256: "996a8760ec40362178ecff4449cf042f19d206f471c6dab199d4585c012f9593"},
-	{path: "wiretest/packet.go", sha256: "8314f88aae5af82ad95298043610b8fd1772042ab592402ee65dcadfd4412e1d"},
-	{path: "wiretest/pipe.go", sha256: "0720221af78f76594ac5d5e568c0d2a3a2a5bb2f89c1e055c7b7e8f3f1d746a8"},
+	{path: "wiretest/host.go", sha256: "f388ffe1b2e4bacf3990e6fa89985394f0276040e495059d4a71967fa86575f8"},
+	{path: "wiretest/net.go", sha256: "ce1a58b4e622104d791d5da8ac64f868ee8132a2578050254cbed85dc657c22a"},
+	{path: "wiretest/packet.go", sha256: "4ed2a971ce777c3b0439f39af7dd836326294e3be638f3b98035f940b276afe3"},
+	{path: "wiretest/pipe.go", sha256: "b3706b7525dfde1ade66e4088c12b9e95d5a6334ae34e2041b08b7bf5efe408d"},
 	// Layer 2: OS socket wrapper teardown (S11).
-	{path: "wiretest/wrap/conn.go", sha256: "4e8b4401db69ed0768d66834976ab357fb521b2c3a7f53807e2122ff0bb1957a"},
-	{path: "wiretest/wrap/fault.go", sha256: "d738e51a128a3e4c0a4e1a15d4013b286b2b9cd947d2b4af536be6fdcc8e6284"},
-	{path: "wiretest/wrap/packet.go", sha256: "1122c7bf12c0e48f7021658c56af85b5b91730995b245d4ba613be0041867204"},
+	{path: "wiretest/wrap/conn.go", sha256: "9099e9a7d3c3ef7b41569e4fb33c76f6f4419aa6ccb53902757be3687d02f139"},
+	{path: "wiretest/wrap/fault.go", sha256: "33ed794b9fddfb8170ab2ab0b065c9ed14471d3d7d8556eca0499c5c037c3d1e"},
+	{path: "wiretest/wrap/packet.go", sha256: "416a3f679f0a0ef751128913d0d4cacf4b68a42ddaafa0963f7097257ba9a43d"},
 }
 
 type extractedFacts struct {
@@ -295,7 +295,7 @@ func run() int {
 	stageDir := *exportDir
 	cleanup := func() {}
 	if stageDir == "" {
-		tmp, err := os.MkdirTemp("", "testkit-wiretest-tlc-*")
+		tmp, err := os.MkdirTemp("", "antlion-wiretest-tlc-*")
 		if err != nil {
 			return failf("create temp dir: %v", err)
 		}
@@ -523,7 +523,7 @@ func resolveTLA2Tools() (string, error) {
 
 	var targetJar string
 	if home, err := os.UserHomeDir(); err == nil {
-		dotCacheJar := filepath.Join(home, ".cache", "testkit-tla", "tla2tools-"+tlaVersion+".jar")
+		dotCacheJar := filepath.Join(home, ".cache", "antlion-tla", "tla2tools-"+tlaVersion+".jar")
 		if ok, _ := verifySHA256(dotCacheJar, tlaSHA256); ok {
 			return dotCacheJar, nil
 		}
@@ -539,7 +539,7 @@ func resolveTLA2Tools() (string, error) {
 	if err != nil {
 		cacheBase = os.TempDir()
 	}
-	userCacheJar := filepath.Join(cacheBase, "testkit-tla", "tla2tools-"+tlaVersion+".jar")
+	userCacheJar := filepath.Join(cacheBase, "antlion-tla", "tla2tools-"+tlaVersion+".jar")
 	if ok, _ := verifySHA256(userCacheJar, tlaSHA256); ok {
 		return userCacheJar, nil
 	}

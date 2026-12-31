@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/syslogtest"
+	"github.com/amikai/antlion/syslogtest"
 )
 
 func splitAddr(t *testing.T, srv *syslogtest.Server) (host, port string) {

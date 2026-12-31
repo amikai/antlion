@@ -35,27 +35,27 @@ type coveredFile struct {
 }
 
 var coveredFiles = []coveredFile{
-	{path: "dnstest/core.go", sha256: "adb77cc5c5872790cf8c84354b717359ca04530db6ef072bd49b7e2eb1dc70ce"},
-	{path: "dnstest/server.go", sha256: "718c1ab7aed0c495c3b88d3187f0619a66c198a247b8b5bbbb0f36384a57a5f8"},
-	{path: "modbustest/server.go", sha256: "a3d67ba210dc373b8241ec19e0dd1c7795db39a29fbe5c253e5877b957e0f64e"},
-	{path: "modbustest/server_core.go", sha256: "56036cc3e4badc1505dd85d6df787d2f5e6a7768b010a8e2e337033c805ffd49"},
-	{path: "netconftest/server.go", sha256: "d820abb9973b9eb229a765b47adb806517fdbd2d35c5bb18db34d7c084c7563b"},
-	{path: "netconftest/session.go", sha256: "e69df866b5bfcfd8869a3be8bdf19db8aa01f15c1f462f612de105ecaf50d97a"},
-	{path: "ntptest/server.go", sha256: "060f12579e6c66f6a93c86337823687e527b3f34bed2bbb776e59043741c9d7c"},
+	{path: "dnstest/core.go", sha256: "d770ede892885755c85155db95b4202b4b2d0300128e4dce84491d461b601adf"},
+	{path: "dnstest/server.go", sha256: "0aac40a2ca6afec2c13c70e8108e95a49b14da31830df57e5ccbd8f61a53479d"},
+	{path: "modbustest/server.go", sha256: "936c9a90c395edb8d6dd2a535b55890f041e3fab1c4fb0cbc475e6d933381402"},
+	{path: "modbustest/server_core.go", sha256: "13cd0f98a009fe98b049938b3f4a7aeec6668d792f7d7e60fd7536740bf924a0"},
+	{path: "netconftest/server.go", sha256: "1de9c65a972fc6142f136a692b86937689db663fb2a1b9e45984524870f5f5bc"},
+	{path: "netconftest/session.go", sha256: "85c077f77ffd24dae739ce38ae8470899e288ca74e15ce7a536bdb4be65b13a3"},
+	{path: "ntptest/server.go", sha256: "fd9c0c2197a06661ddfb8f048ae5328384ebc4ec6fb6d5cb8147e1d9fa22a89d"},
 	{path: "ntptest/server_core.go", sha256: "00f8879c6f43444e0df9dfb2145566ccdf9cbc356b5860d0a285174177c520fb"},
-	{path: "radiustest/server.go", sha256: "d3bbb5a7b23196a551a9af9459cfc25766fec16f2f2ba4c2c11f97d485ca39e5"},
-	{path: "radiustest/server_core.go", sha256: "2e20a566fcb6a88c89e659edc67a5ce565cdea99b6de64241282d21b6c18bcc6"},
-	{path: "restconftest/server.go", sha256: "eb661c80c95add075ec68c3b16a6f8235d79fdab1fdea77c371bcb2d076f4219"},
-	{path: "smtptest/server.go", sha256: "6bb2ac64c5ea853f64a4bc9b467af2582346880d45ed641b5a1c8ad3c5d79449"},
-	{path: "snmptest/agent.go", sha256: "ae256a9e4ae4fc31e03c3395b7ae8bf6d57459f34e0f151eec5704c037e629db"},
-	{path: "snmptest/agent_core.go", sha256: "eddc79522f28d57a72483ed3a09c1e5fd6b92dcbe48cfe56148a159fd11cf1b4"},
-	{path: "snmptest/trap.go", sha256: "c2f4d928dfe2bfb3c5b1ad1dbb5f528efb475e74beaccf144398fe4b843bfb6c"},
+	{path: "radiustest/server.go", sha256: "abbcbe313628f8cf45ed22928463d4b257c2e0b7cb985c71bd187979d9b45ea4"},
+	{path: "radiustest/server_core.go", sha256: "efd0e3800a847d13cd5ffbaa9029fecc48cdb07bc85314d21880209e5c14a0db"},
+	{path: "restconftest/server.go", sha256: "39bfba3adcf2a7b0564476b73d79d0c1766dc61e0ddf1ca2d8b7634783104d73"},
+	{path: "smtptest/server.go", sha256: "b4073857c0d6a67ac4cecedeba57db34c37b56d49a45ad6bffe9cb44bd7bc627"},
+	{path: "snmptest/agent.go", sha256: "5d3b69b2dc7712180541415991b7c2380e1384927d223f2294310c66d582ed89"},
+	{path: "snmptest/agent_core.go", sha256: "7b73f53bc83131f63e12ec69adf3d431d8f9cd0ca942444d868bee8aaf6baf0f"},
+	{path: "snmptest/trap.go", sha256: "c87d8b029e3410bfaa64d244f3d3df71fd5f6664c55e4057767749ad0fb743b7"},
 	{path: "snmptest/trap_core.go", sha256: "9ad25f5251eba21fdb67b03aaa7a77d83190f358aa603b2f9f5cde20adb378df"},
-	{path: "sshtest/server.go", sha256: "a049e7332f678e6cc20f20f6968d50d229d3d3953348a762ec87e98cddd1d299"},
-	{path: "sshtest/session.go", sha256: "dff6b51e01c5b9f5eb53f90ba21c3fcb5933b2b189aa6b1a842bc9395fae580e"},
-	{path: "syslogtest/server.go", sha256: "d16879a38f62fccc03d5659dedf47e5e55a4d896f50fd4420f2e41089222929e"},
+	{path: "sshtest/server.go", sha256: "5a1d4821504ad29b2bebe19f735c9f5ade90d363147110162f0e0976a88b1955"},
+	{path: "sshtest/session.go", sha256: "559269eb46dd871ad946a495518a2818680f5ddebf0770fcdff5539c2bca8e8e"},
+	{path: "syslogtest/server.go", sha256: "6fd8169e24dfe3605a1d69a4132d405337559e7ce0c17107e8e4d99cccca18a1"},
 	{path: "syslogtest/server_core.go", sha256: "8c94e05c7344e96d110191b76321397a3255aa9fd083f57f3d6aab9f8256c072"},
-	{path: "tacacstest/server.go", sha256: "5460b3afb8118a622de32436e235d8601bbe53030f297a239faed5b5f4e747e8"},
+	{path: "tacacstest/server.go", sha256: "baa0338d78e911fba8cc45dd1a49a1571c0ad39d5892d7a6ab4ff0067a8276e6"},
 }
 
 type waitStyle int
@@ -408,7 +408,7 @@ func run() int {
 	stageDir := *exportDir
 	cleanup := func() {}
 	if stageDir == "" {
-		tmp, err := os.MkdirTemp("", "testkit-waitfor-tlc-*")
+		tmp, err := os.MkdirTemp("", "antlion-waitfor-tlc-*")
 		if err != nil {
 			return failf("create temp dir: %v", err)
 		}
@@ -571,7 +571,7 @@ func resolveTLA2Tools() (string, error) {
 
 	var targetJar string
 	if home, err := os.UserHomeDir(); err == nil {
-		dotCacheJar := filepath.Join(home, ".cache", "testkit-tla", "tla2tools-"+tlaVersion+".jar")
+		dotCacheJar := filepath.Join(home, ".cache", "antlion-tla", "tla2tools-"+tlaVersion+".jar")
 		if ok, _ := verifySHA256(dotCacheJar, tlaSHA256); ok {
 			return dotCacheJar, nil
 		}
@@ -587,7 +587,7 @@ func resolveTLA2Tools() (string, error) {
 	if err != nil {
 		cacheBase = os.TempDir()
 	}
-	userCacheJar := filepath.Join(cacheBase, "testkit-tla", "tla2tools-"+tlaVersion+".jar")
+	userCacheJar := filepath.Join(cacheBase, "antlion-tla", "tla2tools-"+tlaVersion+".jar")
 	if ok, _ := verifySHA256(userCacheJar, tlaSHA256); ok {
 		return userCacheJar, nil
 	}

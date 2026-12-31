@@ -58,27 +58,27 @@
 // # testing/synctest
 //
 // Inside a [testing/synctest] bubble, use the in-memory transports from
-// [github.com/amikai/testkit/wiretest] and fault-injection wrappers from
-// [github.com/amikai/testkit/wiretest/wrap]. Construct a [Server] with
+// [github.com/amikai/antlion/wiretest] and fault-injection wrappers from
+// [github.com/amikai/antlion/wiretest/wrap]. Construct a [Server] with
 // [NewUnstartedServer], assign a listener from wiretest.NewNet (via MustListen)
 // or wiretest.NewPipeListener (optionally wrapped with wrap.WrapListener)
 // to [Server.Listener] before calling [Server.Start], and dial through
 // wiretest.Net.DialContext or the listener's DialContext method.
 //
 // Inside [testing/synctest], do not enable outbound
-// [github.com/amikai/testkit/wiretest/wrap.Conn] write delays during the
+// [github.com/amikai/antlion/wiretest/wrap.Conn] write delays during the
 // [golang.org/x/crypto/ssh] handshake. That restriction applies whenever
-// [github.com/amikai/testkit/wiretest/wrap.StreamFault] has a positive Delay with
-// [github.com/amikai/testkit/wiretest.DirOutbound] or
-// [github.com/amikai/testkit/wiretest.DirBoth]. During the handshake,
+// [github.com/amikai/antlion/wiretest/wrap.StreamFault] has a positive Delay with
+// [github.com/amikai/antlion/wiretest.DirOutbound] or
+// [github.com/amikai/antlion/wiretest.DirBoth]. During the handshake,
 // handshakeTransport.writePacket holds a [sync.Mutex] across Write while
 // kexLoop acquires the same mutex. In [testing/synctest], locking a
 // [sync.Mutex] is intentionally not durably blocking because a mutex is not
 // bound to a bubble and may be unlocked from outside it, so the fake clock
-// stalls. Use [github.com/amikai/testkit/wiretest.DirInbound] delays instead,
+// stalls. Use [github.com/amikai/antlion/wiretest.DirInbound] delays instead,
 // or wrap the accepted [net.Conn] with a zero
-// [github.com/amikai/testkit/wiretest/wrap.StreamFault] and call
-// [github.com/amikai/testkit/wiretest/wrap.Conn.SetFault] after
+// [github.com/amikai/antlion/wiretest/wrap.StreamFault] and call
+// [github.com/amikai/antlion/wiretest/wrap.Conn.SetFault] after
 // [testing/synctest.Wait] confirms the handshake has settled. Do not close the
 // peer connection concurrently while an outbound write delay is active.
 //

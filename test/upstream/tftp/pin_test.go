@@ -20,7 +20,7 @@ import (
 // SetAnticipate documents a faster way to send, not a different way to fail: a
 // read error must end the transfer, not the server.
 func TestPinAnticipateReadError(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in pin/tftp v3.2.0, not reported yet: with SetAnticipate, an error from the handler's reader panics")
 	}
 	failure := errors.New("disk failure")
@@ -36,7 +36,7 @@ func TestPinAnticipateReadError(t *testing.T) {
 // Both features are documented as experimental, but nothing says that they
 // exclude each other.
 func TestPinAnticipateSinglePort(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in pin/tftp v3.2.0, not reported yet: with SetAnticipate and EnableSinglePort, a finished download panics")
 	}
 	addr, sent := serve(t, func(s *tftp.Server) {
@@ -53,7 +53,7 @@ func TestPinAnticipateSinglePort(t *testing.T) {
 // The mode is "netascii", "octet" or "mail" in "any combination of upper and
 // lower case" (RFC 1350 section 5).
 func TestPinModeCase(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in pin/tftp v3.2.0, not reported yet: mode NETASCII is served without line ending conversion")
 	}
 	addr, _ := serve(t, func(*tftp.Server) {}, func() io.Reader { return strings.NewReader("a\nb\n") })

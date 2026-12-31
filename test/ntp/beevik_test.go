@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/ntptest"
+	"github.com/amikai/antlion/ntptest"
 )
 
 const ntpExtUniqueID uint16 = 0x0104

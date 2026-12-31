@@ -9,7 +9,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/amikai/testkit/wiretest/internal/core"
+	"github.com/amikai/antlion/wiretest/internal/core"
 )
 
 type hostID uint64

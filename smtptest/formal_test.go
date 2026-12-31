@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/internal/tlstest"
+	"github.com/amikai/antlion/internal/tlstest"
 )
 
 type smtpPolicyRegime struct {

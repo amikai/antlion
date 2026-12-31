@@ -1,12 +1,12 @@
 // A module of its own: litestream brings the SDK of every storage it supports.
-module github.com/amikai/testkit/test/upstream/litestream
+module github.com/amikai/antlion/test/upstream/litestream
 
 go 1.27.0
 
-replace github.com/amikai/testkit => ../../../
+replace github.com/amikai/antlion => ../../../
 
 require (
-	github.com/amikai/testkit v0.0.0-00010101000000-000000000000
+	github.com/amikai/antlion v0.0.0-00010101000000-000000000000
 	github.com/benbjohnson/litestream v0.5.21
 	github.com/stretchr/testify v1.12.1
 	github.com/superfly/ltx v0.5.3

@@ -1,13 +1,13 @@
 // A module of its own: iot-master pulls in gnet and protocol modules that the
 // other tests do not need.
-module github.com/amikai/testkit/test/upstream/iotmaster
+module github.com/amikai/antlion/test/upstream/iotmaster
 
 go 1.27.5
 
-replace github.com/amikai/testkit => ../../../
+replace github.com/amikai/antlion => ../../../
 
 require (
-	github.com/amikai/testkit v0.0.0-00010101000000-000000000000
+	github.com/amikai/antlion v0.0.0-00010101000000-000000000000
 	github.com/god-jason/iot-master v0.0.0-20261127034205-b1f38404b458
 )
 
