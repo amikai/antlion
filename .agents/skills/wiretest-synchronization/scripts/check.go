@@ -37,9 +37,9 @@ type coveredFile struct {
 
 var coveredFiles = []coveredFile{
 	{path: "wiretest/packet.go", sha256: "f188c80b7e5fb92250699dd30bf98c6f93db16fe6eeaa5707f4d17ef8c99e254"},
-	{path: "wiretest/pipe.go", sha256: "0381602333485a3c418bc17eccc45b0ac27165c21e4ebb54a6015e43df33fe6b"},
+	{path: "wiretest/pipe.go", sha256: "1973f1cb642d5a1b59383754d9a29c1f8bee8073e5dbf122f5c95a544751e8bb"},
 	{path: "wiretest/fault.go", sha256: "f0c18ceed09eb1a6bf1f824eed9796080a6beab865d237c898a21aedb2a3463e"},
-	{path: "wiretest/net.go", sha256: "10005f946e89abf772714c8af9c234153dfb0abea0e5affaad38034c78b5fcf6"},
+	{path: "wiretest/net.go", sha256: "4388d6e98587c1b7b8f910ccfe8642280db7b2a1817b899fb0ecb2ab3a43a53e"},
 }
 
 type extractedFacts struct {
@@ -53,6 +53,7 @@ type extractedFacts struct {
 	UnblockNotifiesReadAndWriteWake                      bool
 	HalfClosePreservesAndResetDiscards                   bool
 	InflightPreservedBeforeEOF                           bool
+	InflightDeadBytesAccountedOnClose                    bool
 	ResetAfterCloseIsNoOp                                bool
 	PartitionGatesPeerObservations                       bool
 	ObservedPeerSignalsStick                             bool
@@ -87,6 +88,7 @@ type extractedFacts struct {
 	HandshakeWaitsOutsideNetMuAndRespectsBlockers        bool
 	HandshakeBlockedIgnoresClosedListener                bool
 	OnAcceptHookCalledOutsideNetMu                       bool
+	NetCloseClosesAcceptedStream                         bool
 }
 
 func (f extractedFacts) renderTLA() string {
@@ -107,6 +109,7 @@ InflightCloseOmitsPeerClose == %s
 UnblockNotifiesReadAndWriteWake == %s
 HalfClosePreservesAndResetDiscards == %s
 InflightPreservedBeforeEOF == %s
+InflightDeadBytesAccountedOnClose == %s
 ResetAfterCloseIsNoOp == %s
 PartitionGatesPeerObservations == %s
 ObservedPeerSignalsStick == %s
@@ -141,6 +144,7 @@ RefuseClearsUnblockedDialsUnderLock == %s
 HandshakeWaitsOutsideNetMuAndRespectsBlockers == %s
 HandshakeBlockedIgnoresClosedListener == %s
 OnAcceptHookCalledOutsideNetMu == %s
+NetCloseClosesAcceptedStream == %s
 ====
 `,
 		b(f.NotifyChanClosesBeforeReplace),
@@ -153,6 +157,7 @@ OnAcceptHookCalledOutsideNetMu == %s
 		b(f.UnblockNotifiesReadAndWriteWake),
 		b(f.HalfClosePreservesAndResetDiscards),
 		b(f.InflightPreservedBeforeEOF),
+		b(f.InflightDeadBytesAccountedOnClose),
 		b(f.ResetAfterCloseIsNoOp),
 		b(f.PartitionGatesPeerObservations),
 		b(f.ObservedPeerSignalsStick),
@@ -187,6 +192,7 @@ OnAcceptHookCalledOutsideNetMu == %s
 		b(f.HandshakeWaitsOutsideNetMuAndRespectsBlockers),
 		b(f.HandshakeBlockedIgnoresClosedListener),
 		b(f.OnAcceptHookCalledOutsideNetMu),
+		b(f.NetCloseClosesAcceptedStream),
 	)
 }
 
@@ -224,6 +230,7 @@ func run() int {
 	fmt.Printf("  UnblockNotifiesReadAndWriteWake               = %v\n", facts.UnblockNotifiesReadAndWriteWake)
 	fmt.Printf("  HalfClosePreservesAndResetDiscards            = %v\n", facts.HalfClosePreservesAndResetDiscards)
 	fmt.Printf("  InflightPreservedBeforeEOF                    = %v\n", facts.InflightPreservedBeforeEOF)
+	fmt.Printf("  InflightDeadBytesAccountedOnClose             = %v\n", facts.InflightDeadBytesAccountedOnClose)
 	fmt.Printf("  ResetAfterCloseIsNoOp                         = %v\n", facts.ResetAfterCloseIsNoOp)
 	fmt.Printf("  PartitionGatesPeerObservations                = %v\n", facts.PartitionGatesPeerObservations)
 	fmt.Printf("  ObservedPeerSignalsStick                      = %v\n", facts.ObservedPeerSignalsStick)
@@ -260,6 +267,7 @@ func run() int {
 	fmt.Printf("  HandshakeWaitsOutsideNetMuAndRespectsBlockers = %v\n", facts.HandshakeWaitsOutsideNetMuAndRespectsBlockers)
 	fmt.Printf("  HandshakeBlockedIgnoresClosedListener         = %v\n", facts.HandshakeBlockedIgnoresClosedListener)
 	fmt.Printf("  OnAcceptHookCalledOutsideNetMu                = %v\n", facts.OnAcceptHookCalledOutsideNetMu)
+	fmt.Printf("  NetCloseClosesAcceptedStream                  = %v\n", facts.NetCloseClosesAcceptedStream)
 
 	stageDir := *exportDir
 	cleanup := func() {}
@@ -602,6 +610,7 @@ func extractCodeFacts(repoRoot string) (extractedFacts, error) {
 		UnblockNotifiesReadAndWriteWake:                      checkUnblockNotifiesWakes(pipeFile, netFile),
 		HalfClosePreservesAndResetDiscards:                   checkHalfCloseAndReset(pipeFile),
 		InflightPreservedBeforeEOF:                           checkInflightPreservedBeforeEOF(pipeFile),
+		InflightDeadBytesAccountedOnClose:                    checkInflightDeadBytesAccountedOnClose(pipeFile),
 		ResetAfterCloseIsNoOp:                                checkResetAfterCloseIsNoOp(pipeFile),
 		PartitionGatesPeerObservations:                       checkPartitionGatesPeerObs(pipeFile, netFile),
 		ObservedPeerSignalsStick:                             checkObservedSignalsStick(pipeFile),
@@ -638,6 +647,7 @@ func extractCodeFacts(repoRoot string) (extractedFacts, error) {
 		HandshakeWaitsOutsideNetMuAndRespectsBlockers:        checkHandshakeWaitsOutsideNetMuAndRespectsBlockers(netFile),
 		HandshakeBlockedIgnoresClosedListener:                checkHandshakeBlockedIgnoresClosedListener(netFile),
 		OnAcceptHookCalledOutsideNetMu:                       onAcceptOutsideNetMu,
+		NetCloseClosesAcceptedStream:                         checkNetCloseClosesAcceptedStream(netFile),
 	}, nil
 }
 
@@ -901,6 +911,9 @@ func (w *pipeHalfNetLockWalk) stmts(list []ast.Stmt, held int) int {
 func (w *pipeHalfNetLockWalk) stmt(s ast.Stmt, held int) int {
 	switch s := s.(type) {
 	case *ast.ExprStmt:
+		// Check forbidden Net.mu / tracker.fire calls BEFORE treating mu.Lock as a
+		// pipeHalf lock so `h.mu.Lock(); n.mu.Lock()` is rejected.
+		w.checkForbidden(s, held)
 		if isTopLevelSelectorCall(s, "mu", "Lock") {
 			return held + 1
 		}
@@ -910,7 +923,6 @@ func (w *pipeHalfNetLockWalk) stmt(s ast.Stmt, held int) int {
 		if stmtCallsMethod(s, "lockHalves") {
 			return held + 2
 		}
-		w.checkForbidden(s, held)
 		return held
 	case *ast.AssignStmt:
 		if stmtCallsMethod(s, "lockHalves") {
@@ -1335,19 +1347,13 @@ func checkInflightPreservedBeforeEOF(pipeFile *ast.File) bool {
 	if nodeAssignsField(closeWriteLockedFn.Body, "inflight") || nodeAssignsField(closeWriteLockedFn.Body, "inflightBytes") {
 		return false
 	}
-	// closeReadLocked and resetReadLocked must account for inflightBytes in
-	// deadBytes under blocked || revBlocked and clear inflight + inflightBytes.
-	for _, fn := range []*ast.FuncDecl{closeReadLockedFn, resetReadFn} {
-		if !blockAddsInflightBytesToDeadBytes(fn.Body) ||
-			!blockAssignsFieldIdent(fn.Body, "inflight", "nil") ||
+	// closeReadLocked, resetReadLocked, and resetWriteLocked must clear
+	// inflight + inflightBytes.
+	for _, fn := range []*ast.FuncDecl{closeReadLockedFn, resetReadFn, resetWriteFn} {
+		if !blockAssignsFieldIdent(fn.Body, "inflight", "nil") ||
 			!blockAssignsFieldInt(fn.Body, "inflightBytes", 0) {
 			return false
 		}
-	}
-	// resetWriteLocked must clear inflight + inflightBytes.
-	if !blockAssignsFieldIdent(resetWriteFn.Body, "inflight", "nil") ||
-		!blockAssignsFieldInt(resetWriteFn.Body, "inflightBytes", 0) {
-		return false
 	}
 
 	// pipeHalf.read must flush due inflight chunks before checking buf.Len()
@@ -1387,6 +1393,19 @@ func checkInflightPreservedBeforeEOF(pipeFile *ast.File) bool {
 		}
 	}
 	return flushIdx >= 0 && bufIdx > flushIdx && inflightGuardEOF
+}
+
+// checkInflightDeadBytesAccountedOnClose verifies that closeReadLocked and
+// resetReadLocked include h.inflightBytes in h.deadBytes while partitioned so
+// hidden peer capacity stays conserved until unblocked.
+func checkInflightDeadBytesAccountedOnClose(pipeFile *ast.File) bool {
+	closeReadLockedFn := findMethod(pipeFile, "pipeHalf", "closeReadLocked")
+	resetReadFn := findMethod(pipeFile, "pipeHalf", "resetReadLocked")
+	if closeReadLockedFn == nil || resetReadFn == nil {
+		return false
+	}
+	return blockAddsInflightBytesToDeadBytes(closeReadLockedFn.Body) &&
+		blockAddsInflightBytesToDeadBytes(resetReadFn.Body)
 }
 
 func blockAddsInflightBytesToDeadBytes(b *ast.BlockStmt) bool {
@@ -1899,11 +1918,11 @@ func checkObservedSignalsStick(pipeFile *ast.File) bool {
 		if !ok || !isNegatedBlockedCond(ifs.Cond) {
 			continue
 		}
-		if ifs.Else == nil || !matchesNode(ifs.Else, "if err := h.readErr; err != nil {\n\th.mu.Unlock()\n\treturn 0, err\n}") {
+		if ifs.Else == nil || !matchesNode(ifs.Else, "if err := h.readErr; err != nil {\n\th.mu.Unlock()\n\treturn 0, err == syscall.ECONNRESET, err\n}") {
 			return false
 		}
 		hasReset := hasStmts(ifs.Body,
-			"if h.writeReset {\n\th.readErr = syscall.ECONNRESET\n\th.mu.Unlock()\n\treturn 0, syscall.ECONNRESET\n}")
+			"if h.writeReset {\n\th.readErr = syscall.ECONNRESET\n\th.mu.Unlock()\n\treturn 0, true, syscall.ECONNRESET\n}")
 		hasEOF := false
 		for _, bs := range ifs.Body.List {
 			bIf, ok := bs.(*ast.IfStmt)
@@ -1912,7 +1931,7 @@ func checkObservedSignalsStick(pipeFile *ast.File) bool {
 			}
 			for cur := bIf; cur != nil; {
 				if exprMentionsSelector(cur.Cond, "writeClosed") &&
-					hasStmts(cur.Body, "h.readErr = io.EOF", "h.mu.Unlock()", "return 0, io.EOF") {
+					hasStmts(cur.Body, "h.readErr = io.EOF", "h.mu.Unlock()", "return 0, false, io.EOF") {
 					hasEOF = true
 					break
 				}
@@ -1932,9 +1951,9 @@ func checkObservedSignalsStick(pipeFile *ast.File) bool {
 // ECONNRESET from Read or Write to the other half of the endpoint.
 func checkResetCarriedToOtherHalf(pipeFile *ast.File) bool {
 	return methodHasStmts(pipeFile, "StreamConn", "Read",
-		"n, err := c.r.read(c, b)", "if err == syscall.ECONNRESET {\n\tc.w.noteWriteReset()\n}") &&
+		"n, peerReset, err := c.r.read(c, b)", "if peerReset {\n\tc.w.noteWriteReset()\n}") &&
 		methodHasStmts(pipeFile, "StreamConn", "Write",
-			"n, err := c.w.write(c, p)", "if err == syscall.ECONNRESET {\n\tc.r.noteReadReset()\n}") &&
+			"n, peerReset, err := c.w.write(c, p)", "if peerReset {\n\tc.r.noteReadReset()\n}") &&
 		checkNoteReset(pipeFile, "noteReadReset", "readErr", "readWake") &&
 		checkNoteReset(pipeFile, "noteWriteReset", "writeErr", "writeWake")
 }
@@ -4873,6 +4892,34 @@ func checkSetOnAcceptAndCloseClear(netFile *ast.File) error {
 	return nil
 }
 
+func checkNetCloseClosesAcceptedStream(netFile *ast.File) bool {
+	netCloseFn := findMethod(netFile, "Net", "Close")
+	netLocked, _, _ := netCloseLockedRegion(netCloseFn)
+	if netCloseFn == nil || netCloseFn.Body == nil ||
+		!checkSortedStreamsCoversAll(netFile) ||
+		!hasStmts(netCloseUnclosedBody(netLocked), "streams = n.sortedStreamsLocked()") {
+		return false
+	}
+	unlocked := false
+	for _, stmt := range netCloseFn.Body.List {
+		if isTopLevelSelectorCall(stmt, "mu", "Unlock") {
+			unlocked = true
+			continue
+		}
+		if !unlocked {
+			continue
+		}
+		rs, ok := stmt.(*ast.RangeStmt)
+		if !ok || !matchesNode(rs.X, "streams") || rs.Body == nil {
+			continue
+		}
+		if hasStmts(rs.Body, "_ = st.srvConn.Close()", "_ = st.cliConn.Close()") {
+			return true
+		}
+	}
+	return false
+}
+
 func checkOnAcceptHookGuards(netFile *ast.File) (bool, error) {
 	if err := checkSetOnAcceptAndCloseClear(netFile); err != nil {
 		return false, err
@@ -4880,33 +4927,7 @@ func checkOnAcceptHookGuards(netFile *ast.File) (bool, error) {
 	netCloseFn := findMethod(netFile, "Net", "Close")
 	netLocked, _, _ := netCloseLockedRegion(netCloseFn)
 	if !checkValuesByAddrCoversAll(netFile) ||
-		!checkSortedStreamsCoversAll(netFile) ||
-		!hasStmts(netCloseUnclosedBody(netLocked), "lns = valuesByAddr(n.tcpListeners)", "streams = n.sortedStreamsLocked()") {
-		return false, nil
-	}
-	// Net.Close must close st.srvConn and st.cliConn outside Net.mu so a mid-hook
-	// StreamConn wait wakes on Net.Close.
-	netClosesStreamsOutsideMu := false
-	if netCloseFn != nil && netCloseFn.Body != nil {
-		unlocked := false
-		for _, stmt := range netCloseFn.Body.List {
-			if isTopLevelSelectorCall(stmt, "mu", "Unlock") {
-				unlocked = true
-				continue
-			}
-			if !unlocked {
-				continue
-			}
-			rs, ok := stmt.(*ast.RangeStmt)
-			if !ok || !matchesNode(rs.X, "streams") || rs.Body == nil {
-				continue
-			}
-			if hasStmts(rs.Body, "_ = st.srvConn.Close()", "_ = st.cliConn.Close()") {
-				netClosesStreamsOutsideMu = true
-			}
-		}
-	}
-	if !netClosesStreamsOutsideMu {
+		!hasStmts(netCloseUnclosedBody(netLocked), "lns = valuesByAddr(n.tcpListeners)") {
 		return false, nil
 	}
 
@@ -5023,11 +5044,11 @@ func checkOnAcceptHookGuards(netFile *ast.File) (bool, error) {
 	}
 	if !hasStmts(acceptFn.Body,
 		"if !l.beginStandaloneAccept() {\n\treturn nil, net.ErrClosed\n}",
-		"c, err := l.pipe.Accept()",
+		"sc, accepted, err := l.pipe.acceptClaim()",
 		"if err != nil {\n\tl.finishStandaloneAccept()\n\treturn nil, err\n}",
-		"sc := c.(*StreamConn)",
 		"hook, seq, clientSeq, clientIdx, baseCfg := l.prepareAcceptedMeta(netip.AddrPort{}, nil, true)",
 		"l.recordAcceptedFault(fault)",
+		"close(accepted)",
 		"return sc, nil",
 	) || !nodeCallsIdentOrSelector(acceptFn.Body, "runOnAcceptHook", "") {
 		return false, nil

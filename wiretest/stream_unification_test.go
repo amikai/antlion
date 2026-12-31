@@ -435,3 +435,300 @@ func TestExploreWrapConnReusesStreamConnDirectly(t *testing.T) {
 		}
 	}, explore.WithMaxFaults(0))
 }
+
+type streamConnDecorator struct {
+	*wiretest.StreamConn
+}
+
+func TestExploreWrapConnDecoratorFallbackNoPanic(t *testing.T) {
+	explore.Explore(t, func(x *explore.T) {
+		srv, cli := wiretest.NewPipePair()
+		defer srv.Close()
+		defer cli.Close()
+
+		dec := streamConnDecorator{StreamConn: srv}
+		wrapped := x.WrapConn(dec, "dec", explore.WithWriteFaults())
+		if _, err := wrapped.Write([]byte("hi")); err != nil {
+			t.Fatalf("wrapped decorator Write: %v", err)
+		}
+		buf := make([]byte, 2)
+		if _, err := io.ReadFull(cli, buf); err != nil || string(buf) != "hi" {
+			t.Fatalf("cli ReadFull = (%q, %v), want (\"hi\", nil)", buf, err)
+		}
+	}, explore.WithMaxFaults(0))
+}
+
+func TestNetDirectedOneShotPlacementIndependentOfReverseConfig(t *testing.T) {
+	for _, addReverseDelay := range []bool{false, true} {
+		name := "c2s-only"
+		if addReverseDelay {
+			name = "c2s-with-reverse-delay"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				vnet := wiretest.NewNet(1)
+				defer vnet.Close()
+				ln := vnet.MustListen("tcp", "10.0.1.1:8080")
+				cliHost := &net.IPAddr{IP: net.ParseIP("10.0.0.1")}
+				vnet.SetLinkStreamConfig(cliHost, ln.Addr(), wiretest.StreamConfig{
+					DisconnectRate:    1.0,
+					MinDisconnectByte: 2,
+					MaxDisconnectByte: 2,
+				})
+				if addReverseDelay {
+					vnet.SetLinkStreamConfig(ln.Addr(), cliHost, wiretest.StreamConfig{
+						MinDelay: time.Millisecond,
+						MaxDelay: time.Millisecond,
+					})
+				}
+				srv, cli := acceptDialPair(t, vnet, ln, "10.0.0.1:41001", "10.0.1.1:8080")
+				defer srv.Close()
+				defer cli.Close()
+
+				n, err := cli.Write([]byte("hello"))
+				if n != 2 || !errors.Is(err, wiretest.ErrDisconnected) {
+					t.Fatalf("cli.Write(\"hello\") = (%d, %v), want (2, ErrDisconnected)", n, err)
+				}
+				got, err := io.ReadAll(srv)
+				if err != nil || string(got) != "he" {
+					t.Fatalf("srv.ReadAll = (%q, %v), want (\"he\", nil)", got, err)
+				}
+			})
+		})
+	}
+}
+
+func TestStandaloneStreamListenerAcceptInitializesFaultBeforeReleasingDial(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ln := wiretest.NewStreamListener(1, wiretest.StreamConfig{
+			MinDelay: time.Hour,
+			MaxDelay: time.Hour,
+		})
+		defer ln.Close()
+
+		srvCh := make(chan net.Conn, 1)
+		go func() {
+			c, err := ln.Accept()
+			if err != nil {
+				t.Errorf("Accept: %v", err)
+				return
+			}
+			srvCh <- c
+		}()
+
+		cli, err := ln.DialContext(t.Context(), "", "")
+		if err != nil {
+			t.Fatalf("DialContext: %v", err)
+		}
+		defer cli.Close()
+
+		// Write immediately upon DialContext returning, before reading srvCh.
+		start := time.Now()
+		if _, err := cli.Write([]byte("delayed")); err != nil {
+			t.Fatalf("cli.Write: %v", err)
+		}
+		srv := <-srvCh
+		defer srv.Close()
+
+		buf := make([]byte, 7)
+		if _, err := io.ReadFull(srv, buf); err != nil {
+			t.Fatalf("srv.ReadFull: %v", err)
+		}
+		if elapsed := time.Since(start); elapsed != time.Hour {
+			t.Fatalf("elapsed = %v, want 1h (fault must be initialized before DialContext returns)", elapsed)
+		}
+	})
+}
+
+func TestNetPendingDialReverseDelayPreservesSharedDisconnectBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		vnet := wiretest.NewNet(1)
+		defer vnet.Close()
+		vnet.SetStreamConfig(wiretest.StreamConfig{
+			DisconnectRate:    1.0,
+			MinDisconnectByte: 10,
+			MaxDisconnectByte: 10,
+		})
+		ln := vnet.MustListen("tcp", "10.0.1.1:8080")
+		cliHost := &net.IPAddr{IP: net.ParseIP("10.0.0.1")}
+
+		cliCh := make(chan net.Conn, 1)
+		go func() {
+			c, err := vnet.DialFromContext(t.Context(), "tcp", "10.0.0.1:41001", "10.0.1.1:8080")
+			if err != nil {
+				t.Errorf("DialFromContext: %v", err)
+				return
+			}
+			cliCh <- c
+		}()
+		synctest.Wait()
+
+		// Add delay-only reverse override while the dial is pending.
+		vnet.SetLinkStreamConfig(ln.Addr(), cliHost, wiretest.StreamConfig{
+			MinDelay: time.Millisecond,
+			MaxDelay: time.Millisecond,
+		})
+
+		srv, err := ln.Accept()
+		if err != nil {
+			t.Fatalf("Accept: %v", err)
+		}
+		defer srv.Close()
+		cli := <-cliCh
+		defer cli.Close()
+
+		// Consume 4 inbound bytes; only 6 bytes remain in the shared DirBoth budget.
+		if _, err := cli.Write([]byte("1234")); err != nil {
+			t.Fatalf("cli.Write: %v", err)
+		}
+		buf := make([]byte, 4)
+		if _, err := io.ReadFull(srv, buf); err != nil {
+			t.Fatalf("srv.ReadFull: %v", err)
+		}
+
+		n, err := srv.Write([]byte("0123456789"))
+		if n != 6 || !errors.Is(err, wiretest.ErrDisconnected) {
+			t.Fatalf("srv.Write after 4 inbound bytes = (%d, %v), want (6, ErrDisconnected)", n, err)
+		}
+	})
+}
+
+func TestStreamConnDeferredResetConsistentAcrossHalves(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv, cli := wiretest.NewPipePair()
+		defer srv.Close()
+		defer cli.Close()
+
+		srv.SetFault(wiretest.StreamFault{
+			MaxSegment:           1,
+			Bandwidth:            1,
+			DisconnectAfterBytes: 2,
+			ResetOnDisconnect:    true,
+			Direction:            wiretest.DirOutbound,
+		})
+
+		if n, err := srv.Write([]byte("ab")); n != 2 || err != nil {
+			t.Fatalf("srv.Write(\"ab\") = (%d, %v), want (2, nil)", n, err)
+		}
+
+		// At t=0, RST has not arrived on the wire yet (arrives at t=2s):
+		// peer Write must not fail early with ECONNRESET.
+		if _, err := cli.Write([]byte("ok")); err != nil {
+			t.Fatalf("cli.Write at t=0 = %v, want nil before RST arrives at 2s", err)
+		}
+
+		// At t=1s, peer Read receives "a".
+		buf := make([]byte, 1)
+		start := time.Now()
+		if n, err := cli.Read(buf); n != 1 || err != nil || buf[0] != 'a' {
+			t.Fatalf("cli.Read 1 = (%q, %v), want (\"a\", nil)", buf[:n], err)
+		}
+		if elapsed := time.Since(start); elapsed != time.Second {
+			t.Fatalf("cli.Read 1 elapsed = %v, want 1s", elapsed)
+		}
+
+		// At t=2s, RST arrives: both peer Read and peer Write observe ECONNRESET.
+		if n, err := cli.Read(buf); n != 0 || !errors.Is(err, syscall.ECONNRESET) {
+			t.Fatalf("cli.Read 2 = (%d, %v), want (0, ECONNRESET)", n, err)
+		}
+		if elapsed := time.Since(start); elapsed != 2*time.Second {
+			t.Fatalf("cli.Read 2 elapsed = %v, want 2s", elapsed)
+		}
+		if _, err := cli.Write([]byte("x")); !errors.Is(err, syscall.ECONNRESET) {
+			t.Fatalf("cli.Write after RST = %v, want ECONNRESET", err)
+		}
+	})
+}
+
+func TestStreamConnLocalFailECONNRESETDoesNotPoisonPeerHalf(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv, cli := wiretest.NewPipePair()
+		defer srv.Close()
+		defer cli.Close()
+
+		srv.Fail(wiretest.DirInbound, syscall.ECONNRESET)
+		if _, err := srv.Read(make([]byte, 4)); !errors.Is(err, syscall.ECONNRESET) {
+			t.Fatalf("injected Read err = %v, want ECONNRESET", err)
+		}
+		srv.Fail(wiretest.DirInbound, nil)
+
+		if _, err := srv.Write([]byte("alive")); err != nil {
+			t.Fatalf("srv.Write after clearing local inbound Fail = %v, want nil", err)
+		}
+		buf := make([]byte, 5)
+		if _, err := io.ReadFull(cli, buf); err != nil || string(buf) != "alive" {
+			t.Fatalf("cli.ReadFull = (%q, %v), want (\"alive\", nil)", buf, err)
+		}
+
+		// Symmetric check for DirOutbound.
+		srv.Fail(wiretest.DirOutbound, syscall.ECONNRESET)
+		if _, err := srv.Write([]byte("x")); !errors.Is(err, syscall.ECONNRESET) {
+			t.Fatalf("injected Write err = %v, want ECONNRESET", err)
+		}
+		srv.Fail(wiretest.DirOutbound, nil)
+		if _, err := cli.Write([]byte("back")); err != nil {
+			t.Fatalf("cli.Write: %v", err)
+		}
+		buf4 := make([]byte, 4)
+		if _, err := io.ReadFull(srv, buf4); err != nil || string(buf4) != "back" {
+			t.Fatalf("srv.ReadFull after clearing local outbound Fail = (%q, %v), want (\"back\", nil)", buf4, err)
+		}
+	})
+}
+
+func TestNetSetStreamConfigUpdatesStreamsAfterListenerClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		vnet := wiretest.NewNet(1)
+		defer vnet.Close()
+		ln := vnet.MustListen("tcp", "10.0.1.1:8080")
+		srv, cli := acceptDialPair(t, vnet, ln, "10.0.0.1:41001", "10.0.1.1:8080")
+		defer srv.Close()
+		defer cli.Close()
+
+		if err := ln.Close(); err != nil {
+			t.Fatalf("ln.Close: %v", err)
+		}
+		vnet.SetStreamConfig(wiretest.StreamConfig{
+			MinDelay: 5 * time.Millisecond,
+			MaxDelay: 5 * time.Millisecond,
+		})
+
+		start := time.Now()
+		if _, err := srv.Write([]byte("ping")); err != nil {
+			t.Fatalf("srv.Write: %v", err)
+		}
+		buf := make([]byte, 4)
+		if _, err := io.ReadFull(cli, buf); err != nil {
+			t.Fatalf("cli.ReadFull: %v", err)
+		}
+		if elapsed := time.Since(start); elapsed != 5*time.Millisecond {
+			t.Fatalf("post-listener-close delay = %v, want 5ms", elapsed)
+		}
+	})
+}
+
+func TestNetAsymmetricMaxInt64DelayAndTailSummarySetFaultValid(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		vnet := wiretest.NewNet(1)
+		defer vnet.Close()
+		ln := vnet.MustListen("tcp", "10.0.1.1:8080")
+		cliHost := &net.IPAddr{IP: net.ParseIP("10.0.0.1")}
+
+		vnet.SetLinkStreamConfig(ln.Addr(), cliHost, wiretest.StreamConfig{
+			MinDelay: math.MaxInt64,
+			MaxDelay: math.MaxInt64,
+		})
+		vnet.SetLinkStreamConfig(cliHost, ln.Addr(), wiretest.StreamConfig{
+			TailRate:  1.0,
+			TailDelay: time.Millisecond,
+		})
+
+		srv, cli := acceptDialPair(t, vnet, ln, "10.0.0.1:41001", "10.0.1.1:8080")
+		defer srv.Close()
+		defer cli.Close()
+
+		sc := srv.(*wiretest.StreamConn)
+		// Must not panic when re-applying Fault().
+		sc.SetFault(sc.Fault())
+	})
+}

@@ -143,16 +143,27 @@ func (l *PipeListener) SetDeadline(t time.Time) error {
 // [net.ErrClosed]. If the deadline set by [PipeListener.SetDeadline] expires,
 // Accept returns a [*net.OpError] wrapping [os.ErrDeadlineExceeded].
 func (l *PipeListener) Accept() (net.Conn, error) {
+	srvConn, accepted, err := l.acceptClaim()
+	if err != nil {
+		return nil, err
+	}
+	close(accepted)
+	return srvConn, nil
+}
+
+// acceptClaim claims a pending dial from l without releasing DialContext yet;
+// callers must close accepted after initializing fault state and hooks.
+func (l *PipeListener) acceptClaim() (*StreamConn, chan struct{}, error) {
 	for {
 		l.mu.Lock()
 		if l.isClosed {
 			l.mu.Unlock()
-			return nil, net.ErrClosed
+			return nil, nil, net.ErrClosed
 		}
 		dl := l.deadline
 		if !dl.IsZero() && !time.Now().Before(dl) {
 			l.mu.Unlock()
-			return nil, &net.OpError{Op: "accept", Net: "pipe", Addr: pipeAddr{}, Err: os.ErrDeadlineExceeded}
+			return nil, nil, &net.OpError{Op: "accept", Net: "pipe", Addr: pipeAddr{}, Err: os.ErrDeadlineExceeded}
 		}
 		for i, pd := range l.pending {
 			if chanClosed(pd.ctxDone) {
@@ -160,9 +171,8 @@ func (l *PipeListener) Accept() (net.Conn, error) {
 			}
 			l.pending = slices.Delete(l.pending, i, i+1)
 			pd.claimed = true
-			close(pd.accepted)
 			l.mu.Unlock()
-			return pd.srvConn, nil
+			return pd.srvConn, pd.accepted, nil
 		}
 		wake := l.wake
 		l.mu.Unlock()
@@ -184,7 +194,7 @@ func (l *PipeListener) Accept() (net.Conn, error) {
 			if timer != nil {
 				timer.Stop()
 			}
-			return nil, net.ErrClosed
+			return nil, nil, net.ErrClosed
 		case <-wake:
 			if timer != nil {
 				timer.Stop()
@@ -269,6 +279,7 @@ func (l *PipeListener) DialContext(ctx context.Context, network, address string)
 	l.mu.Lock()
 	if pd.claimed {
 		l.mu.Unlock()
+		<-pd.accepted
 		return cliConn, nil
 	}
 	if idx := slices.Index(l.pending, pd); idx >= 0 {
@@ -420,8 +431,8 @@ func (c *StreamConn) wrapErr(op string, err error) error {
 // [StreamConn.Reset] ([syscall.ECONNRESET]), before reading buffered data or
 // returning [io.EOF].
 func (c *StreamConn) Read(b []byte) (int, error) {
-	n, err := c.r.read(c, b)
-	if err == syscall.ECONNRESET {
+	n, peerReset, err := c.r.read(c, b)
+	if peerReset {
 		c.w.noteWriteReset()
 	}
 	return n, c.wrapErr("read", err)
@@ -440,8 +451,8 @@ func (c *StreamConn) Read(b []byte) (int, error) {
 // not interleave, and zero-length writes observe closed, reset, deadline, fail,
 // and stall states.
 func (c *StreamConn) Write(p []byte) (int, error) {
-	n, err := c.w.write(c, p)
-	if err == syscall.ECONNRESET {
+	n, peerReset, err := c.w.write(c, p)
+	if peerReset {
 		c.r.noteReadReset()
 	}
 	return n, c.wrapErr("write", err)
@@ -550,9 +561,11 @@ func (c *StreamConn) disconnect(useReset, deferResetOnInflight bool) {
 		if !c.r.readClosed || !c.w.writeClosed {
 			if useReset {
 				if deferResetOnInflight && len(c.w.inflight) > 0 {
-					f1 := c.r.resetReadLocked()
+					resetAt := c.w.lastDeliverAt
+					c.r.peerResetAt = resetAt
+					f1 := c.r.closeReadLocked()
 					c.w.inflight = append(c.w.inflight, inflightChunk{
-						deliverAt: c.w.lastDeliverAt,
+						deliverAt: resetAt,
 						reset:     true,
 					})
 					notifyChan(&c.w.readable)
@@ -955,6 +968,7 @@ type pipeHalf struct {
 	lingerZero     bool
 	readReset      bool
 	writeReset     bool
+	peerResetAt    time.Time
 	readClosedCh   chan struct{}
 	writeClosedCh  chan struct{}
 	readable       chan struct{}
@@ -1139,6 +1153,19 @@ func (h *pipeHalf) writeErrLocked() error {
 	if h.writeClosed {
 		return net.ErrClosed
 	}
+	if !h.peerResetAt.IsZero() {
+		if time.Now().Before(h.peerResetAt) {
+			if h.writeErr != nil {
+				return h.writeErr
+			}
+			if !h.writeDeadline.IsZero() && !time.Now().Before(h.writeDeadline) {
+				return os.ErrDeadlineExceeded
+			}
+			return nil
+		}
+		h.peerResetAt = time.Time{}
+		h.readReset = true
+	}
 	// A plain close shows up only as the answer to data that reached the peer,
 	// so it needs both directions.
 	if !h.revBlocked && h.readReset {
@@ -1188,12 +1215,17 @@ func (h *pipeHalf) acquireWrite() error {
 			return nil
 		}
 		dl, free, wake := h.writeDeadline, h.writeFree, h.writeWake
+		peerResetAt := h.peerResetAt
 		readClosedCh := h.readClosedCh
 		if h.revBlocked || h.readClosed {
 			readClosedCh = nil
 		}
 		h.mu.Unlock()
-		waitDeadline(dl, h.writeClosedCh, readClosedCh, free, wake)
+		waitTarget := dl
+		if !peerResetAt.IsZero() && (waitTarget.IsZero() || peerResetAt.Before(waitTarget)) {
+			waitTarget = peerResetAt
+		}
+		waitDeadline(waitTarget, h.writeClosedCh, readClosedCh, free, wake)
 	}
 }
 
@@ -1320,17 +1352,17 @@ func (h *pipeHalf) rxMaxSegLocked() int {
 	return seg
 }
 
-func (h *pipeHalf) read(c *StreamConn, b []byte) (int, error) {
+func (h *pipeHalf) read(c *StreamConn, b []byte) (int, bool, error) {
 	for {
 		h.mu.Lock()
 		if err := h.localReadErrLocked(); err != nil {
 			h.mu.Unlock()
-			return 0, err
+			return 0, false, err
 		}
 		if h.rxCtrl.mode == dirModeFail {
 			err := h.rxCtrl.err
 			h.mu.Unlock()
-			return 0, err
+			return 0, false, err
 		}
 		if h.rxCtrl.mode == dirModeStall {
 			dl, wake := h.readDeadline, h.readWake
@@ -1346,13 +1378,17 @@ func (h *pipeHalf) read(c *StreamConn, b []byte) (int, error) {
 			if h.writeReset {
 				h.readErr = syscall.ECONNRESET
 				h.mu.Unlock()
-				return 0, syscall.ECONNRESET
+				return 0, true, syscall.ECONNRESET
+			}
+			if err := h.readErr; err != nil {
+				h.mu.Unlock()
+				return 0, err == syscall.ECONNRESET, err
 			}
 			h.flushDueLocked(time.Now())
 			if h.writeReset {
 				h.readErr = syscall.ECONNRESET
 				h.mu.Unlock()
-				return 0, syscall.ECONNRESET
+				return 0, true, syscall.ECONNRESET
 			}
 			if h.buf.Len() > 0 {
 				if h.rxCtrl.drop != DropNone && len(b) > 0 {
@@ -1370,9 +1406,9 @@ func (h *pipeHalf) read(c *StreamConn, b []byte) (int, error) {
 					}
 					c.disconnect(action == DropReset, false)
 					if action == DropReset {
-						return 0, syscall.ECONNRESET
+						return 0, false, syscall.ECONNRESET
 					}
-					return 0, io.EOF
+					return 0, false, io.EOF
 				}
 				readSlice := b
 				if len(readSlice) > 0 {
@@ -1385,7 +1421,7 @@ func (h *pipeHalf) read(c *StreamConn, b []byte) (int, error) {
 							discReset := h.rxFault.resetOnDisconnect
 							h.mu.Unlock()
 							c.disconnect(discReset, false)
-							return 0, ErrDisconnected
+							return 0, false, ErrDisconnected
 						}
 						if int64(len(readSlice)) > rem {
 							readSlice = readSlice[:int(rem)]
@@ -1407,18 +1443,18 @@ func (h *pipeHalf) read(c *StreamConn, b []byte) (int, error) {
 				if triggerDisc {
 					c.disconnect(discReset, false)
 				}
-				return n, nil
+				return n, false, nil
 			}
 			if len(h.inflight) > 0 {
 				nextDeliver = h.inflight[0].deliverAt
 			} else if h.writeClosed {
 				h.readErr = io.EOF
 				h.mu.Unlock()
-				return 0, io.EOF
+				return 0, false, io.EOF
 			}
 		} else if err := h.readErr; err != nil {
 			h.mu.Unlock()
-			return 0, err
+			return 0, err == syscall.ECONNRESET, err
 		}
 
 		dl, readable, wake := h.readDeadline, h.readable, h.readWake
@@ -1442,9 +1478,9 @@ func (h *pipeHalf) read(c *StreamConn, b []byte) (int, error) {
 	}
 }
 
-func (h *pipeHalf) write(c *StreamConn, p []byte) (int, error) {
+func (h *pipeHalf) write(c *StreamConn, p []byte) (int, bool, error) {
 	if err := h.acquireWrite(); err != nil {
-		return 0, err
+		return 0, err == syscall.ECONNRESET, err
 	}
 	defer h.releaseWrite()
 
@@ -1453,21 +1489,26 @@ func (h *pipeHalf) write(c *StreamConn, p []byte) (int, error) {
 		h.mu.Lock()
 		if err := h.writeErrLocked(); err != nil {
 			h.mu.Unlock()
-			return total, err
+			return total, err == syscall.ECONNRESET, err
 		}
 		if h.txCtrl.mode == dirModeFail {
 			err := h.txCtrl.err
 			h.mu.Unlock()
-			return total, err
+			return total, false, err
 		}
 		if h.txCtrl.mode == dirModeStall {
 			dl, wake := h.writeDeadline, h.writeWake
+			peerResetAt := h.peerResetAt
 			readClosedCh := h.readClosedCh
 			if h.revBlocked || h.readClosed {
 				readClosedCh = nil
 			}
 			h.mu.Unlock()
-			waitDeadline(dl, h.writeClosedCh, readClosedCh, wake, nil)
+			waitTarget := dl
+			if !peerResetAt.IsZero() && (waitTarget.IsZero() || peerResetAt.Before(waitTarget)) {
+				waitTarget = peerResetAt
+			}
+			waitDeadline(waitTarget, h.writeClosedCh, readClosedCh, wake, nil)
 			continue
 		}
 		remaining := len(p) - total
@@ -1477,14 +1518,14 @@ func (h *pipeHalf) write(c *StreamConn, p []byte) (int, error) {
 			h.txCtrl.markDropConsumed()
 			h.mu.Unlock()
 			if action == DropSilent {
-				return len(p), nil
+				return len(p), false, nil
 			}
 			c.disconnect(action == DropReset, false)
-			return total, ErrDisconnected
+			return total, false, ErrDisconnected
 		}
 		if total == len(p) {
 			h.mu.Unlock()
-			return total, nil
+			return total, false, nil
 		}
 
 		used := h.buf.Len() + h.inflightBytes + h.deadBytes
@@ -1502,7 +1543,7 @@ func (h *pipeHalf) write(c *StreamConn, p []byte) (int, error) {
 					discReset := h.txFault.resetOnDisconnect
 					h.mu.Unlock()
 					c.disconnect(discReset, true)
-					return total, ErrDisconnected
+					return total, false, ErrDisconnected
 				}
 				if int64(chunk) > rem {
 					chunk = int(rem)
@@ -1514,7 +1555,7 @@ func (h *pipeHalf) write(c *StreamConn, p []byte) (int, error) {
 					discReset := h.linkDiscReset
 					h.mu.Unlock()
 					c.disconnect(discReset, true)
-					return total, ErrDisconnected
+					return total, false, ErrDisconnected
 				}
 				if int64(chunk) > rem {
 					chunk = int(rem)
@@ -1564,13 +1605,13 @@ func (h *pipeHalf) write(c *StreamConn, p []byte) (int, error) {
 				h.mu.Unlock()
 				c.disconnect(discReset, true)
 				if total == len(p) {
-					return total, nil
+					return total, false, nil
 				}
 				continue
 			}
 			if total == len(p) {
 				h.mu.Unlock()
-				return total, nil
+				return total, false, nil
 			}
 			// More bytes remain and space may still be available for the next
 			// segment chunk; re-enter the loop without blocking.
@@ -1581,13 +1622,18 @@ func (h *pipeHalf) write(c *StreamConn, p []byte) (int, error) {
 		}
 
 		dl, writable, wake := h.writeDeadline, h.writable, h.writeWake
+		peerResetAt := h.peerResetAt
 		readClosedCh := h.readClosedCh
 		if h.revBlocked || h.readClosed {
 			readClosedCh = nil
 		}
 		h.mu.Unlock()
 
-		waitDeadline(dl, h.writeClosedCh, readClosedCh, writable, wake)
+		waitTarget := dl
+		if !peerResetAt.IsZero() && (waitTarget.IsZero() || peerResetAt.Before(waitTarget)) {
+			waitTarget = peerResetAt
+		}
+		waitDeadline(waitTarget, h.writeClosedCh, readClosedCh, writable, wake)
 	}
 }
 

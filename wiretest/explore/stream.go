@@ -365,17 +365,24 @@ func (x *T) WrapConn(c net.Conn, site string, opts ...StreamOption) *Conn {
 	cfg := newStreamConfig(opts)
 
 	var fc wiretest.FaultControl
+	var backend streamctl.Backend
 	switch v := c.(type) {
 	case *Conn:
 		fc = v.fc
-	case wiretest.FaultControl:
-		fc = v
+		backend = v.backend
 	default:
-		fc = wiretest.WrapConn(c, wiretest.StreamFault{})
-	}
-	backend, ok := streamctl.Resolve(fc)
-	if !ok {
-		panic("explore: unsupported FaultControl in WrapConn")
+		if b, ok := streamctl.Resolve(c); ok {
+			fc = c.(wiretest.FaultControl)
+			backend = b
+		} else {
+			wrapped := wiretest.WrapConn(c, wiretest.StreamFault{})
+			fc = wrapped
+			var ok bool
+			backend, ok = streamctl.Resolve(wrapped)
+			if !ok {
+				panic("explore: unsupported FaultControl in WrapConn")
+			}
+		}
 	}
 	gate := x.iter.registerWrappedConn(fc, backend)
 

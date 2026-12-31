@@ -706,6 +706,11 @@ func (n *Net) SetStreamConfig(cfg StreamConfig) {
 	for _, ln := range valuesByAddr(n.tcpListeners) {
 		ln.setConfigValidated(cfg)
 	}
+	for _, st := range n.sortedStreamsLocked() {
+		if st.ln != nil && st.ln.isClosed() {
+			st.ln.setConfigValidated(cfg)
+		}
+	}
 	n.syncActiveStreamsLocked()
 	n.mu.Unlock()
 }
@@ -2920,12 +2925,6 @@ func newStreamListener(seed uint64, cfg StreamConfig, vn *Net, ap netip.AddrPort
 	}
 }
 
-func (cfg StreamConfig) hasFaults() bool {
-	return cfg.MinDelay > 0 || cfg.MaxDelay > 0 || cfg.MaxJitter > 0 ||
-		(cfg.TailRate > 0 && cfg.TailDelay > 0) || cfg.Bandwidth > 0 ||
-		cfg.MinSegment > 0 || cfg.MaxSegment > 0 || cfg.DisconnectRate > 0
-}
-
 func addAcceptedStreamStats(stats *StreamStats, fault StreamFault) {
 	stats.Accepted++
 	if fault.MaxSegment > 0 {
@@ -3011,10 +3010,29 @@ func runOnAcceptHook(hook func(ConnInfo), info ConnInfo, accepted chan struct{})
 	return info.Conn.Fault()
 }
 
+func clampSummaryTiming(f *StreamFault) {
+	if f.Jitter > 0 && f.Delay > math.MaxInt64-(f.Jitter-1) {
+		f.Jitter = 0
+	}
+	if f.TailRate > 0 && f.TailDelay > 0 {
+		maxBase := f.Delay
+		if f.Jitter > 0 {
+			maxBase += f.Jitter - 1
+		}
+		if maxBase == math.MaxInt64 {
+			f.TailRate = 0
+			f.TailDelay = 0
+		} else if f.TailDelay > math.MaxInt64-maxBase {
+			f.TailDelay = math.MaxInt64 - maxBase
+		}
+	}
+}
+
 func applyNetAcceptedFaults(n *Net, st *activeStream, seed, clientIdx uint64, baseCfg StreamConfig) StreamFault {
 	// One-shot faults (MaxSegment, DisconnectAfterBytes, ResetOnDisconnect)
-	// draw from the dial-time snapshot so mid-handshake config clears do not
-	// drop them; continuous physical link parameters use the live link config.
+	// draw strictly from dial-time flags and snapshots so mid-handshake live
+	// overrides never split a shared dial-time budget; continuous physical
+	// parameters use live link configs independently on each half.
 	oneC2SCfg, oneC2SOver := st.dialC2SCfg, st.dialC2SOver
 	oneS2CCfg, oneS2COver := st.dialS2CCfg, st.dialS2COver
 	liveC2SCfg, liveC2SOver := lookupLinkValue(n.linkStreamCfgs, st.cliAP, st.srvAP)
@@ -3026,74 +3044,61 @@ func applyNetAcceptedFaults(n *Net, st *activeStream, seed, clientIdx uint64, ba
 		liveS2CCfg = baseCfg
 	}
 
-	switch {
-	case !oneC2SOver && !oneS2COver && !liveC2SOver && !liveS2COver:
+	if !oneC2SOver && !oneS2COver {
 		fault := drawStreamFault(seed, clientIdx, oneC2SCfg)
-		phys := linkPhysFromConfig(liveC2SCfg)
-		if phys == linkPhysFromConfig(oneC2SCfg) {
-			st.cliToSrv.initLinkPhysFromDrawn(phys, fault.Delay, fault.Jitter, fault.TailDelay, fault.Seed)
-			st.srvToCli.initLinkPhysFromDrawn(phys, fault.Delay, fault.Jitter, fault.TailDelay, fault.Seed^0x5332435f4c494e4b)
-		} else {
-			st.cliToSrv.initLinkRNG(fault.Seed)
-			st.srvToCli.initLinkRNG(fault.Seed ^ 0x5332435f4c494e4b)
-			st.cliToSrv.setLinkPhys(phys, true)
-			st.srvToCli.setLinkPhys(phys, true)
-		}
-		st.srvConn.initAcceptedFault(fault, true)
-		return fault
-
-	case oneS2COver && !oneC2SOver && !oneC2SCfg.hasFaults():
-		fault := drawStreamFault(seed, clientIdx, oneS2CCfg)
-		fault.Direction = DirOutbound
-		s2cPhys := linkPhysFromConfig(liveS2CCfg)
-		if s2cPhys == linkPhysFromConfig(oneS2CCfg) {
-			st.srvToCli.initLinkPhysFromDrawn(s2cPhys, fault.Delay, fault.Jitter, fault.TailDelay, fault.Seed)
-		} else {
-			st.srvToCli.initLinkRNG(fault.Seed)
-			st.srvToCli.setLinkPhys(s2cPhys, true)
-		}
-		st.cliToSrv.initLinkRNG(fault.Seed ^ 0x4332535f4c494e4b)
-		st.cliToSrv.setLinkPhys(linkPhysFromConfig(liveC2SCfg), true)
-		st.srvConn.initAcceptedFault(fault, true)
-		return fault
-
-	case oneC2SOver && !oneS2COver && !oneS2CCfg.hasFaults():
-		fault := drawStreamFault(seed, clientIdx, oneC2SCfg)
-		fault.Direction = DirInbound
+		onePhys := linkPhysFromConfig(oneC2SCfg)
 		c2sPhys := linkPhysFromConfig(liveC2SCfg)
-		if c2sPhys == linkPhysFromConfig(oneC2SCfg) {
+		s2cPhys := linkPhysFromConfig(liveS2CCfg)
+		if c2sPhys == onePhys {
 			st.cliToSrv.initLinkPhysFromDrawn(c2sPhys, fault.Delay, fault.Jitter, fault.TailDelay, fault.Seed)
 		} else {
 			st.cliToSrv.initLinkRNG(fault.Seed)
 			st.cliToSrv.setLinkPhys(c2sPhys, true)
 		}
-		st.srvToCli.initLinkRNG(fault.Seed ^ 0x5332435f4c494e4b)
-		st.srvToCli.setLinkPhys(linkPhysFromConfig(liveS2CCfg), true)
-		st.srvConn.initAcceptedFault(fault, true)
-		return fault
-
-	default:
-		fC2S := drawStreamFault(seed, clientIdx*2, oneC2SCfg)
-		fS2C := drawStreamFault(seed, clientIdx*2+1, oneS2CCfg)
-		c2sPhys := linkPhysFromConfig(liveC2SCfg)
-		if c2sPhys == linkPhysFromConfig(oneC2SCfg) {
-			st.cliToSrv.initLinkPhysFromDrawn(c2sPhys, fC2S.Delay, fC2S.Jitter, fC2S.TailDelay, fC2S.Seed)
+		if s2cPhys == onePhys {
+			st.srvToCli.initLinkPhysFromDrawn(s2cPhys, fault.Delay, fault.Jitter, fault.TailDelay, fault.Seed^0x5332435f4c494e4b)
 		} else {
-			st.cliToSrv.initLinkRNG(fC2S.Seed)
-			st.cliToSrv.setLinkPhys(c2sPhys, true)
-		}
-		st.cliToSrv.setLinkOneShot(fC2S.MaxSegment, fC2S.DisconnectAfterBytes, fC2S.ResetOnDisconnect)
-
-		s2cPhys := linkPhysFromConfig(liveS2CCfg)
-		if s2cPhys == linkPhysFromConfig(oneS2CCfg) {
-			st.srvToCli.initLinkPhysFromDrawn(s2cPhys, fS2C.Delay, fS2C.Jitter, fS2C.TailDelay, fS2C.Seed)
-		} else {
-			st.srvToCli.initLinkRNG(fS2C.Seed)
+			st.srvToCli.initLinkRNG(fault.Seed ^ 0x5332435f4c494e4b)
 			st.srvToCli.setLinkPhys(s2cPhys, true)
 		}
-		st.srvToCli.setLinkOneShot(fS2C.MaxSegment, fS2C.DisconnectAfterBytes, fS2C.ResetOnDisconnect)
+		st.srvConn.initAcceptedFault(fault, true)
+		return fault
+	}
 
-		summary := fS2C
+	// At least one directional link override was active at dial time: place
+	// each direction's one-shot faults on its own pipeHalf independently of
+	// whether the reverse direction is also configured.
+	fC2S := drawStreamFault(splitMix64(seed^0x4332535f4f4e4553), clientIdx, oneC2SCfg)
+	fS2C := drawStreamFault(splitMix64(seed^0x5332435f4f4e4553), clientIdx, oneS2CCfg)
+
+	c2sPhys := linkPhysFromConfig(liveC2SCfg)
+	if c2sPhys == linkPhysFromConfig(oneC2SCfg) {
+		st.cliToSrv.initLinkPhysFromDrawn(c2sPhys, fC2S.Delay, fC2S.Jitter, fC2S.TailDelay, fC2S.Seed)
+	} else {
+		st.cliToSrv.initLinkRNG(fC2S.Seed)
+		st.cliToSrv.setLinkPhys(c2sPhys, true)
+	}
+	st.cliToSrv.setLinkOneShot(fC2S.MaxSegment, fC2S.DisconnectAfterBytes, fC2S.ResetOnDisconnect)
+
+	s2cPhys := linkPhysFromConfig(liveS2CCfg)
+	if s2cPhys == linkPhysFromConfig(oneS2CCfg) {
+		st.srvToCli.initLinkPhysFromDrawn(s2cPhys, fS2C.Delay, fS2C.Jitter, fS2C.TailDelay, fS2C.Seed)
+	} else {
+		st.srvToCli.initLinkRNG(fS2C.Seed)
+		st.srvToCli.setLinkPhys(s2cPhys, true)
+	}
+	st.srvToCli.setLinkOneShot(fS2C.MaxSegment, fS2C.DisconnectAfterBytes, fS2C.ResetOnDisconnect)
+
+	var summary StreamFault
+	switch {
+	case fS2C.active() && !fC2S.active():
+		summary = fS2C
+		summary.Direction = DirOutbound
+	case fC2S.active() && !fS2C.active():
+		summary = fC2S
+		summary.Direction = DirInbound
+	default:
+		summary = fS2C
 		if summary.Delay == 0 {
 			summary.Delay = fC2S.Delay
 		}
@@ -3117,14 +3122,15 @@ func applyNetAcceptedFaults(n *Net, st *activeStream, seed, clientIdx uint64, ba
 			summary.ResetOnDisconnect = true
 		}
 		summary.Direction = DirBoth
-		// Store summary for Fault() inspection without double-applying endpoint
-		// one-shot rules that already live on each pipeHalf.
-		first, second := st.srvConn.lockHalves()
-		st.srvConn.epFault = summary
-		second.mu.Unlock()
-		first.mu.Unlock()
-		return summary
+		clampSummaryTiming(&summary)
 	}
+	// Store summary for Fault() inspection without double-applying endpoint
+	// one-shot rules that already live on each pipeHalf.
+	first, second := st.srvConn.lockHalves()
+	st.srvConn.epFault = summary
+	second.mu.Unlock()
+	first.mu.Unlock()
+	return summary
 }
 
 func (l *StreamListener) acceptFromNet() (net.Conn, error) {
@@ -3359,12 +3365,11 @@ func (l *StreamListener) Accept() (net.Conn, error) {
 	if !l.beginStandaloneAccept() {
 		return nil, net.ErrClosed
 	}
-	c, err := l.pipe.Accept()
+	sc, accepted, err := l.pipe.acceptClaim()
 	if err != nil {
 		l.finishStandaloneAccept()
 		return nil, err
 	}
-	sc := c.(*StreamConn)
 	hook, seq, clientSeq, clientIdx, baseCfg := l.prepareAcceptedMeta(netip.AddrPort{}, nil, true)
 	fault := drawStreamFault(l.seed, clientIdx, baseCfg)
 	sc.initAcceptedFault(fault, false)
@@ -3376,9 +3381,10 @@ func (l *StreamListener) Accept() (net.Conn, error) {
 			ServerAddr: sc.LocalAddr(),
 			Conn:       sc,
 		}
-		fault = runOnAcceptHook(hook, info, nil)
+		fault = runOnAcceptHook(hook, info, accepted)
 	}
 	l.recordAcceptedFault(fault)
+	close(accepted)
 	return sc, nil
 }
 

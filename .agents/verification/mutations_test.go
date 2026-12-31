@@ -25,6 +25,7 @@ var wire = []mutation{
 	{"notify-order", "packet.go", []edit{{"close(*ch)\n\t*ch = make(chan struct{})", "*ch = make(chan struct{})\n\tclose(*ch)"}}, "NotifyChanClosesBeforeReplace", "NoStrandedPacketOrReader"},
 	{"half-lock-order", "pipe.go", []edit{{"first.order > second.order", "false"}}, "LockHalvesOrdersByHalfOrder", "NoLockOrderCycle"},
 	{"pipehalf-locks-net-mu", "pipe.go", []edit{{"h.inflightBytes += chunk\n\t\t\t\t\ttotal += chunk", "h.inflightBytes += chunk\n\t\t\t\t\th.tracker.fire()\n\t\t\t\t\ttotal += chunk"}}, "PipeHalfNeverLocksNetMu", "NoLockOrderCycle"},
+	{"pipehalf-direct-net-mu-lock", "pipe.go", []edit{{"h.inflightBytes += chunk\n\t\t\t\t\ttotal += chunk", "h.inflightBytes += chunk\n\t\t\t\t\tvar n *Net\n\t\t\t\t\tn.mu.Lock()\n\t\t\t\t\tn.mu.Unlock()\n\t\t\t\t\ttotal += chunk"}}, "PipeHalfNeverLocksNetMu", "NoLockOrderCycle"},
 	{"busy-reader", "pipe.go", []edit{{"writeClosedCh = nil\n\t\t\treadable = nil", "readable = nil"}}, "BlockedWaitOmitsPeerCloseAndReadable", "NoSynctestBusySpin"},
 	{"busy-writer", "pipe.go", []edit{{"h.writeFree, h.writeWake\n\t\treadClosedCh := h.readClosedCh\n\t\tif h.revBlocked || h.readClosed {", "h.writeFree, h.writeWake\n\t\treadClosedCh := h.readClosedCh\n\t\tif h.blocked {"}}, "BlockedWaitOmitsPeerCloseAndReadable", "NoSynctestBusySpin"},
 	{"inflight-close-spin", "pipe.go", []edit{{`else if h.writeClosed && len(h.inflight) > 0 {`, `else if false && h.writeClosed && len(h.inflight) > 0 {`}}, "InflightCloseOmitsPeerClose", "NoSynctestBusySpin"},
@@ -45,7 +46,7 @@ var wire = []mutation{
 	{"late-reset-write-wake", "pipe.go", []edit{{"notifyChan(&h.readWake)\n\treturn false", "return false"}}, "UnblockNotifiesReadAndWriteWake", "NoStrandedWaiterAfterHealOrClose"},
 	{"reset-buffer", "pipe.go", []edit{{"h.writeReset = true\n\th.buf = bytes.Buffer{}", "h.writeReset = true"}}, "HalfClosePreservesAndResetDiscards", "HalfCloseAndResetSemantics"},
 	{"inflight-early-eof", "pipe.go", []edit{{"if len(h.inflight) > 0 {\n\t\t\t\tnextDeliver = h.inflight[0].deliverAt", "if false && len(h.inflight) > 0 {\n\t\t\t\tnextDeliver = h.inflight[0].deliverAt"}}, "InflightPreservedBeforeEOF", "HalfCloseAndResetSemantics"},
-	{"inflight-close-read-leak", "pipe.go", []edit{{"if !h.readClosed {\n\t\th.readClosed = true\n\t\tif h.blocked || h.revBlocked {\n\t\t\th.deadBytes += h.buf.Len() + h.inflightBytes\n\t\t}", "if !h.readClosed {\n\t\th.readClosed = true\n\t\tif h.blocked || h.revBlocked {\n\t\t\th.deadBytes += h.buf.Len()\n\t\t}"}}, "InflightPreservedBeforeEOF", "HalfCloseAndResetSemantics"},
+	{"inflight-close-read-leak", "pipe.go", []edit{{"if !h.readClosed {\n\t\th.readClosed = true\n\t\tif h.blocked || h.revBlocked {\n\t\t\th.deadBytes += h.buf.Len() + h.inflightBytes\n\t\t}", "if !h.readClosed {\n\t\th.readClosed = true\n\t\tif h.blocked || h.revBlocked {\n\t\t\th.deadBytes += h.buf.Len()\n\t\t}"}}, "InflightDeadBytesAccountedOnClose", "HalfCloseAndResetSemantics"},
 	{"reset-after-close", "pipe.go", []edit{{"c.w.writeConnState = connLifeClosed\n\tif !c.r.readClosed || !c.w.writeClosed {", "c.w.writeConnState = connLifeClosed\n\tif true {"}}, "ResetAfterCloseIsNoOp", "HalfCloseAndResetSemantics"},
 	{"linger-reset-after-close", "pipe.go", []edit{{"if c.r.lingerZero && (!c.r.readClosed || !c.w.writeClosed) {", "if c.r.lingerZero {"}}, "ResetAfterCloseIsNoOp", "HalfCloseAndResetSemantics"},
 	{"port-leak", "net.go", []edit{{"delete(n.streams, srvConn)\n\tdelete(n.tcpClientPorts, localAP)", "delete(n.streams, srvConn)"}}, "StreamTeardownUnregistersFromNet", "StreamRegistryCleanOnTeardown"},
@@ -88,7 +89,7 @@ var wire = []mutation{
 	{"on-packet-under-lock", "net.go", []edit{{"vn.mu.Unlock()\n\t\taction = hook(info)\n\t\tvn.mu.Lock()", "action = hook(info)"}}, "OnPacketHookCalledOutsideNetMu", "OnPacketHookOutsideNetMu"},
 	{"on-accept-under-lock", "net.go", []edit{{"\t\t\t\t\tn.mu.Unlock()\n\t\t\t\t\tfault = runOnAcceptHook(hook, info, pd.accepted)\n\t\t\t\t\tn.mu.Lock()", "\t\t\t\t\tfault = runOnAcceptHook(hook, info, pd.accepted)"}}, "OnAcceptHookCalledOutsideNetMu", "OnAcceptHookOutsideNetMu"},
 	{"on-accept-under-listener-lock", "net.go", []edit{{"\t\t\t\t\tn.mu.Unlock()\n\t\t\t\t\tfault = runOnAcceptHook(hook, info, pd.accepted)\n\t\t\t\t\tn.mu.Lock()", "\t\t\t\t\tn.mu.Unlock()\n\t\t\t\t\tl.mu.Lock()\n\t\t\t\t\tfault = runOnAcceptHook(hook, info, pd.accepted)\n\t\t\t\t\tl.mu.Unlock()\n\t\t\t\t\tn.mu.Lock()"}}, "OnAcceptHookCalledOutsideNetMu", "OnAcceptHookOutsideNetMu"},
-	{"on-accept-close-skips-srv-conn", "net.go", []edit{{"\tfor _, st := range streams {\n\t\t_ = st.srvConn.Close()\n\t\t_ = st.cliConn.Close()\n\t}", "\tfor _, st := range streams {\n\t\t_ = st.cliConn.Close()\n\t}"}}, "OnAcceptHookCalledOutsideNetMu", "OnAcceptHookOutsideNetMu"},
+	{"on-accept-close-skips-srv-conn", "net.go", []edit{{"\tfor _, st := range streams {\n\t\t_ = st.srvConn.Close()\n\t\t_ = st.cliConn.Close()\n\t}", "\tfor _, st := range streams {\n\t\t_ = st.cliConn.Close()\n\t}"}}, "NetCloseClosesAcceptedStream", "OnAcceptHookOutsideNetMu"},
 }
 
 const ctxGuard = "if se.ctx.Err() != nil {\n\t\ts.mu.Unlock()\n\t\treturn sessionAborted\n\t}\n\trep, effect"
