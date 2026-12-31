@@ -11,6 +11,91 @@ import (
 	"github.com/amikai/antlion/wiretest/explore"
 )
 
+func Example_networkFaults() {
+	var t testing.T
+	rep := explore.Run(&t, func(x *explore.T) {
+		retried := x.Goal("retried-after-packet-fault")
+
+		vnet := wiretest.NewNet(1)
+		defer vnet.Close()
+
+		srv := vnet.MustListenPacket("udp", "10.0.0.1:9000")
+		x.HookPackets(vnet, explore.WithPacketServers(srv.LocalAddr()))
+
+		go func() {
+			var req [16]byte
+			for {
+				n, from, err := srv.ReadFrom(req[:])
+				if err != nil {
+					return
+				}
+				_, _ = srv.WriteTo(req[:n], from)
+			}
+		}()
+
+		cliHost := vnet.NewHost("10.0.0.2")
+		var got string
+		for attempt := range 4 {
+			conn, err := cliHost.Dial("udp", "10.0.0.1:9000")
+			if err != nil {
+				x.Fatal(err)
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+			_, _ = conn.Write([]byte("ping"))
+			var resp [16]byte
+			n, err := conn.Read(resp[:])
+			_ = conn.Close()
+			if err == nil && string(resp[:n]) == "ping" {
+				got = "ping"
+				retried.ReachIf(attempt > 0)
+				break
+			}
+		}
+		if got != "ping" {
+			x.Fatalf("got %q, want ping", got)
+		}
+	})
+
+	fmt.Println("fault plans > 0:", rep.FaultPlans > 0, "retried:", rep.Sometimes["retried-after-packet-fault"].TrueCount > 0)
+	// Output:
+	// fault plans > 0: true retried: true
+}
+
+func Example_operationAndReplay() {
+	var t testing.T
+	scenario := func(x *explore.T) {
+		recovered := x.Goal("recovered")
+		commits := 0
+		seenTx := false
+		acknowledged := false
+		for range 3 {
+			switch x.RunOp("op:write", func() {
+				if !seenTx {
+					seenTx = true
+					commits++
+				}
+			}) {
+			case explore.OpPass:
+				acknowledged = true
+			case explore.OpFailBefore, explore.OpFailAfter:
+				recovered.Reach()
+			}
+			if acknowledged {
+				break
+			}
+		}
+		if !acknowledged || commits != 1 {
+			x.Fatalf("acknowledged=%v commits=%d", acknowledged, commits)
+		}
+	}
+
+	full := explore.Run(&t, scenario)
+	replayed := explore.Replay(&t, "op:write@1=fail-after,op:write@2=fail-before", scenario)
+	fmt.Printf("explored=%d replayed=%d\n", full.Runs, replayed.Runs)
+	// Output:
+	// explored=7 replayed=1
+}
+
 func ExampleRun() {
 	var t testing.T
 	rep := explore.Run(&t, func(x *explore.T) {

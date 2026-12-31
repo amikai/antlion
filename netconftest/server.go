@@ -59,9 +59,75 @@ const (
 // Server is an in-process NETCONF server (RFC 6241) reached over the SSH
 // "netconf" subsystem (RFC 6242), for testing NETCONF clients.
 //
-// [NewServer] and [Server.Start] with a nil [Server.Listener]
-// bind real OS sockets and must not be used inside a [testing/synctest] bubble.
-// See the package documentation for use inside a bubble.
+// # Sessions and framing
+//
+// Each SSH channel that requests the "netconf" subsystem starts one NETCONF
+// session with a server-wide session-id beginning at 1. The server sends its
+// hello immediately and negotiates framing from the client hello. When both
+// sides advertise base:1.1, both directions use chunked framing; otherwise both
+// use base:1.0 end-of-message delimiters. A client hello without a common base
+// version or with a session-id ends the session.
+//
+// Replies echo every attribute of the matching <rpc>, including namespace
+// declarations, and reuse the request prefix (<nc:rpc> gets <nc:rpc-reply>).
+// Missing message-id, missing operation, or extra operation elements return an
+// rpc-error and keep the session open. Malformed XML returns malformed-message
+// on base:1.1 and closes the session on base:1.0. Broken framing always closes
+// the session. Incoming messages must contain a single root element with
+// declared prefixes, unique attributes, and no DTDs or directives (RFC 6241
+// section 3.2).
+//
+// # Built-in operations and YANG boundary
+//
+// Built-in operations cover get, get-config, edit-config, copy-config,
+// delete-config, lock, unlock, commit (including RFC 6241 section 8.4 confirmed
+// commits with confirm-timeout, persist, and persist-id), cancel-commit,
+// discard-changes, validate, close-session, kill-session, and
+// create-subscription (RFC 5277), gated by [Server.Capabilities]. Unknown
+// operations return operation-not-supported. Undefined child elements return
+// unknown-element, and child elements in an unexpected or empty namespace
+// return unknown-namespace. Elements in a YANG module namespace listed in
+// [Server.Capabilities] (and RFC 6243 with-defaults when advertised) are
+// accepted and ignored unless named like an operation parameter. Locks follow
+// RFC 6241 section 7.5 and release when the holding session ends or is killed.
+// Locking running fails with lock-denied while another session has an ongoing
+// confirmed commit. Ephemeral confirmed commits roll back when confirm-timeout
+// (default 600s) expires or when the owning session ends without a persist
+// token, restoring running while preserving uncommitted candidate edits.
+//
+// Server includes no YANG schema parser. Datastores hold opaque XML. Built-in
+// edit-config replaces the target datastore when
+// <default-operation>replace</default-operation> is used with inline <config>
+// (unless <test-option>test-only</test-option> is set), and otherwise validates
+// options, target, and locks without mutating datastore content. Built-in get,
+// get-config, and create-subscription ignore <filter> payloads. To enforce real
+// YANG validation, schema-aware edits, or custom YANG RPCs, register an
+// external YANG library inside [Server.SetOnRPC], advertise its module URIs in
+// [Server.Capabilities], update [Server.SetConfig] when built-in reads or
+// rollbacks should reflect those edits, and return without replying for
+// requests that should fall through to built-in handling.
+//
+// # testing/synctest
+//
+// [NewServer] and [Server.Start] with a nil [Server.Listener] bind real OS
+// sockets and must not be used inside a [testing/synctest] bubble. Inside a
+// bubble, construct a Server with [NewUnstartedServer], assign a listener from
+// [github.com/amikai/antlion/wiretest] to [Server.Listener] before calling
+// [Server.Start], and dial through the virtual network or listener DialContext
+// method.
+//
+// Inside [testing/synctest], do not enable outbound
+// [github.com/amikai/antlion/wiretest.FaultConn] write delays
+// ([github.com/amikai/antlion/wiretest.DirOutbound] or
+// [github.com/amikai/antlion/wiretest.DirBoth]) during the
+// [golang.org/x/crypto/ssh] handshake, because [golang.org/x/crypto/ssh] holds
+// a [sync.Mutex] across handshake writes that stalls the fake clock while
+// sleeping on an outbound timer. Use
+// [github.com/amikai/antlion/wiretest.DirInbound] delays instead, or enable
+// outbound delays via [github.com/amikai/antlion/wiretest.FaultConn.SetFault]
+// after [testing/synctest.Wait] confirms the handshake has settled. Do not
+// close the peer connection concurrently while an outbound write delay is
+// active.
 type Server struct {
 	// Addr is the dialable address populated by [Server.Start].
 	Addr string

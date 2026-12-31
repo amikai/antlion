@@ -461,6 +461,19 @@ type Report struct {
 // plan when configured via [WithReplay], [WithReplayPlan], or [ReplayEnvVar]).
 // On failure, Run calls t.Fatalf with caller file:line traces and a
 // single-line replay command.
+//
+// Run executes the 0-fault baseline, all discovered 1-fault plans, and up to
+// [DefaultMaxFaults] (2) faults per plan in breadth-first order, capping
+// discovered occurrences per site at [DefaultMaxPerSite] (3). Because plans run
+// shortest-first, the first failure reports a minimum-fault counterexample.
+//
+// Each iteration executes inside an isolated [testing/synctest.Test] bubble by
+// default, or on the real clock when [WithRealTime] is passed. Blocking inside
+// a [testing/synctest] bubble on a contended [sync.Mutex], an unbubbled
+// channel, or a busy loop freezes virtual time without triggering native
+// synctest deadlock detection; Run watches wall-clock progress from outside the
+// bubble ([WithStallTimeout], [StallEnvVar], [T.Heartbeat], [T.OnStall]) and
+// fails stalled iterations with [FailureStall] and bubble goroutine stacks.
 func Run(t *testing.T, fn func(x *T), opts ...Option) *Report {
 	t.Helper()
 	rep, err := Check(t, fn, opts...)
@@ -805,7 +818,16 @@ func (g *hostStateGuard) ensureParallelAllowedLocked() {
 }
 
 // T is the per-iteration handle passed to [Run], [Replay], and [Check]
-// callbacks. T implements [testing.TB] inside the active iteration.
+// callbacks. T implements [testing.TB] inside the active iteration with an
+// isolated [T.Context], [T.Cleanup], [T.TempDir], [T.Setenv], [T.Chdir], and
+// buffered logs ([T.Log], [T.Logf], [T.Attr]) emitted only when a run fails.
+//
+// Attach transport hooks ([T.HookPackets] with [WithPacketServers],
+// [T.HookAccept], [T.HookListenerAccept], [T.WrapDialContext] with
+// [WithDialStreamOptions], [T.WrapListener], [T.WrapConn]) or operation and
+// reply-loss hooks ([T.Op], [T.RunOp], [T.BeginOp], [T.DropReplyConn],
+// [T.DropReplyAddr], [T.DropReplyPacket], [T.Fault], [T.Choose]) on T to
+// discover and inject faults during the iteration.
 type T struct {
 	embeddedTB
 	outerT    *testing.T
@@ -1380,7 +1402,9 @@ func (x *T) OnStall(fn func()) {
 }
 
 // Sometimes asserts that cond is true in at least one passing, non-skipped run
-// across a full exploration. It panics if name is empty.
+// across a full exploration. During single-plan replay, unsatisfied checks stay
+// non-fatal unless [WithAssertSometimesOnReplay] is passed. It panics if name
+// is empty.
 func (x *T) Sometimes(name string, cond bool) {
 	if name == "" {
 		panic("explore: empty Sometimes name")
@@ -1395,7 +1419,9 @@ func (x *T) Sometimes(name string, cond bool) {
 
 // Goal registers name unconditionally during run setup and returns a [*Goal]
 // whose [Goal.Reach] and [Goal.ReachIf] methods may be called from conditional
-// branches or concurrent callbacks. It panics if name is empty.
+// branches or concurrent callbacks. During single-plan replay, unsatisfied
+// goals stay non-fatal unless [WithAssertSometimesOnReplay] is passed. It
+// panics if name is empty.
 func (x *T) Goal(name string) *Goal {
 	if name == "" {
 		panic("explore: empty Goal name")

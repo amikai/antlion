@@ -47,12 +47,12 @@ var coveredFiles = []coveredFile{
 	// Shared endpoint control gate (D13).
 	{path: "wiretest/internal/streamctl/gate.go", sha256: "00564fc73cc088f3fc0e337da671bade5780b34b99dedfaad8144a0a9294e25d"},
 	// Layer 1A: Switch skeleton.
-	{path: "wiretest/host.go", sha256: "f388ffe1b2e4bacf3990e6fa89985394f0276040e495059d4a71967fa86575f8"},
-	{path: "wiretest/net.go", sha256: "9262b5b7395bbf049032cd5ae0dfcf95f79496bc20c8cb5bfad8a695ddf76238"},
+	{path: "wiretest/host.go", sha256: "1fdbc53ed18f7a39c4f3d3b4bbef14abdf72e5df93e4c3ee5b6123069a8e4380"},
+	{path: "wiretest/net.go", sha256: "ecb6d46c12ca7c620bc62dab6fafe0f820d656460eea3f975d07a02a16860a23"},
 	{path: "wiretest/packet.go", sha256: "7a240ec70affe3ac55a189ea0ada8dacb89b4df44d013736e3716ff4d1013a7f"},
-	{path: "wiretest/pipe.go", sha256: "db9f635de86317c8740529aea187b0d817abb6d7b945b8176d549be21a73e13b"},
+	{path: "wiretest/pipe.go", sha256: "0fa5b1d2858bcb02bd0c334460a03dbd78b978469ee956a048afac8c0a5659ea"},
 	// Layer 2: OS socket wrapper teardown (S11).
-	{path: "wiretest/fault_conn.go", sha256: "e1371aa892e95f497141b3611e9291303bd9d20c13b15eb3afa095525074cc9c"},
+	{path: "wiretest/fault_conn.go", sha256: "e0c5b0f9220c4e7b83e84a30af38f2ca8b244c83606afcb24a83d7f5d057bc73"},
 	{path: "wiretest/fault.go", sha256: "316215146f9835068ce6c6067f8dbc8a3142a4237f1d4896052635ef27c7f9e7"},
 	{path: "wiretest/fault_packet.go", sha256: "9cbd8a9df1eb96db6b11b4bd5353377c3f5c0b498f705ac6150f06b473cf1047"},
 }

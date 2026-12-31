@@ -23,10 +23,30 @@ import (
 // (RFC 5426), TCP (RFC 6587), TLS over TCP (RFC 5425), and injected
 // [net.PacketConn] or [net.Listener] endpoints.
 //
+// # Framing and wire preservation
+//
+// Datagram transports read into a 64 KiB buffer and ignore empty zero-length
+// datagrams. Stream transports auto-detect RFC 6587 octet-counting and
+// non-transparent LF, CRLF, or NUL framing per message up to 1 MiB. Complete
+// frames that fail parsing are still recorded with [Message.Raw] and
+// [Message.ParseErr] populated. RFC 3164 timestamps carry no year or timezone
+// and decode into year 0000 UTC.
+//
+// Server strips only transport framing bytes (RFC 6587 octet-count prefixes
+// and non-transparent delimiters) and preserves the deframed wire bytes in
+// [Message.Raw]. Because Go's [log/syslog] appends a trailing newline on every
+// transport, the same log call yields "hello\n" over UDP and "hello" over
+// non-transparent TCP. Syslog is one-way, so Server does not send protocol
+// replies; RELP, DTLS (RFC 6012), RFC 5848, and RFC 3195 are out of scope.
+//
+// # testing/synctest
+//
 // [NewUDPServer], [NewTCPServer], [NewTLSServer], [NewMTLSServer], and
-// [Server.Start] with no injected endpoint bind real
-// OS sockets and must not be used inside a [testing/synctest] bubble. See the
-// package documentation for use inside a bubble.
+// [Server.Start] with no injected endpoint bind real OS sockets and must not
+// be used inside a [testing/synctest] bubble. Inside a bubble, construct a
+// Server with [NewUnstartedServer] and assign an in-memory endpoint from
+// [github.com/amikai/antlion/wiretest] to [Server.PacketConn] or
+// [Server.Listener] before calling [Server.Start].
 type Server struct {
 	// Addr is the dialable address populated by [Server.Start] (read-only
 	// afterward). Unspecified IP addresses rewrite to 127.0.0.1:<port> or

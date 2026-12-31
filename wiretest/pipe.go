@@ -237,8 +237,37 @@ func (l *PipeListener) DialContext(ctx context.Context, _, _ string) (net.Conn, 
 }
 
 // StreamConn is an in-memory full-duplex stream connection returned by
-// [NewPipePair], [PipeListener], and [Net]. It implements [net.Conn] along with
-// TCP half-close, reset, buffer-sizing, and live directional fault controls.
+// [NewPipePair], [PipeListener], and [Net]. Beyond [net.Conn], it supports
+// half-close ([StreamConn.CloseRead], [StreamConn.CloseWrite]), immediate RST
+// ([StreamConn.Reset]), dynamic buffer sizing ([StreamConn.SetReadBufferSize]),
+// and live directional fault controls ([StreamConn.Stall], [StreamConn.Fail],
+// [StreamConn.DropNext], [StreamConn.CutAfterBytes], and
+// [StreamConn.SetMaxSegment]).
+//
+// [StreamConn.Write] buffers delayed and bandwidth-paced data in flight and
+// returns as soon as receive-buffer space is available, so callers holding a
+// [sync.Mutex] across Write (such as [golang.org/x/crypto/ssh] during
+// handshake) do not stall the [testing/synctest] clock. Inside
+// [testing/synctest.Test], create each endpoint inside the bubble callback that
+// uses it.
+//
+// StreamConn matches [*net.TCPConn] on deadlines, half-close draining, error
+// classes, and [StreamConn.SetLinger], while omitting OS file-descriptor
+// methods (File, SyscallConn). Three TCP behaviors intentionally differ from OS
+// sockets for deterministic testing:
+//
+//   - Local half-close errors. After [StreamConn.CloseRead], local Read calls
+//     return [net.ErrClosed] instead of [io.EOF]. After
+//     [StreamConn.CloseWrite], local Write calls return [net.ErrClosed] instead
+//     of [syscall.EPIPE].
+//   - First write after peer close. Once the peer closes its read half, the
+//     next [StreamConn.Write] immediately returns [syscall.EPIPE] instead of
+//     accepting one probe write before an asynchronous RST arrives.
+//   - Close with unread inbound bytes. [StreamConn.Close] sends a graceful FIN
+//     even when unread bytes remain buffered so previously written outbound
+//     bytes still drain before [io.EOF]. Call [StreamConn.SetLinger] with 0
+//     before Close, or call [StreamConn.Reset], to abort immediately with
+//     [syscall.ECONNRESET].
 type StreamConn struct {
 	end        *core.PipeEnd
 	peer       *StreamConn

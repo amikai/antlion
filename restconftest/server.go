@@ -24,12 +24,41 @@ import (
 	"github.com/amikai/antlion/internal/tlstest"
 )
 
-// Server is an in-process HTTP/HTTPS test server shell for testing RESTCONF
-// clients against a caller-supplied [http.Handler].
+// Server is an in-process HTTP and HTTPS test server shell for testing RESTCONF
+// clients against a caller-supplied [http.Handler]. Passing a nil handler
+// answers authenticated requests with an RFC 8040 501 operation-not-supported
+// error until [Server.SetHandler] installs one.
+//
+// # YANG schema boundary
+//
+// Server has no built-in YANG parser, schema compiler, or RESTCONF datastore.
+// Supply an [http.Handler] backed by a YANG or RESTCONF library in your test
+// module or a stub handler for the endpoints under test:
+//
+//   - Server owns transport (TCP, TLS, mTLS, and in-memory endpoints),
+//     ephemeral loopback and client certificates ([Server.CertPool],
+//     [Server.ClientTLSConfig], [Server.IssueClientCert], [Server.Client]), the
+//     10 MiB request body cap (413 too-big), optional HTTP Basic
+//     ([Server.SetUser]), Bearer ([Server.SetToken]), and RFC 8040 section 2.5
+//     TLS client certificate ([Server.SetClientCertUser]) authentication
+//     (skipping /.well-known/host-meta per RFC 8040 section 3.1), fault
+//     injection ([Server.SetOnRequest], [Server.SetDelay]), streaming
+//     [http.Flusher] support, panic recovery, and request recording
+//     ([Server.Requests], [Server.ResetRequests], [Server.WaitForRequest]).
+//   - The caller-supplied [http.Handler] owns discovery, datastore routing,
+//     YANG schema validation, list keys, query parameters, payload encoding,
+//     YANG Patch, actions, and SSE streams.
+//
+// # testing/synctest
 //
 // [NewServer], [NewTLSServer], [NewMTLSServer], and [Server.Start] with a nil
 // [Server.Listener] bind real OS sockets and must not be used inside a
-// [testing/synctest] bubble.
+// [testing/synctest] bubble. Inside a bubble, construct a Server with
+// [NewUnstartedServer] and assign an in-memory listener from
+// [github.com/amikai/antlion/wiretest] to [Server.Listener] before calling
+// [Server.Start]. [Server.Client] dials through virtual listeners that
+// implement DialContext and closes idle keep-alive connections on
+// [Server.Close].
 type Server struct {
 	// URL is the base HTTP/HTTPS URL populated by [Server.Start] (e.g.
 	// "http://127.0.0.1:12345" or "https://127.0.0.1:12345").

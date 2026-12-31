@@ -20,11 +20,38 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// Server is an in-process fake CLI device reached over SSH.
+// Server is an in-process fake CLI device reached over SSH. Server looks up
+// each command line verbatim rather than parsing vendor syntax, so tests
+// control the exact command table.
+//
+// # Shell sessions and exec requests
+//
+// An interactive shell starts in the first mode passed to [Server.SetModes]
+// (defaulting to a single "exec" mode with prompt "device#") and prints
+// [Server.Banner] followed by the active prompt. CR, LF, and CRLF each end a
+// line; all other bytes (including backspace) belong to the line without
+// terminal editing. Typed bytes except enable passwords are echoed unless
+// disabled via [Server.SetEcho]. An empty line reprints the prompt. A non-empty
+// line prints the output from [Server.SetOutput], transitions to the mode in
+// [Mode.Next], or both, and otherwise prints [Server.UnknownOutput]. Advancing
+// to a mode positioned later in [Server.SetModes] prompts once for its
+// [Mode.Password].
+//
+// One-shot SSH exec requests run a single command without echo, prompts, or
+// mode transitions and report [Exchange.ExitStatus] (default 0, including for
+// unknown commands). Command abbreviations, tab completion, "--More--" paging,
+// public-key or keyboard-interactive login, SFTP, SCP, port forwarding, and
+// Telnet are out of scope; use [Server.SetOnCommand] for custom output,
+// streaming chunks, or session drops.
+//
+// # testing/synctest
 //
 // [NewServer] and [Server.Start] with a nil [Server.Listener] bind real OS
-// sockets and must not be used inside a [testing/synctest] bubble. See the
-// package documentation for use inside a bubble.
+// sockets and must not be used inside a [testing/synctest] bubble. Inside a
+// bubble, construct a Server with [NewUnstartedServer], assign an in-memory
+// listener from [github.com/amikai/antlion/wiretest] to [Server.Listener]
+// before calling [Server.Start], and dial through the virtual network or
+// listener DialContext method.
 type Server struct {
 	// Addr is the dialable address populated by [Server.Start].
 	Addr string

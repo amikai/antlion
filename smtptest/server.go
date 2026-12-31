@@ -25,10 +25,57 @@ import (
 // continuation lines bypass the hook; an over-long message line is reported at
 // [StageDataEnd].
 //
+// # Commands and framing
+//
+// Server implements RFC 5321 commands (greeting, EHLO, HELO, MAIL including
+// the null reverse-path, RCPT, DATA, RSET, NOOP, QUIT, VRFY returning 252, and
+// HELP) plus CHUNKING (BDAT, RFC 3030), and advertises PIPELINING (RFC 2920),
+// SIZE (RFC 1870), 8BITMIME (RFC 6152), SMTPUTF8 (RFC 6531), CHUNKING
+// (RFC 3030), STARTTLS (RFC 3207), and AUTH (RFC 4954). EXPN, TURN, ETRN,
+// SEND, SOML, and SAML return 502.
+//
+// A bare CR or LF in command lines or DATA bodies closes the connection to
+// reject SMTP smuggling and surface client line-ending bugs. Command lines are
+// limited to 512 octets (plus 26 for MAIL SIZE=, 500 for MAIL AUTH=, and 10
+// for MAIL SMTPUTF8); longer lines return 500 and keep the session open. A
+// DATA line over 1000 octets or a message larger than [Server.MaxMessageSize]
+// (default 10 MiB across DATA and BDAT) is drained and rejected with 554 or
+// 552. BDAT transfers exact octet counts without dot-stuffing and cannot be
+// mixed with DATA in one transaction. Each transaction accepts up to 1000
+// recipients before returning "452 4.5.3 Too many recipients". BINARYMIME,
+// ENHANCEDSTATUSCODES, DSN (RFC 3461), LMTP, relaying, XOAUTH2, and SCRAM are
+// out of scope. Server does not parse headers or MIME; use [net/mail] on
+// [Message.Data].
+//
+// # TLS, authentication, and failure transcripts
+//
+// Because [net/smtp.SendMail] upgrades to STARTTLS automatically and checks
+// system roots, pair [net/smtp.SendMail] with a plaintext server or drive
+// [net/smtp.Client] directly with [Server.ClientTLSConfig]. After STARTTLS,
+// Server discards plaintext EHLO and AUTH state, waits for a new EHLO without
+// sending a second greeting, and rejects pre-buffered plaintext bytes after
+// STARTTLS with "554 5.5.1" (CVE-2011-0411). When users are registered,
+// STARTTLS servers require TLS before AUTH ("504 5.5.4" in cleartext), while
+// plaintext servers allow cleartext AUTH. Under GODEBUG=fips140=only, CRAM-MD5
+// is omitted and returns 504.
+//
+// Servers bound to a non-nil [testing.TB] record redacted transcripts for up
+// to the 32 most recent connections (64 KiB each) and log them via t.Logf on
+// cleanup when the test failed. Transcripts redact AUTH payloads, MAIL AUTH=
+// values, DATA and BDAT bodies, [Exchange.SendRaw] bytes, and unknown
+// commands, and switch to byte-count and status-code summaries on a connection
+// after an AUTH failure, rejected AUTH or DATA command, invalid BDAT syntax,
+// or over-long line.
+//
+// # testing/synctest
+//
 // [NewServer], [NewSTARTTLSServer], [NewTLSServer], [NewMTLSServer], and
-// [Server.Start] or [Server.StartTLS] with a nil [Server.Listener] bind
-// real OS sockets and must not be used inside a [testing/synctest] bubble.
-// See the package documentation for use inside a bubble.
+// [Server.Start] or [Server.StartTLS] with a nil [Server.Listener] bind real
+// OS sockets and must not be used inside a [testing/synctest] bubble. Inside a
+// bubble, construct a Server with [NewUnstartedServer], assign an in-memory
+// listener from [github.com/amikai/antlion/wiretest] to [Server.Listener]
+// before calling [Server.Start] or [Server.StartTLS], and wrap implicit-TLS
+// client connections with [crypto/tls.Client] and [Server.ClientTLSConfig].
 type Server struct {
 	// Addr is the dialable address populated by [Server.Start] or
 	// [Server.StartTLS] (read-only afterward). Unspecified IP addresses rewrite

@@ -75,8 +75,17 @@ func subnetBroadcastAddr(p netip.Prefix) netip.Addr {
 	return netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)})
 }
 
-// Host is a lightweight handle to a virtual host on a [Net]. Copying via
-// [Host.WithTimeout] shares the same host state inside [Net].
+// Host is a handle to one virtual machine on a [Net], created via
+// [Net.NewHost].
+//
+// Each Host owns its configured IP addresses and CIDR prefixes, an isolated
+// loopback namespace (127.0.0.1 and ::1), wildcard port bindings that do not
+// collide with other hosts, and multicast memberships ([Host.JoinGroup]). Pass
+// [Host.DialContext] to [net/http.Transport] or third-party Go clients to dial
+// from this host, and use [Host.Isolate], [Host.Rejoin], [Host.Pause],
+// [Host.Resume], or [Host.Crash] to simulate node outages and restarts.
+// Copying via [Host.WithTimeout] bounds per-dial timeouts while sharing the
+// same underlying host state inside [Net].
 type Host struct {
 	net     *Net
 	id      hostID

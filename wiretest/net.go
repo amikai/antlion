@@ -216,8 +216,35 @@ type hostPortKey struct {
 }
 
 // Net is an in-memory IPv4 and IPv6 virtual network switch that routes TCP
-// streams and UDP datagrams across isolated [Host] namespaces with configurable
-// link faults, partitions, holds, hooks, and trace observers.
+// streams ([StreamListener], [StreamConn]) and UDP datagrams ([PacketEndpoint])
+// across isolated [Host] namespaces.
+//
+// Topology methods change reachability at runtime: [Net.SetPartition],
+// [Net.PartitionHalves], [Net.PartitionBridge], [Net.PartitionMajoritiesRing],
+// and [Net.Isolate] blackhole traffic ([Net.Heal] and [Net.HealAll] restore
+// it); [Net.Hold] queues datagrams and stream writes in flight until
+// [Net.Release] or [Net.ReleaseAll] delivers them together; and
+// [Net.RefuseDials], [Net.CloseConnections], and [Net.ResetConnections] reject
+// or cut TCP streams. Address parameters act as selectors: a [*net.TCPAddr] or
+// [*net.UDPAddr] with a non-zero port matches one endpoint, while a
+// [*net.IPAddr] or port 0 matches all ports on that IP.
+//
+// [StreamConfig] and [PacketConfig] configure seeded link faults switch-wide or
+// on one directed path ([Net.SetLinkStreamConfig], [Net.SetLinkPacketConfig]).
+// [Net.AddPacketHook], [Net.AddPacketPolicy], and [Net.AddConnHook] intercept
+// individual datagrams or TCP handshakes and accepts, and [Net.AddObserver]
+// delivers [TraceEvent] records to [TraceBuffer] or custom [Observer] taps.
+//
+// Sending UDP to a partitioned, isolated, paused, or lossy path returns
+// (len(p), nil) like an OS UDP socket dropping packets downstream; sending on a
+// closed endpoint or to an incompatible address family returns an error
+// immediately. [StreamListener.Accept] timeout errors report "tcp" and
+// [PacketEndpoint] deadline errors report "udp" in [*net.OpError.Net] rather
+// than family-specific names.
+//
+// When running inside [testing/synctest.Test], create [Net] and all of its
+// hosts and endpoints inside the bubble callback and call [Net.Close] before
+// returning; crossing a bubble boundary panics under [testing/synctest].
 type Net struct {
 	mu        lock.Mutex
 	seed      uint64

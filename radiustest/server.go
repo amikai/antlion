@@ -177,13 +177,29 @@ func (e *Exchange) setResponse(code Code, attrs []Attribute) {
 	e.rawResp = nil
 }
 
-// Server is an in-process RADIUS server test double supporting UDP (RFC 2865 /
-// RFC 2866 / RFC 5176), TCP (RFC 6613), and RadSec TLS (RFC 6614).
+// Server is an in-process RADIUS server test double supporting UDP (RFC 2865,
+// RFC 2866, and RFC 5176), TCP (RFC 6613), and RadSec TLS (RFC 6614).
+//
+// Server handles Access-Request (RFC 2865 PAP, CHAP, Proxy-State, and
+// Vendor-Specific attributes), MS-CHAPv2 (RFC 2548 and RFC 2759 Microsoft VSA
+// 311 sub-attributes 11, 25, and 26), Accounting-Request (RFC 2866),
+// Status-Server keepalives (RFC 5997 and RFC 6614 section 2.4), Dynamic
+// Authorization CoA-Request and Disconnect-Request (RFC 5176, including
+// Error-Cause NAKs), and Message-Authenticator verification and response
+// signing (RFC 3579 and draft-ietf-radext-deprecating-radius). EAP is out of
+// scope.
+//
+// # testing/synctest
 //
 // [NewServer], [NewTCPServer], [NewTLSServer], [NewMTLSServer], and
 // [Server.Start] with nil [Server.PacketConn] and [Server.Listener] bind real OS
-// sockets and must not be used inside a [testing/synctest] bubble. See the
-// package documentation for use inside a bubble.
+// sockets and must not be used inside a [testing/synctest] bubble. Inside a
+// bubble, construct a Server with [NewUnstartedServer], set [Server.Secret]
+// (required unless [Server.TLS] is non-nil, which defaults empty
+// [Server.Secret] to [DefaultRadSecSecret]), and assign an in-memory endpoint
+// from [github.com/amikai/antlion/wiretest] to [Server.PacketConn] or
+// [Server.Listener] before calling [Server.Start]. [Server.Dial] and
+// [Server.DialTLS] route through virtual endpoints that implement DialContext.
 type Server struct {
 	// Addr is the dialable server address populated by [Server.Start]
 	// (read-only afterward). Unspecified addresses rewrite to 127.0.0.1:<port>

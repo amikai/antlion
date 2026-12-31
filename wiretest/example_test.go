@@ -18,7 +18,7 @@ import (
 	"github.com/amikai/antlion/wiretest"
 )
 
-func Example() {
+func Example_virtualNetwork() {
 	vnet := wiretest.NewNet(42)
 	defer vnet.Close()
 
@@ -93,6 +93,106 @@ func Example_synctest() {
 	})
 	// Output:
 	// virtual elapsed: 30s timeout: true
+}
+
+func Example_pointToPoint() {
+	ln := wiretest.NewPipeListener()
+	defer ln.Close()
+
+	go func() {
+		srv, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer srv.Close()
+		var req [16]byte
+		n, err := srv.Read(req[:])
+		if err != nil {
+			return
+		}
+		_, _ = io.WriteString(srv, "echo:"+string(req[:n]))
+	}()
+
+	raw, err := ln.DialContext(context.Background(), "tcp", ln.Addr().String())
+	if err != nil {
+		panic(err)
+	}
+	cli := raw.(*wiretest.StreamConn)
+	defer cli.Close()
+
+	cli.DropNext(wiretest.DirOutbound, wiretest.DropSilent)
+	_, _ = io.WriteString(cli, "dropped")
+	_, _ = io.WriteString(cli, "hello")
+
+	reply, err := io.ReadAll(cli)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(string(reply))
+	// Output:
+	// echo:hello
+}
+
+func Example_faultWrapper() {
+	srvConn, cliConn := wiretest.NewPacketPair(9100, 9101)
+	defer srvConn.Close()
+
+	faulty := wiretest.WrapPacketConn(cliConn, wiretest.PacketFault{
+		DropFirst:  1,
+		TruncateAt: 4,
+		Direction:  wiretest.DirOutbound,
+	})
+	defer faulty.Close()
+
+	_, _ = faulty.Write([]byte("dropped-first"))
+	_, _ = faulty.Write([]byte("truncated-second"))
+
+	faulty.SetFault(wiretest.PacketFault{})
+	_, _ = faulty.Write([]byte("full-third"))
+
+	var buf [32]byte
+	n1, err := srvConn.Read(buf[:])
+	if err != nil {
+		panic(err)
+	}
+	first := string(buf[:n1])
+	n2, err := srvConn.Read(buf[:])
+	if err != nil {
+		panic(err)
+	}
+	second := string(buf[:n2])
+	fmt.Println("pkt1:", first, "pkt2:", second)
+	// Output:
+	// pkt1: trun pkt2: full-third
+}
+
+func Example_linkFaultsAndTrace() {
+	vnet := wiretest.NewNet(7)
+	defer vnet.Close()
+
+	tb := wiretest.NewTraceBuffer(16)
+	defer vnet.AddObserver(tb)()
+
+	primary := vnet.MustListenPacket("udp", "10.0.0.1:9000")
+	backup := vnet.MustListenPacket("udp", "10.0.0.2:9000")
+	cli := vnet.MustListenPacket("udp", "10.0.0.10:40000")
+
+	vnet.SetLinkPacketConfig(cli.LocalAddr(), primary.LocalAddr(), wiretest.PacketConfig{
+		DropRate: 1.0,
+	})
+	vnet.Hold(cli.LocalAddr(), backup.LocalAddr())
+
+	_, _ = cli.WriteTo([]byte("to-primary"), primary.LocalAddr())
+	_, _ = cli.WriteTo([]byte("to-backup"), backup.LocalAddr())
+	held := vnet.HeldPackets()
+	released := vnet.ReleaseAll()
+
+	var buf [16]byte
+	_, _, primaryOK := primary.TryReadFrom(buf[:])
+	n, _, backupOK := backup.TryReadFrom(buf[:])
+	fmt.Println("primary:", primaryOK, "held->released:", held, released, "backup:", backupOK, string(buf[:n]), "traced:", len(tb.Events()) > 0)
+	// Output:
+	// primary: false held->released: 1 1 backup: true to-backup traced: true
 }
 
 func ExampleHost() {

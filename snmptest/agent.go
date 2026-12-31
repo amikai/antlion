@@ -87,12 +87,33 @@ func cloneRecordedRequest(r RecordedRequest) RecordedRequest {
 	return out
 }
 
-// Agent is an in-process SNMPv1/v2c/v3 Command Responder test double backed by
-// an ordered in-memory MIB store.
+// Agent is an in-process SNMPv1, SNMPv2c, and SNMPv3 Command Responder test
+// double backed by an ordered in-memory MIB store.
 //
-// [NewAgent] and [Agent.Start] with a nil [Agent.PacketConn] bind
-// real UDP sockets and must not be used inside a [testing/synctest] bubble.
-// See the package documentation for use inside a bubble.
+// Agent serves Get, GetNext, GetBulk, and atomic two-phase Set over UDP for
+// SNMPv1 (RFC 1157), SNMPv2c (RFC 3416), and SNMPv3 USM (RFC 3412, RFC 3414,
+// RFC 3826, and RFC 7860) with MD5, SHA-1, SHA-224, SHA-256, SHA-384, and
+// SHA-512 authentication and DES, AES-128, AES-192, and AES-256 privacy
+// (Blumenthal and Reeder key-extension variants). Agent handles SNMPv3
+// engineID discovery and timeliness Report PDUs automatically. When a response
+// exceeds the UDP size limit or the client's msgMaxSize, GetBulk returns fewer
+// variable bindings and other requests return [ErrTooBig].
+//
+// Agent is intentionally lenient for test setups. A SET may create a new
+// object or change an existing object's value type. SNMPv3 requests are
+// answered for any contextEngineID and contextName and for msgID or msgMaxSize
+// values outside RFC 3412 section 6 (clamping msgMaxSize values from 1 through
+// 483 to 484). A request with privacy enabled without authentication receives
+// a Report PDU instead of silent discard. MIB file parsing, VACM access
+// control, and SNMP over TCP or DTLS are out of scope.
+//
+// # testing/synctest
+//
+// [NewAgent] and [Agent.Start] with a nil [Agent.PacketConn] bind real UDP
+// sockets and must not be used inside a [testing/synctest] bubble. Inside a
+// bubble, construct an Agent with [NewUnstartedAgent] and assign an in-memory
+// UDP endpoint from [github.com/amikai/antlion/wiretest] to [Agent.PacketConn]
+// before calling [Agent.Start].
 type Agent struct {
 	// Addr is the dialable UDP address populated by [Agent.Start] (read-only
 	// afterward). Unspecified addresses rewrite to 127.0.0.1:<port> or

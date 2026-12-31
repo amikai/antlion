@@ -9,6 +9,37 @@ import (
 	"github.com/amikai/antlion/wiretest/pcapng"
 )
 
+func Example() {
+	vnet := wiretest.NewNet(1)
+	defer vnet.Close()
+
+	var capture bytes.Buffer
+	pw := pcapng.NewWriter(&capture)
+	remove := vnet.AddObserver(pw)
+	defer remove()
+
+	ln := vnet.MustListen("tcp", "10.0.0.1:8080")
+	cliHost := vnet.NewHost("10.0.0.2")
+	cliConn, err := cliHost.Dial("tcp", "10.0.0.1:8080")
+	if err != nil {
+		panic(err)
+	}
+	srvConn, err := ln.Accept()
+	if err != nil {
+		panic(err)
+	}
+	_ = cliConn.Close()
+	_ = srvConn.Close()
+
+	if err := pw.Flush(); err != nil {
+		panic(err)
+	}
+	shbMagic := binary.LittleEndian.Uint32(capture.Bytes()[:4])
+	fmt.Printf("blocks>0=%v shb=0x%08x\n", pw.Count() > 0, shbMagic)
+	// Output:
+	// blocks>0=true shb=0x0a0d0d0a
+}
+
 func ExampleNewWriter() {
 	vnet := wiretest.NewNet(1)
 	defer vnet.Close()
