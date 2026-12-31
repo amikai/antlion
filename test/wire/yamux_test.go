@@ -228,9 +228,9 @@ func TestYamuxWrapListenerPipeListenerSegmentation(t *testing.T) {
 	t.Cleanup(func() { _ = ln.Close() })
 
 	cfg := yamuxConfig(false)
-	// deadlocktest lock-graph tracking slows 300k+ 7-byte segments across 2 MiB
-	// past yamux's default 10s real-time write timeout.
-	cfg.ConnectionWriteTimeout = 30 * time.Second
+	// deadlocktest lock-graph tracking can slow 300k+ 7-byte segments across
+	// 2 MiB past yamux's default 10s real-time write timeout (observed 43s in CI).
+	cfg.ConnectionWriteTimeout = 90 * time.Second
 	srvSess, cliSess, _, _ := dialAndAcceptYamux(
 		t,
 		ln.Accept,

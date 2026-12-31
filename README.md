@@ -6,7 +6,7 @@
 [![Latest Release](https://img.shields.io/github/v/release/amikai/antlion?style=flat-square)](https://github.com/amikai/antlion/releases/latest)
 [![Build Status](https://img.shields.io/github/actions/workflow/status/amikai/antlion/main.yml?branch=main&style=flat-square&label=build)](https://github.com/amikai/antlion/actions/workflows/main.yml)
 
-Deterministic virtual networking and fault injection for Go's `testing/synctest` ([`wiretest`](./wiretest)), plus 11 `httptest`-style network protocol test doubles. Testing third-party Go clients against it has turned up [216 bugs across 82 Go repositories](#bugs-found-in-real-go-clients).
+Deterministic virtual networking and fault injection for Go's `testing/synctest` ([`wiretest`](./wiretest)), plus 11 `httptest`-style network protocol test doubles. Testing third-party Go clients against it has turned up [314 bugs across 113 Go repositories](#bugs-found-in-real-go-clients).
 
 The root module requires Go 1.26+ and depends only on the Go standard library and `golang.org/x`. `wiretest` has zero external dependencies.
 
@@ -14,7 +14,7 @@ The root module requires Go 1.26+ and depends only on the Go standard library an
 
 ## Bugs found in real Go clients
 
-Running third-party Go clients against `wiretest` and the protocol doubles has turned up **216 bugs across 82 Go repositories** (128 reported upstream). Every case is tracked in [`BUGS_FOUND.txt`](./BUGS_FOUND.txt) with regression tests in [`test/upstream`](./test/upstream) (open bugs stay skipped unless `ANTLION_UPSTREAM_BUGS=1` is set).
+Running third-party Go clients against `wiretest` and the protocol doubles has turned up **314 bugs across 113 Go repositories** (172 upstream issues/PRs). Every case is tracked in [`BUGS_FOUND.txt`](./BUGS_FOUND.txt) with regression tests in [`test/upstream`](./test/upstream) (open bugs stay skipped unless `ANTLION_UPSTREAM_BUGS=1` is set).
 
 Representative examples:
 
