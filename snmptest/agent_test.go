@@ -1502,7 +1502,7 @@ func TestAgentSetRejectsNull(t *testing.T) {
 	}
 }
 
-// The package documentation lists these deviations from RFC 3412.
+// The Agent documentation lists these deviations from RFC 3412.
 func TestAgentV3AcceptsLenientHeaders(t *testing.T) {
 	agent := NewAgent(t)
 	agent.SetUser(V3User{Name: "u"})
