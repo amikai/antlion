@@ -10,7 +10,7 @@ import (
 	"github.com/amikai/antlion/snmptest"
 )
 
-func Example() {
+func Example_agent() {
 	agent := snmptest.NewUnstartedAgent(nil)
 	agent.Start()
 	defer agent.Close()
@@ -54,6 +54,48 @@ func Example() {
 	fmt.Println(resp.PDUType, resp.ErrorStatus, resp.VarBinds[0].OID, resp.VarBinds[0].Value)
 	// Output:
 	// GetResponse noError 1.3.6.1.2.1.1.1.0 antlion-agent
+}
+
+func Example_trapReceiver() {
+	recv := snmptest.NewUnstartedTrapReceiver(nil)
+	recv.Start()
+	defer recv.Close()
+
+	conn, err := net.DialTimeout("udp", recv.Addr, time.Second)
+	if err != nil {
+		panic(err)
+	}
+	defer conn.Close()
+
+	wire, err := (snmptest.Packet{
+		Version:   snmptest.Version2c,
+		Community: "public",
+		PDUType:   snmptest.PDUTrapV2,
+		RequestID: 10,
+		VarBinds: []snmptest.VarBind{
+			{OID: snmptest.MustParseOID("1.3.6.1.2.1.1.3.0"), Value: snmptest.TimeTicks(1200)},
+			{OID: snmptest.MustParseOID("1.3.6.1.6.3.1.1.4.1.0"), Value: snmptest.ObjectID("1.3.6.1.6.3.1.1.5.3")},
+			{OID: snmptest.MustParseOID("1.3.6.1.2.1.2.2.1.2.1"), Value: snmptest.OctetString("eth0")},
+		},
+	}).MarshalBinary()
+	if err != nil {
+		panic(err)
+	}
+	if _, err := conn.Write(wire); err != nil {
+		panic(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	trap, err := recv.WaitFor(ctx, func(tr snmptest.Trap) bool {
+		return tr.RequestID == 10
+	})
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(trap.PDUType, trap.TrapOID, trap.SysUpTime, trap.VarBinds[2].Value)
+	// Output:
+	// TrapV2 1.3.6.1.6.3.1.1.5.3 1200 eth0
 }
 
 func ExampleAgent_SetUser() {
