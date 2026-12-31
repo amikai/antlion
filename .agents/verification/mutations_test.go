@@ -164,6 +164,38 @@ var gateControls = []fairnessControl{
 	{"gate-fairness", "StreamctlGate", "GateAcquireEventuallyExits", `/\ \A c \in Callers : WF_vars(CallerProgress(c))`, `busy = TRUE`},
 }
 
+var wireModelByProperty = map[string]string{
+	"NoLockOrderCycle":                   "WiretestSync",
+	"NoSynctestBusySpin":                 "WiretestSync",
+	"PartitionBlackholeIsolation":        "WiretestSync",
+	"ObservedSignalPersists":             "WiretestSync",
+	"AcceptClaimsLiveDial":               "WiretestSync",
+	"OnAcceptHookOutsideNetMu":           "WiretestSync",
+	"NoStrandedWaiterAfterHealOrClose":   "WiretestSync",
+	"HalfCloseAndResetSemantics":         "WiretestSync",
+	"StreamRegistryCleanOnTeardown":      "WiretestSync",
+	"NoSchedulerCloseDeadlock":           "WiretestScheduler",
+	"NoSchedulerBusySpin":                "WiretestScheduler",
+	"LazySchedulerOnlyForDelayedPackets": "WiretestScheduler",
+	"NoMissedTimerPreemption":            "WiretestScheduler",
+	"NoStrandedPacketOrReader":           "WiretestScheduler",
+	"QueueBoundAndDeliveryAccounting":    "WiretestScheduler",
+	"OnPacketHookOutsideNetMu":           "WiretestScheduler",
+	"NoDoubleUnderlyingTeardown":         "WiretestFaultTeardown",
+	"NoStrandedTeardownWaiter":           "WiretestFaultTeardown",
+	"TeardownResultMonotonicAndExact":    "WiretestFaultTeardown",
+	"PendingFIFOAndNoHOLBlocking":        "WiretestDialQueue",
+	"MultiDialBlockedTimeoutAccounting":  "WiretestDialQueue",
+	"ResolveCancellationAndNoLeak":       "WiretestDialQueue",
+	"RefusedUnblockedDialNeverSucceeds":  "WiretestDialQueue",
+	"HandshakeRespectsTimerAndBlockers":  "WiretestDialQueue",
+	"GateNoLockInversion":                "StreamctlGate",
+	"GateDirExclusive":                   "StreamctlGate",
+	"GateCancelPriorityOverReady":        "StreamctlGate",
+	"GateClosedMonotonic":                "StreamctlGate",
+	"GateNoStrandedWaiter":               "StreamctlGate",
+}
+
 var waitforControls = []fairnessControl{
 	{"match-fairness", "WaitForNotification", "WaiterEventuallyReturnsOnMatch", `/\ WF_vars(WaiterWakeOnChan)`, `wPC = "select"`},
 	{"abort-fairness", "WaitForNotification", "WaiterEventuallyReturnsOnAbort", `/\ WF_vars(WaiterWakeOnCtx)`, `ctxCanceled = TRUE`},
@@ -499,7 +531,11 @@ func sweep(t *testing.T, pkg, skill string, cases []mutation) {
 				if len(others) > 0 {
 					apply(t, filepath.Join(model, control.model+".cfg"), others)
 				}
-				out, err := runChecker(t, subTmp, "--strict-drift")
+				flags := []string{"--strict-drift"}
+				if pkg == "wiretest" {
+					flags = append(flags, "--model="+control.model)
+				}
+				out, err := runChecker(t, subTmp, flags...)
 				if err == nil || !strings.Contains(out, "Error: Temporal properties were violated.") ||
 					!strings.Contains(out, control.witness) || !strings.Contains(out, "Stuttering") {
 					t.Fatalf("expected counterexample for %s, got %v\n%s", control.property, err, out)
@@ -578,7 +614,15 @@ func sweep(t *testing.T, pkg, skill string, cases []mutation) {
 				t.Fatalf("invalid mutant: %v\n%s", err, out)
 			}
 			// Drift is expected only on this copy. It cannot count as a kill.
-			out, err := runChecker(t, subTmp)
+			var checkFlags []string
+			if pkg == "wiretest" {
+				model, ok := wireModelByProperty[m.property]
+				if !ok {
+					t.Fatalf("no TLA+ model mapping for wiretest property %q", m.property)
+				}
+				checkFlags = append(checkFlags, "--model="+model)
+			}
+			out, err := runChecker(t, subTmp, checkFlags...)
 			fact := regexp.MustCompile("(?m)^  " + m.fact + " += (.+)$")
 			before, after := fact.FindString(baseline), fact.FindString(out)
 			violations := regexp.MustCompile("(?m)^Error: .+$").FindAllString(out, -1)

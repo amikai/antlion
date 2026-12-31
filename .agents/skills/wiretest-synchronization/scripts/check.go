@@ -274,7 +274,16 @@ func run() int {
 	strictDrift := flag.Bool("strict-drift", false, "exit non-zero if covered Go files drift from pinned SHA-256 digests")
 	exportDir := flag.String("export-dir", "", "optional scratch directory outside the repo to stage TLA+ files")
 	workers := flag.Int("workers", min(max(runtime.NumCPU()/2, 1), 4), "number of TLC worker threads")
+	modelFilter := flag.String("model", "all", "TLC model to run: all, WiretestSync, WiretestScheduler, WiretestFaultTeardown, WiretestDialQueue, or StreamctlGate")
 	flag.Parse()
+
+	if *modelFilter != "all" {
+		switch *modelFilter {
+		case "WiretestSync", "WiretestScheduler", "WiretestFaultTeardown", "WiretestDialQueue", "StreamctlGate":
+		default:
+			return failf("unknown --model %q (want all, WiretestSync, WiretestScheduler, WiretestFaultTeardown, WiretestDialQueue, or StreamctlGate)", *modelFilter)
+		}
+	}
 
 	repoRoot, skillDir, err := resolvePaths()
 	if err != nil {
@@ -378,12 +387,25 @@ func run() int {
 		gateCfg = "StreamctlGateThorough.cfg"
 	}
 
-	syncOK := runTLCSpec(jarPath, stageDir, *workers, "WiretestSync.tla", syncCfg)
-	schedOK := runTLCSpec(jarPath, stageDir, *workers, "WiretestScheduler.tla", schedCfg)
-	faultOK := runTLCSpec(jarPath, stageDir, *workers, "WiretestFaultTeardown.tla", faultCfg)
-	dialOK := runTLCSpec(jarPath, stageDir, *workers, "WiretestDialQueue.tla", dialCfg)
-	gateOK := runTLCSpec(jarPath, stageDir, *workers, "StreamctlGate.tla", gateCfg)
-	if !syncOK || !schedOK || !faultOK || !dialOK || !gateOK {
+	models := []struct {
+		name, spec, cfg string
+	}{
+		{"WiretestSync", "WiretestSync.tla", syncCfg},
+		{"WiretestScheduler", "WiretestScheduler.tla", schedCfg},
+		{"WiretestFaultTeardown", "WiretestFaultTeardown.tla", faultCfg},
+		{"WiretestDialQueue", "WiretestDialQueue.tla", dialCfg},
+		{"StreamctlGate", "StreamctlGate.tla", gateCfg},
+	}
+	allOK := true
+	for _, m := range models {
+		if *modelFilter != "all" && m.name != *modelFilter {
+			continue
+		}
+		if !runTLCSpec(jarPath, stageDir, *workers, m.spec, m.cfg) {
+			allOK = false
+		}
+	}
+	if !allOK {
 		return 1
 	}
 	if *strictDrift && driftReport != "" {
