@@ -36,7 +36,7 @@ func TestGorillaWSBug_DialContextIgnoresCancel(t *testing.T) {
 		}()
 
 		d := websocket.Dialer{
-			NetDialContext:   vnet.Dialer("10.0.0.1").DialContext,
+			NetDialContext:   vnet.NewHost("10.0.0.1").DialContext,
 			HandshakeTimeout: 10 * time.Second,
 		}
 		ctx, cancel := context.WithCancel(t.Context())

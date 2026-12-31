@@ -164,7 +164,7 @@ func newPromFailoverClient(t *testing.T, vnet *wiretest.Net) *promFailoverClient
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(inFlight, requests, durations, failovers, gotConn, putIdleConn)
 
-	dialer := vnet.Dialer("10.0.0.10")
+	dialer := vnet.NewHost("10.0.0.10")
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			ctx, cancel := context.WithTimeout(ctx, 2*time.Second)

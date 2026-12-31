@@ -113,7 +113,7 @@ func nextUUID(messages <-chan *message.Message) string {
 // because Sarama holds a mutex during I/O, which stops the clock of synctest.
 type kafkaBroker struct {
 	vnet     *wiretest.Net
-	host     *wiretest.Dialer // the subscriber's host
+	host     *wiretest.Host // the subscriber's host
 	admin    sarama.ClusterAdmin
 	producer sarama.SyncProducer
 }
@@ -128,9 +128,9 @@ func newKafka(t *testing.T, partitions int32) *kafkaBroker {
 		}),
 	)
 	require.NoError(t, err)
-	k := &kafkaBroker{vnet: vnet, host: vnet.Dialer("10.0.0.1")}
+	k := &kafkaBroker{vnet: vnet, host: vnet.NewHost("10.0.0.1")}
 
-	config := saramaConfig(sarama.NewConfig(), vnet.Dialer("10.0.0.2"))
+	config := saramaConfig(sarama.NewConfig(), vnet.NewHost("10.0.0.2"))
 	config.Producer.Return.Successes = true
 	config.Producer.Partitioner = sarama.NewManualPartitioner
 	k.producer, err = sarama.NewSyncProducer([]string{"10.0.1.1:9092"}, config)
@@ -146,7 +146,7 @@ func newKafka(t *testing.T, partitions int32) *kafkaBroker {
 	return k
 }
 
-func saramaConfig(config *sarama.Config, dialer *wiretest.Dialer) *sarama.Config {
+func saramaConfig(config *sarama.Config, dialer *wiretest.Host) *sarama.Config {
 	config.Net.Proxy.Enable = true
 	config.Net.Proxy.Dialer = dialer
 	return config

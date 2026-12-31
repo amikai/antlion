@@ -46,7 +46,7 @@ func newVirtualHTTPTransport(t *testing.T, handler http.HandlerFunc) (*http.Tran
 		defer close(serveDone)
 		_ = srv.Serve(ln)
 	}()
-	tr := &http.Transport{DialContext: vnet.Dialer("10.0.0.1").DialContext}
+	tr := &http.Transport{DialContext: vnet.NewHost("10.0.0.1").DialContext}
 	t.Cleanup(func() {
 		tr.CloseIdleConnections()
 		_ = srv.Close()
@@ -83,7 +83,7 @@ func newVirtualHTTPSTransport(t *testing.T, handler http.HandlerFunc) *http.Tran
 		_ = srv.Serve(tlsLn)
 	}()
 	tr := &http.Transport{
-		DialContext:     vnet.Dialer("10.0.0.1").DialContext,
+		DialContext:     vnet.NewHost("10.0.0.1").DialContext,
 		TLSClientConfig: &tls.Config{RootCAs: x509.NewCertPool()},
 	}
 	t.Cleanup(func() {

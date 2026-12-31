@@ -24,6 +24,7 @@ import (
 
 	"github.com/amikai/testkit/modbustest"
 	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/wrap"
 )
 
 type modbusRapidPKI struct {
@@ -231,12 +232,12 @@ func TestMetamorphicModbusStreamSegmentationAndPipelining(t *testing.T) {
 			}
 			pipeline := bytes.Join(frames, nil)
 
-			runPipeline := func(fault wiretest.StreamFault, byteByByte bool) ([][]byte, []uint16, []uint16, int) {
+			runPipeline := func(fault wrap.StreamFault, byteByByte bool) ([][]byte, []uint16, []uint16, int) {
 				rawLn := wiretest.NewPipeListener()
 				var ln net.Listener = rawLn
 				dialFn := rawLn.DialContext
-				if fault != (wiretest.StreamFault{}) {
-					fln := wiretest.WrapListener(rawLn, fault)
+				if fault != (wrap.StreamFault{}) {
+					fln := wrap.WrapListener(rawLn, fault)
 					ln = fln
 					dialFn = fln.DialContext
 				}
@@ -286,12 +287,12 @@ func TestMetamorphicModbusStreamSegmentationAndPipelining(t *testing.T) {
 				return replies, srv.HoldingRegisters(baseReg, 3), srv.Unit(2).HoldingRegisters(baseReg, 1), srv.RequestCount()
 			}
 
-			baseOut, baseU1, baseU2, baseCnt := runPipeline(wiretest.StreamFault{}, false)
-			oneOut, oneU1, oneU2, oneCnt := runPipeline(wiretest.StreamFault{
+			baseOut, baseU1, baseU2, baseCnt := runPipeline(wrap.StreamFault{}, false)
+			oneOut, oneU1, oneU2, oneCnt := runPipeline(wrap.StreamFault{
 				MaxSegment: 1,
 				Direction:  wiretest.DirBoth,
 			}, true)
-			randOut, randU1, randU2, randCnt := runPipeline(wiretest.StreamFault{
+			randOut, randU1, randU2, randCnt := runPipeline(wrap.StreamFault{
 				MaxSegment: randSeg,
 				Delay:      time.Millisecond,
 				Direction:  wiretest.DirBoth,

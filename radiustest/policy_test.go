@@ -20,7 +20,7 @@ func TestServerRequireMessageAuthenticatorBeforeStart(t *testing.T) {
 
 		srv := radiustest.NewUnstartedServer(t)
 		srv.Secret = secret
-		srv.Conn = srvConn
+		srv.PacketConn = srvConn
 		srv.SetRequireMessageAuthenticator(true)
 		srv.SetUser("alice", "pw")
 		srv.Start()
@@ -77,7 +77,7 @@ func TestServerRequireMessageAuthenticatorBeforeStart(t *testing.T) {
 
 		srv2 := radiustest.NewUnstartedServer(t)
 		srv2.Secret = secret
-		srv2.Conn = srvConn2
+		srv2.PacketConn = srvConn2
 		srv2.SetRequireMessageAuthenticator(true)
 		srv2.SetRequireMessageAuthenticator(false)
 		srv2.SetUser("alice", "pw")

@@ -1,4 +1,4 @@
-package wiretest_test
+package wrap_test
 
 import (
 	"bytes"
@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/wrap"
 )
 
 type uncomparableErr []string
@@ -61,6 +62,16 @@ func (c *mockResetAndLingerConn) Reset() error {
 	return c.resetErr
 }
 
+func mustPanic(t *testing.T, label string, fn func()) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatalf("%s did not panic", label)
+		}
+	}()
+	fn()
+}
+
 func dialRealTCPPair(t *testing.T) (srv, cli *net.TCPConn) {
 	t.Helper()
 	ln, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -102,7 +113,7 @@ func TestFaultConnResetViaSetLinger(t *testing.T) {
 			defer srv.Close()
 			wantErr := errors.New("close failed")
 			mc := &mockLingerConn{Conn: rawCli, closeErr: wantErr}
-			fc := wiretest.WrapConn(mc, wiretest.StreamFault{})
+			fc := wrap.WrapConn(mc, wrap.StreamFault{})
 
 			var wg sync.WaitGroup
 			errs := make([]error, 8)
@@ -145,15 +156,15 @@ func TestFaultConnResetViaSetLinger(t *testing.T) {
 					srv, rawCli := wiretest.NewPipePair()
 					defer srv.Close()
 					mc := &mockLingerConn{Conn: rawCli, closeErr: errors.ErrUnsupported}
-					fault := wiretest.StreamFault{}
+					fault := wrap.StreamFault{}
 					if disconnect {
-						fault = wiretest.StreamFault{
+						fault = wrap.StreamFault{
 							DisconnectAfterBytes: 1,
 							ResetOnDisconnect:    true,
 							Direction:            wiretest.DirOutbound,
 						}
 					}
-					fc := wiretest.WrapConn(mc, fault)
+					fc := wrap.WrapConn(mc, fault)
 
 					var err error
 					if disconnect {
@@ -193,7 +204,7 @@ func TestFaultConnResetViaSetLinger(t *testing.T) {
 			defer srv.Close()
 			defer rawCli.Close()
 			mc := &mockLingerConn{Conn: rawCli, lingerErr: errors.ErrUnsupported}
-			fc := wiretest.WrapConn(mc, wiretest.StreamFault{})
+			fc := wrap.WrapConn(mc, wrap.StreamFault{})
 
 			if err := fc.Reset(); !errors.Is(err, errors.ErrUnsupported) {
 				t.Fatalf("Reset err = %v, want ErrUnsupported", err)
@@ -219,7 +230,7 @@ func TestFaultConnResetViaSetLinger(t *testing.T) {
 			lingerErr := errors.New("linger boom")
 			closeErr := errors.New("close boom")
 			mc := &mockLingerConn{Conn: rawCli, lingerErr: lingerErr, closeErr: closeErr}
-			fc := wiretest.WrapConn(mc, wiretest.StreamFault{})
+			fc := wrap.WrapConn(mc, wrap.StreamFault{})
 
 			err := fc.Reset()
 			if !errors.Is(err, lingerErr) || !errors.Is(err, closeErr) {
@@ -244,7 +255,7 @@ func TestFaultConnResetViaSetLinger(t *testing.T) {
 			mc := &mockResetAndLingerConn{
 				mockLingerConn: mockLingerConn{Conn: rawCli},
 			}
-			fc := wiretest.WrapConn(mc, wiretest.StreamFault{})
+			fc := wrap.WrapConn(mc, wrap.StreamFault{})
 			if err := fc.Reset(); err != nil {
 				t.Fatalf("Reset: %v", err)
 			}
@@ -265,7 +276,7 @@ func TestFaultConnResetViaSetLinger(t *testing.T) {
 			srv, rawCli := wiretest.NewPipePair()
 			defer srv.Close()
 			mc := &mockLingerConn{Conn: rawCli, lingerErr: errors.ErrUnsupported}
-			fc := wiretest.WrapConn(mc, wiretest.StreamFault{
+			fc := wrap.WrapConn(mc, wrap.StreamFault{
 				DisconnectAfterBytes: 4,
 				ResetOnDisconnect:    true,
 				Direction:            wiretest.DirOutbound,
@@ -287,7 +298,7 @@ func TestFaultConnResetViaSetLinger(t *testing.T) {
 			srv, rawCli := wiretest.NewPipePair()
 			defer srv.Close()
 			mc := &mockLingerConn{Conn: rawCli}
-			fc := wiretest.WrapConn(mc, wiretest.StreamFault{})
+			fc := wrap.WrapConn(mc, wrap.StreamFault{})
 			if err := fc.Close(); err != nil {
 				t.Fatalf("Close: %v", err)
 			}
@@ -321,12 +332,12 @@ func (c *pausingLingerTCPConn) Close() error {
 func TestFaultConnSetLingerSerializedWithReset(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		fault wiretest.StreamFault
-		drive func(t *testing.T, fc *wiretest.FaultConn)
+		fault wrap.StreamFault
+		drive func(t *testing.T, fc *wrap.Conn)
 	}{
 		{
 			name: "ExplicitReset",
-			drive: func(t *testing.T, fc *wiretest.FaultConn) {
+			drive: func(t *testing.T, fc *wrap.Conn) {
 				if err := fc.Reset(); err != nil {
 					t.Errorf("Reset: %v", err)
 				}
@@ -334,14 +345,14 @@ func TestFaultConnSetLingerSerializedWithReset(t *testing.T) {
 		},
 		{
 			name:  "InjectedDisconnectReset",
-			fault: wiretest.StreamFault{DisconnectAfterBytes: 1, ResetOnDisconnect: true},
-			drive: func(_ *testing.T, fc *wiretest.FaultConn) {
+			fault: wrap.StreamFault{DisconnectAfterBytes: 1, ResetOnDisconnect: true},
+			drive: func(_ *testing.T, fc *wrap.Conn) {
 				_, _ = fc.Write([]byte("x"))
 			},
 		},
 		{
 			name: "InjectedDropReset",
-			drive: func(_ *testing.T, fc *wiretest.FaultConn) {
+			drive: func(_ *testing.T, fc *wrap.Conn) {
 				fc.DropNext(wiretest.DirOutbound, wiretest.DropReset)
 				_, _ = fc.Write([]byte("x"))
 			},
@@ -354,7 +365,7 @@ func TestFaultConnSetLingerSerializedWithReset(t *testing.T) {
 				closePaused: make(chan struct{}),
 				release:     make(chan struct{}),
 			}
-			fc := wiretest.WrapConn(pausing, tc.fault)
+			fc := wrap.WrapConn(pausing, tc.fault)
 
 			resetDone := make(chan struct{})
 			go func() {
@@ -434,7 +445,7 @@ func TestFaultConnSetLingerDelayedCloseSynctest(t *testing.T) {
 			entered:  make(chan struct{}),
 			closeDur: 100 * time.Millisecond,
 		}
-		fc := wiretest.WrapConn(delayed, wiretest.StreamFault{})
+		fc := wrap.WrapConn(delayed, wrap.StreamFault{})
 
 		start := time.Now()
 		resetErr := make(chan error, 1)
@@ -461,7 +472,7 @@ func TestFaultConnSetLingerDelayedCloseSynctest(t *testing.T) {
 func TestFaultConnRealTCPReset(t *testing.T) {
 	t.Run("Reset sends TCP RST", func(t *testing.T) {
 		srv, cli := dialRealTCPPair(t)
-		fc := wiretest.WrapConn(srv, wiretest.StreamFault{})
+		fc := wrap.WrapConn(srv, wrap.StreamFault{})
 
 		if _, err := fc.Write([]byte("unread")); err != nil {
 			t.Fatalf("Write: %v", err)
@@ -488,7 +499,7 @@ func TestFaultConnRealTCPReset(t *testing.T) {
 
 	t.Run("DisconnectAfterBytes ResetOnDisconnect sends TCP RST", func(t *testing.T) {
 		srv, cli := dialRealTCPPair(t)
-		fc := wiretest.WrapConn(srv, wiretest.StreamFault{
+		fc := wrap.WrapConn(srv, wrap.StreamFault{
 			DisconnectAfterBytes: 4,
 			ResetOnDisconnect:    true,
 			Direction:            wiretest.DirOutbound,
@@ -515,8 +526,8 @@ func TestFaultConnRealTCPReset(t *testing.T) {
 
 	t.Run("nested WrapConn forwards Reset to TCPConn", func(t *testing.T) {
 		srv, cli := dialRealTCPPair(t)
-		inner := wiretest.WrapConn(srv, wiretest.StreamFault{})
-		outer := wiretest.WrapConn(inner, wiretest.StreamFault{})
+		inner := wrap.WrapConn(srv, wrap.StreamFault{})
+		outer := wrap.WrapConn(inner, wrap.StreamFault{})
 
 		if err := outer.Reset(); err != nil {
 			t.Fatalf("outer.Reset: %v", err)
@@ -536,7 +547,7 @@ func TestFaultConnFailAndStallVirtual(t *testing.T) {
 			srv, cli := wiretest.NewPipePair()
 			defer srv.Close()
 			defer cli.Close()
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+			fc := wrap.WrapConn(cli, wrap.StreamFault{})
 
 			errWrite := errors.New("write boom")
 			errRead := errors.New("read boom")
@@ -572,8 +583,6 @@ func TestFaultConnFailAndStallVirtual(t *testing.T) {
 				t.Fatalf("srv.Read = (%q, %v), want (still-out, nil)", buf[:n], err)
 			}
 
-			// Replacing one non-nil uncomparable error with another of the same
-			// concrete type must not panic.
 			errU1 := uncomparableErr{"first"}
 			errU2 := uncomparableErr{"second"}
 			fc.Fail(wiretest.DirOutbound, errU1)
@@ -583,13 +592,11 @@ func TestFaultConnFailAndStallVirtual(t *testing.T) {
 			}
 			fc.Fail(wiretest.DirOutbound, nil)
 
-			// Stall(dir, false) must not clear an active Fail error.
 			fc.Stall(wiretest.DirInbound, false)
 			if n, err := fc.Read(buf); n != 0 || !errors.Is(err, errRead) {
 				t.Fatalf("Read after Stall(false) = (%d, %v), want (0, %v)", n, err, errRead)
 			}
 
-			// Deadline and Close take precedence over Fail.
 			if err := fc.SetReadDeadline(time.Now().Add(-time.Second)); err != nil {
 				t.Fatal(err)
 			}
@@ -610,9 +617,8 @@ func TestFaultConnFailAndStallVirtual(t *testing.T) {
 			srv, cli := wiretest.NewPipePair()
 			defer srv.Close()
 			defer cli.Close()
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+			fc := wrap.WrapConn(cli, wrap.StreamFault{})
 
-			// Stall inbound; outbound keeps working.
 			fc.Stall(wiretest.DirInbound, true)
 			if _, err := srv.Write([]byte("held")); err != nil {
 				t.Fatal(err)
@@ -652,7 +658,6 @@ func TestFaultConnFailAndStallVirtual(t *testing.T) {
 				t.Fatalf("unstall wake took %v, want 0", got)
 			}
 
-			// Stall outbound woken by deadline.
 			fc.Stall(wiretest.DirOutbound, true)
 			start = time.Now()
 			if err := fc.SetWriteDeadline(start.Add(75 * time.Millisecond)); err != nil {
@@ -668,7 +673,6 @@ func TestFaultConnFailAndStallVirtual(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// Stall woken by Fail(err).
 			errInjected := errors.New("switched to fail")
 			wErr := make(chan error, 1)
 			go func() {
@@ -681,7 +685,6 @@ func TestFaultConnFailAndStallVirtual(t *testing.T) {
 				t.Fatalf("stalled Write after Fail err = %v, want %v", err, errInjected)
 			}
 
-			// Stall woken by Fail(nil).
 			fc.Stall(wiretest.DirOutbound, true)
 			go func() {
 				_, err := fc.Write([]byte("resumed"))
@@ -696,7 +699,6 @@ func TestFaultConnFailAndStallVirtual(t *testing.T) {
 				t.Fatalf("srv.Read = (%q, %v), want (resumed, nil)", buf[:n], err)
 			}
 
-			// Stall woken by CloseRead / CloseWrite.
 			fc.Stall(wiretest.DirBoth, true)
 			rErr := make(chan error, 1)
 			go func() {
@@ -733,9 +735,9 @@ func TestFaultConnFailAndStallVirtual(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					srv, cli := wiretest.NewPipePair()
 					defer srv.Close()
-					fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+					fc := wrap.WrapConn(cli, wrap.StreamFault{})
 					fc.Stall(wiretest.DirInbound, true)
-					fc.SetFault(wiretest.StreamFault{Delay: time.Millisecond})
+					fc.SetFault(wrap.StreamFault{Delay: time.Millisecond})
 
 					rErr := make(chan error, 1)
 					go func() {
@@ -766,14 +768,13 @@ func TestFaultConnFailAndStallVirtual(t *testing.T) {
 			srv, cli := wiretest.NewPipePair()
 			defer srv.Close()
 			defer cli.Close()
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{
+			fc := wrap.WrapConn(cli, wrap.StreamFault{
 				Delay:     50 * time.Millisecond,
 				Direction: wiretest.DirInbound,
 			})
 			if _, err := srv.Write([]byte("delayed")); err != nil {
 				t.Fatal(err)
 			}
-			// Trigger read into pending, interrupted by deadline before delivery.
 			if err := fc.SetReadDeadline(time.Now().Add(10 * time.Millisecond)); err != nil {
 				t.Fatal(err)
 			}
@@ -805,7 +806,6 @@ func TestFaultConnFailAndStallVirtual(t *testing.T) {
 				t.Fatalf("Read after unstall = %q, want delayed", got)
 			}
 
-			// Now verify Fail takes precedence over staged pending bytes.
 			if _, err := srv.Write([]byte("queued")); err != nil {
 				t.Fatal(err)
 			}
@@ -837,7 +837,7 @@ func TestFaultConnFailAndStallVirtual(t *testing.T) {
 			srv, cli := wiretest.NewPipePair()
 			defer srv.Close()
 			defer cli.Close()
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{
+			fc := wrap.WrapConn(cli, wrap.StreamFault{
 				Delay:     50 * time.Millisecond,
 				Direction: wiretest.DirOutbound,
 			})
@@ -868,14 +868,13 @@ func TestFaultConnDropNextVirtual(t *testing.T) {
 			srv, cli := wiretest.NewPipePair()
 			defer srv.Close()
 			defer cli.Close()
-			fc := wiretest.WrapConn(srv, wiretest.StreamFault{
+			fc := wrap.WrapConn(srv, wrap.StreamFault{
 				MaxSegment:           3,
 				DisconnectAfterBytes: 10,
 				Direction:            wiretest.DirOutbound,
 			})
 			fc.DropNext(wiretest.DirOutbound, wiretest.DropSilent)
 
-			// 0-byte write must not consume armed drop.
 			if n, err := fc.Write(nil); n != 0 || err != nil {
 				t.Fatalf("Write(nil) = (%d, %v), want (0, nil)", n, err)
 			}
@@ -906,7 +905,7 @@ func TestFaultConnDropNextVirtual(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					srv, cli := wiretest.NewPipePair()
 					defer cli.Close()
-					fc := wiretest.WrapConn(srv, wiretest.StreamFault{})
+					fc := wrap.WrapConn(srv, wrap.StreamFault{})
 
 					if _, err := cli.Write([]byte("req")); err != nil {
 						t.Fatal(err)
@@ -937,13 +936,12 @@ func TestFaultConnDropNextVirtual(t *testing.T) {
 			srv, cli := wiretest.NewPipePair()
 			defer srv.Close()
 			defer cli.Close()
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+			fc := wrap.WrapConn(cli, wrap.StreamFault{})
 
 			fc.DropNext(wiretest.DirInbound, wiretest.DropSilent)
 			if _, err := srv.Write([]byte("lost")); err != nil {
 				t.Fatal(err)
 			}
-			// 0-byte read must not consume armed drop.
 			if n, err := fc.Read(nil); n != 0 || err != nil {
 				t.Fatalf("Read(nil) = (%d, %v), want (0, nil)", n, err)
 			}
@@ -957,7 +955,6 @@ func TestFaultConnDropNextVirtual(t *testing.T) {
 				t.Fatalf("fc.Read = (%q, %v), want (next, nil)", buf[:n], err)
 			}
 
-			// Verify DropSilent preserves simultaneous (n, io.EOF).
 			fc.DropNext(wiretest.DirInbound, wiretest.DropSilent)
 			if _, err := srv.Write([]byte("last")); err != nil {
 				t.Fatal(err)
@@ -989,7 +986,7 @@ func TestFaultConnDropNextVirtual(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					srv, cli := wiretest.NewPipePair()
 					defer srv.Close()
-					fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+					fc := wrap.WrapConn(cli, wrap.StreamFault{})
 
 					fc.DropNext(wiretest.DirInbound, tc.action)
 					if _, err := fc.Write([]byte("req")); err != nil {
@@ -1038,7 +1035,7 @@ func TestFaultConnDropNextVirtual(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			srv, cli := wiretest.NewPipePair()
 			defer srv.Close()
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+			fc := wrap.WrapConn(cli, wrap.StreamFault{})
 
 			buf := bytes.Repeat([]byte{'A'}, 16)
 			resCh := make(chan error, 1)
@@ -1066,7 +1063,7 @@ func TestFaultConnDropNextVirtual(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			srv, cli := wiretest.NewPipePair()
 			defer srv.Close()
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+			fc := wrap.WrapConn(cli, wrap.StreamFault{})
 
 			fc.DropNext(wiretest.DirInbound, wiretest.DropClose)
 			buf := make([]byte, 16)
@@ -1090,11 +1087,10 @@ func TestFaultConnDropNextVirtual(t *testing.T) {
 			}
 		})
 
-		// Mid-read disarm must still honor MaxSegment and DisconnectAfterBytes without losing bytes.
 		synctest.Test(t, func(t *testing.T) {
 			srv, cli := wiretest.NewPipePair()
 			defer srv.Close()
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{
+			fc := wrap.WrapConn(cli, wrap.StreamFault{
 				MaxSegment:           3,
 				DisconnectAfterBytes: 5,
 				Direction:            wiretest.DirInbound,
@@ -1128,11 +1124,10 @@ func TestFaultConnDropNextVirtual(t *testing.T) {
 			}
 		})
 
-		// Mid-read disarm with inbound Delay must not mutate caller's buffer while bytes are staged.
 		synctest.Test(t, func(t *testing.T) {
 			srv, cli := wiretest.NewPipePair()
 			defer srv.Close()
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{
+			fc := wrap.WrapConn(cli, wrap.StreamFault{
 				Delay:     50 * time.Millisecond,
 				Direction: wiretest.DirInbound,
 			})
@@ -1181,7 +1176,7 @@ func TestFaultConnDropNextVirtual(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					srv, cli := wiretest.NewPipePair()
 					defer srv.Close()
-					fc := wiretest.WrapConn(cli, wiretest.StreamFault{
+					fc := wrap.WrapConn(cli, wrap.StreamFault{
 						Delay:     time.Minute,
 						Direction: wiretest.DirInbound,
 					})
@@ -1199,7 +1194,7 @@ func TestFaultConnDropNextVirtual(t *testing.T) {
 					}
 					fc.DropNext(wiretest.DirInbound, tc.action)
 					if tc.action == wiretest.DropSilent {
-						fc.SetFault(wiretest.StreamFault{})
+						fc.SetFault(wrap.StreamFault{})
 						if _, err := srv.Write([]byte("after")); err != nil {
 							t.Fatal(err)
 						}
@@ -1226,7 +1221,7 @@ func TestFaultConnDropNextVirtual(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			srv, cli := wiretest.NewPipePair()
 			defer srv.Close()
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{
+			fc := wrap.WrapConn(cli, wrap.StreamFault{
 				Delay:     time.Minute,
 				Direction: wiretest.DirInbound,
 			})
@@ -1255,7 +1250,7 @@ func TestFaultConnDropNextVirtual(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				srv, cli := net.Pipe()
 				defer cli.Close()
-				fc := wiretest.WrapConn(srv, wiretest.StreamFault{})
+				fc := wrap.WrapConn(srv, wrap.StreamFault{})
 				fc.DropNext(wiretest.DirOutbound, wiretest.DropReset)
 				if _, err := fc.Write([]byte("x")); !errors.Is(err, wiretest.ErrDisconnected) {
 					t.Fatalf("Write err = %v, want ErrDisconnected", err)
@@ -1269,7 +1264,7 @@ func TestFaultConnDropNextVirtual(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				srv, cli := net.Pipe()
 				defer srv.Close()
-				fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+				fc := wrap.WrapConn(cli, wrap.StreamFault{})
 				fc.DropNext(wiretest.DirInbound, wiretest.DropReset)
 				go func() { _, _ = srv.Write([]byte("reply")) }()
 				if n, err := fc.Read(make([]byte, 8)); n != 0 || !errors.Is(err, syscall.ECONNRESET) {
@@ -1287,7 +1282,7 @@ func TestFaultConnDropNextVirtual(t *testing.T) {
 			srv, cli := wiretest.NewPipePair()
 			defer srv.Close()
 			defer cli.Close()
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+			fc := wrap.WrapConn(cli, wrap.StreamFault{})
 
 			fc.DropNext(wiretest.DirBoth, wiretest.DropSilent)
 			if _, err := fc.Write([]byte("drop-out")); err != nil {
@@ -1324,7 +1319,7 @@ func TestFaultConnDropNextVirtual(t *testing.T) {
 func TestFaultConnLiveControlsRealTCP(t *testing.T) {
 	t.Run("Fail write and Stall read on loopback TCPConn", func(t *testing.T) {
 		srv, cli := dialRealTCPPair(t)
-		fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+		fc := wrap.WrapConn(cli, wrap.StreamFault{})
 
 		errWrite := errors.New("tcp write fail")
 		fc.Fail(wiretest.DirOutbound, errWrite)
@@ -1345,7 +1340,6 @@ func TestFaultConnLiveControlsRealTCP(t *testing.T) {
 			}
 			readCh <- string(buf[:n])
 		}()
-		// Writes recover while reads remain stalled.
 		fc.Fail(wiretest.DirOutbound, nil)
 		if _, err := fc.Write([]byte("ping")); err != nil {
 			t.Fatalf("Write after clear: %v", err)
@@ -1376,7 +1370,7 @@ func TestFaultConnLiveControlsRealTCP(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				srv, cli := dialRealTCPPair(t)
-				fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+				fc := wrap.WrapConn(cli, wrap.StreamFault{})
 
 				gotReq := make(chan string, 1)
 				go func() {
@@ -1422,7 +1416,7 @@ func TestFaultConnLiveControlsRealTCP(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				srv, cli := dialRealTCPPair(t)
-				fc := wiretest.WrapConn(srv, wiretest.StreamFault{})
+				fc := wrap.WrapConn(srv, wrap.StreamFault{})
 
 				if _, err := cli.Write([]byte("commit")); err != nil {
 					t.Fatal(err)
@@ -1450,7 +1444,7 @@ func TestFaultConnLiveControlsRealTCP(t *testing.T) {
 func TestFaultConnLiveControlsRace(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv, cli := wiretest.NewPipePair()
-		fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+		fc := wrap.WrapConn(cli, wrap.StreamFault{})
 
 		var wg sync.WaitGroup
 		wg.Go(func() {

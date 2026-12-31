@@ -55,7 +55,7 @@ func newRadiusModel(rt *rapid.T, useSkip bool) *radiusModel {
 	srvConn, cliConn := wiretest.NewPacketPair(18120, 18121)
 	srv := radiustest.NewUnstartedServer(nil)
 	srv.Secret = secret
-	srv.Conn = srvConn
+	srv.PacketConn = srvConn
 	srv.Start()
 
 	m := &radiusModel{

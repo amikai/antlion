@@ -27,7 +27,7 @@ nettest.TestConn(t, makePipe)
 `TestNettest` does this on two networks:
 
 - **whole**: `wiretest.StreamConfig{}`, which delivers what was written as it was written.
-- **segmented**: `MinSegment: 100`, `MinDelay: time.Millisecond` and `Direction: wiretest.DirOutbound`, which delivers what the server sends in pieces of 100 bytes, one millisecond apart.
+- **segmented**: `MinDelay: time.Millisecond`, `Bandwidth: 100_000`, `MinSegment: 100`, and `MaxSegment: 100`, which delivers each side's writes in pieces of 100 bytes, one millisecond apart.
 
 Run the check without a library first. If it fails, the network is at fault and not the library:
 

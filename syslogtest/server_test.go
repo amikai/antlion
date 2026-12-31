@@ -28,6 +28,7 @@ import (
 	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/internal/tlstest"
 	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/wrap"
 )
 
 func TestServerUDP(t *testing.T) {
@@ -754,7 +755,7 @@ func TestSynctestWireFaultStream(t *testing.T) {
 		frame2 := fmt.Sprintf("%d %s", len(msg2), msg2)
 		cutLimit := int64(len(frame1) + len(frame2)/2)
 
-		fln := wiretest.WrapListener(wiretest.NewPipeListener(), wiretest.StreamFault{
+		fln := wrap.WrapListener(wiretest.NewPipeListener(), wrap.StreamFault{
 			MaxSegment:           7,
 			DisconnectAfterBytes: cutLimit,
 		})
@@ -793,7 +794,7 @@ func TestSynctestWireFaultStream(t *testing.T) {
 			t.Fatalf("Count after mid-frame disconnect = %d, want 1", got)
 		}
 
-		fln.SetFault(wiretest.StreamFault{})
+		fln.SetFault(wrap.StreamFault{})
 		c2, err := fln.DialContext(t.Context(), "tcp", srv.Addr)
 		if err != nil {
 			t.Fatal(err)

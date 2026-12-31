@@ -78,7 +78,7 @@ func TestAWSCredentialsStuckBehindOneSilentReply(t *testing.T) {
 				})}
 				go srv.Serve(vnet.MustListen("tcp", serverAddr))
 				defer srv.Close()
-				transport := &http.Transport{DialContext: vnet.Dialer("10.0.0.1").DialContext}
+				transport := &http.Transport{DialContext: vnet.NewHost("10.0.0.1").DialContext}
 				defer transport.CloseIdleConnections()
 
 				client := sts.New(sts.Options{

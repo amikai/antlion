@@ -29,7 +29,7 @@ More runnable suites: [`test/examples/`](./test/examples) (client fault tests an
 [`wiretest`](./wiretest) replaces OS sockets with in-memory TCP and UDP transports built for `testing/synctest`:
 
 - **Millisecond tests.** Virtual time skips idle waits, so 30-second timeouts, multi-minute outages, and retry backoffs finish in milliseconds without containers or `time.Sleep`.
-- **Drop-in wiring.** Pass `Dialer.DialContext` or `Net.DialContext` to standard-library or third-party Go clients with no production code changes.
+- **Drop-in wiring.** Pass `Host.DialContext` or `Net.DialContext` to standard-library or third-party Go clients with no production code changes.
 - **Seeded faults.** One seed gives each client the same packet loss, gray failures, and bimodal tail latency on every run. The seed does not fix goroutine scheduling order. Give links a small delay when a test depends on what arrives first ([details](https://pkg.go.dev/github.com/amikai/testkit/wiretest#hdr-Reproducible_event_order)).
 
 ```go
@@ -52,9 +52,9 @@ func TestClientOutage(t *testing.T) {
 		go srv.Serve(ln)
 		defer srv.Close()
 
-		dialer := vnet.Dialer("10.0.0.10")
+		host := vnet.NewHost("10.0.0.10")
 		client := &http.Client{
-			Transport: &http.Transport{DialContext: dialer.DialContext},
+			Transport: &http.Transport{DialContext: host.DialContext},
 			Timeout:   5 * time.Second,
 		}
 		defer client.CloseIdleConnections()
@@ -67,7 +67,7 @@ func TestClientOutage(t *testing.T) {
 		resp.Body.Close()
 
 		// Isolate the client: the 5s timeout finishes in milliseconds.
-		vnet.Isolate(dialer.Addr())
+		host.Isolate()
 		if _, err := client.Get("http://10.0.0.1:8080/"); err == nil {
 			t.Fatal("expected error while isolated")
 		}

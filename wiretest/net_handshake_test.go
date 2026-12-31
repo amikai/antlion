@@ -61,12 +61,12 @@ func TestNetHandshakeDelayBasicAndEntrypoints(t *testing.T) {
 			},
 		},
 		{
-			name: "SetLinkStreamConfig/Dialer",
+			name: "SetLinkStreamConfig/NewHost",
 			cfg: func(vnet *wiretest.Net, _ *wiretest.StreamListener, cli, srv net.Addr) {
 				vnet.SetLinkStreamConfig(cli, srv, wiretest.StreamConfig{HandshakeDelay: 50 * time.Millisecond})
 			},
 			dial: func(ctx context.Context, vnet *wiretest.Net, _ *wiretest.StreamListener) (net.Conn, error) {
-				return vnet.Dialer("10.0.0.1").DialContext(ctx, "tcp", "10.0.1.1:8080")
+				return vnet.NewHost("10.0.0.1").DialContext(ctx, "tcp", "10.0.1.1:8080")
 			},
 		},
 		{
@@ -206,9 +206,12 @@ func TestNetHandshakeDelaySnapshotsConfig(t *testing.T) {
 			t.Fatalf("Dial elapsed = %v, want 80ms", got)
 		}
 		srv := <-accepted
-		faults := ln.Faults()
-		if len(faults) != 1 || faults[0].MaxSegment != 3 {
-			t.Fatalf("drawn faults = %+v, want single fault with MaxSegment=3", faults)
+		if _, err := cli.Write([]byte("abcdef")); err != nil {
+			t.Fatalf("cli.Write: %v", err)
+		}
+		var segBuf [6]byte
+		if n, err := srv.Read(segBuf[:]); err != nil || n != 3 || string(segBuf[:n]) != "abc" {
+			t.Fatalf("srv.Read = (%d, %q, %v), want (3, \"abc\", nil)", n, segBuf[:n], err)
 		}
 		_ = cli.Close()
 		_ = srv.Close()
@@ -316,6 +319,7 @@ func TestNetHandshakeDelayCancellationAndCloses(t *testing.T) {
 			if got := time.Since(start); got != 3*time.Second {
 				t.Fatalf("elapsed = %v, want 3s", got)
 			}
+			synctest.Wait()
 			st := vnet.StreamStats()
 			if st.Partitioned != 0 || st.Held != 0 || st.Dialed != 1 || st.Accepted != 1 {
 				t.Fatalf("StreamStats = %+v, want Partitioned=0 Held=0 Dialed=1 Accepted=1", st)
@@ -766,32 +770,7 @@ func TestNetHandshakeDelayBlockersAndStats(t *testing.T) {
 	})
 }
 
-func TestNetHandshakeDelayStandaloneAndMaxDuration(t *testing.T) {
-	t.Run("standalone NewStreamListener ignores HandshakeDelay", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			ln := wiretest.NewStreamListener(1, wiretest.StreamConfig{HandshakeDelay: time.Hour})
-			defer ln.Close()
-			accepted := make(chan net.Conn, 1)
-			go func() {
-				c, err := ln.Accept()
-				if err == nil {
-					accepted <- c
-				}
-			}()
-			start := time.Now()
-			cli, err := ln.DialContext(t.Context(), "pipe", "")
-			if err != nil {
-				t.Fatalf("DialContext: %v", err)
-			}
-			srv := <-accepted
-			if got := time.Since(start); got != 0 {
-				t.Fatalf("standalone elapsed = %v, want 0", got)
-			}
-			_ = cli.Close()
-			_ = srv.Close()
-		})
-	})
-
+func TestNetHandshakeDelayMaxDuration(t *testing.T) {
 	t.Run("MaxInt64 HandshakeDelay canceled by ctx", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			vnet := wiretest.NewNet(1)

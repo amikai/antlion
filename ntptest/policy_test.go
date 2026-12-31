@@ -19,7 +19,7 @@ func TestServerRequireAuthBeforeStart(t *testing.T) {
 
 		key := []byte("0123456789abcdef")
 		srv := ntptest.NewUnstartedServer(t)
-		srv.Conn = srvConn
+		srv.PacketConn = srvConn
 		srv.SetRequireAuth(true)
 		srv.SetKey(1, ntptest.AuthAES128, key)
 		srv.Start()
@@ -56,7 +56,7 @@ func TestServerRequireAuthBeforeStart(t *testing.T) {
 		defer cliConn2.Close()
 
 		srv2 := ntptest.NewUnstartedServer(t)
-		srv2.Conn = srvConn2
+		srv2.PacketConn = srvConn2
 		srv2.SetRequireAuth(true)
 		srv2.SetRequireAuth(false)
 		srv2.Start()

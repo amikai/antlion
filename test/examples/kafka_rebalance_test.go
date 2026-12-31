@@ -45,7 +45,7 @@ func TestKafkaKfakeBrokerOutageAndRebalance(t *testing.T) {
 		tracker := &kafkaTracker{owner: map[int32]string{}, receivedBy: map[string]string{}, deliveries: map[string]int{}}
 		newKafkaMember(t, vnet, brokers, "10.0.0.1", "member-1", tracker)
 		member2 := newKafkaMember(t, vnet, brokers, "10.0.0.2", "member-2", tracker)
-		producer := newKafkaClient(t, vnet.Dialer("10.0.0.10"), brokers, kgo.RecordDeliveryTimeout(15*time.Second))
+		producer := newKafkaClient(t, vnet.NewHost("10.0.0.10"), brokers, kgo.RecordDeliveryTimeout(15*time.Second))
 		t.Cleanup(vnet.HealAll)
 
 		split := func() bool {
@@ -162,7 +162,7 @@ func (k *kafkaTracker) duplicates() int {
 
 func newKafkaMember(t *testing.T, vnet *wiretest.Net, brokers []string, ip, name string, tracker *kafkaTracker) net.Addr {
 	t.Helper()
-	dialer := vnet.Dialer(ip)
+	dialer := vnet.NewHost(ip)
 	cl := newKafkaClient(t, dialer, brokers,
 		kgo.ConsumerGroup(kafkaGroup),
 		kgo.ConsumeTopics(kafkaTopic),
@@ -202,7 +202,7 @@ func newKafkaMember(t *testing.T, vnet *wiretest.Net, brokers []string, ip, name
 	return dialer.Addr()
 }
 
-func newKafkaClient(t *testing.T, dialer *wiretest.Dialer, brokers []string, opts ...kgo.Opt) *kgo.Client {
+func newKafkaClient(t *testing.T, dialer *wiretest.Host, brokers []string, opts ...kgo.Opt) *kgo.Client {
 	t.Helper()
 	cl, err := kgo.NewClient(append([]kgo.Opt{
 		kgo.SeedBrokers(brokers...),

@@ -23,6 +23,7 @@ import (
 
 	"github.com/amikai/testkit/dnstest"
 	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/wrap"
 )
 
 func okJSONHandler(body string) http.Handler {
@@ -711,7 +712,7 @@ func TestClientVirtualDialingAndStandaloneGoexit(t *testing.T) {
 			t.Fatal(err)
 		}
 		wrappedSrv := NewUnstartedServer(t, okJSONHandler(`{"ok":true}`))
-		wrappedSrv.Listener = wiretest.WrapListener(realLn, wiretest.StreamFault{})
+		wrappedSrv.Listener = wrap.WrapListener(realLn, wrap.StreamFault{})
 		wrappedSrv.Start()
 		defer wrappedSrv.Close()
 

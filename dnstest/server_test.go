@@ -20,6 +20,7 @@ import (
 
 	"github.com/amikai/testkit/internal/tlstest"
 	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/wrap"
 )
 
 func TestServerDualUDPAndTCPWithStdlibResolver(t *testing.T) {
@@ -493,7 +494,7 @@ func TestServerResolverModesTLSAndStandaloneHookGuards(t *testing.T) {
 			t.Fatal(err)
 		}
 		osWrappedSrv := NewUnstartedServer(t)
-		osWrappedSrv.PacketConn = wiretest.WrapPacketConn(realUDP, wiretest.PacketFault{})
+		osWrappedSrv.PacketConn = wrap.WrapPacketConn(realUDP, wrap.PacketFault{})
 		osWrappedSrv.AddRecord(RecordA("wrapped.os.test", "192.0.2.33", 60))
 		osWrappedSrv.Start()
 		defer osWrappedSrv.Close()
@@ -508,7 +509,7 @@ func TestServerResolverModesTLSAndStandaloneHookGuards(t *testing.T) {
 			defer vnet.Close()
 
 			dual := NewUnstartedServer(t)
-			dual.PacketConn = wiretest.WrapPacketConn(vnet.MustListenPacket("udp", "10.0.0.53:53"), wiretest.PacketFault{
+			dual.PacketConn = wrap.WrapPacketConn(vnet.MustListenPacket("udp", "10.0.0.53:53"), wrap.PacketFault{
 				Delay: 2 * time.Millisecond,
 			})
 			dual.Listener = vnet.MustListen("tcp", "10.0.0.53:53")

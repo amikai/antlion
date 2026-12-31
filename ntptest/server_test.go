@@ -19,6 +19,7 @@ import (
 
 	"github.com/amikai/testkit/internal/nettest"
 	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/wrap"
 )
 
 type ntpResult struct {
@@ -138,7 +139,7 @@ func startMemServer(t *testing.T) (*Server, *wiretest.PacketConn) {
 	t.Helper()
 	srvConn, cliConn := wiretest.NewPacketPair(12301, 12302)
 	srv := NewUnstartedServer(t)
-	srv.Conn = srvConn
+	srv.PacketConn = srvConn
 	srv.Start()
 	t.Cleanup(func() {
 		srv.Close()
@@ -334,13 +335,13 @@ func TestSynctestWireFaultRetryAndDelay(t *testing.T) {
 		srvConn, cliConn := wiretest.NewPacketPair(12301, 12302)
 		defer cliConn.Close()
 
-		faulty := wiretest.WrapPacketConn(srvConn, wiretest.PacketFault{
+		faulty := wrap.WrapPacketConn(srvConn, wrap.PacketFault{
 			DropFirst: 2,
 			Delay:     50 * time.Millisecond,
 			Direction: wiretest.DirInbound,
 		})
 		srv := NewUnstartedServer(t)
-		srv.Conn = faulty
+		srv.PacketConn = faulty
 		srv.Start()
 		defer srv.Close()
 
@@ -699,7 +700,7 @@ func TestLifecycleCloseEdgeCasesAndZeroValue(t *testing.T) {
 	// Nil LocalAddr panics.
 	t.Run("nil_local_addr_panics", func(t *testing.T) {
 		srv := NewUnstartedServer(t)
-		srv.Conn = nilAddrConn{}
+		srv.PacketConn = nilAddrConn{}
 		defer func() {
 			if recover() == nil {
 				t.Fatal("Start with nil LocalAddr did not panic")
@@ -718,7 +719,7 @@ func TestLifecycleCloseEdgeCasesAndZeroValue(t *testing.T) {
 	} {
 		srvConn, cliConn := wiretest.NewPacketPairWithAddrs(tc.local, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 12302})
 		s := NewUnstartedServer(t)
-		s.Conn = srvConn
+		s.PacketConn = srvConn
 		s.Start()
 		if s.Addr != tc.want {
 			s.Close()
@@ -761,7 +762,7 @@ func TestUnexpectedReadFromErrorReportedOnceWithoutSpin(t *testing.T) {
 	fc := &failingReadConn{err: errors.New("boom read")}
 	srv := NewUnstartedServer(t)
 	srv.t = rec
-	srv.Conn = fc
+	srv.PacketConn = fc
 	srv.Start()
 	<-rec.errCh
 	srv.Close()
@@ -901,7 +902,7 @@ func TestVersion1AddrBoundariesAndTransportErrors(t *testing.T) {
 	} {
 		sc := &scriptedPacketConn{localAddr: tc.addr, closedCh: make(chan struct{})}
 		s := NewUnstartedServer(t)
-		s.Conn = sc
+		s.PacketConn = sc
 		s.Start()
 		got := s.Addr
 		s.Close()
@@ -929,7 +930,7 @@ func TestVersion1AddrBoundariesAndTransportErrors(t *testing.T) {
 		closedCh:   make(chan struct{}),
 	}
 	slowSrv := NewUnstartedServer(t)
-	slowSrv.Conn = slowConn
+	slowSrv.PacketConn = slowConn
 	slowSrv.Start()
 
 	firstDone := make(chan struct{})
@@ -974,7 +975,7 @@ func TestVersion1AddrBoundariesAndTransportErrors(t *testing.T) {
 	}
 	errSrv := NewUnstartedServer(t)
 	errSrv.t = rec
-	errSrv.Conn = sc
+	errSrv.PacketConn = sc
 	errSrv.SetOnPacket(func(ex *Exchange) {
 		if ex.Seq == 1 {
 			ex.Response.Leap = 99
@@ -1032,7 +1033,7 @@ func TestStandaloneOnPacketPanicAndGoexitRecovery(t *testing.T) {
 		defer cliConn.Close()
 
 		srv := NewUnstartedServer(nil)
-		srv.Conn = srvConn
+		srv.PacketConn = srvConn
 		srv.SetOnPacket(func(ex *Exchange) {
 			switch ex.Seq {
 			case 1:
@@ -1349,7 +1350,7 @@ func TestRequestsResetAndWaitForRequest(t *testing.T) {
 		readBoom := errors.New("ntp socket read failure")
 		fc := &failingReadConn{err: readBoom}
 		srv := NewUnstartedServer(nil)
-		srv.Conn = fc
+		srv.PacketConn = fc
 		srv.Start()
 		defer srv.Close()
 
@@ -1463,7 +1464,7 @@ func TestEncodeFailureRecordsDroppedBeforeDelay(t *testing.T) {
 
 		srv := NewUnstartedServer(t)
 		srv.t = rec
-		srv.Conn = srvConn
+		srv.PacketConn = srvConn
 		srv.SetOnPacket(func(ex *Exchange) {
 			switch ex.Seq {
 			case 1:

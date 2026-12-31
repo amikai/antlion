@@ -90,7 +90,7 @@ func cloneRecordedRequest(r RecordedRequest) RecordedRequest {
 // Agent is an in-process SNMPv1/v2c/v3 Command Responder test double backed by
 // an ordered in-memory MIB store.
 //
-// [NewAgent] and [Agent.Start] with a nil [Agent.Conn] bind
+// [NewAgent] and [Agent.Start] with a nil [Agent.PacketConn] bind
 // real UDP sockets and must not be used inside a [testing/synctest] bubble.
 // See the package documentation for use inside a bubble.
 type Agent struct {
@@ -99,9 +99,9 @@ type Agent struct {
 	// [::1]:<port>.
 	Addr string
 
-	// Conn is an optional [net.PacketConn] configured before [Agent.Start]. If
+	// PacketConn is an optional [net.PacketConn] configured before [Agent.Start]. If
 	// nil, [Agent.Start] binds udp4 127.0.0.1:0 (falling back to udp6 [::1]:0).
-	Conn net.PacketConn
+	PacketConn net.PacketConn
 
 	t testing.TB
 
@@ -131,7 +131,7 @@ func NewAgent(t testing.TB) *Agent {
 
 // NewUnstartedAgent returns an unstarted [Agent] with default communities
 // ("public" for reads, "private" for writes), a deterministic RFC 3411
-// EngineID, and EngineBoots set to 1. Configure [Agent.Conn], MIB entries,
+// EngineID, and EngineBoots set to 1. Configure [Agent.PacketConn], MIB entries,
 // users, or hooks before calling [Agent.Start].
 //
 // Errors are reported on t, and [Agent.Close] is registered with t.Cleanup.
@@ -149,8 +149,8 @@ func NewUnstartedAgent(t testing.TB) *Agent {
 	return a
 }
 
-// Start binds a loopback UDP socket if Conn is nil and starts serving requests.
-// Start panics if already started, closed, or Conn.LocalAddr returns nil.
+// Start binds a loopback UDP socket if PacketConn is nil and starts serving requests.
+// Start panics if already started, closed, or PacketConn.LocalAddr returns nil.
 func (a *Agent) Start() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -165,14 +165,14 @@ func (a *Agent) Start() {
 		a.notify = make(chan struct{})
 	}
 	a.core.ensureDefaults(newUSMProcessor())
-	if a.Conn == nil {
-		a.Conn = nettest.ListenLoopbackUDP("snmptest")
+	if a.PacketConn == nil {
+		a.PacketConn = nettest.ListenLoopbackUDP("snmptest")
 	} else {
-		a.Conn = nettest.AllowMaxDatagram(a.Conn)
+		a.PacketConn = nettest.AllowMaxDatagram(a.PacketConn)
 	}
-	localAddr := a.Conn.LocalAddr()
+	localAddr := a.PacketConn.LocalAddr()
 	if localAddr == nil {
-		panic("snmptest: Agent.Conn.LocalAddr returned nil")
+		panic("snmptest: Agent.PacketConn.LocalAddr returned nil")
 	}
 
 	a.Addr = nettest.DialableAddr(localAddr)
@@ -180,10 +180,10 @@ func (a *Agent) Start() {
 	a.ctx, a.cancel = context.WithCancel(context.Background())
 	a.started = true
 	a.wg.Add(1)
-	go a.serve(a.ctx, a.Conn)
+	go a.serve(a.ctx, a.PacketConn)
 }
 
-// Close cancels active delays, closes Conn, wakes blocked
+// Close cancels active delays, closes PacketConn, wakes blocked
 // [Agent.WaitForRequest] callers, and waits for all goroutines. Close is
 // idempotent and safe on unstarted agents and across goroutines.
 func (a *Agent) Close() {
@@ -200,7 +200,7 @@ func (a *Agent) Close() {
 	a.closed = true
 	closeDone := make(chan struct{})
 	a.closeDone = closeDone
-	cancel, conn := a.cancel, a.Conn
+	cancel, conn := a.cancel, a.PacketConn
 	a.broadcastLocked()
 	a.mu.Unlock()
 

@@ -45,7 +45,7 @@ func TestGoSNMPWiretestGrayFailureMicroburstAndPartialHeal(t *testing.T) {
 		startAgent := func(addr, sysDescr, sysName string) (*snmptest.Agent, *wiretest.PacketEndpoint) {
 			conn := vnet.MustListenPacket("udp", addr)
 			agent := snmptest.NewUnstartedAgent(t)
-			agent.Conn = conn
+			agent.PacketConn = conn
 			agent.Set(oidSysDescr, snmptest.OctetString(sysDescr))
 			agent.Set(oidSysName, snmptest.OctetString(sysName))
 			agent.Start()

@@ -22,6 +22,7 @@ import (
 
 	"github.com/amikai/testkit/tacacstest"
 	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/wrap"
 )
 
 func exchangeFrame(t *testing.T, conn net.Conn, secret string, hdr tacacstest.Header, body []byte) (tacacstest.Header, []byte) {
@@ -338,7 +339,7 @@ func TestServerStartPanicsWithoutSecretOrTLS(t *testing.T) {
 func TestServerSynctestSegmentedDelayAndDisconnect(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		pipe := wiretest.NewPipeListener()
-		wrapped := wiretest.WrapListener(pipe, wiretest.StreamFault{
+		wrapped := wrap.WrapListener(pipe, wrap.StreamFault{
 			MaxSegment: 3,
 			Delay:      5 * time.Millisecond,
 			Direction:  wiretest.DirInbound,
@@ -386,7 +387,7 @@ func TestServerSynctestSegmentedDelayAndDisconnect(t *testing.T) {
 func TestServerSynctestDisconnectAndCloseCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		pipe := wiretest.NewPipeListener()
-		wrapped := wiretest.WrapListener(pipe, wiretest.StreamFault{
+		wrapped := wrap.WrapListener(pipe, wrap.StreamFault{
 			DisconnectAfterBytes: 8,
 			Direction:            wiretest.DirInbound,
 		})

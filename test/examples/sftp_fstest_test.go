@@ -68,7 +68,7 @@ func sftpNewTestClient(t *testing.T, segment int) *sftp.Client {
 	ln := vnet.MustListen("tcp", sftpServerAddr)
 	t.Cleanup(sftpServeInMem(ln))
 
-	conn, err := vnet.Dialer("10.0.0.1").DialContext(t.Context(), "tcp", sftpServerAddr)
+	conn, err := vnet.NewHost("10.0.0.1").DialContext(t.Context(), "tcp", sftpServerAddr)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 

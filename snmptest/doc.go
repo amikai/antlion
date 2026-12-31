@@ -48,10 +48,11 @@
 // # testing/synctest
 //
 // Inside a [testing/synctest] bubble, use the in-memory transports from
-// [github.com/amikai/testkit/wiretest]. Construct an [Agent] or [TrapReceiver]
+// [github.com/amikai/testkit/wiretest] and fault-injection wrappers from
+// [github.com/amikai/testkit/wiretest/wrap]. Construct an [Agent] or [TrapReceiver]
 // with [NewUnstartedAgent] or [NewUnstartedTrapReceiver] and assign a UDP
 // endpoint from wiretest.NewNet (via MustListenPacket) or
-// wiretest.NewPacketPair (optionally wrapped with wiretest.WrapPacketConn) to
-// [Agent.Conn] or [TrapReceiver.Conn] before calling [Agent.Start] or
+// wiretest.NewPacketPair (optionally wrapped with wrap.WrapPacketConn) to
+// [Agent.PacketConn] or [TrapReceiver.PacketConn] before calling [Agent.Start] or
 // [TrapReceiver.Start].
 package snmptest

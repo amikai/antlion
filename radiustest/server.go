@@ -181,7 +181,7 @@ func (e *Exchange) setResponse(code Code, attrs []Attribute) {
 // RFC 2866 / RFC 5176), TCP (RFC 6613), and RadSec TLS (RFC 6614).
 //
 // [NewServer], [NewTCPServer], [NewTLSServer], [NewMTLSServer], and
-// [Server.Start] with nil [Server.Conn] and [Server.Listener] bind real OS
+// [Server.Start] with nil [Server.PacketConn] and [Server.Listener] bind real OS
 // sockets and must not be used inside a [testing/synctest] bubble. See the
 // package documentation for use inside a bubble.
 type Server struct {
@@ -190,10 +190,10 @@ type Server struct {
 	// or [::1]:<port>.
 	Addr string
 
-	// Conn is an optional UDP [net.PacketConn] configured before [Server.Start].
-	// If both Conn and Listener are nil and TLS is nil, [Server.Start] binds
+	// PacketConn is an optional UDP [net.PacketConn] configured before [Server.Start].
+	// If both PacketConn and Listener are nil and TLS is nil, [Server.Start] binds
 	// loopback UDP (unless constructed via [NewTCPServer]).
-	Conn net.PacketConn
+	PacketConn net.PacketConn
 
 	// Listener is an optional stream [net.Listener] for TCP (RFC 6613) or
 	// RadSec TLS (RFC 6614) configured before [Server.Start].
@@ -292,7 +292,7 @@ func NewMTLSServer(t testing.TB) *Server {
 }
 
 // NewUnstartedServer returns an unstarted [Server]. Configure [Server.Secret],
-// [Server.Conn], [Server.Listener], [Server.TLS], users, or runtime controls
+// [Server.PacketConn], [Server.Listener], [Server.TLS], users, or runtime controls
 // before calling [Server.Start].
 //
 // Errors are reported on t, and [Server.Close] is registered with t.Cleanup.
@@ -309,7 +309,7 @@ func NewUnstartedServer(t testing.TB) *Server {
 	return s
 }
 
-// Start binds a loopback UDP socket or TCP listener when neither Conn nor
+// Start binds a loopback UDP socket or TCP listener when neither PacketConn nor
 // Listener is set and begins serving RADIUS requests.
 func (s *Server) Start() {
 	s.mu.Lock()
@@ -321,8 +321,8 @@ func (s *Server) Start() {
 	if s.closed {
 		panic("radiustest: Server already closed")
 	}
-	if s.Conn != nil && s.TLS != nil && s.Listener == nil {
-		panic("radiustest: Server.TLS requires Server.Listener when Server.Conn is set")
+	if s.PacketConn != nil && s.TLS != nil && s.Listener == nil {
+		panic("radiustest: Server.TLS requires Server.Listener when Server.PacketConn is set")
 	}
 	if s.Secret == "" && s.TLS != nil {
 		s.Secret = DefaultRadSecSecret
@@ -334,21 +334,21 @@ func (s *Server) Start() {
 		s.notify = make(chan struct{})
 	}
 
-	if s.Conn == nil && s.Listener == nil {
+	if s.PacketConn == nil && s.Listener == nil {
 		if s.TLS != nil || s.useTCP {
 			s.Listener = nettest.ListenLoopbackTCP("radiustest")
 		} else {
-			s.Conn = nettest.ListenLoopbackUDP("radiustest")
+			s.PacketConn = nettest.ListenLoopbackUDP("radiustest")
 		}
-	} else if s.Conn != nil {
-		s.Conn = nettest.AllowMaxDatagram(s.Conn)
+	} else if s.PacketConn != nil {
+		s.PacketConn = nettest.AllowMaxDatagram(s.PacketConn)
 	}
 
 	var primaryAddr net.Addr
-	if s.Conn != nil {
-		localAddr := s.Conn.LocalAddr()
+	if s.PacketConn != nil {
+		localAddr := s.PacketConn.LocalAddr()
 		if localAddr == nil {
-			panic("radiustest: Server.Conn.LocalAddr returned nil")
+			panic("radiustest: Server.PacketConn.LocalAddr returned nil")
 		}
 		primaryAddr = localAddr
 	}
@@ -371,8 +371,8 @@ func (s *Server) Start() {
 				cfg.MinVersion = tls.VersionTLS12
 			}
 			sanAddrs := []net.Addr{lnAddr}
-			if s.Conn != nil && s.Conn.LocalAddr() != nil {
-				sanAddrs = append(sanAddrs, s.Conn.LocalAddr())
+			if s.PacketConn != nil && s.PacketConn.LocalAddr() != nil {
+				sanAddrs = append(sanAddrs, s.PacketConn.LocalAddr())
 			}
 			pki, err := tlstest.SetupServerWithAddrs("radiustest", cfg, sanAddrs...)
 			if err != nil {
@@ -390,9 +390,9 @@ func (s *Server) Start() {
 	s.core.secret = secret
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.started = true
-	if s.Conn != nil {
+	if s.PacketConn != nil {
 		s.wg.Add(1)
-		go s.serve(s.ctx, s.Conn, secret)
+		go s.serve(s.ctx, s.PacketConn, secret)
 	}
 	if streamLn != nil {
 		s.wg.Add(1)
@@ -400,7 +400,7 @@ func (s *Server) Start() {
 	}
 }
 
-// Close cancels active delays, closes Conn, Listener, and active stream
+// Close cancels active delays, closes PacketConn, Listener, and active stream
 // connections, wakes blocked [Server.WaitForRequest] callers, and waits for all
 // goroutines. Close is idempotent and safe on unstarted servers and across
 // goroutines.
@@ -418,7 +418,7 @@ func (s *Server) Close() {
 	s.closed = true
 	done := make(chan struct{})
 	s.closeDone = done
-	cancel, conn, ln, streamLn := s.cancel, s.Conn, s.Listener, s.streamLn
+	cancel, conn, ln, streamLn := s.cancel, s.PacketConn, s.Listener, s.streamLn
 	var activeConns []net.Conn
 	if len(s.streamConns) > 0 {
 		activeConns = make([]net.Conn, 0, len(s.streamConns))

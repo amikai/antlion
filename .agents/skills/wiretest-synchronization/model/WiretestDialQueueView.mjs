@@ -1,8 +1,9 @@
-export const title = "Wiretest multi-dial pending queue FIFO, blocked-dial timeout accounting, and listener teardown";
+export const title = "Wiretest D14 bounded TCP backlog, D15 host crash/pause, blocked-dial timeouts, and listener teardown";
 
 export const colors = {
   Idle: "blue",
-  Queued: "teal",
+  Handshake: "cyan",
+  Backlog: "teal",
   Blocked: "orange",
   Closing: "purple",
   Done: "tan",
@@ -22,22 +23,22 @@ export const state = (v) => {
     return "All dials accepted or finished";
   }
   if (!v.lnOpen) {
-    if (setLen(v.refusedDials) > 0) {
-      return "Listener closed with blocked dials in refusedDials";
-    }
     if (setLen(v.blockedDials) > 0) {
       return "Listener closed with dials in blockedDials";
     }
     return "Listener closed, draining dial failures";
   }
+  if (v.lnHandshaking > 0) {
+    return "Dial running unlocked OnHandshake";
+  }
   if (seqLen(v.lnPending) >= 2) {
-    return "Two dials queued in listener pending FIFO";
+    return "Two established dials in listener backlog FIFO";
   }
   if (seqLen(v.lnPending) === 1 && setLen(v.blockedDials) >= 1) {
-    return "One dial queued and one dial blocked";
+    return "One established dial in backlog and one dial blocked";
   }
   if (seqLen(v.lnPending) === 1) {
-    return "One dial queued in listener pending";
+    return "One established dial in listener backlog";
   }
   if (setLen(v.blockedDials) > 0) {
     return "Dial waiting in blockedDials";
@@ -53,20 +54,22 @@ export const group = (v) => {
   if (s === "Listener open, dials idle") {
     return "Idle";
   }
+  if (s === "Dial running unlocked OnHandshake") {
+    return "Handshake";
+  }
   if (
-    s === "One dial queued in listener pending" ||
-    s === "Two dials queued in listener pending FIFO"
+    s === "One established dial in listener backlog" ||
+    s === "Two established dials in listener backlog FIFO"
   ) {
-    return "Queued";
+    return "Backlog";
   }
   if (
     s === "Dial waiting in blockedDials" ||
-    s === "One dial queued and one dial blocked"
+    s === "One established dial in backlog and one dial blocked"
   ) {
     return "Blocked";
   }
   if (
-    s === "Listener closed with blocked dials in refusedDials" ||
     s === "Listener closed with dials in blockedDials" ||
     s === "Listener closed, draining dial failures" ||
     s === "Recording dial timeout or failure"
@@ -81,9 +84,13 @@ export const step = (action, from, to) => {
     case "StepDialStart":
       return setLen(to.blockedDials) > setLen(from.blockedDials)
         ? "dial enters blockedDials on blocked path"
-        : "dial appends to listener pending queue";
+        : "dial reserves backlog slot and enters OnHandshake";
+    case "StepHandshakeHookComplete":
+      return seqLen(to.lnPending) > seqLen(from.lnPending)
+        ? "OnHandshake finishes and queues established conn onto ln.pending"
+        : "post-handshake check aborts dial";
     case "AcceptClaim":
-      return "Accept claims earliest live unblocked dial";
+      return "Accept pops Head(ln.pending) in strict FIFO order";
     case "StepSetPartition":
       return "switch toggles partition on client link";
     case "StepIsolate":
@@ -96,6 +103,14 @@ export const step = (action, from, to) => {
       return "switch releases hold on client link";
     case "StepHeal":
       return "switch heals partition/isolation on client";
+    case "StepHostPause":
+      return "Host.Pause freezes host NIC";
+    case "StepHostResume":
+      return "Host.Resume unfreezes host NIC";
+    case "HostCrashCli":
+      return "Host.Crash(cli) clears paused, bumps crashGen, aborts blocked dials";
+    case "HostCrashSrv":
+      return "Host.Crash(srv) closes listener, resets backlog, refuses open dials";
     case "NetRefuse":
       return "switch refuses new and unblocked dials";
     case "NetAllow":
@@ -108,16 +123,14 @@ export const step = (action, from, to) => {
       return "dial context cancels";
     case "StepDialBlockedExit":
       return "ended dial leaves blockedDials";
-    case "StepDialQueuedExit":
-      return "ended dial leaves pending or refusedDials";
     case "StepDialFinishFailure":
       return to.netPart > from.netPart
-        ? "dialFailure records Partitioned timeout"
+        ? "recordTCPBlockedTimeoutLocked records Partitioned timeout"
         : to.netHeld > from.netHeld
-          ? "dialFailure records Held timeout"
-          : "dialFailure returns refusal or cancel";
+          ? "recordTCPBlockedTimeoutLocked records Held timeout"
+          : "dialFailure returns refusal, reset, or cancel";
     case "ListenerClose":
-      return "listener closes and unregisters";
+      return "StreamListener.Close refuses SYN_PENDING and resets backlog";
     case "NetCloseBegin":
       return "Net.Close closes all dials and listeners";
     case "Done":

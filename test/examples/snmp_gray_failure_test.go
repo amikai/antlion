@@ -156,7 +156,7 @@ func snmpStartAgent(t *testing.T, vnet *wiretest.Net, addr, sysDescr, sysName st
 	t.Helper()
 	conn := vnet.MustListenPacket("udp", addr)
 	agent := snmptest.NewUnstartedAgent(t)
-	agent.Conn = conn
+	agent.PacketConn = conn
 	agent.Set(snmpOIDSysDescr, snmptest.OctetString(sysDescr))
 	agent.Set(snmpOIDSysName, snmptest.OctetString(sysName))
 	agent.Start()

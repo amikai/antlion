@@ -812,9 +812,6 @@ func TestNetPendingDialKeepsStreamConfig(t *testing.T) {
 		if elapsed := time.Since(start); elapsed != 0 {
 			t.Fatalf("elapsed = %v, want 0 after ClearLinkStreamConfig cleared MinDelay", elapsed)
 		}
-		if got := ln.Faults()[0].MaxSegment; got != 3 {
-			t.Fatalf("MaxSegment = %d, want dial-time one-shot 3", got)
-		}
 	})
 }
 
@@ -948,6 +945,7 @@ func TestNetDialTCPBlockedWhileParkedOnAccept(t *testing.T) {
 				defer vnet.Close()
 
 				ln := vnet.MustListen("tcp", "10.0.0.2:8080")
+				ln.SetConfig(wiretest.StreamConfig{HandshakeDelay: 10 * time.Millisecond})
 
 				ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 				defer cancel()
@@ -1008,6 +1006,7 @@ func TestNetDialTCPBlockedWhileParkedOnAccept(t *testing.T) {
 				defer vnet.Close()
 
 				ln := vnet.MustListen("tcp", "10.0.0.2:8080")
+				ln.SetConfig(wiretest.StreamConfig{HandshakeDelay: 10 * time.Millisecond})
 
 				ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 				defer cancel()
@@ -1195,15 +1194,17 @@ func TestNetIsolationTimingInFlightUDPAndStagedTCP(t *testing.T) {
 				t.Fatalf("clear SetReadDeadline before Rejoin: %v", err)
 			}
 
-			// At t=70ms both "first" (50ms) and "second" (60ms) are already due
-			// once Rejoin lifts the blackhole.
+			// Rejoin at t=70ms rebases frozen inflight delays against now
+			// (core.PipeEnd.SetWriteBlocked prevents 0ns teleportation):
+			// "first" had 40ms left and "second" (written at t=10ms while
+			// isolated) had 50ms left, so both arrive by t=120ms (50ms later).
 			rejoinAt := time.Now()
 			vnet.Rejoin(ln.Addr())
 			if _, err := io.ReadFull(srv, buf[:len("firstsecond")]); err != nil || string(buf[:len("firstsecond")]) != "firstsecond" {
 				t.Fatalf("Read after Rejoin = (%q, %v), want (\"firstsecond\", nil)", buf[:len("firstsecond")], err)
 			}
-			if elapsed := time.Since(rejoinAt); elapsed != 0 {
-				t.Fatalf("Read after Rejoin elapsed = %v, want 0", elapsed)
+			if elapsed := time.Since(rejoinAt); elapsed != 50*time.Millisecond {
+				t.Fatalf("Read after Rejoin elapsed = %v, want 50ms", elapsed)
 			}
 		})
 	})
@@ -1215,6 +1216,7 @@ func TestNetDialTCPCancelBeforeAcceptSkipsCanceledDial(t *testing.T) {
 		defer n.Close()
 
 		ln := n.MustListen("tcp", "10.0.0.2:8080")
+		ln.SetConfig(wiretest.StreamConfig{HandshakeDelay: 100 * time.Millisecond})
 		dial := func(ctx context.Context, local string) <-chan error {
 			done := make(chan error, 1)
 			go func() {
@@ -1255,6 +1257,7 @@ func TestNetDialTCPHoldAfterTimeoutDoesNotCountHeld(t *testing.T) {
 		defer vnet.Close()
 
 		l := vnet.MustListen("tcp", "10.0.0.2:80")
+		l.SetConfig(wiretest.StreamConfig{HandshakeDelay: 2 * time.Second})
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 
@@ -1293,6 +1296,7 @@ func TestNetDialTCPCancelThenHoldNoDeadlock(t *testing.T) {
 		defer n.Close()
 
 		ln := n.MustListen("tcp", "10.0.0.2:8080")
+		ln.SetConfig(wiretest.StreamConfig{HandshakeDelay: time.Second})
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 
@@ -1319,6 +1323,7 @@ func TestNetDialTCPRebindAfterDeadlineCreditsOriginalListener(t *testing.T) {
 
 		const address = "10.0.0.2:8080"
 		old := n.MustListen("tcp", address)
+		old.SetConfig(wiretest.StreamConfig{HandshakeDelay: time.Second})
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 
@@ -1433,6 +1438,7 @@ func TestNetDialTCPCloseBeforeContextEnds(t *testing.T) {
 				n := wiretest.NewNet(1)
 				defer n.Close()
 				ln := n.MustListen("tcp", "10.0.0.2:80")
+				ln.SetConfig(wiretest.StreamConfig{HandshakeDelay: time.Second})
 				ctx, cancel := context.WithCancelCause(t.Context())
 				defer cancel(nil)
 				done := make(chan error, 1)
@@ -1484,6 +1490,8 @@ func TestNetDialTCPDeadlineBeforeNetClose(t *testing.T) {
 					}
 					if phase == "BeforeQueue" {
 						block()
+					} else {
+						ln.SetConfig(wiretest.StreamConfig{HandshakeDelay: time.Second})
 					}
 					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 					defer cancel()
@@ -1740,6 +1748,7 @@ func TestNetBlockHidesRefusalFromPendingDial(t *testing.T) {
 				vnet := wiretest.NewNet(1)
 				defer vnet.Close()
 				ln := vnet.MustListen("tcp", "10.0.0.2:80")
+				ln.SetConfig(wiretest.StreamConfig{HandshakeDelay: time.Second})
 				ctx, cancel := context.WithCancel(t.Context())
 				dialed := startDial(ctx, vnet, ln)
 				tc.block(vnet, ln.Addr())
@@ -1758,6 +1767,7 @@ func TestNetBlockHidesRefusalFromPendingDial(t *testing.T) {
 				vnet := wiretest.NewNet(1)
 				defer vnet.Close()
 				ln := vnet.MustListen("tcp", "10.0.0.2:80")
+				ln.SetConfig(wiretest.StreamConfig{HandshakeDelay: time.Second})
 				dialed := startDial(t.Context(), vnet, ln)
 				tc.block(vnet, ln.Addr())
 				_ = ln.Close()
@@ -1781,6 +1791,7 @@ func TestNetBlockHidesRefusalFromPendingDial(t *testing.T) {
 			vnet := wiretest.NewNet(1)
 			defer vnet.Close()
 			ln := vnet.MustListen("tcp", "10.0.0.2:80")
+			ln.SetConfig(wiretest.StreamConfig{HandshakeDelay: time.Second})
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 			dialed := startDial(ctx, vnet, ln)
@@ -1796,8 +1807,10 @@ func TestNetBlockHidesRefusalFromPendingDial(t *testing.T) {
 			if got := vnet.StreamStats(); got != want {
 				t.Errorf("Net stats = %+v, want %+v", got, want)
 			}
-			if got := ln.Stats(); got != want {
-				t.Errorf("closed listener stats = %+v, want %+v", got, want)
+			// A blocked pending dial detaches from the closed listener, so a
+			// timeout after ln.Close() credits only Net.StreamStats.
+			if got := ln.Stats(); got != (wiretest.StreamStats{}) {
+				t.Errorf("closed listener stats = %+v, want zero", got)
 			}
 			if got := fresh.Stats(); got != (wiretest.StreamStats{}) {
 				t.Errorf("new listener stats = %+v, want zero", got)
@@ -1810,6 +1823,7 @@ func TestNetBlockHidesRefusalFromPendingDial(t *testing.T) {
 			vnet := wiretest.NewNet(1)
 			defer vnet.Close()
 			ln := vnet.MustListen("tcp", "10.0.0.2:80")
+			ln.SetConfig(wiretest.StreamConfig{HandshakeDelay: time.Second})
 			dialed := startDial(t.Context(), vnet, ln)
 			vnet.Isolate(ln.Addr())
 			_ = ln.Close()

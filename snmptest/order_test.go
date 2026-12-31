@@ -192,7 +192,7 @@ func TestSetCommitsInArrivalOrder(t *testing.T) {
 
 	agent := NewUnstartedAgent(t)
 	agent.Set(oid, Integer(0))
-	agent.Conn = conn
+	agent.PacketConn = conn
 	conn.beforeRead = func(handled int) {
 		if got := len(agent.Requests()); got != handled {
 			t.Errorf("%d requests recorded after %d datagrams", got, handled)

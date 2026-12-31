@@ -4,26 +4,14 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"time"
+
+	"github.com/amikai/testkit/wiretest/internal/core"
 )
 
 // PartitionHalves adds symmetric directed [Net.SetPartition] rules blocking all
 // UDP and TCP traffic between every address in a and every address in b,
-// leaving traffic within each group allowed. Pass a [*net.UDPAddr],
-// [*net.TCPAddr], or host:port [net.Addr] to match one ip:port, or port 0 or
-// [*net.IPAddr] to match all ports on that virtual IP. Because rules apply
-// pairwise to both source and destination selectors, TCP peers that dial from
-// ephemeral ports (for example via [Net.Dialer]) should pass host-wide
-// selectors such as [Dialer.Addr], [*net.IPAddr], or port 0 rather than
-// listener ip:port addresses.
-//
-// Rules are additive: unrelated partitions, [Net.Hold] rules, and
-// [Net.RefuseDials] rules remain active. Rules are cleared by [Net.Heal] and
-// [Net.HealAll], and individual directed links can be toggled with
-// [Net.SetPartition].
-//
-// PartitionHalves panics without modifying rules if either group is empty, if
-// any address is nil or invalid, or if any two selectors across a and b
-// overlap. Valid calls on a closed [Net] are no-ops.
+// leaving traffic within each group allowed.
 func (n *Net) PartitionHalves(a, b []net.Addr) {
 	if len(a) == 0 || len(b) == 0 {
 		panic("wiretest: PartitionHalves requires non-empty groups")
@@ -37,24 +25,7 @@ func (n *Net) PartitionHalves(a, b []net.Addr) {
 }
 
 // PartitionBridge adds symmetric directed [Net.SetPartition] rules blocking all
-// UDP and TCP traffic between every address in a and every address in b while
-// leaving bridge able to communicate with both groups. Pass a [*net.UDPAddr],
-// [*net.TCPAddr], or host:port [net.Addr] to match one ip:port, or port 0 or
-// [*net.IPAddr] to match all ports on that virtual IP. Because rules apply
-// pairwise to both source and destination selectors, TCP peers that dial from
-// ephemeral ports (for example via [Net.Dialer]) should pass host-wide
-// selectors such as [Dialer.Addr], [*net.IPAddr], or port 0 rather than
-// listener ip:port addresses.
-//
-// Rules are additive: unrelated partitions, [Net.Hold] rules, and
-// [Net.RefuseDials] rules remain active. Rules are cleared by [Net.Heal] and
-// [Net.HealAll], and individual directed links can be toggled with
-// [Net.SetPartition].
-//
-// PartitionBridge panics without modifying rules if bridge is nil or invalid,
-// if either group is empty, if any address in a or b is nil or invalid, or if
-// any two selectors across {bridge} ∪ a ∪ b overlap. Valid calls on a closed
-// [Net] are no-ops.
+// traffic between a and b while leaving bridge able to reach both groups.
 func (n *Net) PartitionBridge(bridge net.Addr, a, b []net.Addr) {
 	bridgeSel := mustAddrSelector("PartitionBridge", bridge)
 	if len(a) == 0 || len(b) == 0 {
@@ -74,28 +45,7 @@ func (n *Net) PartitionBridge(bridge net.Addr, a, b []net.Addr) {
 }
 
 // PartitionMajoritiesRing adds symmetric directed [Net.SetPartition] rules
-// forming a ring topology across nodes in which every node can reach at least a
-// majority (n/2 + 1, including itself) and every node sees a distinct reachable
-// set. Pass a [*net.UDPAddr], [*net.TCPAddr], or host:port [net.Addr] to match
-// one ip:port, or port 0 or [*net.IPAddr] to match all ports on that virtual
-// IP. Because rules apply pairwise to both source and destination selectors,
-// TCP peers that dial from ephemeral ports (for example via [Net.Dialer])
-// should pass host-wide selectors such as [Dialer.Addr], [*net.IPAddr], or
-// port 0 rather than listener ip:port addresses.
-//
-// For n % 4 == 3 (including n = 3), the handshaking lemma forbids an
-// (n/2)-regular graph on n vertices, so nodes[n/2] reaches n/2 + 2 nodes
-// (including itself) while every other node reaches n/2 + 1. For all other
-// n >= 4, every node reaches strictly n/2 + 1 nodes (including itself).
-//
-// Rules are additive: unrelated partitions, [Net.Hold] rules, and
-// [Net.RefuseDials] rules remain active. Rules are cleared by [Net.Heal] and
-// [Net.HealAll], and individual directed links can be toggled with
-// [Net.SetPartition].
-//
-// PartitionMajoritiesRing panics without modifying rules if fewer than 3 nodes
-// are provided, if any address is nil or invalid, or if any two selectors
-// overlap. Valid calls on a closed [Net] are no-ops.
+// forming a ring topology where every node reaches at least a majority.
 func (n *Net) PartitionMajoritiesRing(nodes ...net.Addr) {
 	if len(nodes) < 3 {
 		panic(fmt.Sprintf("wiretest: PartitionMajoritiesRing requires at least 3 nodes, got %d", len(nodes)))
@@ -106,6 +56,11 @@ func (n *Net) PartitionMajoritiesRing(nodes ...net.Addr) {
 }
 
 func validateDisjointSelectors(method string, addrs []net.Addr, sels []netip.AddrPort) {
+	for i := range sels {
+		if sels[i].Addr().IsUnspecified() && sels[i].Port() == 0 {
+			panic(fmt.Sprintf("wiretest: %s received invalid address %v", method, addrs[i]))
+		}
+	}
 	for i := range sels {
 		for j := i + 1; j < len(sels); j++ {
 			if selectorCovers(sels[i], sels[j]) || selectorCovers(sels[j], sels[i]) {
@@ -172,6 +127,7 @@ func majoritiesRingLinks(sels []netip.AddrPort) []linkKey {
 }
 
 func (n *Net) applyPartitions(links []linkKey) {
+	var post []traceDispatch
 	n.mu.Lock()
 	if n.closed {
 		n.mu.Unlock()
@@ -179,7 +135,17 @@ func (n *Net) applyPartitions(links []linkKey) {
 	}
 	for _, lk := range links {
 		n.partitions[lk] = true
+		n.recordTraceLocked(&post, TraceEvent{
+			At:     time.Now(),
+			Kind:   TracePartitionChanged,
+			From:   lk.from,
+			To:     lk.to,
+			Reason: "partition",
+		}, nil)
 	}
-	n.syncActiveStreamsLocked()
+	healResets := n.syncActiveStreamsLocked()
+	core.NotifyChan(&n.partWake)
 	n.mu.Unlock()
+	n.applyHealResets(healResets)
+	n.dispatchTrace(post)
 }

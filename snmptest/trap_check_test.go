@@ -129,7 +129,7 @@ func TestTrapReceiverChecksSenderTimeWindow(t *testing.T) {
 				srv, cli := wiretest.NewPacketPair(16162, 16163)
 				defer cli.Close()
 				recv := NewUnstartedTrapReceiver(t)
-				recv.Conn = srv
+				recv.PacketConn = srv
 				user := V3User{Name: "auth", AuthProtocol: AuthSHA1, AuthPass: "authpass123"}
 				recv.SetUser(user)
 				recv.SetUser(V3User{Name: "plain"})

@@ -39,7 +39,7 @@ func TestK8sLeaderElection(t *testing.T) {
 
 	t.Run("PartitionCutOff", func(t *testing.T) {
 		k8sRun(t, func(t *testing.T, vnet *wiretest.Net, api *k8sAPIServer) {
-			d := vnet.Dialer(hostA)
+			d := vnet.NewHost(hostA)
 			a := k8sStartElector(t, d, false)
 			<-a.started
 			time.Sleep(time.Minute + k8sRetryPeriod/2)
@@ -57,7 +57,7 @@ func TestK8sLeaderElection(t *testing.T) {
 		k8sRun(t, func(t *testing.T, vnet *wiretest.Net, api *k8sAPIServer) {
 			const replyDelay = 2 * time.Second
 			serverHost := &net.IPAddr{IP: net.ParseIP("10.0.1.1")}
-			d := vnet.Dialer(hostA)
+			d := vnet.NewHost(hostA)
 			a := k8sStartElector(t, d, false)
 			<-a.started
 			time.Sleep(time.Minute + k8sRetryPeriod/2)
@@ -84,7 +84,7 @@ func TestK8sLeaderElection(t *testing.T) {
 
 	t.Run("ReleaseOnCancel", func(t *testing.T) {
 		k8sRun(t, func(t *testing.T, vnet *wiretest.Net, api *k8sAPIServer) {
-			a := k8sStartElector(t, vnet.Dialer(hostA), true)
+			a := k8sStartElector(t, vnet.NewHost(hostA), true)
 			<-a.started
 			time.Sleep(time.Minute)
 
@@ -113,7 +113,7 @@ type k8sElector struct {
 	returned chan struct{}
 }
 
-func k8sStartElector(t *testing.T, d *wiretest.Dialer, releaseOnCancel bool) *k8sElector {
+func k8sStartElector(t *testing.T, d *wiretest.Host, releaseOnCancel bool) *k8sElector {
 	t.Helper()
 	transport := &http.Transport{DialContext: d.DialContext}
 	t.Cleanup(transport.CloseIdleConnections)

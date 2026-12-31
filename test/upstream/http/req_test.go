@@ -198,14 +198,14 @@ func TestReqParallelDownloadContext(t *testing.T) {
 
 // newReqClient returns a client that reaches handler over a virtual network, and
 // the virtual host it dials from.
-func newReqClient(t *testing.T, handler http.HandlerFunc) (*req.Client, *wiretest.Net, *wiretest.Dialer) {
+func newReqClient(t *testing.T, handler http.HandlerFunc) (*req.Client, *wiretest.Net, *wiretest.Host) {
 	t.Helper()
 	vnet := wiretest.NewNet(1)
 	server := &http.Server{Handler: handler}
 	listener := vnet.MustListen("tcp", "10.0.1.1:80")
 	go func() { _ = server.Serve(listener) }()
 
-	host := vnet.Dialer("10.0.0.1")
+	host := vnet.NewHost("10.0.0.1")
 	client := req.C().SetProxy(nil).SetLogger(nil).SetTimeout(10 * time.Second).SetDial(host.DialContext)
 	t.Cleanup(func() {
 		client.CloseIdleConnections()

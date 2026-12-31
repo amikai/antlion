@@ -74,7 +74,7 @@ func TestRedsyncQuorumSlowNodeAndPartition(t *testing.T) {
 
 func redsyncNewMutex(t *testing.T, vnet *wiretest.Net, host string, nodes []string) *redsync.Mutex {
 	t.Helper()
-	dialer := vnet.Dialer(host)
+	dialer := vnet.NewHost(host)
 	pools := make([]redsyncredis.Pool, 0, len(nodes))
 	for i, node := range nodes {
 		delay := time.Millisecond

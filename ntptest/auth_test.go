@@ -100,7 +100,7 @@ func TestSymmetricAuthCodecAndServerVerification(t *testing.T) {
 		defer cliConn.Close()
 
 		srv := NewUnstartedServer(t)
-		srv.Conn = srvConn
+		srv.PacketConn = srvConn
 		srv.SetOffset(4 * time.Second)
 
 		kMD5 := []byte("md5-ntp-secret-key")
@@ -286,7 +286,7 @@ func TestNTPv4ExtensionFieldsWithUntruncatedSHA2AndActionPrecedence(t *testing.T
 		defer cliConn.Close()
 
 		srv := NewUnstartedServer(t)
-		srv.Conn = srvConn
+		srv.PacketConn = srvConn
 
 		kSHA256 := []byte("chrony-sha256-secret-with-ef-012")
 		kSHA512 := []byte("chrony-sha512-secret-with-ef-0123456789abcdef")

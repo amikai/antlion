@@ -66,7 +66,7 @@ func TestDialerTCPAndUDP(t *testing.T) {
 				vnet := wiretest.NewNet(101)
 				defer vnet.Close()
 
-				d := vnet.Dialer(tc.host)
+				d := vnet.NewHost(tc.host)
 				wantIP := net.ParseIP(tc.host)
 
 				ln := vnet.MustListen(tc.tcpNet, tc.tcpListen)
@@ -165,7 +165,7 @@ func TestDialerNormalization(t *testing.T) {
 		vnet := wiretest.NewNet(102)
 		defer vnet.Close()
 
-		d4 := vnet.Dialer("::ffff:10.0.0.1")
+		d4 := vnet.NewHost("::ffff:10.0.0.1")
 		addr4 := d4.Addr().(*net.IPAddr)
 		if len(addr4.IP) != net.IPv4len || addr4.String() != "10.0.0.1" {
 			t.Fatalf("unmapped Addr() = %#v (%q), want 4-byte 10.0.0.1", addr4.IP, addr4.String())
@@ -187,7 +187,7 @@ func TestDialerNormalization(t *testing.T) {
 		}
 		_ = c4.Close()
 
-		d6 := vnet.Dialer("fe80::1%eth0")
+		d6 := vnet.NewHost("fe80::1%eth0")
 		addr6 := d6.Addr().(*net.IPAddr)
 		if addr6.Zone != "" || addr6.String() != "fe80::1" {
 			t.Fatalf("zone-stripped Addr() = %#v (%q), want fe80::1 with empty zone", addr6, addr6.String())
@@ -224,7 +224,7 @@ func TestDialerAddrReturnsFreshClone(t *testing.T) {
 			{"10.0.0.5", "10.0.1.5:8080"},
 			{"2001:db8::5", "[2001:db8::15]:8080"},
 		} {
-			d := vnet.Dialer(tc.host)
+			d := vnet.NewHost(tc.host)
 			a1 := d.Addr().(*net.IPAddr)
 			for i := range a1.IP {
 				a1.IP[i] ^= 0xff
@@ -262,8 +262,8 @@ func TestDialerHostControls(t *testing.T) {
 		vnet := wiretest.NewNet(104)
 		defer vnet.Close()
 
-		dA := vnet.Dialer("10.0.0.1")
-		dB := vnet.Dialer("10.0.0.2")
+		dA := vnet.NewHost("10.0.0.1")
+		dB := vnet.NewHost("10.0.0.2")
 
 		tcpPrimary := vnet.MustListen("tcp", "10.0.1.1:8080")
 		tcpSecondary := vnet.MustListen("tcp", "10.0.1.2:8080")
@@ -421,9 +421,9 @@ func TestDialerSeededFaultReproducibility(t *testing.T) {
 					MaxDisconnectByte: 5000,
 				})
 				ln := vnet.MustListen("tcp", "10.0.1.1:8080")
-				dialers := []*wiretest.Dialer{
-					vnet.Dialer("10.0.0.1"),
-					vnet.Dialer("10.0.0.2"),
+				dialers := []*wiretest.Host{
+					vnet.NewHost("10.0.0.1"),
+					vnet.NewHost("10.0.0.2"),
 				}
 
 				var acceptWG sync.WaitGroup
@@ -494,9 +494,9 @@ func TestDialerSeededFaultReproducibility(t *testing.T) {
 					QueueCap: 1024,
 				})
 				sink := vnet.MustListenPacket("udp", "10.0.1.1:53")
-				dialers := []*wiretest.Dialer{
-					vnet.Dialer("10.0.0.1"),
-					vnet.Dialer("10.0.0.2"),
+				dialers := []*wiretest.Host{
+					vnet.NewHost("10.0.0.1"),
+					vnet.NewHost("10.0.0.2"),
 				}
 				start := time.Now()
 
@@ -557,8 +557,8 @@ func TestDialerErrors(t *testing.T) {
 		vnet := wiretest.NewNet(105)
 		defer vnet.Close()
 
-		d4 := vnet.Dialer("10.0.0.1")
-		d6 := vnet.Dialer("2001:db8::1")
+		d4 := vnet.NewHost("10.0.0.1")
+		d6 := vnet.NewHost("2001:db8::1")
 
 		ln4 := vnet.MustListen("tcp4", "10.0.1.1:8080")
 		ln6 := vnet.MustListen("tcp6", "[2001:db8::10]:8080")
@@ -593,6 +593,7 @@ func TestDialerErrors(t *testing.T) {
 			t.Fatalf("pre-canceled UDP DialContext err = %v, want context.Canceled", err)
 		}
 
+		ln4.SetConfig(wiretest.StreamConfig{HandshakeDelay: time.Second})
 		waitCtx, cancelWait := context.WithCancel(t.Context())
 		errCh := make(chan error, 1)
 		go func() {
@@ -604,6 +605,7 @@ func TestDialerErrors(t *testing.T) {
 		if err := <-errCh; !errors.Is(err, context.Canceled) {
 			t.Fatalf("mid-wait canceled TCP DialContext err = %v, want context.Canceled", err)
 		}
+		ln4.SetConfig(wiretest.StreamConfig{})
 
 		if err := vnet.Close(); err != nil {
 			t.Fatalf("Net.Close: %v", err)
@@ -649,8 +651,8 @@ func TestDialerDNSResolution(t *testing.T) {
 		serveDialerTCP(&wg, ln4, func(sc net.Conn) string { return "v4|" + sc.RemoteAddr().String() })
 		serveDialerTCP(&wg, ln6, func(sc net.Conn) string { return "v6|" + sc.RemoteAddr().String() })
 
-		d4 := vnet.Dialer("10.0.0.1")
-		d6 := vnet.Dialer("2001:db8::1")
+		d4 := vnet.NewHost("10.0.0.1")
+		d6 := vnet.NewHost("2001:db8::1")
 
 		c4, err := d4.DialContext(t.Context(), "tcp", "dual.internal.test.:8080")
 		if err != nil {
@@ -674,7 +676,7 @@ func TestDialerDNSResolution(t *testing.T) {
 
 		for _, tc := range []struct {
 			name string
-			d    *wiretest.Dialer
+			d    *wiretest.Host
 			addr string
 		}{
 			{"IPv4 dialer dialing v6only hostname", d4, "v6only.internal.test.:8080"},
@@ -698,7 +700,7 @@ func TestDialerPanics(t *testing.T) {
 	t.Run("nil Net", func(t *testing.T) {
 		var nilNet *wiretest.Net
 		expectWiretestPanic(t, func() {
-			nilNet.Dialer("10.0.0.1")
+			nilNet.NewHost("10.0.0.1")
 		})
 	})
 
@@ -720,19 +722,19 @@ func TestDialerPanics(t *testing.T) {
 	for _, host := range badHosts {
 		t.Run(fmt.Sprintf("host=%q", host), func(t *testing.T) {
 			expectWiretestPanic(t, func() {
-				vnet.Dialer(host)
+				vnet.NewHost(host)
 			})
 		})
 	}
 
 	t.Run("nil Dialer WithTimeout", func(t *testing.T) {
-		var nilDialer *wiretest.Dialer
+		var nilDialer *wiretest.Host
 		expectWiretestPanic(t, func() {
 			nilDialer.WithTimeout(time.Second)
 		})
 	})
 
-	d := vnet.Dialer("10.0.0.1")
+	d := vnet.NewHost("10.0.0.1")
 	for _, neg := range []time.Duration{-1, -time.Millisecond, -time.Second} {
 		t.Run(fmt.Sprintf("WithTimeout(%v)", neg), func(t *testing.T) {
 			expectWiretestPanic(t, func() {
@@ -768,7 +770,7 @@ func TestDialerWithTimeoutImmutability(t *testing.T) {
 		vnet := wiretest.NewNet(108)
 		defer vnet.Close()
 
-		base := vnet.Dialer("10.0.0.1")
+		base := vnet.NewHost("10.0.0.1")
 		if got := base.Timeout(); got != 0 {
 			t.Fatalf("default Timeout() = %v, want 0", got)
 		}
@@ -823,36 +825,36 @@ func TestDialerWithTimeoutImmutability(t *testing.T) {
 func TestDialerTimeoutPartitionedAndHeld(t *testing.T) {
 	cases := []struct {
 		name      string
-		apply     func(vnet *wiretest.Net, d *wiretest.Dialer, ln *wiretest.StreamListener)
-		clear     func(vnet *wiretest.Net, d *wiretest.Dialer, ln *wiretest.StreamListener)
+		apply     func(vnet *wiretest.Net, d *wiretest.Host, ln *wiretest.StreamListener)
+		clear     func(vnet *wiretest.Net, d *wiretest.Host, ln *wiretest.StreamListener)
 		wantStats wiretest.StreamStats
 	}{
 		{
 			name: "partitioned",
-			apply: func(vnet *wiretest.Net, d *wiretest.Dialer, ln *wiretest.StreamListener) {
+			apply: func(vnet *wiretest.Net, d *wiretest.Host, ln *wiretest.StreamListener) {
 				vnet.SetPartition(d.Addr(), ln.Addr(), true)
 			},
-			clear: func(vnet *wiretest.Net, d *wiretest.Dialer, ln *wiretest.StreamListener) {
+			clear: func(vnet *wiretest.Net, d *wiretest.Host, ln *wiretest.StreamListener) {
 				vnet.SetPartition(d.Addr(), ln.Addr(), false)
 			},
 			wantStats: wiretest.StreamStats{Partitioned: 1},
 		},
 		{
 			name: "isolated",
-			apply: func(vnet *wiretest.Net, d *wiretest.Dialer, _ *wiretest.StreamListener) {
+			apply: func(vnet *wiretest.Net, d *wiretest.Host, _ *wiretest.StreamListener) {
 				vnet.Isolate(d.Addr())
 			},
-			clear: func(vnet *wiretest.Net, d *wiretest.Dialer, _ *wiretest.StreamListener) {
+			clear: func(vnet *wiretest.Net, d *wiretest.Host, _ *wiretest.StreamListener) {
 				vnet.Rejoin(d.Addr())
 			},
 			wantStats: wiretest.StreamStats{Partitioned: 1},
 		},
 		{
 			name: "held",
-			apply: func(vnet *wiretest.Net, d *wiretest.Dialer, ln *wiretest.StreamListener) {
+			apply: func(vnet *wiretest.Net, d *wiretest.Host, ln *wiretest.StreamListener) {
 				vnet.Hold(d.Addr(), ln.Addr())
 			},
-			clear: func(vnet *wiretest.Net, d *wiretest.Dialer, ln *wiretest.StreamListener) {
+			clear: func(vnet *wiretest.Net, d *wiretest.Host, ln *wiretest.StreamListener) {
 				vnet.Release(d.Addr(), ln.Addr())
 			},
 			wantStats: wiretest.StreamStats{Held: 1},
@@ -869,7 +871,7 @@ func TestDialerTimeoutPartitionedAndHeld(t *testing.T) {
 				var wg sync.WaitGroup
 				serveDialerTCP(&wg, ln, func(net.Conn) string { return "never" })
 
-				d := vnet.Dialer("10.0.0.1").WithTimeout(50 * time.Millisecond)
+				d := vnet.NewHost("10.0.0.1").WithTimeout(50 * time.Millisecond)
 				tc.apply(vnet, d, ln)
 
 				start := time.Now()
@@ -910,7 +912,7 @@ func TestDialerTimeoutPartitionedAndHeld(t *testing.T) {
 					}
 				})
 
-				d := vnet.Dialer("10.0.0.1").WithTimeout(50 * time.Millisecond)
+				d := vnet.NewHost("10.0.0.1").WithTimeout(50 * time.Millisecond)
 				tc.apply(vnet, d, ln)
 				time.AfterFunc(20*time.Millisecond, func() { tc.clear(vnet, d, ln) })
 
@@ -948,7 +950,7 @@ func TestDialerTimeoutRefusedUnacceptedAndClosed(t *testing.T) {
 			vnet := wiretest.NewNet(111)
 			defer vnet.Close()
 
-			d := vnet.Dialer("10.0.0.1").WithTimeout(50 * time.Millisecond)
+			d := vnet.NewHost("10.0.0.1").WithTimeout(50 * time.Millisecond)
 			start := time.Now()
 			_, err := d.Dial("tcp", "10.0.1.1:8080")
 			if !errors.Is(err, syscall.ECONNREFUSED) {
@@ -968,7 +970,7 @@ func TestDialerTimeoutRefusedUnacceptedAndClosed(t *testing.T) {
 			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
 			vnet.RefuseDials(ln.Addr())
 
-			d := vnet.Dialer("10.0.0.1").WithTimeout(50 * time.Millisecond)
+			d := vnet.NewHost("10.0.0.1").WithTimeout(50 * time.Millisecond)
 			start := time.Now()
 			_, err := d.Dial("tcp", ln.Addr().String())
 			if !errors.Is(err, syscall.ECONNREFUSED) {
@@ -980,22 +982,25 @@ func TestDialerTimeoutRefusedUnacceptedAndClosed(t *testing.T) {
 		})
 	})
 
-	t.Run("unaccepted listener times out", func(t *testing.T) {
+	t.Run("unaccepted listener accepts into backlog up to default capacity", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			vnet := wiretest.NewNet(113)
 			defer vnet.Close()
 
 			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
-			d := vnet.Dialer("10.0.0.1").WithTimeout(45 * time.Millisecond)
+			d := vnet.NewHost("10.0.0.1").WithTimeout(45 * time.Millisecond)
 
 			start := time.Now()
-			_, err := d.Dial("tcp", ln.Addr().String())
-			assertDialTimeoutErr(t, err)
-			if got := time.Since(start); got != 45*time.Millisecond {
-				t.Fatalf("elapsed = %v, want 45ms", got)
+			c, err := d.Dial("tcp", ln.Addr().String())
+			if err != nil {
+				t.Fatalf("Dial into unaccepted backlog err = %v, want nil", err)
 			}
-			if got := vnet.StreamStats(); got.Partitioned != 0 || got.Held != 0 {
-				t.Fatalf("StreamStats = %+v, want Partitioned=0 Held=0", got)
+			_ = c.Close()
+			if got := time.Since(start); got != 0 {
+				t.Fatalf("elapsed = %v, want 0", got)
+			}
+			if got := vnet.StreamStats(); got.Partitioned != 0 || got.Held != 0 || got.Dialed != 1 || got.Accepted != 0 {
+				t.Fatalf("StreamStats = %+v, want Dialed=1 Accepted=0 Partitioned=0 Held=0", got)
 			}
 		})
 	})
@@ -1004,7 +1009,7 @@ func TestDialerTimeoutRefusedUnacceptedAndClosed(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			vnet := wiretest.NewNet(114)
 			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
-			d := vnet.Dialer("10.0.0.1").WithTimeout(100 * time.Millisecond)
+			d := vnet.NewHost("10.0.0.1").WithTimeout(100 * time.Millisecond)
 			vnet.Isolate(d.Addr())
 			time.AfterFunc(20*time.Millisecond, func() { _ = vnet.Close() })
 
@@ -1031,7 +1036,7 @@ func TestDialerTimeoutHandshakeDelay(t *testing.T) {
 			var wg sync.WaitGroup
 			serveDialerTCP(&wg, ln, func(net.Conn) string { return "late" })
 
-			d := vnet.Dialer("10.0.0.1").WithTimeout(35 * time.Millisecond)
+			d := vnet.NewHost("10.0.0.1").WithTimeout(35 * time.Millisecond)
 			start := time.Now()
 			_, err := d.Dial("tcp", ln.Addr().String())
 			assertDialTimeoutErr(t, err)
@@ -1057,7 +1062,7 @@ func TestDialerTimeoutHandshakeDelay(t *testing.T) {
 			var wg sync.WaitGroup
 			serveDialerTCP(&wg, ln, func(net.Conn) string { return "handshake-ok" })
 
-			d := vnet.Dialer("10.0.0.1").WithTimeout(100 * time.Millisecond)
+			d := vnet.NewHost("10.0.0.1").WithTimeout(100 * time.Millisecond)
 			start := time.Now()
 			c, err := d.Dial("tcp", ln.Addr().String())
 			if err != nil {
@@ -1085,7 +1090,7 @@ func TestDialerTimeoutDialContextPrecedence(t *testing.T) {
 			defer vnet.Close()
 
 			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
-			d := vnet.Dialer("10.0.0.1").WithTimeout(100 * time.Millisecond)
+			d := vnet.NewHost("10.0.0.1").WithTimeout(100 * time.Millisecond)
 			vnet.Isolate(d.Addr())
 
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
@@ -1105,7 +1110,7 @@ func TestDialerTimeoutDialContextPrecedence(t *testing.T) {
 			defer vnet.Close()
 
 			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
-			d := vnet.Dialer("10.0.0.1").WithTimeout(30 * time.Millisecond)
+			d := vnet.NewHost("10.0.0.1").WithTimeout(30 * time.Millisecond)
 			vnet.Isolate(d.Addr())
 
 			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
@@ -1125,7 +1130,7 @@ func TestDialerTimeoutDialContextPrecedence(t *testing.T) {
 			defer vnet.Close()
 
 			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
-			d := vnet.Dialer("10.0.0.1").WithTimeout(100 * time.Millisecond)
+			d := vnet.NewHost("10.0.0.1").WithTimeout(100 * time.Millisecond)
 			vnet.Isolate(d.Addr())
 
 			ctx, cancel := context.WithCancel(t.Context())
@@ -1150,7 +1155,7 @@ func TestDialerTimeoutDialContextPrecedence(t *testing.T) {
 			defer vnet.Close()
 
 			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
-			d := vnet.Dialer("10.0.0.1").WithTimeout(100 * time.Millisecond)
+			d := vnet.NewHost("10.0.0.1").WithTimeout(100 * time.Millisecond)
 
 			canceledCtx, cancel := context.WithCancel(t.Context())
 			cancel()
@@ -1190,7 +1195,7 @@ func TestDialerTimeoutDNSAndUDP(t *testing.T) {
 		})
 		vnet.Isolate(dnsUDP.LocalAddr())
 
-		d := vnet.Dialer("10.0.0.1").WithTimeout(40 * time.Millisecond)
+		d := vnet.NewHost("10.0.0.1").WithTimeout(40 * time.Millisecond)
 		start := time.Now()
 		_, err := d.Dial("tcp", "dual.internal.test.:8080")
 		var netErr net.Error
@@ -1237,7 +1242,7 @@ func TestDialerTimeoutConcurrent(t *testing.T) {
 		serveDialerTCP(&srvWG, heldLn, func(net.Conn) string { return "held" })
 		serveDialerTCP(&srvWG, slowLn, func(net.Conn) string { return "slow" })
 
-		base := vnet.Dialer("10.0.0.1")
+		base := vnet.NewHost("10.0.0.1")
 		vnet.SetPartition(base.Addr(), partLn.Addr(), true)
 		vnet.Hold(base.Addr(), heldLn.Addr())
 
@@ -1352,7 +1357,7 @@ func TestDialerTimeoutRealTime(t *testing.T) {
 	serveDialerTCP(&wg, slowLn, func(net.Conn) string { return "real-slow" })
 
 	const timeout = 30 * time.Millisecond
-	d := vnet.Dialer("10.0.0.1").WithTimeout(timeout)
+	d := vnet.NewHost("10.0.0.1").WithTimeout(timeout)
 
 	// Partitioned dial times out in real time.
 	vnet.SetPartition(d.Addr(), ln.Addr(), true)

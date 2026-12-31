@@ -7,6 +7,7 @@ import (
 	"testing/synctest"
 
 	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/testkit/wiretest/wrap"
 	"github.com/sourcegraph/jsonrpc2"
 	"github.com/stretchr/testify/require"
 )
@@ -45,7 +46,7 @@ func TestJSONRPCSegmentedStream(t *testing.T) {
 				require.NoError(t, err)
 				defer conn.Close()
 
-				r := bufio.NewReader(wiretest.WrapConn(conn, wiretest.StreamFault{MaxSegment: segment}))
+				r := bufio.NewReader(wrap.WrapConn(conn, wrap.StreamFault{MaxSegment: segment}))
 				for id := range uint64(3) {
 					var resp jsonrpc2.Response
 					require.NoError(t, jsonrpc2.VSCodeObjectCodec{}.ReadObject(r, &resp), "message %d", id)

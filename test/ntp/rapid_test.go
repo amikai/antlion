@@ -57,7 +57,7 @@ type ntpStateMachine struct {
 func newNTPStateMachine(useSkip bool) *ntpStateMachine {
 	srvConn, cliConn := wiretest.NewPacketPair(12310, 12311)
 	srv := ntptest.NewUnstartedServer(nil)
-	srv.Conn = srvConn
+	srv.PacketConn = srvConn
 	srv.Start()
 	return &ntpStateMachine{
 		srv:      srv,

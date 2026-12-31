@@ -860,12 +860,12 @@ type iterState struct {
 	netMu            lock.Mutex
 	nets             map[*wiretest.Net]*netBinding
 	listeners        map[*wiretest.StreamListener]*listenerBinding
-	connsByAddr      map[netip.AddrPort][]wiretest.FaultControl
-	connsByRaw       map[string][]wiretest.FaultControl
+	connsByAddr      map[netip.AddrPort][]FaultControl
+	connsByRaw       map[string][]FaultControl
 	dropPacket       map[netip.AddrPort]int
-	connDrops        map[wiretest.FaultControl]*connDropState
-	connGates        map[wiretest.FaultControl]*connGate
-	closedFaultConns map[wiretest.FaultControl]bool
+	connDrops        map[FaultControl]*connDropState
+	connHooks        map[*streamctl.Gate]*gateHooks
+	closedFaultConns map[FaultControl]bool
 }
 
 func newIterState(runIdx int, plan Plan, isReplay bool, cfg *config) *iterState {
@@ -889,12 +889,12 @@ func newIterState(runIdx int, plan Plan, isReplay bool, cfg *config) *iterState 
 		stallCh:          make(chan stallNotification, 1),
 		nets:             make(map[*wiretest.Net]*netBinding),
 		listeners:        make(map[*wiretest.StreamListener]*listenerBinding),
-		connsByAddr:      make(map[netip.AddrPort][]wiretest.FaultControl),
-		connsByRaw:       make(map[string][]wiretest.FaultControl),
+		connsByAddr:      make(map[netip.AddrPort][]FaultControl),
+		connsByRaw:       make(map[string][]FaultControl),
 		dropPacket:       make(map[netip.AddrPort]int),
-		connDrops:        make(map[wiretest.FaultControl]*connDropState),
-		connGates:        make(map[wiretest.FaultControl]*connGate),
-		closedFaultConns: make(map[wiretest.FaultControl]bool),
+		connDrops:        make(map[FaultControl]*connDropState),
+		connHooks:        make(map[*streamctl.Gate]*gateHooks),
+		closedFaultConns: make(map[FaultControl]bool),
 	}
 }
 
@@ -1514,8 +1514,8 @@ func (x *T) prepareTransferPoint(
 	return "", nil
 }
 
-func (x *T) finishPendingDrop(p *pendingPoint, b streamctl.Backend, isRead bool, token uint64) {
-	b.ClearDropIfToken(isRead, token)
+func (x *T) finishPendingDrop(p *pendingPoint, g *streamctl.Gate, isRead bool, token uint64) {
+	g.ClearDropIfToken(isRead, token)
 	if p == nil {
 		return
 	}
@@ -2054,9 +2054,10 @@ func stripRangeSuffix(fn string) string {
 }
 
 const (
-	explorePkgPrefix  = "github.com/amikai/testkit/wiretest/explore."
-	wiretestPkgPrefix = "github.com/amikai/testkit/wiretest."
-	scenarioEntryFunc = "github.com/amikai/testkit/wiretest/explore.runScenario"
+	explorePkgPrefix     = "github.com/amikai/testkit/wiretest/explore."
+	wiretestPkgPrefix    = "github.com/amikai/testkit/wiretest."
+	wiretestSubPkgPrefix = "github.com/amikai/testkit/wiretest/"
+	scenarioEntryFunc    = "github.com/amikai/testkit/wiretest/explore.runScenario"
 )
 
 func externalCallerFrame(helpers map[string]struct{}, forFaultPoint bool) runtime.Frame {
@@ -2111,7 +2112,7 @@ func isInternalFrame(frame runtime.Frame, fn string, forFaultPoint bool) bool {
 	if strings.HasPrefix(fn, explorePkgPrefix) && !isTestFile {
 		return true
 	}
-	if forFaultPoint && strings.HasPrefix(fn, wiretestPkgPrefix) && !isTestFile {
+	if forFaultPoint && !isTestFile && (strings.HasPrefix(fn, wiretestPkgPrefix) || strings.HasPrefix(fn, wiretestSubPkgPrefix)) {
 		return true
 	}
 	return false

@@ -72,7 +72,7 @@ func lockAndUnlock(t *testing.T, mutex *redsync.Mutex) {
 var redisNodes = []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"}
 
 func newMutex(t *testing.T, vnet *wiretest.Net, host string) *redsync.Mutex {
-	d := vnet.Dialer(host)
+	d := vnet.NewHost(host)
 	var pools []redsyncredis.Pool
 	for i, node := range redisNodes {
 		delay := time.Millisecond

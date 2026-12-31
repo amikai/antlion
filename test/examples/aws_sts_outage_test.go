@@ -51,7 +51,7 @@ func TestAWSSTSCredentialsSurviveOutage(t *testing.T) {
 			<-serveDone
 		}()
 
-		transport := &http.Transport{DialContext: vnet.Dialer("10.0.0.1").DialContext}
+		transport := &http.Transport{DialContext: vnet.NewHost("10.0.0.1").DialContext}
 		defer transport.CloseIdleConnections()
 		client := sts.New(sts.Options{
 			BaseEndpoint: aws.String("http://" + serverAddr),

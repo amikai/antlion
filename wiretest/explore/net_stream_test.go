@@ -24,6 +24,7 @@ import (
 	"github.com/amikai/testkit/snmptest"
 	"github.com/amikai/testkit/wiretest"
 	"github.com/amikai/testkit/wiretest/explore"
+	"github.com/amikai/testkit/wiretest/wrap"
 )
 
 func TestModbusTCPFailBeforeVsFailAfterAndArmedConnDrop(t *testing.T) {
@@ -123,7 +124,7 @@ func TestModbusTCPFailBeforeVsFailAfterAndArmedConnDrop(t *testing.T) {
 		})
 		srv.Start()
 
-		dial := vnet.Dialer("10.0.0.10")
+		dial := vnet.NewHost("10.0.0.10")
 		var txID uint16
 
 		var targetVal uint16
@@ -212,7 +213,7 @@ func TestSNMPUDPFailBeforeVsFailAfterAndDropReplyPacketDedup(t *testing.T) {
 
 	const targetOID = "1.3.6.1.2.1.1.5.0"
 
-	sendSNMP := func(ctx context.Context, dial *wiretest.Dialer, addr string, pkt snmptest.Packet) (snmptest.Packet, error) {
+	sendSNMP := func(ctx context.Context, dial *wiretest.Host, addr string, pkt snmptest.Packet) (snmptest.Packet, error) {
 		conn, err := dial.DialContext(ctx, "udp", addr)
 		if err != nil {
 			return snmptest.Packet{}, err
@@ -243,7 +244,7 @@ func TestSNMPUDPFailBeforeVsFailAfterAndDropReplyPacketDedup(t *testing.T) {
 		x.HookPackets(vnet, explore.WithPacketServers(agentConn.LocalAddr()))
 
 		agent := snmptest.NewUnstartedAgent(x)
-		agent.Conn = agentConn
+		agent.PacketConn = agentConn
 		agent.Set(targetOID, snmptest.OctetString("init"))
 
 		reconciledAfterDrop := x.Goal("snmp-reconciled-after-reply-loss")
@@ -261,7 +262,7 @@ func TestSNMPUDPFailBeforeVsFailAfterAndDropReplyPacketDedup(t *testing.T) {
 		})
 		agent.Start()
 
-		dial := vnet.Dialer("10.0.0.10")
+		dial := vnet.NewHost("10.0.0.10")
 		reqID := int32(1)
 
 		desired := "gen-1"
@@ -374,7 +375,7 @@ func TestDNSTestUDPToTCPFallbackRetryOnlySecondFault(t *testing.T) {
 		return wire
 	}
 
-	queryUDP := func(ctx context.Context, dial *wiretest.Dialer, addr string, wire []byte) (dnstest.Message, error) {
+	queryUDP := func(ctx context.Context, dial *wiretest.Host, addr string, wire []byte) (dnstest.Message, error) {
 		conn, err := dial.DialContext(ctx, "udp", addr)
 		if err != nil {
 			return dnstest.Message{}, err
@@ -399,7 +400,7 @@ func TestDNSTestUDPToTCPFallbackRetryOnlySecondFault(t *testing.T) {
 		return msg, nil
 	}
 
-	queryTCP := func(ctx context.Context, dial *wiretest.Dialer, addr string, wire []byte) (dnstest.Message, error) {
+	queryTCP := func(ctx context.Context, dial *wiretest.Host, addr string, wire []byte) (dnstest.Message, error) {
 		conn, err := dial.DialContext(ctx, "tcp", addr)
 		if err != nil {
 			return dnstest.Message{}, err
@@ -446,7 +447,7 @@ func TestDNSTestUDPToTCPFallbackRetryOnlySecondFault(t *testing.T) {
 		srv.Start()
 
 		tcpRecovered := x.Goal("dns-tcp-fallback-after-reset")
-		dial := vnet.Dialer("10.0.0.10")
+		dial := vnet.NewHost("10.0.0.10")
 		wire := buildQuery(0x4242)
 
 		msg, err := queryUDP(x.Context(), dial, srv.Addr, wire)
@@ -593,7 +594,7 @@ func TestCustomBatchServerCatchesInjectedTwoFaultRetryBug(t *testing.T) {
 		})
 
 		dialFn := x.WrapDialContext(
-			vnet.Dialer("10.0.0.10").DialContext,
+			vnet.NewHost("10.0.0.10").DialContext,
 			"client:dial",
 			explore.WithDialFaults(explore.DialRefused(), explore.DialTimeout()),
 		)
@@ -874,7 +875,7 @@ func TestPacketAcceptStreamAndDialFaultVariants(t *testing.T) {
 			}()
 
 			dial := x.WrapDialContext(
-				vnet.Dialer("10.0.0.10").DialContext,
+				vnet.NewHost("10.0.0.10").DialContext,
 				"cli:dial",
 				explore.WithDialFilter(func(info explore.DialInfo) bool {
 					return info.Address == "10.0.0.2:9100"
@@ -896,7 +897,7 @@ func TestPacketAcceptStreamAndDialFaultVariants(t *testing.T) {
 						explore.TransferPartialReset(2),
 						explore.TransferStall(),
 						explore.TransferFail("boom", customErr),
-						explore.TransferCustom("custom-write", func(fc wiretest.FaultControl, _ []byte, _ wiretest.Direction) (int, error) {
+						explore.TransferCustom("custom-write", func(fc explore.FaultControl, _ []byte, _ wiretest.Direction) (int, error) {
 							_ = fc.Reset()
 							return 0, wiretest.ErrDisconnected
 						}),
@@ -978,7 +979,7 @@ func TestConnSerializesConcurrentDirectionalTransfers(t *testing.T) {
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{
+			fc := wrap.WrapConn(cli, wrap.StreamFault{
 				Delay:     20 * time.Millisecond,
 				Direction: wiretest.DirOutbound,
 			})
@@ -1076,7 +1077,7 @@ func TestConnSerializesConcurrentDirectionalTransfers(t *testing.T) {
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{
+			fc := wrap.WrapConn(cli, wrap.StreamFault{
 				Delay:     50 * time.Millisecond,
 				Direction: wiretest.DirOutbound,
 			})
@@ -1280,7 +1281,7 @@ func TestDropReplyQueuesOnWrappedConnAndRejectsUnwrappedOverlap(t *testing.T) {
 				x.DropReplyConn(clientAP, wiretest.DropReset)
 			}()
 
-			cc, dErr := vnet.Dialer("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9400")
+			cc, dErr := vnet.NewHost("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9400")
 			if dErr != nil {
 				x.Fatalf("DialContext: %v", dErr)
 			}
@@ -1323,7 +1324,7 @@ func TestDropReplyQueuesOnWrappedConnAndRejectsUnwrappedOverlap(t *testing.T) {
 				_, _ = sc.Write([]byte("KEEP3\n"))
 			}()
 
-			cc, err := vnet.Dialer("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9401")
+			cc, err := vnet.NewHost("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9401")
 			if err != nil {
 				x.Fatalf("DialContext: %v", err)
 			}
@@ -1370,7 +1371,7 @@ func TestUnwrappedConnSingleDropLifetimeAndLateWrapConnNoDoubleDrop(t *testing.T
 				_ = wrapped.Close()
 			}()
 
-			cc, err := vnet.Dialer("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9410")
+			cc, err := vnet.NewHost("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9410")
 			if err != nil {
 				x.Fatalf("DialContext: %v", err)
 			}
@@ -1409,7 +1410,7 @@ func TestUnwrappedConnSingleDropLifetimeAndLateWrapConnNoDoubleDrop(t *testing.T
 				x.DropReplyConn(clientAP, wiretest.DropSilent)
 			}()
 
-			cc, dErr := vnet.Dialer("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9411")
+			cc, dErr := vnet.NewHost("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9411")
 			if dErr != nil {
 				x.Fatalf("DialContext: %v", dErr)
 			}
@@ -1462,7 +1463,7 @@ func TestUnwrappedConnSingleDropLifetimeAndLateWrapConnNoDoubleDrop(t *testing.T
 				}
 			}()
 
-			cc, err := vnet.Dialer("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9412")
+			cc, err := vnet.NewHost("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9412")
 			if err != nil {
 				x.Fatalf("DialContext: %v", err)
 			}
@@ -1573,7 +1574,7 @@ func TestConnDisarmsUnconsumedDropNextOnTimeoutAndEOF(t *testing.T) {
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+			fc := wrap.WrapConn(cli, wrap.StreamFault{})
 			ec := x.WrapConn(fc, "cli:write", explore.WithWriteFaults(explore.TransferDropSilent()))
 
 			fc.Stall(wiretest.DirOutbound, true)
@@ -1691,7 +1692,7 @@ func TestDeadConnTransitionsStateAndStopsProposingTransferFaults(t *testing.T) {
 				_, _ = sc.Write([]byte("REP2\n"))
 			}()
 
-			cc, err := vnet.Dialer("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9510")
+			cc, err := vnet.NewHost("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9510")
 			if err == nil {
 				_, _ = io.ReadAll(cc)
 				_ = cc.Close()
@@ -1729,7 +1730,7 @@ func TestDeadConnTransitionsStateAndStopsProposingTransferFaults(t *testing.T) {
 				_, _ = sc.Write([]byte("WELCOME\n"))
 			}()
 
-			cc, err := vnet.Dialer("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9511")
+			cc, err := vnet.NewHost("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9511")
 			if err == nil {
 				_, _ = io.ReadAll(cc)
 				_ = cc.Close()
@@ -1774,7 +1775,7 @@ func TestWithPacketServersBracketsIPv6Hosts(t *testing.T) {
 			_, _ = srv.WriteTo([]byte("PONG"), addr)
 		}()
 
-		cli, err := vnet.Dialer("2001:db8::10").DialContext(x.Context(), "udp", "[2001:db8::53]:5353")
+		cli, err := vnet.NewHost("2001:db8::10").DialContext(x.Context(), "udp", "[2001:db8::53]:5353")
 		if err != nil {
 			x.Fatalf("DialContext: %v", err)
 		}
@@ -1822,7 +1823,7 @@ func TestRewrappedConnSharesDirectionalSerialization(t *testing.T) {
 			_ = srv.Close()
 			_ = cli.Close()
 		})
-		fc := wiretest.WrapConn(cli, wiretest.StreamFault{
+		fc := wrap.WrapConn(cli, wrap.StreamFault{
 			Delay:     time.Second,
 			Direction: wiretest.DirOutbound,
 		})
@@ -1859,7 +1860,7 @@ func TestRewrappedConnSharesDirectionalSerialization(t *testing.T) {
 			_ = srv.Close()
 			_ = cli.Close()
 		})
-		fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+		fc := wrap.WrapConn(cli, wrap.StreamFault{})
 		first := x.WrapConn(fc, "first:in", explore.WithWriteFaults(), explore.WithReadFaults(explore.TransferDropSilent()))
 		second := x.WrapConn(first, "second:in", explore.WithWriteFaults(), explore.WithReadFaults(explore.TransferDropSilent()))
 
@@ -1939,7 +1940,7 @@ func TestDirectWrapConnBeforeFirstWritePreservesPendingReplyDrop(t *testing.T) {
 				_ = c.Close()
 			}()
 
-			cc, err := vnet.Dialer("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9520")
+			cc, err := vnet.NewHost("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9520")
 			if err != nil {
 				x.Fatalf("DialContext: %v", err)
 			}
@@ -1992,7 +1993,7 @@ func TestDirectWrapConnBeforeFirstWritePreservesPendingReplyDrop(t *testing.T) {
 				_ = c.Close()
 			}()
 
-			cc, err := vnet.Dialer("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9521")
+			cc, err := vnet.NewHost("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9521")
 			if err != nil {
 				x.Fatalf("DialContext: %v", err)
 			}
@@ -2067,7 +2068,7 @@ func TestStreamFaultsOnlyCreditEffectiveInjections(t *testing.T) {
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{
+			fc := wrap.WrapConn(cli, wrap.StreamFault{
 				DisconnectAfterBytes: 1,
 				Direction:            wiretest.DirOutbound,
 			})
@@ -2094,7 +2095,7 @@ func TestStreamFaultsOnlyCreditEffectiveInjections(t *testing.T) {
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{
+			fc := wrap.WrapConn(cli, wrap.StreamFault{
 				DisconnectAfterBytes: 1,
 				Direction:            wiretest.DirOutbound,
 			})
@@ -2123,7 +2124,7 @@ func TestReadCloseProbePreservesCallerInboundFailAndFailStaysDirectional(t *test
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+			fc := wrap.WrapConn(cli, wrap.StreamFault{})
 			fc.Fail(wiretest.DirInbound, io.EOF)
 			if _, wErr := srv.Write([]byte("DATA")); wErr != nil {
 				x.Fatalf("srv Write: %v", wErr)
@@ -2268,7 +2269,7 @@ func TestReadCloseProbePreservesCallerInboundFailAndFailStaysDirectional(t *test
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+			fc := wrap.WrapConn(cli, wrap.StreamFault{})
 			fc.DropNext(wiretest.DirInbound, wiretest.DropReset)
 			_, _ = srv.Write([]byte("DATA"))
 
@@ -2350,7 +2351,7 @@ func TestStreamFaultEdgeCasesFromPR114Review(t *testing.T) {
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+			fc := wrap.WrapConn(cli, wrap.StreamFault{})
 			ec := x.WrapConn(fc, "out", explore.WithWriteFaults(explore.TransferDropSilent()))
 
 			fc.Stall(wiretest.DirOutbound, true)
@@ -2389,7 +2390,7 @@ func TestStreamFaultEdgeCasesFromPR114Review(t *testing.T) {
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+			fc := wrap.WrapConn(cli, wrap.StreamFault{})
 			ec := x.WrapConn(fc, "out", explore.WithWriteFaults(explore.TransferDropSilent()))
 
 			fc.Stall(wiretest.DirOutbound, true)
@@ -2451,7 +2452,7 @@ func TestStreamFaultEdgeCasesFromPR114Review(t *testing.T) {
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+			fc := wrap.WrapConn(cli, wrap.StreamFault{})
 			ec := x.WrapConn(fc, "out",
 				explore.WithWriteFaults(explore.TransferDropSilent()),
 				explore.WithTransferFilter(func(explore.TransferInfo) bool {
@@ -2504,7 +2505,7 @@ func TestStreamFaultEdgeCasesFromPR114Review(t *testing.T) {
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+			fc := wrap.WrapConn(cli, wrap.StreamFault{})
 			releaseFilter := make(chan struct{})
 			inFilter := make(chan struct{})
 			first := x.WrapConn(fc, "first",
@@ -2553,7 +2554,7 @@ func TestStreamFaultEdgeCasesFromPR114Review(t *testing.T) {
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
+			fc := wrap.WrapConn(cli, wrap.StreamFault{})
 			fc.Fail(wiretest.DirOutbound, uncompErr)
 			ec := x.WrapConn(fc, "out",
 				explore.WithWriteFaults(explore.TransferFail("uncomp", uncompErr)),
@@ -2595,7 +2596,7 @@ func TestStreamFaultEdgeCasesFromPR114Review(t *testing.T) {
 				_ = c.Close()
 			}()
 
-			cc, err := vnet.Dialer("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9530")
+			cc, err := vnet.NewHost("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9530")
 			if err != nil {
 				x.Fatalf("DialContext: %v", err)
 			}
@@ -2640,7 +2641,7 @@ func TestStreamFaultEdgeCasesFromPR114Review(t *testing.T) {
 				_ = c.Close()
 			}()
 
-			cc, err := vnet.Dialer("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9531")
+			cc, err := vnet.NewHost("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9531")
 			if err != nil {
 				x.Fatalf("DialContext: %v", err)
 			}
@@ -2649,6 +2650,567 @@ func TestStreamFaultEdgeCasesFromPR114Review(t *testing.T) {
 			<-srvDone
 			if rErr != nil || string(got) != "RETRY_OK" {
 				x.Fatalf("client ReadAll = (%q, %v), want (\"RETRY_OK\", nil)", string(got), rErr)
+			}
+		})
+	})
+
+	t.Run("concurrent_writes_same_shared_slice", func(t *testing.T) {
+		explore.Explore(t, func(x *explore.T) {
+			srv, cli := wiretest.NewPipePair()
+			x.Cleanup(func() {
+				_ = srv.Close()
+				_ = cli.Close()
+			})
+
+			readDone := make(chan struct{})
+			go func() {
+				defer close(readDone)
+				_, _ = io.Copy(io.Discard, srv)
+			}()
+
+			ec := x.WrapConn(cli, "shared-write",
+				explore.WithWriteFaults(
+					explore.TransferPartialReset(2),
+					explore.TransferCustom("nested-write", func(fc explore.FaultControl, buf []byte, _ wiretest.Direction) (int, error) {
+						return fc.Write(buf)
+					}),
+				),
+			)
+
+			shared := []byte("HELLO!")
+			start := make(chan struct{})
+			errs := make(chan error, 2)
+			for range 2 {
+				go func() {
+					<-start
+					_, err := ec.Write(shared)
+					errs <- err
+				}()
+			}
+			close(start)
+
+			for i := range 2 {
+				if err := <-errs; err != nil && strings.Contains(err.Error(), "deferred transfer fault") {
+					x.Errorf("write %d leaked internal deferred sentinel: %v", i, err)
+				}
+			}
+			_ = ec.Close()
+			_ = srv.Close()
+			<-readDone
+		}, explore.WithMaxFaults(1))
+	})
+
+	t.Run("wrap_conn_on_wrap_packet_conn_does_not_panic", func(t *testing.T) {
+		explore.Replay(t, "none", func(x *explore.T) {
+			vnet := wiretest.NewNet(1)
+			x.Cleanup(func() { _ = vnet.Close() })
+
+			pc := wrap.WrapPacketConn(vnet.MustListenPacket("udp", "10.0.0.1:9601"), wrap.PacketFault{})
+			x.Cleanup(func() { _ = pc.Close() })
+
+			ec := x.WrapConn(pc, "udp-conn")
+			if ec == nil {
+				x.Fatal("WrapConn returned nil for *wrap.PacketConn")
+			}
+		})
+	})
+}
+
+var _ explore.FaultControl = (*explore.Conn)(nil)
+
+type resettablePipeConn struct {
+	net.Conn
+	lingerCalls atomic.Int32
+	lastLinger  atomic.Int32
+}
+
+func (c *resettablePipeConn) SetLinger(sec int) error {
+	c.lingerCalls.Add(1)
+	c.lastLinger.Store(int32(sec))
+	return nil
+}
+
+type plainListener struct {
+	ln net.Listener
+}
+
+func (p plainListener) Accept() (net.Conn, error) { return p.ln.Accept() }
+func (p plainListener) Close() error              { return p.ln.Close() }
+func (p plainListener) Addr() net.Addr            { return p.ln.Addr() }
+
+type deadlineOnceConn struct {
+	net.Conn
+	firstEntered chan struct{}
+	releaseFirst chan struct{}
+	calls        atomic.Int32
+	secondData   []byte
+}
+
+func (c *deadlineOnceConn) Read(b []byte) (int, error) {
+	if c.calls.Add(1) == 1 {
+		close(c.firstEntered)
+		<-c.releaseFirst
+		return 0, os.ErrDeadlineExceeded
+	}
+	n := copy(b, c.secondData)
+	return n, nil
+}
+
+func TestTransferPartialResetUsesDisconnectReset(t *testing.T) {
+	base := leaktest.Snapshot()
+	defer func() {
+		if leaked := leaktest.Check(base); leaked != "" {
+			t.Fatalf("leaked goroutines:\n%s", leaked)
+		}
+	}()
+
+	t.Run("delayed_stream_conn_returns_err_disconnected_and_drains_partial_bytes_before_rst", func(t *testing.T) {
+		explore.Replay(t, "stream:write@1=partial-reset:2", func(x *explore.T) {
+			vnet := wiretest.NewNet(1)
+			x.Cleanup(func() { _ = vnet.Close() })
+			vnet.SetStreamConfig(wiretest.StreamConfig{
+				MinDelay: 10 * time.Millisecond,
+				MaxDelay: 10 * time.Millisecond,
+			})
+
+			ln := vnet.MustListen("tcp", "10.0.0.2:9701")
+			x.Cleanup(func() { _ = ln.Close() })
+
+			type peerResult struct {
+				data []byte
+				err  error
+			}
+			peerCh := make(chan peerResult, 1)
+			go func() {
+				srv, err := ln.Accept()
+				if err != nil {
+					peerCh <- peerResult{err: err}
+					return
+				}
+				defer srv.Close()
+				var all []byte
+				var buf [16]byte
+				for {
+					n, rErr := srv.Read(buf[:])
+					if n > 0 {
+						all = append(all, buf[:n]...)
+					}
+					if rErr != nil {
+						peerCh <- peerResult{data: all, err: rErr}
+						return
+					}
+				}
+			}()
+
+			cli, err := vnet.NewHost("10.0.0.10").DialContext(x.Context(), "tcp", "10.0.0.2:9701")
+			if err != nil {
+				x.Fatalf("DialContext: %v", err)
+			}
+			x.Cleanup(func() { _ = cli.Close() })
+
+			ec := x.WrapConn(cli, "stream:write", explore.WithWriteFaults(explore.TransferPartialReset(2)))
+			n, wErr := ec.Write([]byte("ABCDEF"))
+			if n != 2 || !errors.Is(wErr, wiretest.ErrDisconnected) {
+				x.Fatalf("first Write = (%d, %v), want (2, wiretest.ErrDisconnected)", n, wErr)
+			}
+			if errors.Is(wErr, net.ErrClosed) {
+				x.Fatalf("first Write returned net.ErrClosed instead of ErrDisconnected: %v", wErr)
+			}
+
+			n2, wErr2 := ec.Write([]byte("XY"))
+			if n2 != 0 || !errors.Is(wErr2, wiretest.ErrDisconnected) {
+				x.Fatalf("subsequent Write = (%d, %v), want (0, wiretest.ErrDisconnected)", n2, wErr2)
+			}
+			if errors.Is(wErr2, net.ErrClosed) {
+				x.Fatalf("subsequent Write returned net.ErrClosed instead of ErrDisconnected: %v", wErr2)
+			}
+
+			peer := <-peerCh
+			if string(peer.data) != "AB" {
+				x.Fatalf("peer drained %q, want %q before reset (err=%v)", string(peer.data), "AB", peer.err)
+			}
+			if !errors.Is(peer.err, syscall.ECONNRESET) {
+				x.Fatalf("peer Read err = %v, want syscall.ECONNRESET", peer.err)
+			}
+		})
+	})
+
+	t.Run("wrap_conn_resettable_tcp_style_conn_returns_err_disconnected", func(t *testing.T) {
+		explore.Replay(t, "tcpstyle:write@1=partial-reset:2", func(x *explore.T) {
+			c1, c2 := net.Pipe()
+			x.Cleanup(func() {
+				_ = c1.Close()
+				_ = c2.Close()
+			})
+			rc := &resettablePipeConn{Conn: c1}
+			fc := wrap.WrapConn(rc, wrap.StreamFault{})
+			ec := x.WrapConn(fc, "tcpstyle:write", explore.WithWriteFaults(explore.TransferPartialReset(2)))
+
+			peerCh := make(chan []byte, 1)
+			go func() {
+				data, _ := io.ReadAll(c2)
+				peerCh <- data
+			}()
+
+			n, wErr := ec.Write([]byte("ABCDEF"))
+			if n != 2 || !errors.Is(wErr, wiretest.ErrDisconnected) {
+				x.Fatalf("first Write = (%d, %v), want (2, wiretest.ErrDisconnected)", n, wErr)
+			}
+			if rc.lingerCalls.Load() != 1 || rc.lastLinger.Load() != 0 {
+				x.Fatalf("SetLinger calls = (%d, last=%d), want (1, 0)", rc.lingerCalls.Load(), rc.lastLinger.Load())
+			}
+
+			n2, wErr2 := ec.Write([]byte("XY"))
+			if n2 != 0 || !errors.Is(wErr2, wiretest.ErrDisconnected) {
+				x.Fatalf("subsequent Write = (%d, %v), want (0, wiretest.ErrDisconnected)", n2, wErr2)
+			}
+			if errors.Is(wErr2, net.ErrClosed) {
+				x.Fatalf("subsequent Write returned net.ErrClosed instead of ErrDisconnected: %v", wErr2)
+			}
+
+			if got := <-peerCh; string(got) != "AB" {
+				x.Fatalf("peer received %q, want %q", string(got), "AB")
+			}
+		})
+	})
+}
+
+func TestWrapConnFaultAttributionSkipsWiretestSubpackages(t *testing.T) {
+	base := leaktest.Snapshot()
+	defer func() {
+		if leaked := leaktest.Check(base); leaked != "" {
+			t.Fatalf("leaked goroutines:\n%s", leaked)
+		}
+	}()
+
+	_, err := explore.Check(t, func(x *explore.T) {
+		c1, c2 := net.Pipe()
+		x.Cleanup(func() {
+			_ = c1.Close()
+			_ = c2.Close()
+		})
+		fc := wrap.WrapConn(c1, wrap.StreamFault{})
+		ec := x.WrapConn(fc, "out", explore.WithWriteFaults(explore.TransferReset()))
+		if _, wErr := ec.Write([]byte("HELLO")); wErr != nil {
+			x.Fatalf("write failed: %v", wErr)
+		}
+	}, explore.WithReplay("out@1=reset"))
+
+	var expErr *explore.Error
+	if !errors.As(err, &expErr) || len(expErr.Failures) == 0 || len(expErr.Failures[0].Injected) == 0 {
+		t.Fatalf("Check err = %v, want *explore.Error with injected trace event", err)
+	}
+	ev := expErr.Failures[0].Injected[0]
+	if !strings.HasSuffix(ev.File, "net_stream_test.go") {
+		t.Fatalf("injected fault attributed to %s:%d (%s), want net_stream_test.go", ev.File, ev.Line, ev.Func)
+	}
+	if strings.HasPrefix(ev.Func, "github.com/amikai/testkit/wiretest/wrap.") ||
+		strings.HasPrefix(ev.Func, "github.com/amikai/testkit/wiretest/internal/") {
+		t.Fatalf("injected fault blamed internal wiretest subpackage frame %q", ev.Func)
+	}
+}
+
+func TestConnImplementsFaultControlAndListenerForwardsSetDeadline(t *testing.T) {
+	base := leaktest.Snapshot()
+	defer func() {
+		if leaked := leaktest.Check(base); leaked != "" {
+			t.Fatalf("leaked goroutines:\n%s", leaked)
+		}
+	}()
+
+	t.Run("conn_forwards_fault_control_and_set_linger", func(t *testing.T) {
+		explore.Replay(t, "none", func(x *explore.T) {
+			c1, c2 := net.Pipe()
+			x.Cleanup(func() {
+				_ = c1.Close()
+				_ = c2.Close()
+			})
+			rc := &resettablePipeConn{Conn: c1}
+			var fc explore.FaultControl = x.WrapConn(rc, "ctrl", explore.WithWriteFaults())
+
+			if err := fc.SetLinger(3); err != nil {
+				x.Fatalf("SetLinger(3): %v", err)
+			}
+			if rc.lingerCalls.Load() != 1 || rc.lastLinger.Load() != 3 {
+				x.Fatalf("SetLinger calls = (%d, last=%d), want (1, 3)", rc.lingerCalls.Load(), rc.lastLinger.Load())
+			}
+
+			sentinel := errors.New("forwarded fail")
+			fc.Fail(wiretest.DirOutbound, sentinel)
+			if _, err := fc.Write([]byte("X")); !errors.Is(err, sentinel) {
+				x.Fatalf("Write after Fail err = %v, want %v", err, sentinel)
+			}
+			fc.Fail(wiretest.DirOutbound, nil)
+
+			fc.Stall(wiretest.DirOutbound, true)
+			_ = fc.SetWriteDeadline(time.Now().Add(5 * time.Millisecond))
+			if _, err := fc.Write([]byte("X")); !errors.Is(err, os.ErrDeadlineExceeded) {
+				x.Fatalf("Write while Stalled err = %v, want os.ErrDeadlineExceeded", err)
+			}
+			fc.Stall(wiretest.DirOutbound, false)
+			_ = fc.SetWriteDeadline(time.Time{})
+
+			peerCh := make(chan []byte, 1)
+			go func() {
+				data, _ := io.ReadAll(c2)
+				peerCh <- data
+			}()
+
+			fc.DropNext(wiretest.DirOutbound, wiretest.DropSilent)
+			if n, err := fc.Write([]byte("DROP")); err != nil || n != 4 {
+				x.Fatalf("dropped Write = (%d, %v), want (4, nil)", n, err)
+			}
+			if n, err := fc.Write([]byte("KEEP")); err != nil || n != 4 {
+				x.Fatalf("kept Write = (%d, %v), want (4, nil)", n, err)
+			}
+			_ = fc.Close()
+			if got := <-peerCh; string(got) != "KEEP" {
+				x.Fatalf("peer received %q, want %q", string(got), "KEEP")
+			}
+
+			p1, p2 := net.Pipe()
+			x.Cleanup(func() {
+				_ = p1.Close()
+				_ = p2.Close()
+			})
+			plainConn := x.WrapConn(p1, "plain", explore.WithWriteFaults())
+			if err := plainConn.SetLinger(0); !errors.Is(err, errors.ErrUnsupported) {
+				x.Fatalf("SetLinger on net.Pipe = %v, want errors.ErrUnsupported", err)
+			}
+		})
+	})
+
+	t.Run("listener_forwards_set_deadline", func(t *testing.T) {
+		explore.Replay(t, "none", func(x *explore.T) {
+			pipeLn := wiretest.NewPipeListener()
+			x.Cleanup(func() { _ = pipeLn.Close() })
+			wrapped := x.WrapListener(pipeLn, "ln")
+
+			if err := wrapped.SetDeadline(time.Now().Add(-time.Second)); err != nil {
+				x.Fatalf("wrapped.SetDeadline(past): %v", err)
+			}
+			if _, err := wrapped.Accept(); !errors.Is(err, os.ErrDeadlineExceeded) {
+				x.Fatalf("wrapped.Accept after expired SetDeadline = %v, want os.ErrDeadlineExceeded", err)
+			}
+
+			pipeLn2 := wiretest.NewPipeListener()
+			x.Cleanup(func() { _ = pipeLn2.Close() })
+			wrappedPlain := x.WrapListener(plainListener{ln: pipeLn2}, "plain-ln")
+			if err := wrappedPlain.SetDeadline(time.Now().Add(time.Second)); !errors.Is(err, errors.ErrUnsupported) {
+				x.Fatalf("wrappedPlain.SetDeadline = %v, want errors.ErrUnsupported", err)
+			}
+		})
+	})
+}
+
+func TestWithPacketServersUnspecifiedAndZonedIPv6(t *testing.T) {
+	base := leaktest.Snapshot()
+	defer func() {
+		if leaked := leaktest.Check(base); leaked != "" {
+			t.Fatalf("leaked goroutines:\n%s", leaked)
+		}
+	}()
+
+	runUDPExchange := func(t *testing.T, serverAddrs []net.Addr, bindAddr, clientHost, targetAddr string) []string {
+		t.Helper()
+		var executedPlans []string
+		explore.Explore(t, func(x *explore.T) {
+			executedPlans = append(executedPlans, x.Plan().String())
+			vnet := wiretest.NewNet(1)
+			x.Cleanup(func() { _ = vnet.Close() })
+
+			srv := vnet.MustListenPacket("udp", bindAddr)
+			x.Cleanup(func() { _ = srv.Close() })
+			x.HookPackets(vnet, explore.WithPacketServers(serverAddrs...))
+
+			srvDone := make(chan struct{})
+			go func() {
+				defer close(srvDone)
+				var buf [16]byte
+				_ = srv.SetReadDeadline(time.Now().Add(25 * time.Millisecond))
+				n, addr, err := srv.ReadFrom(buf[:])
+				if err != nil || n == 0 {
+					return
+				}
+				_, _ = srv.WriteTo([]byte("PONG"), addr)
+			}()
+
+			cli, err := vnet.NewHost(clientHost).DialContext(x.Context(), "udp", targetAddr)
+			if err != nil {
+				x.Fatalf("DialContext: %v", err)
+			}
+			_ = cli.SetDeadline(time.Now().Add(25 * time.Millisecond))
+			_, _ = cli.Write([]byte("PING"))
+			var out [16]byte
+			_, _ = cli.Read(out[:])
+			_ = cli.Close()
+			<-srvDone
+		}, explore.WithMaxFaults(1))
+		return executedPlans
+	}
+
+	t.Run("unspecified_ipv4_matches_ipv4_only", func(t *testing.T) {
+		v4Plans := runUDPExchange(
+			t,
+			[]net.Addr{&net.UDPAddr{IP: net.IPv4zero, Port: 5353}},
+			"10.0.0.2:5353",
+			"10.0.0.10",
+			"10.0.0.2:5353",
+		)
+		for _, want := range []string{
+			"udp:10.0.0.10->10.0.0.2:5353@1=drop",
+			"udp:10.0.0.2:5353->10.0.0.10@1=drop",
+		} {
+			if !slices.Contains(v4Plans, want) {
+				t.Fatalf("v4Plans %v missing %q", v4Plans, want)
+			}
+		}
+
+		v6Plans := runUDPExchange(
+			t,
+			[]net.Addr{&net.UDPAddr{IP: net.IPv4zero, Port: 5353}},
+			"[2001:db8::2]:5353",
+			"2001:db8::10",
+			"[2001:db8::2]:5353",
+		)
+		if slices.Contains(v6Plans, "udp:[2001:db8::10]->[2001:db8::2]:5353@1=drop") {
+			t.Fatalf("0.0.0.0:5353 unexpectedly matched IPv6 server: %v", v6Plans)
+		}
+	})
+
+	t.Run("unspecified_ipv6_matches_ipv4_and_ipv6", func(t *testing.T) {
+		anyAddr := []net.Addr{&net.UDPAddr{IP: net.IPv6unspecified, Port: 5353}}
+
+		v4Plans := runUDPExchange(t, anyAddr, "10.0.0.2:5353", "10.0.0.10", "10.0.0.2:5353")
+		for _, want := range []string{
+			"udp:10.0.0.10->10.0.0.2:5353@1=drop",
+			"udp:10.0.0.2:5353->10.0.0.10@1=drop",
+		} {
+			if !slices.Contains(v4Plans, want) {
+				t.Fatalf("v4Plans %v missing %q", v4Plans, want)
+			}
+		}
+
+		v6Plans := runUDPExchange(t, anyAddr, "[2001:db8::2]:5353", "2001:db8::10", "[2001:db8::2]:5353")
+		for _, want := range []string{
+			"udp:[2001:db8::10]->[2001:db8::2]:5353@1=drop",
+			"udp:[2001:db8::2]:5353->[2001:db8::10]@1=drop",
+		} {
+			if !slices.Contains(v6Plans, want) {
+				t.Fatalf("v6Plans %v missing %q", v6Plans, want)
+			}
+		}
+	})
+
+	t.Run("zoned_ipv6_server_strips_zone", func(t *testing.T) {
+		zoned := []net.Addr{&net.UDPAddr{IP: net.ParseIP("fe80::53"), Port: 5353, Zone: "eth0"}}
+		plans := runUDPExchange(t, zoned, "[fe80::53]:5353", "fe80::10", "[fe80::53]:5353")
+		for _, want := range []string{
+			"udp:[fe80::10]->[fe80::53]:5353@1=drop",
+			"udp:[fe80::53]:5353->[fe80::10]@1=drop",
+		} {
+			if !slices.Contains(plans, want) {
+				t.Fatalf("zoned IPv6 plans %v missing %q", plans, want)
+			}
+		}
+	})
+}
+
+func TestExpiredDeadlineTransferDoesNotLeakPendingDropToQueuedCaller(t *testing.T) {
+	base := leaktest.Snapshot()
+	defer func() {
+		if leaked := leaktest.Check(base); leaked != "" {
+			t.Fatalf("leaked goroutines:\n%s", leaked)
+		}
+	}()
+
+	t.Run("transfer_drop_cleared_atomically_on_release_before_waking_queued_reader", func(t *testing.T) {
+		_, err := explore.Check(t, func(x *explore.T) {
+			c1, c2 := net.Pipe()
+			x.Cleanup(func() {
+				_ = c1.Close()
+				_ = c2.Close()
+			})
+			dc := &deadlineOnceConn{
+				Conn:         c1,
+				firstEntered: make(chan struct{}),
+				releaseFirst: make(chan struct{}),
+				secondData:   []byte("OK"),
+			}
+			fc := wrap.WrapConn(dc, wrap.StreamFault{})
+			ec := x.WrapConn(fc, "in",
+				explore.WithWriteFaults(),
+				explore.WithReadFaults(explore.TransferReset()),
+			)
+
+			r1Err := make(chan error, 1)
+			go func() {
+				var buf [8]byte
+				_, err := ec.Read(buf[:])
+				r1Err <- err
+			}()
+			<-dc.firstEntered
+
+			type readRes struct {
+				data string
+				err  error
+			}
+			r2Ch := make(chan readRes, 1)
+			go func() {
+				var buf [8]byte
+				n, err := fc.Read(buf[:])
+				r2Ch <- readRes{data: string(buf[:n]), err: err}
+			}()
+			synctest.Wait()
+
+			close(dc.releaseFirst)
+
+			if err := <-r1Err; !errors.Is(err, os.ErrDeadlineExceeded) {
+				x.Fatalf("first Read err = %v, want os.ErrDeadlineExceeded", err)
+			}
+			r2 := <-r2Ch
+			if r2.err != nil || r2.data != "OK" {
+				x.Fatalf("queued second Read = (%q, %v), want (\"OK\", nil) without leaked PendingDrop", r2.data, r2.err)
+			}
+		}, explore.WithReplay("in@1=reset"))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureReplay {
+			t.Fatalf("Check err = %v, want FailureReplay when expired Read cleared its armed drop", err)
+		}
+	})
+
+	t.Run("partial_reset_zero_cleared_on_expired_write_deadline", func(t *testing.T) {
+		explore.Replay(t, "out@1=partial-reset:0", func(x *explore.T) {
+			srv, cli := wiretest.NewPipePair()
+			x.Cleanup(func() {
+				_ = srv.Close()
+				_ = cli.Close()
+			})
+			fc := wrap.WrapConn(cli, wrap.StreamFault{})
+			ec := x.WrapConn(fc, "out", explore.WithWriteFaults(explore.TransferPartialReset(0)))
+
+			fc.Stall(wiretest.DirOutbound, true)
+			_ = ec.SetWriteDeadline(time.Now().Add(5 * time.Millisecond))
+			if _, err := ec.Write([]byte("FIRST")); !errors.Is(err, os.ErrDeadlineExceeded) {
+				x.Fatalf("first Write err = %v, want os.ErrDeadlineExceeded", err)
+			}
+
+			fc.Stall(wiretest.DirOutbound, false)
+			_ = ec.SetWriteDeadline(time.Time{})
+
+			peerCh := make(chan []byte, 1)
+			go func() {
+				data, _ := io.ReadAll(srv)
+				peerCh <- data
+			}()
+
+			if n, err := fc.Write([]byte("SECOND")); err != nil || n != 6 {
+				x.Fatalf("second Write after expired partial-reset:0 = (%d, %v), want (6, nil)", n, err)
+			}
+			_ = ec.Close()
+			if got := <-peerCh; string(got) != "SECOND" {
+				x.Fatalf("peer received %q, want %q", string(got), "SECOND")
 			}
 		})
 	})

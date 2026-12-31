@@ -24,7 +24,7 @@ const saramaTimeout = 3 * time.Second
 
 // saramaDialer implements the proxy.Dialer that sarama.Config accepts. Sarama
 // does not pass Net.DialTimeout on to it.
-type saramaDialer struct{ dialer *wiretest.Dialer }
+type saramaDialer struct{ dialer *wiretest.Host }
 
 func (d saramaDialer) Dial(network, addr string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), saramaTimeout)
@@ -36,7 +36,7 @@ func (d saramaDialer) Dial(network, addr string) (net.Conn, error) {
 type saramaCluster struct {
 	t       *testing.T
 	vnet    *wiretest.Net
-	client  *wiretest.Dialer
+	client  *wiretest.Host
 	brokers [3]*sarama.MockBroker
 }
 
@@ -44,7 +44,7 @@ func saramaBrokerIP(id int32) string { return fmt.Sprintf("10.0.1.%d", id) }
 
 func newSaramaCluster(t *testing.T) *saramaCluster {
 	vnet := wiretest.NewNet(1)
-	c := &saramaCluster{t: t, vnet: vnet, client: vnet.Dialer(saramaClientIP)}
+	c := &saramaCluster{t: t, vnet: vnet, client: vnet.NewHost(saramaClientIP)}
 	t.Cleanup(func() { c.vnet.Close() })
 	for id := int32(1); id <= 3; id++ {
 		c.start(id)

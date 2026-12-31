@@ -176,8 +176,8 @@ func TestAMQPTransactionalPublishError(t *testing.T) {
 // anything, counts consumers and stored messages, and supports transactions.
 type amqpBroker struct {
 	vnet    *wiretest.Net
-	host    *wiretest.Dialer // the client's host
-	deliver int              // messages sent to each new consumer
+	host    *wiretest.Host // the client's host
+	deliver int            // messages sent to each new consumer
 
 	mu        sync.Mutex
 	consumers int
@@ -190,7 +190,7 @@ func newAMQPBroker(t *testing.T) *amqpBroker {
 		time.Sleep(time.Hour) // let a reconnect loop notice that it is closed
 		_ = vnet.Close()
 	})
-	b := &amqpBroker{vnet: vnet, host: vnet.Dialer("10.0.0.1")}
+	b := &amqpBroker{vnet: vnet, host: vnet.NewHost("10.0.0.1")}
 	listener := vnet.MustListen("tcp", "10.0.1.1:5672")
 	go func() {
 		for {

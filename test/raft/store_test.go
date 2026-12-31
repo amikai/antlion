@@ -58,7 +58,7 @@ type reply struct {
 }
 
 // send sends req to a server and returns its reply.
-func send(ctx context.Context, dialer *wiretest.Dialer, server int, req request) (value string, result outcome) {
+func send(ctx context.Context, dialer *wiretest.Host, server int, req request) (value string, result outcome) {
 	conn, err := dial(ctx, dialer, server)
 	if err != nil {
 		return "", failed
@@ -66,7 +66,7 @@ func send(ctx context.Context, dialer *wiretest.Dialer, server int, req request)
 	return exchange(ctx, conn, req)
 }
 
-func dial(ctx context.Context, dialer *wiretest.Dialer, server int) (net.Conn, error) {
+func dial(ctx context.Context, dialer *wiretest.Host, server int) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	return dialer.DialContext(ctx, "tcp", fmt.Sprintf("%v:%d", serverHost(server), storePort))
@@ -167,7 +167,7 @@ func startServer(t *testing.T, vnet *wiretest.Net, i int, m mistake) *server {
 	self := cluster.Servers[i]
 	logger := hclog.NewNullLogger()
 	trans := raft.NewNetworkTransportWithConfig(&raft.NetworkTransportConfig{
-		Stream:  streamLayer{vnet.MustListen("tcp", string(self.Address)), vnet.Dialer(serverHost(i).String())},
+		Stream:  streamLayer{vnet.MustListen("tcp", string(self.Address)), vnet.NewHost(serverHost(i).String())},
 		MaxPool: 3,
 		// No pipelining: in raft v1.8.0, a pipeline that a partition has broken
 		// can block Shutdown forever.
@@ -313,7 +313,7 @@ func (*data) Restore(io.ReadCloser) error         { return errors.ErrUnsupported
 // streamLayer connects a NetworkTransport to a virtual network.
 type streamLayer struct {
 	net.Listener
-	dialer *wiretest.Dialer
+	dialer *wiretest.Host
 }
 
 func (s streamLayer) Dial(addr raft.ServerAddress, timeout time.Duration) (net.Conn, error) {

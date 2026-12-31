@@ -66,7 +66,7 @@ func TestSocketHubWelcomeDeadlock(t *testing.T) {
 	dial := func(srcIP string) *websocket.Conn {
 		hc := &http.Client{
 			Transport: &http.Transport{
-				DialContext: wnet.Dialer(srcIP).DialContext,
+				DialContext: wnet.NewHost(srcIP).DialContext,
 			},
 		}
 		c, _, err := websocket.Dial(t.Context(), "ws://10.0.0.1:8080/", &websocket.DialOptions{
@@ -137,7 +137,7 @@ func TestSocketHubSlowClientStallsHub(t *testing.T) {
 		dial := func(srcIP string) *websocket.Conn {
 			hc := &http.Client{
 				Transport: &http.Transport{
-					DialContext: wnet.Dialer(srcIP).DialContext,
+					DialContext: wnet.NewHost(srcIP).DialContext,
 				},
 			}
 			c, _, err := websocket.Dial(t.Context(), "ws://10.0.0.1:8080/", &websocket.DialOptions{

@@ -19,7 +19,7 @@ func TestCloseInterruptsDelayedPacketNoLeak(t *testing.T) {
 
 	srvConn, cliConn := wiretest.NewPacketPair(123, 52000)
 	srv := NewUnstartedServer(t)
-	srv.Conn = srvConn
+	srv.PacketConn = srvConn
 	srv.SetNetworkDelay(0, time.Hour)
 
 	entered := make(chan struct{}, 4)

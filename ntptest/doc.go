@@ -1,7 +1,7 @@
 // Package ntptest provides an in-process NTPv4 server-mode test double and
 // 48-byte wire header codec for testing NTP and SNTP clients.
 //
-// Use [NewServer] in tests, or [NewUnstartedServer] to configure [Server.Conn]
+// Use [NewServer] in tests, or [NewUnstartedServer] to configure [Server.PacketConn]
 // or runtime controls before [Server.Start]. Valid Mode 3
 // client requests are recorded for inspection via [Server.Requests],
 // [Server.ResetRequests], and [Server.WaitForRequest], while
@@ -23,8 +23,9 @@
 // # testing/synctest
 //
 // Inside a [testing/synctest] bubble, use the in-memory transports from
-// [github.com/amikai/testkit/wiretest]. Construct a [Server] with
+// [github.com/amikai/testkit/wiretest] and fault-injection wrappers from
+// [github.com/amikai/testkit/wiretest/wrap]. Construct a [Server] with
 // [NewUnstartedServer] and assign a UDP endpoint from wiretest.NewNet (via
 // MustListenPacket) or wiretest.NewPacketPair (optionally wrapped with
-// wiretest.WrapPacketConn) to [Server.Conn] before calling [Server.Start].
+// wrap.WrapPacketConn) to [Server.PacketConn] before calling [Server.Start].
 package ntptest

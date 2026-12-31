@@ -26,7 +26,7 @@ const (
 // streamLayer connects a NetworkTransport to a virtual network.
 type streamLayer struct {
 	net.Listener
-	dialer *wiretest.Dialer
+	dialer *wiretest.Host
 }
 
 func (s streamLayer) Dial(addr raft.ServerAddress, timeout time.Duration) (net.Conn, error) {
@@ -95,7 +95,7 @@ func startServer(t *testing.T, vnet *wiretest.Net, i int, onWrite func(n int)) *
 	self := cluster.Servers[i-1]
 	logger := hclog.NewNullLogger()
 	trans := raft.NewNetworkTransportWithConfig(&raft.NetworkTransportConfig{
-		Stream:  streamLayer{vnet.MustListen("tcp", string(self.Address)), vnet.Dialer(host(i).String())},
+		Stream:  streamLayer{vnet.MustListen("tcp", string(self.Address)), vnet.NewHost(host(i).String())},
 		MaxPool: 3,
 		Timeout: 10 * time.Second,
 		Logger:  logger,

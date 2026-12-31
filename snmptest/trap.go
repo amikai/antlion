@@ -108,7 +108,7 @@ func (e *TrapExchange) SetError(status ErrorStatus, index int32) {
 // SNMPv3 engine discovery and USM authentication/encryption).
 //
 // [NewTrapReceiver] and [TrapReceiver.Start] with a nil
-// [TrapReceiver.Conn] bind real UDP sockets and must not be used inside a
+// [TrapReceiver.PacketConn] bind real UDP sockets and must not be used inside a
 // [testing/synctest] bubble. See the package documentation for use inside a
 // bubble.
 type TrapReceiver struct {
@@ -117,10 +117,10 @@ type TrapReceiver struct {
 	// or [::1]:<port>.
 	Addr string
 
-	// Conn is an optional [net.PacketConn] configured before
+	// PacketConn is an optional [net.PacketConn] configured before
 	// [TrapReceiver.Start]. If nil, [TrapReceiver.Start] binds udp4 127.0.0.1:0
 	// (falling back to udp6 [::1]:0).
-	Conn net.PacketConn
+	PacketConn net.PacketConn
 
 	t testing.TB
 
@@ -149,7 +149,7 @@ func NewTrapReceiver(t testing.TB) *TrapReceiver {
 }
 
 // NewUnstartedTrapReceiver returns an unstarted [TrapReceiver] with a default
-// RFC 3411 EngineID and EngineBoots set to 1. Configure [TrapReceiver.Conn],
+// RFC 3411 EngineID and EngineBoots set to 1. Configure [TrapReceiver.PacketConn],
 // users, or hooks before calling [TrapReceiver.Start].
 //
 // Errors are reported on t, and [TrapReceiver.Close] is registered with t.Cleanup.
@@ -167,8 +167,8 @@ func NewUnstartedTrapReceiver(t testing.TB) *TrapReceiver {
 	return r
 }
 
-// Start binds a loopback UDP socket if Conn is nil and begins receiving traps
-// and informs. Start panics if already started, closed, or Conn.LocalAddr
+// Start binds a loopback UDP socket if PacketConn is nil and begins receiving traps
+// and informs. Start panics if already started, closed, or PacketConn.LocalAddr
 // returns nil.
 func (r *TrapReceiver) Start() {
 	r.mu.Lock()
@@ -184,14 +184,14 @@ func (r *TrapReceiver) Start() {
 		r.notify = make(chan struct{})
 	}
 	r.core.ensureDefaults(newUSMProcessor())
-	if r.Conn == nil {
-		r.Conn = nettest.ListenLoopbackUDP("snmptest")
+	if r.PacketConn == nil {
+		r.PacketConn = nettest.ListenLoopbackUDP("snmptest")
 	} else {
-		r.Conn = nettest.AllowMaxDatagram(r.Conn)
+		r.PacketConn = nettest.AllowMaxDatagram(r.PacketConn)
 	}
-	localAddr := r.Conn.LocalAddr()
+	localAddr := r.PacketConn.LocalAddr()
 	if localAddr == nil {
-		panic("snmptest: TrapReceiver.Conn.LocalAddr returned nil")
+		panic("snmptest: TrapReceiver.PacketConn.LocalAddr returned nil")
 	}
 
 	r.Addr = nettest.DialableAddr(localAddr)
@@ -199,10 +199,10 @@ func (r *TrapReceiver) Start() {
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	r.started = true
 	r.wg.Add(1)
-	go r.serve(r.ctx, r.Conn)
+	go r.serve(r.ctx, r.PacketConn)
 }
 
-// Close cancels active delays, closes Conn, wakes blocked
+// Close cancels active delays, closes PacketConn, wakes blocked
 // [TrapReceiver.WaitFor] callers, and waits for all goroutines. Close is
 // idempotent and safe on unstarted receivers and across goroutines.
 func (r *TrapReceiver) Close() {
@@ -219,7 +219,7 @@ func (r *TrapReceiver) Close() {
 	r.closed = true
 	closeDone := make(chan struct{})
 	r.closeDone = closeDone
-	cancel, conn := r.cancel, r.Conn
+	cancel, conn := r.cancel, r.PacketConn
 	r.broadcastLocked()
 	r.mu.Unlock()
 

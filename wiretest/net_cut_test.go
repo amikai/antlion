@@ -242,7 +242,7 @@ func TestNetCloseConnectionsSemantics(t *testing.T) {
 				t.Fatalf("srv Read err = %v, want net.ErrClosed", err)
 			}
 			if elapsed := time.Since(start); elapsed != 0 {
-				t.Fatalf("FaultConn Read took %v to wake, want 0", elapsed)
+				t.Fatalf("StreamConn Read took %v to wake, want 0", elapsed)
 			}
 		})
 	})
@@ -334,7 +334,7 @@ func TestNetResetConnectionsSemantics(t *testing.T) {
 				t.Fatalf("srv2 Close: %v", err)
 			}
 			if n := vnet.ResetConnections(tcpAddr(t, "10.0.1.1:8080")); n != 1 {
-				t.Fatalf("ResetConnections on FIN-closed FaultConn = %d, want 1", n)
+				t.Fatalf("ResetConnections on FIN-closed StreamConn = %d, want 1", n)
 			}
 			n, err := cli2.Read(buf)
 			if err != nil || string(buf[:n]) != "keep-me" {
@@ -460,6 +460,7 @@ func TestNetRefuseAndAllowDials(t *testing.T) {
 			vnet := wiretest.NewNet(1)
 			defer vnet.Close()
 			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
+			ln.SetConfig(wiretest.StreamConfig{HandshakeDelay: time.Second})
 
 			errCh := make(chan error, 1)
 			go func() {
@@ -476,6 +477,7 @@ func TestNetRefuseAndAllowDials(t *testing.T) {
 
 			// Re-allow and reuse the exact client port; Accept must skip the refused dial.
 			vnet.AllowDials(ipAddr("10.0.1.1"))
+			ln.SetConfig(wiretest.StreamConfig{})
 			srv, cli := acceptDialPair(t, vnet, ln, "10.0.0.1:41001", "10.0.1.1:8080")
 			if cli.LocalAddr().String() != "10.0.0.1:41001" {
 				t.Fatalf("client addr = %v, want 10.0.0.1:41001", cli.LocalAddr())
@@ -610,7 +612,7 @@ func TestNetRefuseInteractionWithBlockers(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				vnet := wiretest.NewNet(1)
 				defer vnet.Close()
-				vnet.MustListen("tcp", "10.0.1.1:8080")
+				ln := vnet.MustListen("tcp", "10.0.1.1:8080")
 
 				// One dial starts while blocked (pre-queue).
 				tc.block(vnet)
@@ -629,8 +631,9 @@ func TestNetRefuseInteractionWithBlockers(t *testing.T) {
 					t.Fatalf("pre-queue Dial err after %s = %v, want ECONNREFUSED", tc.name, err)
 				}
 
-				// Now park a dial in ln.pending, block it, refuse, and unblock.
+				// Now hold a dial mid-handshake, block it, refuse, and unblock.
 				vnet.AllowDials(ipAddr("10.0.1.1"))
+				ln.SetConfig(wiretest.StreamConfig{HandshakeDelay: time.Second})
 				pendErr := make(chan error, 1)
 				go func() {
 					_, err := vnet.DialFromContext(t.Context(), "tcp", "10.0.0.1:41002", "10.0.1.1:8080")
@@ -714,8 +717,9 @@ func TestNetRefuseInteractionWithBlockers(t *testing.T) {
 			vnet := wiretest.NewNet(1)
 			defer vnet.Close()
 			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
+			ln.SetConfig(wiretest.StreamConfig{HandshakeDelay: time.Second})
 
-			// Queue d1 in ln.pending before isolating and refusing.
+			// Hold d1 mid-handshake before isolating and refusing.
 			d1Err := make(chan error, 1)
 			go func() {
 				c, err := vnet.DialFromContext(t.Context(), "tcp", "10.0.0.1:41001", "10.0.1.1:8080")
@@ -771,6 +775,7 @@ func TestNetRefuseInteractionWithBlockers(t *testing.T) {
 			}
 
 			// A third dial after AllowDials succeeds cleanly.
+			ln.SetConfig(wiretest.StreamConfig{})
 			cli3, err := vnet.DialFromContext(t.Context(), "tcp", "10.0.0.1:41003", "10.0.1.1:8080")
 			if err != nil {
 				t.Fatalf("third Dial after AllowDials: %v", err)

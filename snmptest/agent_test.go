@@ -1015,7 +1015,7 @@ func TestAgentV3OperationsEngineIDAndTransportErrors(t *testing.T) {
 		srvConn, cliConn := wiretest.NewPacketPair(16301, 16302)
 		defer cliConn.Close()
 		delayed := &scriptedPacketConn{PacketConn: srvConn, closeDelay: 50 * time.Millisecond}
-		zeroAgent := &Agent{Conn: delayed}
+		zeroAgent := &Agent{PacketConn: delayed}
 		zeroAgent.Start()
 		if !bytes.Equal(zeroAgent.EngineID(), defaultAgentEngineID) {
 			t.Fatalf("zeroAgent EngineID = %x, want %x", zeroAgent.EngineID(), defaultAgentEngineID)
@@ -1224,7 +1224,7 @@ func TestAgentWaitResetAndTransportFailures(t *testing.T) {
 		srvConn, cliConn := wiretest.NewPacketPair(16311, 16312)
 		defer cliConn.Close()
 		agent := NewUnstartedAgent(t)
-		agent.Conn = srvConn
+		agent.PacketConn = srvConn
 		agent.Set("1.3.6.1.2.1.1.1.0", OctetString("v"))
 		agent.Start()
 		defer agent.Close()
@@ -1275,7 +1275,7 @@ func TestAgentWaitResetAndTransportFailures(t *testing.T) {
 		sc := &scriptedPacketConn{PacketConn: srvConn, shortWrite: true}
 		agent := NewUnstartedAgent(t)
 		agent.t = spy
-		agent.Conn = sc
+		agent.PacketConn = sc
 		agent.Set("1.3.6.1.2.1.1.1.0", OctetString("short"))
 		agent.Start()
 
@@ -1309,7 +1309,7 @@ func TestAgentWaitResetAndTransportFailures(t *testing.T) {
 	defer cliConn2.Close()
 	readBoom := errors.New("socket read boom")
 	failAgent := NewUnstartedAgent(nil)
-	failAgent.Conn = &scriptedPacketConn{PacketConn: srvConn2, readErr: readBoom}
+	failAgent.PacketConn = &scriptedPacketConn{PacketConn: srvConn2, readErr: readBoom}
 	failAgent.Start()
 	defer failAgent.Close()
 
@@ -1347,7 +1347,7 @@ func TestAgentStandaloneOnPacketPanicAndGoexit(t *testing.T) {
 		defer cliConn.Close()
 
 		agent := NewUnstartedAgent(nil)
-		agent.Conn = srvConn
+		agent.PacketConn = srvConn
 		agent.Set("1.3.6.1.2.1.1.1.0", OctetString("healthy"))
 		agent.SetOnPacket(func(ex *Exchange) {
 			switch ex.Seq {

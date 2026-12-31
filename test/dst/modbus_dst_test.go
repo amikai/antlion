@@ -778,7 +778,9 @@ func TestDSTModbusChaos(t *testing.T) {
 
 	t.Run("ConcurrentClientGoroutinesOutOfOrderHooks", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			ln := wiretest.NewStreamListener(20261223, wiretest.StreamConfig{
+			vn := wiretest.NewNet(20261223)
+			defer vn.Close()
+			vn.SetStreamConfig(wiretest.StreamConfig{
 				MinDelay:          time.Millisecond,
 				MaxDelay:          3 * time.Millisecond,
 				MinSegment:        1,
@@ -788,6 +790,7 @@ func TestDSTModbusChaos(t *testing.T) {
 				MaxDisconnectByte: 96,
 				ResetRate:         0.50,
 			})
+			ln := vn.MustListen("tcp", "127.0.0.1:0")
 			defer ln.Close()
 
 			srv := modbustest.NewUnstartedServer(t)

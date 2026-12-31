@@ -247,7 +247,7 @@ func TestChronyInterop(t *testing.T) {
 			var srv *ntptest.Server
 			if tc.listen != nil {
 				srv = ntptest.NewUnstartedServer(t)
-				srv.Conn = tc.listen(t)
+				srv.PacketConn = tc.listen(t)
 				srv.Start()
 			} else {
 				srv = ntptest.NewServer(t)
