@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/amikai/testkit/internal/lock"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/internal/lock"
+	"github.com/amikai/antlion/wiretest"
 )
 
 const (

@@ -10,8 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/tacacstest"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/tacacstest"
+	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func TestTacquitoClientInterop(t *testing.T) {

@@ -12,7 +12,7 @@ import (
 
 	"github.com/pion/dtls/v3"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func dtlsPSKOptions() []dtls.Option {
@@ -20,7 +20,7 @@ func dtlsPSKOptions() []dtls.Option {
 		dtls.WithPSK(func([]byte) ([]byte, error) {
 			return []byte{0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89}, nil
 		}),
-		dtls.WithPSKIdentityHint([]byte("testkit-wiretest")),
+		dtls.WithPSKIdentityHint([]byte("antlion-wiretest")),
 		dtls.WithCipherSuites(dtls.TLS_PSK_WITH_AES_128_GCM_SHA256),
 		dtls.WithFlightInterval(100 * time.Millisecond),
 		dtls.WithReplayProtectionWindow(64),

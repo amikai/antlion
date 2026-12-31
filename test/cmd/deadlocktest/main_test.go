@@ -89,67 +89,67 @@ func TestMergeDeadlockTag(t *testing.T) {
 		{
 			name: "adds tag when absent",
 			in:   []string{"-count=1", "./..."},
-			want: []string{"-tags=testkit_deadlock", "-count=1", "./..."},
+			want: []string{"-tags=antlion_deadlock", "-count=1", "./..."},
 		},
 		{
 			name: "merges equals form",
 			in:   []string{"-tags=tlareplay", "./netconftest"},
-			want: []string{"-tags=testkit_deadlock,tlareplay", "./netconftest"},
+			want: []string{"-tags=antlion_deadlock,tlareplay", "./netconftest"},
 		},
 		{
 			name: "merges double dash equals form",
 			in:   []string{"--tags=tlareplay", "./netconftest"},
-			want: []string{"--tags=testkit_deadlock,tlareplay", "./netconftest"},
+			want: []string{"--tags=antlion_deadlock,tlareplay", "./netconftest"},
 		},
 		{
 			name: "merges space form",
 			in:   []string{"-tags", "tlareplay,foo", "./netconftest"},
-			want: []string{"-tags", "testkit_deadlock,tlareplay,foo", "./netconftest"},
+			want: []string{"-tags", "antlion_deadlock,tlareplay,foo", "./netconftest"},
 		},
 		{
 			name: "steps past value flags before tags",
 			in:   []string{"-run", "TestFoo", "-count", "1", "-tags", "tlareplay", "./netconftest"},
-			want: []string{"-run", "TestFoo", "-count", "1", "-tags", "testkit_deadlock,tlareplay", "./netconftest"},
+			want: []string{"-run", "TestFoo", "-count", "1", "-tags", "antlion_deadlock,tlareplay", "./netconftest"},
 		},
 		{
 			name: "steps past test-prefixed value flags",
 			in:   []string{"-test.timeout", "30s", "-tags=tlareplay", "./netconftest"},
-			want: []string{"-test.timeout", "30s", "-tags=testkit_deadlock,tlareplay", "./netconftest"},
+			want: []string{"-test.timeout", "30s", "-tags=antlion_deadlock,tlareplay", "./netconftest"},
 		},
 		{
-			name: "preserves existing testkit_deadlock tag",
-			in:   []string{"-tags=testkit_deadlock,tlareplay", "./netconftest"},
-			want: []string{"-tags=testkit_deadlock,tlareplay", "./netconftest"},
+			name: "preserves existing antlion_deadlock tag",
+			in:   []string{"-tags=antlion_deadlock,tlareplay", "./netconftest"},
+			want: []string{"-tags=antlion_deadlock,tlareplay", "./netconftest"},
 		},
 		{
-			name: "preserves unrelated deadlock tag alongside testkit_deadlock",
+			name: "preserves unrelated deadlock tag alongside antlion_deadlock",
 			in:   []string{"-tags=deadlock", "./internal/lock"},
-			want: []string{"-tags=testkit_deadlock,deadlock", "./internal/lock"},
+			want: []string{"-tags=antlion_deadlock,deadlock", "./internal/lock"},
 		},
 		{
 			name: "merges tags after package argument",
 			in:   []string{"./internal/lock", "-tags=tlareplay"},
-			want: []string{"./internal/lock", "-tags=testkit_deadlock,tlareplay"},
+			want: []string{"./internal/lock", "-tags=antlion_deadlock,tlareplay"},
 		},
 		{
 			name: "merges tags after multiple package arguments and flags",
 			in:   []string{"./internal/lock", "./netconftest", "-v", "-tags", "tlareplay"},
-			want: []string{"./internal/lock", "./netconftest", "-v", "-tags", "testkit_deadlock,tlareplay"},
+			want: []string{"./internal/lock", "./netconftest", "-v", "-tags", "antlion_deadlock,tlareplay"},
 		},
 		{
 			name: "stops at positional binary arg after post-package flags",
 			in:   []string{"./internal/lock", "-v", "extra", "-tags=ignored"},
-			want: []string{"-tags=testkit_deadlock", "./internal/lock", "-v", "extra", "-tags=ignored"},
+			want: []string{"-tags=antlion_deadlock", "./internal/lock", "-v", "extra", "-tags=ignored"},
 		},
 		{
 			name: "stops before binary args separator",
 			in:   []string{"./internal/lock", "--", "-tags=ignored"},
-			want: []string{"-tags=testkit_deadlock", "./internal/lock", "--", "-tags=ignored"},
+			want: []string{"-tags=antlion_deadlock", "./internal/lock", "--", "-tags=ignored"},
 		},
 		{
 			name: "stops at -args",
 			in:   []string{"-v", "-args", "-overlay=ignored", "-tags=ignored"},
-			want: []string{"-tags=testkit_deadlock", "-v", "-args", "-overlay=ignored", "-tags=ignored"},
+			want: []string{"-tags=antlion_deadlock", "-v", "-args", "-overlay=ignored", "-tags=ignored"},
 		},
 		{
 			name:    "rejects -overlay equals",
@@ -286,18 +286,18 @@ func TestDeadlockRunnerIgnoresAmbientGoWorkAndSymlinkedPWD(t *testing.T) {
 	}
 }
 
-func TestBareTagsTestkitDeadlockFailsClosed(t *testing.T) {
+func TestBareTagsAntlionDeadlockFailsClosed(t *testing.T) {
 	repoRoot, err := resolveRepoRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), "go", "test", "-tags=testkit_deadlock", "./internal/lock")
+	cmd := exec.CommandContext(t.Context(), "go", "test", "-tags=antlion_deadlock", "./internal/lock")
 	cmd.Dir = repoRoot
 	out, err := cmd.CombinedOutput()
 	if err == nil {
-		t.Fatalf("bare go test -tags=testkit_deadlock succeeded; want compile failure\n%s", out)
+		t.Fatalf("bare go test -tags=antlion_deadlock succeeded; want compile failure\n%s", out)
 	}
-	if !strings.Contains(string(out), "useGoCTestRunCmdDeadlocktestInsteadOfBareTagsTestkitDeadlock") {
+	if !strings.Contains(string(out), "useGoCTestRunCmdDeadlocktestInsteadOfBareTagsAntlionDeadlock") {
 		t.Fatalf("expected guard identifier in compile error, got:\n%s", out)
 	}
 }

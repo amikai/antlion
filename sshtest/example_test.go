@@ -9,7 +9,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/amikai/testkit/sshtest"
+	"github.com/amikai/antlion/sshtest"
 )
 
 func Example() {

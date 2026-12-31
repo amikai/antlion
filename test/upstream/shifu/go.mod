@@ -1,13 +1,13 @@
 // A module of its own: shifu pulls in Kubernetes and protocol modules that the
 // other tests do not need.
-module github.com/amikai/testkit/test/upstream/shifu
+module github.com/amikai/antlion/test/upstream/shifu
 
 go 1.27.5
 
-replace github.com/amikai/testkit => ../../../
+replace github.com/amikai/antlion => ../../../
 
 require (
-	github.com/amikai/testkit v0.0.0-00010101000000-000000000000
+	github.com/amikai/antlion v0.0.0-00010101000000-000000000000
 	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/edgenesis/shifu v0.0.0-20261230064842-23baf96306ac
 	github.com/mochi-co/mqtt v1.3.2

@@ -29,13 +29,13 @@ import (
 	"golang.org/x/crypto/ssh"
 	"pgregory.net/rapid"
 
-	"github.com/amikai/testkit/netconftest"
-	"github.com/amikai/testkit/ntptest"
-	"github.com/amikai/testkit/radiustest"
-	"github.com/amikai/testkit/smtptest"
-	"github.com/amikai/testkit/snmptest"
-	"github.com/amikai/testkit/syslogtest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/netconftest"
+	"github.com/amikai/antlion/ntptest"
+	"github.com/amikai/antlion/radiustest"
+	"github.com/amikai/antlion/smtptest"
+	"github.com/amikai/antlion/snmptest"
+	"github.com/amikai/antlion/syslogtest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func silenceStdLog(t testing.TB) {

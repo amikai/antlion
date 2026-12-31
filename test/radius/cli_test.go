@@ -15,8 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/radiustest"
-	"github.com/amikai/testkit/test/internal/clitest"
+	"github.com/amikai/antlion/radiustest"
+	"github.com/amikai/antlion/test/internal/clitest"
 )
 
 func dropLocale(key string) bool {

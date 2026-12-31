@@ -18,7 +18,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/antlion/internal/lock"
 	"golang.org/x/crypto/ssh"
 )
 

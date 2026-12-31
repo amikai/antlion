@@ -7,8 +7,8 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/wrap"
 	"github.com/sourcegraph/jsonrpc2"
 	"github.com/stretchr/testify/require"
 )
@@ -20,7 +20,7 @@ import (
 // the next message. It works when the newline is already in the buffer of the
 // JSON decoder, so it depends on how TCP splits the message.
 func TestJSONRPC2ContentWithTrailingNewline(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in sourcegraph/jsonrpc2 v0.2.5, https://github.com/sourcegraph/jsonrpc2/issues/109: a message that ends with a newline breaks the connection, depending on how TCP splits it")
 	}
 	for _, segment := range []int{0, 1} {

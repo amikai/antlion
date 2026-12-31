@@ -1,12 +1,12 @@
 // A module of its own: seaweedfs pulls in the clients of every store it supports.
-module github.com/amikai/testkit/test/upstream/seaweedfs
+module github.com/amikai/antlion/test/upstream/seaweedfs
 
 go 1.27.5
 
-replace github.com/amikai/testkit => ../../../
+replace github.com/amikai/antlion => ../../../
 
 require (
-	github.com/amikai/testkit v0.0.0-00010101000000-000000000000
+	github.com/amikai/antlion v0.0.0-00010101000000-000000000000
 	github.com/seaweedfs/seaweedfs v0.0.0-20261230053717-67b510da7a4c
 	github.com/stretchr/testify v1.12.1
 	google.golang.org/grpc v1.87.0-dev

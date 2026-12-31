@@ -1,4 +1,4 @@
-//go:build !testkit_deadlock
+//go:build !antlion_deadlock
 
 package lock
 

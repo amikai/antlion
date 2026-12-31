@@ -7,7 +7,7 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/amikai/testkit/snmptest"
+	"github.com/amikai/antlion/snmptest"
 )
 
 func Example() {
@@ -15,7 +15,7 @@ func Example() {
 	agent.Start()
 	defer agent.Close()
 
-	agent.Set("1.3.6.1.2.1.1.1.0", snmptest.OctetString("testkit-agent"))
+	agent.Set("1.3.6.1.2.1.1.1.0", snmptest.OctetString("antlion-agent"))
 
 	conn, err := net.DialTimeout("udp", agent.Addr, time.Second)
 	if err != nil {
@@ -53,7 +53,7 @@ func Example() {
 	}
 	fmt.Println(resp.PDUType, resp.ErrorStatus, resp.VarBinds[0].OID, resp.VarBinds[0].Value)
 	// Output:
-	// GetResponse noError 1.3.6.1.2.1.1.1.0 testkit-agent
+	// GetResponse noError 1.3.6.1.2.1.1.1.0 antlion-agent
 }
 
 func ExampleAgent_SetUser() {

@@ -8,7 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/stretchr/testify/require"
 	"github.com/txthinking/socks5"
 )
@@ -71,7 +71,7 @@ func TestTxthinkingServerPassesEOF(t *testing.T) {
 }
 
 func skipTxthinking(t *testing.T, problem string) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in txthinking/socks5 339b044, " + problem)
 	}
 }

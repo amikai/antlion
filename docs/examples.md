@@ -110,4 +110,4 @@ Two limits apply to this test:
 Two other locations in the repository hold package examples and upstream bug tests:
 
 - **Root module GoDoc examples.** [`wiretest/example_test.go`](../wiretest/example_test.go) and the `example_test.go` file in each of the 11 protocol packages (`dnstest`, `modbustest`, `netconftest`, `ntptest`, `radiustest`, `restconftest`, `smtptest`, `snmptest`, `sshtest`, `syslogtest`, and `tacacstest`) contain zero-dependency GoDoc examples that use only the standard library and `golang.org/x`.
-- **Upstream bug regressions.** [`test/upstream`](../test/upstream) holds the full upstream regression suite, and [`BUGS_FOUND.txt`](../BUGS_FOUND.txt) tracks every reported and unreported bug. Open bugs in `test/upstream` stay skipped unless `TESTKIT_UPSTREAM_BUGS` is set.
+- **Upstream bug regressions.** [`test/upstream`](../test/upstream) holds the full upstream regression suite, and [`BUGS_FOUND.txt`](../BUGS_FOUND.txt) tracks every reported and unreported bug. Open bugs in `test/upstream` stay skipped unless `ANTLION_UPSTREAM_BUGS` is set.

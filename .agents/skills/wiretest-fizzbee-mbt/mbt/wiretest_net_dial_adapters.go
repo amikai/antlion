@@ -11,7 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	mbt "github.com/fizzbee-io/fizzbee/mbt/lib/go"
 )
 

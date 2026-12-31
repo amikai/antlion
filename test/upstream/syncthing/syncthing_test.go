@@ -2,7 +2,7 @@
 
 // Syncthing builds outside its own repository only without its web pages:
 //
-//	TESTKIT_UPSTREAM_BUGS=1 go test -tags noassets ./...
+//	ANTLION_UPSTREAM_BUGS=1 go test -tags noassets ./...
 package syncthing_test
 
 import (
@@ -21,7 +21,7 @@ import (
 	"github.com/syncthing/syncthing/lib/protocol"
 	"github.com/syncthing/syncthing/lib/syncthing"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 // These tests run two Syncthing models in one process, each with a real folder
@@ -243,7 +243,7 @@ func (p *pair) waitInSync(t *testing.T) bool {
 
 func skipUpstreamBug(t *testing.T, reason string) {
 	t.Helper()
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in syncthing/syncthing v2.2.0, " + reason)
 	}
 }

@@ -322,7 +322,7 @@ func freePort(t *testing.T) uint16 {
 //	When connectivity returns they converge back into one cluster with one
 //	leader.
 func TestErgoLeaderClusterStaysSplitAfterPartition(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in ergo-services/actor leader v0.3.0, https://github.com/ergo-services/ergo/issues/270: nodes that were cut off for more than 5 seconds never join the election again")
 	}
 	c := startCluster(t, 5)
@@ -350,7 +350,7 @@ func TestErgoLeaderClusterStaysSplitAfterPartition(t *testing.T) {
 //
 // Three nodes are enough for the default MinClusterSize, so this needs seven.
 func TestErgoLeaderPartitionElectsTwoLeaders(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in ergo-services/actor leader v0.3.0, https://github.com/ergo-services/ergo/issues/270: 5 seconds after a partition both sides have a leader")
 	}
 	c := startCluster(t, 7)
@@ -371,7 +371,7 @@ func TestErgoLeaderPartitionElectsTwoLeaders(t *testing.T) {
 //
 // An election timeout is at most 300 milliseconds here.
 func TestErgoLeaderKeepsLeadingWithoutQuorum(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in ergo-services/actor leader v0.3.0, https://github.com/ergo-services/ergo/issues/271: a cut-off leader keeps leading next to the new one while its connections look open")
 	}
 	for _, silent := range []bool{false, true} {

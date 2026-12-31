@@ -16,8 +16,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/amikai/testkit/internal/lock"
-	"github.com/amikai/testkit/wiretest/internal/core"
+	"github.com/amikai/antlion/internal/lock"
+	"github.com/amikai/antlion/wiretest/internal/core"
 )
 
 const (

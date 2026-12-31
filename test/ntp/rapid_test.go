@@ -13,8 +13,8 @@ import (
 	"github.com/beevik/ntp"
 	"pgregory.net/rapid"
 
-	"github.com/amikai/testkit/ntptest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/ntptest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 type ntpHookMode uint8

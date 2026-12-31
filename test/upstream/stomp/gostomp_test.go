@@ -9,7 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/go-stomp/stomp/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,7 +21,7 @@ import (
 // such as RcvReceiptTimeout. When heartbeats are disabled (0,0),
 // CommitWithReceipt hangs forever even when RcvReceiptTimeout is set.
 func TestGoStompCommitWithReceiptRespectsRcvReceiptTimeout(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in go-stomp/stomp v3.2.1, not reported yet: Conn.sendFrame uses heartbeat writeTimeout instead of RcvReceiptTimeout and hangs when heartbeats are 0,0")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -63,7 +63,7 @@ func TestGoStompCommitWithReceiptRespectsRcvReceiptTimeout(t *testing.T) {
 // Connect checks only that the server's version is any supported version, not
 // that it was in AcceptVersion.
 func TestGoStompConnectEnforcesAcceptVersion(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in go-stomp/stomp v3.2.1, not reported yet: Connect ignores ConnOpt.AcceptVersion when validating the server's CONNECTED version")
 	}
 	serverConn, clientConn := wiretest.NewPipePair()
@@ -91,7 +91,7 @@ func TestGoStompConnectEnforcesAcceptVersion(t *testing.T) {
 // Disconnect re-acquires closeMutex, and Disconnect returns nil instead of
 // surfacing the error.
 func TestGoStompDisconnectSurfacesServerError(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in go-stomp/stomp v3.2.1, not reported yet: Disconnect swallows server ERROR frames and returns nil")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -122,7 +122,7 @@ func TestGoStompDisconnectSurfacesServerError(t *testing.T) {
 // and 116) MUST be treated as a fatal protocol error." frame.Reader accepts
 // undefined escape sequences without returning an error.
 func TestGoStompUndefinedEscapeRejected(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in go-stomp/stomp v3.2.1, not reported yet: frame.Reader accepts undefined escape sequences such as \\t")
 	}
 	serverConn, clientConn := wiretest.NewPipePair()

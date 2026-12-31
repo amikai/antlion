@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/internal/leaktest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/internal/leaktest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func TestMain(m *testing.M) {

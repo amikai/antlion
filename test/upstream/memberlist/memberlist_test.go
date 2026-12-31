@@ -14,7 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/hashicorp/memberlist"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -187,7 +187,7 @@ func shutdownAll(members ...*memberlist.Memberlist) {
 // frozen process, blocks the caller for as long as the connection lives.
 // SendReliable takes no context, so the caller cannot end it either.
 func TestMemberlistSendReliableTimeout(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/hashicorp/memberlist/issues/393")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -234,7 +234,7 @@ func TestMemberlistSendReliableLargeMessage(t *testing.T) {
 		{"one byte over the limit", limit + 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.size > limit && os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+			if tt.size > limit && os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 				t.Skip("upstream bug: https://github.com/hashicorp/memberlist/issues/394")
 			}
 			synctest.Test(t, func(t *testing.T) {
@@ -264,7 +264,7 @@ func TestMemberlistSendReliableLargeMessage(t *testing.T) {
 // SendReliable succeeds as soon as the local side has taken the bytes. Here the
 // connection is reset before the receiver has read the whole message.
 func TestMemberlistSendReliableReset(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in hashicorp/memberlist v0.7.0, not reported yet: SendReliable returns no error when the connection breaks before the message arrives")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -309,7 +309,7 @@ func (b broadcast) UniqueBroadcast()                      {}
 func TestMemberlistPiggybackManyBroadcasts(t *testing.T) {
 	for _, count := range []int{254, 255} { // the ping or ack itself is one more message
 		t.Run(fmt.Sprintf("%d broadcasts", count), func(t *testing.T) {
-			if count > 254 && os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+			if count > 254 && os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 				t.Skip("upstream bug in hashicorp/memberlist v0.7.0, not reported yet: a ping or ack that carries more than 254 broadcasts is corrupt, and all of them are lost")
 			}
 			synctest.Test(t, func(t *testing.T) {
@@ -361,7 +361,7 @@ func TestMemberlistPiggybackManyBroadcasts(t *testing.T) {
 // themselves. Until the scores recover, a probe that fails waits longer before it
 // gives up, up to four times here. Probes that succeed are not slower.
 func TestMemberlistNackTooLate(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in hashicorp/memberlist v0.7.0, not reported yet: nacks arrive after the probe has ended, so healthy members lower their own health when another one dies")
 	}
 	for _, tt := range []struct {

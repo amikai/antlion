@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/smtptest"
+	"github.com/amikai/antlion/smtptest"
 )
 
 type wire struct {

@@ -21,9 +21,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/internal/nettest"
-	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/internal/nettest"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func exchangeUDP(t testing.TB, addr string, wire []byte) []byte {

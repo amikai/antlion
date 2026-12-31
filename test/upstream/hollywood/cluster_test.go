@@ -149,7 +149,7 @@ func cutConnections(t *testing.T, addr string) {
 // cluster stays split until a restart, and that an actor that still runs on the
 // removed member can be activated a second time.
 func TestHollywoodClusterMemberIsLostAfterOneBrokenConnection(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in anthdm/hollywood v1.0.5, https://github.com/anthdm/hollywood/issues/217: a member never returns to the member list after one broken connection")
 	}
 	nodes := startCluster(t, "A", "B", "C")
@@ -167,7 +167,7 @@ func TestHollywoodClusterMemberIsLostAfterOneBrokenConnection(t *testing.T) {
 // requests are handled afterwards, so both actors run without any member
 // knowing about them.
 func TestHollywoodClusterActivationsOnEachOtherFail(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in anthdm/hollywood v1.0.5, https://github.com/anthdm/hollywood/issues/218: two members that activate actors on each other both get nil, and the actors run unlisted")
 	}
 	nodes := startCluster(t, "A", "B")
@@ -195,7 +195,7 @@ func TestHollywoodClusterActivationsOnEachOtherFail(t *testing.T) {
 // The docs do not say what happens. The source has the rule "Make sure actors
 // are unique across the whole cluster", which holds only one after the other.
 func TestHollywoodClusterActivatesOneIDTwice(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in anthdm/hollywood v1.0.5, not reported yet: two members that activate one ID at the same moment get two actors")
 	}
 	nodes := startCluster(t, "A", "B")

@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/internal/lock"
-	"github.com/amikai/testkit/internal/nettest"
-	"github.com/amikai/testkit/internal/tlstest"
+	"github.com/amikai/antlion/internal/lock"
+	"github.com/amikai/antlion/internal/nettest"
+	"github.com/amikai/antlion/internal/tlstest"
 )
 
 // Unit provides an isolated data-table view for a specific MBAP UnitID on a
@@ -480,7 +480,7 @@ func (s *Server) Clear() {
 
 // SetDeviceIdentification replaces the Read Device Identification (FC 0x2B /
 // MEI 0x0E) object map. Pass nil to restore the default Basic identification
-// (`0x00`: `"testkit"`, `0x01`: `"modbustest"`, `0x02`: `"v1.0"`). Panics if
+// (`0x00`: `"antlion"`, `0x01`: `"modbustest"`, `0x02`: `"v1.0"`). Panics if
 // any object value exceeds [MaxDeviceIDObjectLen] (244 bytes).
 func (s *Server) SetDeviceIdentification(objects map[uint8]string) {
 	s.mu.Lock()

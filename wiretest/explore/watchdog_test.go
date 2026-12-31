@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/internal/leaktest"
-	"github.com/amikai/testkit/wiretest/explore"
+	"github.com/amikai/antlion/internal/leaktest"
+	"github.com/amikai/antlion/wiretest/explore"
 )
 
 func callerLine(skip int) int {

@@ -35,7 +35,7 @@ func TestJetStreamContextCancelWithBacklog(t *testing.T) {
 		{name: "backlog", backlog: 100},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.backlog > 1 && os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+			if tt.backlog > 1 && os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 				t.Skip("upstream bug in ThreeDotsLabs/watermill-nats v2.2.0, https://github.com/ThreeDotsLabs/watermill/issues/731: cancelling the context of a jetstream subscription with buffered messages panics with a send on a closed channel")
 			}
 			url := startNATS(t, "topic")
@@ -108,7 +108,7 @@ func TestNATSTrackMsgIDConcurrentPublish(t *testing.T) {
 		{name: "spare capacity", spare: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.spare > 0 && os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+			if tt.spare > 0 && os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 				t.Skip("upstream bug in ThreeDotsLabs/watermill-nats v2.2.0, not reported yet: concurrent Publish calls mix up their message IDs, and the server drops messages as duplicates")
 			}
 			url := startNATS(t, "topic")
@@ -159,7 +159,7 @@ func TestNATSCloseAfterFailedSubscribe(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			missing := tt.topic == "missing"
-			if missing && os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+			if missing && os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 				t.Skip("upstream bug in ThreeDotsLabs/watermill-nats v2.2.0, not reported yet: after a failed Subscribe, Close times out and leaves the connection open")
 			}
 			nc, err := nats.Connect(startNATS(t, "topic"))

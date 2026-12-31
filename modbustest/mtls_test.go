@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/internal/tlstest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/internal/tlstest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func exchangeModbusFrame(t *testing.T, conn net.Conn, txID uint16, unitID uint8, fn FunctionCode, data []byte) Frame {

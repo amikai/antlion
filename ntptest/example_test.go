@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/amikai/testkit/ntptest"
+	"github.com/amikai/antlion/ntptest"
 )
 
 func Example() {

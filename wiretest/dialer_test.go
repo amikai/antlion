@@ -15,7 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func serveDialerTCP(wg *sync.WaitGroup, ln *wiretest.StreamListener, reply func(net.Conn) string) {

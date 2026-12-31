@@ -10,7 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/emersion/go-milter"
 	"github.com/stretchr/testify/require"
 )
@@ -45,7 +45,7 @@ func TestGoMilterFailedNegotiationClosesConn(t *testing.T) {
 // "If OptSkip was specified during negotiation, caller should be ready to handle
 // return ActSkip and stop sending body chunks if it is returned."
 func TestGoMilterSkip(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in emersion/go-milter v0.5.0, https://github.com/emersion/go-milter/issues/41: the client fails when the milter answers a body chunk with SMFIR_SKIP, although it negotiated OptSkip")
 	}
 	run(t, func(t *testing.T, vnet *wiretest.Net, ln net.Listener) {

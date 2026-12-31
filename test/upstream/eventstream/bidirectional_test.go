@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
@@ -28,7 +28,7 @@ const notReported = "not reported yet"
 
 func skipBidirectionalBug(t *testing.T, issue, symptom string) {
 	t.Helper()
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in aws/aws-sdk-go-v2 service/bedrockruntime v1.66.3, " + issue + ": " + symptom)
 	}
 }

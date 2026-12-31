@@ -13,7 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/awslabs/soci-snapshotter/config"
 	"github.com/awslabs/soci-snapshotter/fs/remote"
 	"github.com/awslabs/soci-snapshotter/service/resolver"
@@ -27,7 +27,7 @@ import (
 
 func skipUpstreamBug(t *testing.T, symptom string) {
 	t.Helper()
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in awslabs/soci-snapshotter v0.16.1, https://github.com/awslabs/soci-snapshotter/issues/2164: " + symptom)
 	}
 }

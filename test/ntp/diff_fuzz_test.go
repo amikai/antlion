@@ -12,7 +12,7 @@ import (
 
 	"github.com/beevik/ntp"
 
-	"github.com/amikai/testkit/ntptest"
+	"github.com/amikai/antlion/ntptest"
 )
 
 type memNTPConn struct {

@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tmaxmax/go-sse"
 
-	"github.com/amikai/testkit/restconftest"
+	"github.com/amikai/antlion/restconftest"
 )
 
 func TestGoSSEAndEventsourceInteropViaFlush(t *testing.T) {

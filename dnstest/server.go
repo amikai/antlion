@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/internal/lock"
-	"github.com/amikai/testkit/internal/nettest"
-	"github.com/amikai/testkit/internal/tlstest"
+	"github.com/amikai/antlion/internal/lock"
+	"github.com/amikai/antlion/internal/nettest"
+	"github.com/amikai/antlion/internal/tlstest"
 )
 
 type transportMode uint8
@@ -410,7 +410,7 @@ type contextDialer interface {
 // HTTPClient returns an [*http.Client] configured for DNS-over-HTTPS requests
 // against [Server.URL], trusting [Server.ClientTLSConfig] (with HTTP/2 enabled
 // when TLS is active) and dialing through [Server.Listener] when it implements
-// DialContext (such as a [github.com/amikai/testkit/wiretest] virtual listener).
+// DialContext (such as a [github.com/amikai/antlion/wiretest] virtual listener).
 func (s *Server) HTTPClient() *http.Client {
 	tlsCfg := s.ClientTLSConfig()
 	s.mu.Lock()

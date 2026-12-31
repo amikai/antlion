@@ -13,7 +13,7 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/alicebob/miniredis/v2/server"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/hibiken/asynq"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
@@ -117,7 +117,7 @@ func TestAsynqEnqueueShortStall(t *testing.T) {
 // uniqueness lock of the first one, so Enqueue returns one of these errors for a
 // task that is in the queue and will run. Here the task ID is a random UUID.
 func TestAsynqEnqueueLongStall(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in hibiken/asynq v0.26.0, https://github.com/hibiken/asynq/issues/1210: Enqueue returns ErrTaskIDConflict or ErrDuplicateTask for a task that it did enqueue, if Redis stalls for longer than the read timeout")
 	}
 	t.Run("random ID", func(t *testing.T) { testAsynqEnqueue(t, 6*time.Second) })
@@ -170,7 +170,7 @@ func TestAsynqDequeueShortStall(t *testing.T) {
 // MaxRetry(0) it goes to the archive, although its handler never ran. With
 // retries left it runs later, but has lost one of them.
 func TestAsynqDequeueLongStall(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in hibiken/asynq v0.26.0, https://github.com/hibiken/asynq/issues/1209: a task with MaxRetry(0) is archived without ever running, if Redis stalls for longer than the read timeout while a server takes it")
 	}
 	// An idle server asks for a task every 0.5 to 1.5 seconds, at random. The
@@ -252,7 +252,7 @@ func TestAsynqSubscribe(t *testing.T) {
 // peer goes silent at that moment, the server never subscribes again: tasks run
 // as usual, but CancelProcessing has no effect and Shutdown blocks.
 func TestAsynqSubscribeSilent(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in hibiken/asynq v0.26.0, not reported yet: a lost reply to SUBSCRIBE at startup disables CancelProcessing and makes Shutdown block for as long as the connection stays open")
 	}
 	var lost atomic.Bool
@@ -264,7 +264,7 @@ func TestAsynqSubscribeSilent(t *testing.T) {
 // ErrTaskIDConflict takes the uniqueness lock first and leaves it behind, so the
 // next Enqueue is refused although there is no other task with that payload.
 func TestAsynqUniqueLockAfterConflict(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in hibiken/asynq v0.26.0, https://github.com/hibiken/asynq/issues/1211: an Enqueue that fails with ErrTaskIDConflict leaves its uniqueness lock, which blocks the task until the TTL is over")
 	}
 	testAsynq(t, nil, func(t *testing.T, vnet *wiretest.Net) {

@@ -17,8 +17,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/smtptest"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/smtptest"
+	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func TestBlackboxExporterProbeTCPSMTPInterop(t *testing.T) {

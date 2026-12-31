@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	clientv3 "go.etcd.io/etcd/client/v3"
@@ -25,7 +25,7 @@ const notReported = "not reported yet"
 // skipUpstreamBug takes the link of the upstream issue, or notReported.
 func skipUpstreamBug(t *testing.T, issue, symptom string) {
 	t.Helper()
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in etcd-io/etcd client/v3 v3.7.5, " + issue + ": " + symptom)
 	}
 }

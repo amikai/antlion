@@ -8,7 +8,7 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/amikai/testkit/wiretest/internal/streamctl"
+	"github.com/amikai/antlion/wiretest/internal/streamctl"
 )
 
 // ErrDisconnected is returned when a connection is torn down by an injected

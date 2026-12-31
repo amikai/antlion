@@ -10,8 +10,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/amikai/testkit/internal/nettest"
-	"github.com/amikai/testkit/internal/tlstest"
+	"github.com/amikai/antlion/internal/nettest"
+	"github.com/amikai/antlion/internal/tlstest"
 )
 
 // MaxDeviceIDObjectLen is the maximum single object value length (244 bytes)
@@ -338,7 +338,7 @@ type serverCore struct {
 
 func defaultDeviceIdentification() map[uint8]string {
 	return map[uint8]string{
-		0x00: "testkit",
+		0x00: "antlion",
 		0x01: "modbustest",
 		0x02: "v1.0",
 	}

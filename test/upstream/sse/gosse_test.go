@@ -8,7 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tmaxmax/go-sse"
@@ -18,7 +18,7 @@ import (
 // this is 5 seconds, after 5 seconds the client will stop retrying." The hour
 // in which the connection worked is not time spent on retries.
 func TestGoSSERetryAfterLongConnection(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in tmaxmax/go-sse v0.12.0, https://github.com/tmaxmax/go-sse/issues/68: MaxElapsedTime counts the time while connected, so a long-lived connection is never retried")
 	}
 	synctest.Test(t, func(t *testing.T) {

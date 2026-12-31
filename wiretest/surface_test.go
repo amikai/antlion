@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 type surfaceAuditSpec struct {

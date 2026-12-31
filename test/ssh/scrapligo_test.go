@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/sshtest"
+	"github.com/amikai/antlion/sshtest"
 )
 
 const (

@@ -16,8 +16,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/snmptest"
-	"github.com/amikai/testkit/test/internal/clitest"
+	"github.com/amikai/antlion/snmptest"
+	"github.com/amikai/antlion/test/internal/clitest"
 )
 
 func dropSNMPEnv(key string) bool {
@@ -70,7 +70,7 @@ func TestNetSNMPGetInterop(t *testing.T) {
 		)
 		assert.Equal(t, 0, res.ExitCode, res.Output)
 		assert.Contains(t, res.Output, dotOID(oidSysDescr))
-		assert.Contains(t, res.Output, "testkit-snmp-agent")
+		assert.Contains(t, res.Output, "antlion-snmp-agent")
 		assert.Contains(t, res.Output, "INTEGER: -42")
 	})
 
@@ -170,7 +170,7 @@ func TestNetSNMPGetInterop(t *testing.T) {
 				args = append(args, "-On", "-r", "0", "-t", "1", snmpTarget(agent.Addr), dotOID(oidSysDescr))
 				res := runSNMPCmd(t, bin, args...)
 				assert.Equal(t, 0, res.ExitCode, res.Output)
-				assert.Contains(t, res.Output, "testkit-snmp-agent")
+				assert.Contains(t, res.Output, "antlion-snmp-agent")
 			})
 		}
 	})
@@ -200,7 +200,7 @@ func TestNetSNMPGetInterop(t *testing.T) {
 			dotOID(oidSysDescr),
 		)
 		assert.Equal(t, 0, res.ExitCode, res.Output)
-		assert.Contains(t, res.Output, "testkit-snmp-agent")
+		assert.Contains(t, res.Output, "antlion-snmp-agent")
 	})
 
 	t.Run("v3_aes192_aes256", func(t *testing.T) {
@@ -251,7 +251,7 @@ func TestNetSNMPGetInterop(t *testing.T) {
 				dotOID(oidSysDescr),
 			)
 			assert.Equal(t, 0, res.ExitCode, res.Output)
-			assert.Contains(t, res.Output, "testkit-snmp-agent")
+			assert.Contains(t, res.Output, "antlion-snmp-agent")
 		}
 	})
 }
@@ -376,7 +376,7 @@ func TestNetSNMPSetInterop(t *testing.T) {
 		assert.NotEqual(t, 0, roRes.ExitCode, roRes.Output)
 		gotDescr, ok := agent.Get(oidSysDescr)
 		require.True(t, ok)
-		assert.Equal(t, "testkit-snmp-agent", gotDescr.String())
+		assert.Equal(t, "antlion-snmp-agent", gotDescr.String())
 
 		commRes := runSNMPCmd(t, bin,
 			"-v", "1", "-c", testReadCommunity, "-On", "-r", "0", "-t", "1",

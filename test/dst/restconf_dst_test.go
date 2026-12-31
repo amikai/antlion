@@ -22,8 +22,8 @@ import (
 
 	"pgregory.net/rapid"
 
-	"github.com/amikai/testkit/restconftest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/restconftest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 type restconfSimResult struct {

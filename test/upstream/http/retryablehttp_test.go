@@ -27,7 +27,7 @@ func (r *trackingReadCloser) Close() error               { r.closed.Add(1); retu
 // values (such as *os.File) in io.NopCloser and reads io.Reader values with
 // io.ReadAll without closing them, so StandardClient never closes the body.
 func TestRetryableHTTPStandardClientNeverClosesBody(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in hashicorp/go-retryablehttp v0.7.8, https://github.com/hashicorp/go-retryablehttp/issues/314: StandardClient and RoundTripper never close the request body")
 	}
 

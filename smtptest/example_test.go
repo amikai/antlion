@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/amikai/testkit/smtptest"
+	"github.com/amikai/antlion/smtptest"
 )
 
 func Example() {

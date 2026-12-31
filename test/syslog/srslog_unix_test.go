@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/syslogtest"
+	"github.com/amikai/antlion/syslogtest"
 )
 
 func TestSrslogUnixInterop(t *testing.T) {

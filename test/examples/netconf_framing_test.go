@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/netconftest"
+	"github.com/amikai/antlion/netconftest"
 	"github.com/scrapli/scrapligo/driver/netconf"
 	"github.com/scrapli/scrapligo/driver/options"
 	"github.com/scrapli/scrapligo/transport"

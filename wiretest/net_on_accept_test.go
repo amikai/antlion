@@ -12,7 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func assertNetAndListenerStats(t *testing.T, vnet *wiretest.Net, ln *wiretest.StreamListener, want wiretest.StreamStats) {

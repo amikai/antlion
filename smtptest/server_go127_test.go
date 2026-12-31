@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/amikai/testkit/smtptest"
+	"github.com/amikai/antlion/smtptest"
 )
 
 func TestMessageTLSSnapshotIsDetached(t *testing.T) {

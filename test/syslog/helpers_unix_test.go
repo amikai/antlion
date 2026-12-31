@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/syslogtest"
+	"github.com/amikai/antlion/syslogtest"
 )
 
 // shortSocketDir avoids exceeding the ~104-byte Unix sun_path limit when t.TempDir is long.

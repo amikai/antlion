@@ -11,11 +11,11 @@ import (
 
 	svmodbus "github.com/simonvetter/modbus"
 
-	"github.com/amikai/testkit/modbustest"
+	"github.com/amikai/antlion/modbustest"
 )
 
 func TestSimonVetterWriteBytesMutatesCallerSlice(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in github.com/simonvetter/modbus (client.go:879-896): WriteBytes and WriteRawBytes mutate caller's input byte slice and spare capacity in place")
 	}
 
@@ -54,7 +54,7 @@ func TestSimonVetterWriteBytesMutatesCallerSlice(t *testing.T) {
 }
 
 func TestSimonVetterReadUint32sQuantityUint16Overflow(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in github.com/simonvetter/modbus (client.go:440,468,496,524): ReadUint32s/ReadFloat32s/ReadUint64s/ReadFloat64s overflow uint16 quantity multiplication and bypass >125 check")
 	}
 

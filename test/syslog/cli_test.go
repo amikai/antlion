@@ -11,8 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/syslogtest"
-	"github.com/amikai/testkit/test/internal/clitest"
+	"github.com/amikai/antlion/syslogtest"
+	"github.com/amikai/antlion/test/internal/clitest"
 )
 
 func TestPythonSysLogHandlerInterop(t *testing.T) {

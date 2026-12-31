@@ -1,12 +1,12 @@
 // A module of its own: chisel brings modules that the other tests do not need.
-module github.com/amikai/testkit/test/upstream/chisel
+module github.com/amikai/antlion/test/upstream/chisel
 
 go 1.27.5
 
-replace github.com/amikai/testkit => ../../../
+replace github.com/amikai/antlion => ../../../
 
 require (
-	github.com/amikai/testkit v0.0.0-00010101000000-000000000000
+	github.com/amikai/antlion v0.0.0-00010101000000-000000000000
 	github.com/jpillora/chisel v1.13.1
 	github.com/stretchr/testify v1.12.1
 )

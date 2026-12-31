@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/edgenesis/shifu/pkg/deviceshifu/deviceshifutcp"
 )
 

@@ -1,6 +1,6 @@
 // A module of its own: Centrifugo is a server and pulls in many modules that
 // the other tests do not need.
-module github.com/amikai/testkit/test/upstream/centrifugo
+module github.com/amikai/antlion/test/upstream/centrifugo
 
 go 1.27.5
 

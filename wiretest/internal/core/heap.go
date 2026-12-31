@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/antlion/internal/lock"
 )
 
 // Event is a single timestamped item ordered deterministically by (At, Seq).

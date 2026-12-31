@@ -12,9 +12,9 @@ import (
 
 	gridx "github.com/grid-x/modbus"
 
-	"github.com/amikai/testkit/modbustest"
-	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/modbustest"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func TestGridXModbusInterop(t *testing.T) {
@@ -36,7 +36,7 @@ func TestGridXModbusInterop(t *testing.T) {
 		srv.SetHoldingRegisters(100, 0x1234, 0x5678, 0x9ABC)
 		srv.SetInputRegisters(200, 0xCAFE, 0xBABE)
 		srv.SetDeviceIdentification(map[uint8]string{
-			0x00: "testkit",
+			0x00: "antlion",
 			0x01: "modbustest",
 			0x02: "v0.6.0",
 			0x03: "https://example.invalid",
@@ -116,7 +116,7 @@ func TestGridXModbusInterop(t *testing.T) {
 
 		// FC 0x2B / 0x0E ReadDeviceIdentification (Basic + MoreFollows=0xFF Extended pagination)
 		basicObjs, err := cli.ReadDeviceIdentification(ctx, gridx.ReadDeviceIDCodeBasic)
-		if err != nil || string(basicObjs[0x00]) != "testkit" || string(basicObjs[0x02]) != "v0.6.0" {
+		if err != nil || string(basicObjs[0x00]) != "antlion" || string(basicObjs[0x02]) != "v0.6.0" {
 			t.Fatalf("ReadDeviceIdentification(Basic) = (%v, %v)", basicObjs, err)
 		}
 		extObjs, err := cli.ReadDeviceIdentification(ctx, gridx.ReadDeviceIDCodeExtended)

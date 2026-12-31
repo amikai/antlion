@@ -115,16 +115,16 @@ Before you report such a finding, look for a caller. We found no feature of miho
 
 ## Running the tests
 
-The bugs are open, so their tests are skipped by default. Set `TESTKIT_UPSTREAM_BUGS` to see them fail:
+The bugs are open, so their tests are skipped by default. Set `ANTLION_UPSTREAM_BUGS` to see them fail:
 
 ```sh
-TESTKIT_UPSTREAM_BUGS=1 go -C test/upstream/netconn test -v -run 'TestZgrab2|TestBfe|TestMihomo' .
+ANTLION_UPSTREAM_BUGS=1 go -C test/upstream/netconn test -v -run 'TestZgrab2|TestBfe|TestMihomo' .
 ```
 
 To see one check of `nettest` fail, name the network, the library and the check:
 
 ```sh
-TESTKIT_UPSTREAM_BUGS=1 go -C test/upstream/netconn test -v -run 'TestNettest/segmented/mihomo-obfs/PingPong' .
+ANTLION_UPSTREAM_BUGS=1 go -C test/upstream/netconn test -v -run 'TestNettest/segmented/mihomo-obfs/PingPong' .
 ```
 
 Do not run all of `TestNettest` with the variable set. Several checks hang, and `nettest` stops each of them only after a minute.

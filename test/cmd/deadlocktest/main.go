@@ -17,7 +17,7 @@ import (
 	"unicode"
 )
 
-const deadlockTag = "testkit_deadlock"
+const deadlockTag = "antlion_deadlock"
 
 var goTestValueFlags = map[string]bool{
 	"C":                    true,
@@ -92,7 +92,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return 1
 	}
 
-	tmpDir, err := os.MkdirTemp("", "testkit-deadlock-*")
+	tmpDir, err := os.MkdirTemp("", "antlion-deadlock-*")
 	if err != nil {
 		fmt.Fprintf(stderr, "deadlocktest: create temp dir: %v\n", err)
 		return 1

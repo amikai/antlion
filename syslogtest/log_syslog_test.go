@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/syslogtest"
+	"github.com/amikai/antlion/syslogtest"
 )
 
 func shortSocketDir(t *testing.T) string {

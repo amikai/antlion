@@ -1,11 +1,11 @@
 ---
 name: waitfor-notification
-description: Formally verifies the cross-package WaitFor* notification protocol across all 12 servers in testkit's 11 protocol packages (broadcast close-before-replace, lock-coupled channel snapshot, generation-based cursor reset, out-of-order Seq seen-map scanning, ctx.Done rescan priority, and waiter liveness) with TLA+ (TLC). Use whenever editing or reviewing any server's WaitFor*, Reset*, Close, failServe, broadcastLocked, waitChanLocked, or record path.
+description: Formally verifies the cross-package WaitFor* notification protocol across all 12 servers in antlion's 11 protocol packages (broadcast close-before-replace, lock-coupled channel snapshot, generation-based cursor reset, out-of-order Seq seen-map scanning, ctx.Done rescan priority, and waiter liveness) with TLA+ (TLC). Use whenever editing or reviewing any server's WaitFor*, Reset*, Close, failServe, broadcastLocked, waitChanLocked, or record path.
 ---
 
 # Cross-Package WaitFor\* Notification Protocol Verification
 
-Checks the concurrent notification, generation-reset, out-of-order scanning, and cancellation protocol shared across all 12 servers in `testkit`'s 11 protocol packages with TLA+ (`TLC` `v1.7.4`) against synchronization facts extracted directly from the Go AST.
+Checks the concurrent notification, generation-reset, out-of-order scanning, and cancellation protocol shared across all 12 servers in `antlion`'s 11 protocol packages with TLA+ (`TLC` `v1.7.4`) against synchronization facts extracted directly from the Go AST.
 
 ## Coverage and Sync Record
 

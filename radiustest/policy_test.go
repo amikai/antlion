@@ -7,8 +7,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/radiustest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/radiustest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func TestServerRequireMessageAuthenticatorBeforeStart(t *testing.T) {

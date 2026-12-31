@@ -18,13 +18,13 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/dnstest"
-	"github.com/amikai/testkit/internal/leaktest"
-	"github.com/amikai/testkit/modbustest"
-	"github.com/amikai/testkit/snmptest"
-	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/explore"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/dnstest"
+	"github.com/amikai/antlion/internal/leaktest"
+	"github.com/amikai/antlion/modbustest"
+	"github.com/amikai/antlion/snmptest"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/explore"
+	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func TestModbusTCPFailBeforeVsFailAfterAndArmedConnDrop(t *testing.T) {
@@ -2904,8 +2904,8 @@ func TestWrapConnFaultAttributionSkipsWiretestSubpackages(t *testing.T) {
 	if !strings.HasSuffix(ev.File, "net_stream_test.go") {
 		t.Fatalf("injected fault attributed to %s:%d (%s), want net_stream_test.go", ev.File, ev.Line, ev.Func)
 	}
-	if strings.HasPrefix(ev.Func, "github.com/amikai/testkit/wiretest/wrap.") ||
-		strings.HasPrefix(ev.Func, "github.com/amikai/testkit/wiretest/internal/") {
+	if strings.HasPrefix(ev.Func, "github.com/amikai/antlion/wiretest/wrap.") ||
+		strings.HasPrefix(ev.Func, "github.com/amikai/antlion/wiretest/internal/") {
 		t.Fatalf("injected fault blamed internal wiretest subpackage frame %q", ev.Func)
 	}
 }

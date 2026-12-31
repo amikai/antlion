@@ -27,8 +27,8 @@ import (
 	"github.com/gosnmp/gosnmp"
 	"pgregory.net/rapid"
 
-	"github.com/amikai/testkit/snmptest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/snmptest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 const (

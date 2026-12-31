@@ -12,7 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/stretchr/testify/require"
 	"github.com/wagslane/go-rabbitmq"
 )
@@ -24,7 +24,7 @@ import (
 // connection, and the new one is not blocked. Each Publish then fails without
 // sending anything until the publisher is replaced.
 func TestGoRabbitMQPublishAfterBlockedConnectionDrops(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in wagslane/go-rabbitmq v0.16.1, https://github.com/wagslane/go-rabbitmq/issues/251: a publisher that was blocked when its connection dropped returns ErrPublishBlocked forever")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -53,7 +53,7 @@ func TestGoRabbitMQPublishAfterBlockedConnectionDrops(t *testing.T) {
 // The managers left behind cannot be stopped, so this test uses the real clock: a
 // synctest bubble would panic instead of reporting the failure.
 func TestGoRabbitMQFailedPublisherClosesChannel(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in wagslane/go-rabbitmq v0.16.1, https://github.com/wagslane/go-rabbitmq/issues/252: each failed NewPublisher leaves a channel open")
 	}
 	broker, conn := newRabbitMQ(t)
@@ -76,7 +76,7 @@ func TestGoRabbitMQFailedPublisherClosesChannel(t *testing.T) {
 // exchange again. The confirmations of messages published in between are dropped, so
 // an application that waits for them never learns that the broker has the messages.
 func TestGoRabbitMQConfirmationsAfterReconnect(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in wagslane/go-rabbitmq v0.16.1, not reported yet: confirmations of messages published right after a reconnect never reach NotifyPublish")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -113,7 +113,7 @@ func TestGoRabbitMQConfirmationsAfterReconnect(t *testing.T) {
 // as a message published later, so an application marks a message as stored that the
 // broker may never have received.
 func TestGoRabbitMQConfirmationReconnectionCount(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in wagslane/go-rabbitmq v0.16.1, not reported yet: a confirmation from before a reconnect is delivered with the new ReconnectionCount")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -160,7 +160,7 @@ func TestGoRabbitMQConfirmationReconnectionCount(t *testing.T) {
 // This is a race, hence the many attempts. They use the real clock, because Close
 // waits on a mutex, and that stops the clock of a synctest bubble.
 func TestGoRabbitMQCloseWaitsForHandler(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in wagslane/go-rabbitmq v0.16.1, https://github.com/wagslane/go-rabbitmq/issues/253: Consumer.Close sometimes returns while a handler is running")
 	}
 	_, conn := newRabbitMQ(t)

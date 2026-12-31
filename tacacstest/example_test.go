@@ -7,7 +7,7 @@ import (
 	"net"
 	"time"
 
-	"github.com/amikai/testkit/tacacstest"
+	"github.com/amikai/antlion/tacacstest"
 )
 
 func Example() {

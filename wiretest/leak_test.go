@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/internal/leaktest"
-	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/internal/leaktest"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func TestMain(m *testing.M) {

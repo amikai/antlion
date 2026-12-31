@@ -20,15 +20,15 @@ import (
 )
 
 // These tests run the real Centrifugo server, built from the version in
-// go.mod, on a real PostgreSQL 16 or later. TESTKIT_POSTGRES_DSN is the URL of
+// go.mod, on a real PostgreSQL 16 or later. ANTLION_POSTGRES_DSN is the URL of
 // a server where the tests may create databases.
 func skipUpstreamBug(t *testing.T, issue string) {
 	t.Helper()
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skipf("upstream bug: %s", issue)
 	}
-	if os.Getenv("TESTKIT_POSTGRES_DSN") == "" {
-		t.Skip("TESTKIT_POSTGRES_DSN is not set")
+	if os.Getenv("ANTLION_POSTGRES_DSN") == "" {
+		t.Skip("ANTLION_POSTGRES_DSN is not set")
 	}
 }
 
@@ -43,13 +43,13 @@ type centrifugo struct {
 // database. It returns the URL of that database too.
 func newCentrifugo(t *testing.T) (*centrifugo, string) {
 	t.Helper()
-	admin, err := pgx.Connect(t.Context(), os.Getenv("TESTKIT_POSTGRES_DSN"))
+	admin, err := pgx.Connect(t.Context(), os.Getenv("ANTLION_POSTGRES_DSN"))
 	require.NoError(t, err)
 	defer func() { _ = admin.Close(t.Context()) }()
-	name := fmt.Sprintf("testkit_centrifugo_%d", time.Now().UnixNano())
+	name := fmt.Sprintf("antlion_centrifugo_%d", time.Now().UnixNano())
 	_, err = admin.Exec(t.Context(), "CREATE DATABASE "+name)
 	require.NoError(t, err)
-	dsn, err := url.Parse(os.Getenv("TESTKIT_POSTGRES_DSN"))
+	dsn, err := url.Parse(os.Getenv("ANTLION_POSTGRES_DSN"))
 	require.NoError(t, err)
 	dsn.Path = "/" + name
 

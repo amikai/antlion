@@ -52,7 +52,7 @@ func hangingExec(closed chan<- struct{}) func(ssh.Channel, <-chan *ssh.Request) 
 
 // RunContext does not return its session, so only goph can close it.
 func TestGophRunContextClosesSession(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/melbahja/goph/issues/84")
 	}
 	closed := make(chan struct{})
@@ -73,7 +73,7 @@ func TestGophRunContextClosesSession(t *testing.T) {
 
 // GoDoc of Cmd.Cancel: "Cancel is called when Context is done."
 func TestGophStartContext(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/melbahja/goph/issues/83")
 	}
 	closed := make(chan struct{})
@@ -126,7 +126,7 @@ func (f failingCloseFile) Close() error {
 }
 
 func TestGophUploadCloseError(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/melbahja/goph/issues/82")
 	}
 	handlers := sftp.InMemHandler()

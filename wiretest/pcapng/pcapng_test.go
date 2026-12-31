@@ -11,8 +11,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/pcapng"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/pcapng"
 )
 
 type parsedBlock struct {

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/pkg/sftp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,7 +20,7 @@ import (
 // directly without setting ctx/cancelCtx, leaving r.Context() as
 // context.Background() forever.
 func TestPkgSFTPRequestServerContextCanceled(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/pkg/sftp/issues/729")
 	}
 	serverConn, clientConn := wiretest.NewPipePair()
@@ -56,7 +56,7 @@ func TestPkgSFTPRequestServerContextCanceled(t *testing.T) {
 // ReadDirContext runs defer c.close(handle) with context.Background(), a
 // stalled server hangs ReadDirContext forever even after ctx expires.
 func TestPkgSFTPReadDirContextRespectsCancellation(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/pkg/sftp/issues/728")
 	}
 	serverConn, clientConn := wiretest.NewPipePair()
@@ -113,7 +113,7 @@ func TestPkgSFTPReadDirContextRespectsCancellation(t *testing.T) {
 // SSH_FXP_STATUS(SSH_FX_OK) makes Stat/Lstat return a nil FileStat and causes
 // MkdirAll/RemoveAll to panic with a nil pointer dereference.
 func TestPkgSFTPStatusOKOnStatDoesNotPanic(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in pkg/sftp v1.13.13, not reported yet: SSH_FXP_STATUS(SSH_FX_OK) on Lstat/Stat returns nil FileInfo and panics in RemoveAll/MkdirAll")
 	}
 	serverConn, clientConn := wiretest.NewPipePair()

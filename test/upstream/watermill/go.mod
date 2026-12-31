@@ -1,10 +1,10 @@
 // A module of its own: watermill's Pub/Subs and the servers behind these tests
 // pull in modules that the other tests do not need.
-module github.com/amikai/testkit/test/upstream/watermill
+module github.com/amikai/antlion/test/upstream/watermill
 
 go 1.27.5
 
-replace github.com/amikai/testkit => ../../../
+replace github.com/amikai/antlion => ../../../
 
 require (
 	github.com/IBM/sarama v1.62.0
@@ -14,7 +14,7 @@ require (
 	github.com/ThreeDotsLabs/watermill-nats/v2 v2.2.0
 	github.com/ThreeDotsLabs/watermill-redisstream v1.4.5
 	github.com/alicebob/miniredis/v2 v2.41.0
-	github.com/amikai/testkit v0.0.0-00010101000000-000000000000
+	github.com/amikai/antlion v0.0.0-00010101000000-000000000000
 	github.com/nats-io/nats-server/v2 v2.15.4
 	github.com/nats-io/nats.go v1.56.0
 	github.com/rabbitmq/amqp091-go v1.17.0

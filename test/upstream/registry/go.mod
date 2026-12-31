@@ -1,12 +1,12 @@
 // A module of its own: soci-snapshotter pulls in containerd and its many modules.
-module github.com/amikai/testkit/test/upstream/registry
+module github.com/amikai/antlion/test/upstream/registry
 
 go 1.27.5
 
-replace github.com/amikai/testkit => ../../../
+replace github.com/amikai/antlion => ../../../
 
 require (
-	github.com/amikai/testkit v0.0.0-00010101000000-000000000000
+	github.com/amikai/antlion v0.0.0-00010101000000-000000000000
 	github.com/awslabs/soci-snapshotter v0.16.1
 	github.com/containerd/containerd/v2 v2.2.9
 	github.com/hashicorp/go-retryablehttp v0.7.8

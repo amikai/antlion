@@ -15,8 +15,8 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/amikai/testkit/smtptest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/smtptest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func TestCommandSequencing(t *testing.T) {

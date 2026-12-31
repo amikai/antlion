@@ -8,7 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 )
@@ -19,7 +19,7 @@ import (
 // reading the response. Canceling a WithCancel context has no effect until
 // HandshakeTimeout expires (45s on DefaultDialer, or never when zero).
 func TestGorillaWSBug_DialContextIgnoresCancel(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674, https://github.com/gorilla/websocket/issues/1063: DialContext ignores context cancellation while it waits for the handshake response")
 	}
 

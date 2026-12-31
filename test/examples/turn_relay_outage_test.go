@@ -8,7 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/pion/logging"
 	"github.com/pion/turn/v5"
 	"github.com/stretchr/testify/require"

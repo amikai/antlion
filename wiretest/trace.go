@@ -3,7 +3,7 @@ package wiretest
 import (
 	"net"
 
-	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/antlion/internal/lock"
 )
 
 // TraceBuffer is a fixed-capacity ring buffer implementing [Observer].

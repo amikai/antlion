@@ -7,7 +7,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/pion/logging"
 	"github.com/pion/sctp"
 	"github.com/stretchr/testify/require"
@@ -22,7 +22,7 @@ import (
 // needs, where ICE notices a dead link. RFC 4960 has the same rule, though, and
 // here the link works: only one packet was lost.
 func TestPionShutdownCompleteLost(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in pion/sctp v1.12.3, https://github.com/pion/sctp/issues/548: when SHUTDOWN COMPLETE is lost, the peer retransmits SHUTDOWN ACK forever and AcceptStream never returns")
 	}
 	synctest.Test(t, func(t *testing.T) {

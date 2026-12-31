@@ -11,8 +11,8 @@ import (
 
 	svmodbus "github.com/simonvetter/modbus"
 
-	"github.com/amikai/testkit/modbustest"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/modbustest"
+	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func listenLoopbackSegmented(t *testing.T, maxSeg int) net.Listener {

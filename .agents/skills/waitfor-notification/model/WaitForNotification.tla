@@ -2,7 +2,7 @@
 EXTENDS Naturals, Sequences, FiniteSets, CodeFacts
 
 \* Formal model of the cross-package WaitFor* notification protocol shared across
-\* all 12 servers in testkit's 11 protocol packages:
+\* all 12 servers in antlion's 11 protocol packages:
 \*   - Out-of-order Seq insertion (seen map, after-select ctxErr):
 \*       dnstest.Server.WaitForQuery, modbustest.Server.WaitForRequest,
 \*       ntptest.Server.WaitForRequest, radiustest.Server.WaitForRequest,

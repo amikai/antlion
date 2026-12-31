@@ -7,7 +7,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	ber "github.com/go-asn1-ber/asn1-ber"
 	"github.com/go-ldap/ldap/v3"
 	"github.com/stretchr/testify/assert"
@@ -21,7 +21,7 @@ import (
 // returns without restarting it when resultCode is non-zero, so every later
 // operation on the connection hangs forever.
 func TestGoLDAPStartTLSRejectKillsReader(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/go-ldap/ldap/pull/645")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -74,7 +74,7 @@ func TestGoLDAPStartTLSRejectKillsReader(t *testing.T) {
 // response. NTLMChallengeBind guards challenge extraction with !hasControls, so
 // a valid BindResponse carrying a response control fails.
 func TestGoLDAPBindResponseWithControls(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in go-ldap/ldap v3.4.15, not reported yet: SASL/NTLM bind rejects valid BindResponse packets that include response controls")
 	}
 	synctest.Test(t, func(t *testing.T) {

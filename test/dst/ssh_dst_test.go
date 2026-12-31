@@ -20,8 +20,8 @@ import (
 	"golang.org/x/crypto/ssh"
 	"pgregory.net/rapid"
 
-	"github.com/amikai/testkit/sshtest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/sshtest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 type sshSimResult struct {

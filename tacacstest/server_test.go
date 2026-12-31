@@ -20,9 +20,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/tacacstest"
-	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/tacacstest"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func exchangeFrame(t *testing.T, conn net.Conn, secret string, hdr tacacstest.Header, body []byte) (tacacstest.Header, []byte) {

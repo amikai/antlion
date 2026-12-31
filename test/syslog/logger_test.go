@@ -10,8 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/syslogtest"
-	"github.com/amikai/testkit/test/internal/clitest"
+	"github.com/amikai/antlion/syslogtest"
+	"github.com/amikai/antlion/test/internal/clitest"
 )
 
 func dropLocale(key string) bool {
@@ -55,7 +55,7 @@ func TestUtilLinuxLoggerInterop(t *testing.T) {
 				return srv, []string{
 					"-d", "-n", host, "-P", port,
 					"--rfc5424", "--msgid", "ID47",
-					"--sd-id", "meta@32473", "--sd-param", `env="prod"`, "--sd-param", `app="testkit"`,
+					"--sd-id", "meta@32473", "--sd-param", `env="prod"`, "--sd-param", `app="antlion"`,
 					"-p", "local1.warning", "-t", "tag1", "--id=42",
 					"hello from logger udp",
 				}
@@ -67,7 +67,7 @@ func TestUtilLinuxLoggerInterop(t *testing.T) {
 			wantApp:      "tag1",
 			wantProcID:   "42",
 			wantMsgID:    "ID47",
-			wantSD:       map[string]string{"env": "prod", "app": "testkit"},
+			wantSD:       map[string]string{"env": "prod", "app": "antlion"},
 			wantMsg:      "hello from logger udp",
 		},
 		{

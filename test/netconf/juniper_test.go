@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/netconftest"
+	"github.com/amikai/antlion/netconftest"
 )
 
 func dialJuniper(t *testing.T, srv *netconftest.Server) *juniper.Session {

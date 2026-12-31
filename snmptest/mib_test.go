@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/internal/nettest"
+	"github.com/amikai/antlion/internal/nettest"
 )
 
 type stubNetAddr string

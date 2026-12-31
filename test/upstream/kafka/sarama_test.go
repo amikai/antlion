@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/IBM/sarama"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -112,7 +112,7 @@ func TestSaramaSendWithAnsweringBrokers(t *testing.T) {
 // for a topic that the client has not used yet waits as long, although the leader
 // of that topic answers.
 func TestSaramaSendWithSilentBroker(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/IBM/sarama/issues/3938")
 	}
 	testSaramaSendDuringFetch(t, true)
@@ -198,7 +198,7 @@ func TestSaramaGroupHeartbeat(t *testing.T) {
 // group would keep the member for Consumer.Group.Session.Timeout (10 seconds).
 // Every claim stops, and the member has to join again, which rebalances the group.
 func TestSaramaGroupHeartbeatCoordinatorRestart(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in IBM/sarama v1.62.0, not reported yet: a coordinator that refuses connections for a moment ends the consumer group session, because heartbeats are retried without a backoff")
 	}
 	testSaramaGroupSession(t, 300*time.Millisecond)

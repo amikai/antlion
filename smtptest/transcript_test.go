@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/amikai/testkit/smtptest"
+	"github.com/amikai/antlion/smtptest"
 )
 
 func failAndCollect(ft *fakeTB, fail bool) (map[int]string, []int) {

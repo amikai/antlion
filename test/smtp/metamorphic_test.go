@@ -15,8 +15,8 @@ import (
 
 	"pgregory.net/rapid"
 
-	"github.com/amikai/testkit/smtptest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/smtptest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func TestMetamorphicSMTPStreamSegmentationInvariance(t *testing.T) {

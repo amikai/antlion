@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	simplemail "github.com/xhit/go-simple-mail/v2"
 
-	"github.com/amikai/testkit/smtptest"
+	"github.com/amikai/antlion/smtptest"
 )
 
 func newGoSimpleMailMsg(to ...string) *simplemail.Email {
@@ -21,7 +21,7 @@ func newGoSimpleMailMsg(to ...string) *simplemail.Email {
 }
 
 func TestGoSimpleMailSendTimeout(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/xhit/go-simple-mail/issues/128")
 	}
 	srv := newServer(t, smtptest.NewServer)

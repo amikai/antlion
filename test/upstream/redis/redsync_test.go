@@ -11,7 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/go-redsync/redsync/v4"
 	redsyncredis "github.com/go-redsync/redsync/v4/redis"
 	"github.com/go-redsync/redsync/v4/redis/goredis/v9"
@@ -29,7 +29,7 @@ import (
 // unlocks. Nobody holds the lock now, so Carol must get it, even though node 3
 // is down: two of three nodes are enough.
 func TestRedsyncFailFastReleasesSlowNode(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in go-redsync/redsync v4.18.2, https://github.com/go-redsync/redsync/issues/278: with WithFailFast, a failed TryLock leaves its key on a slow node, which blocks everybody until it expires")
 	}
 	synctest.Test(t, func(t *testing.T) {

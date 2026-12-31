@@ -15,7 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/bfenetworks/bfe/bfe_proxy"
 	"github.com/metacubex/mihomo/common/net/deadline"
 	"github.com/metacubex/mihomo/transport/shadowsocks/core"
@@ -34,7 +34,7 @@ const (
 
 func skipUnlessUpstreamBugs(t *testing.T, bug string) {
 	t.Helper()
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug " + bug)
 	}
 }

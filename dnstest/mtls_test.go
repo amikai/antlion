@@ -13,8 +13,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/internal/tlstest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/internal/tlstest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func assertDoTMTLSRejected(t *testing.T, addr string, cfg *tls.Config) {

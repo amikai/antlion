@@ -21,8 +21,8 @@ import (
 	"nemith.io/netconf/transport"
 	ncssh "nemith.io/netconf/transport/ssh"
 
-	"github.com/amikai/testkit/netconftest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/netconftest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func dialNemith(t *testing.T, srv *netconftest.Server, opts ...netconf.SessionOption) *netconf.Session {

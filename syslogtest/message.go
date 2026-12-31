@@ -10,7 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/amikai/testkit/internal/tlstest"
+	"github.com/amikai/antlion/internal/tlstest"
 )
 
 var (

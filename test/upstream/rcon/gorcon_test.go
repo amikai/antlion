@@ -9,8 +9,8 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/wrap"
 	"github.com/gorcon/rcon"
 	"github.com/stretchr/testify/require"
 )
@@ -32,7 +32,7 @@ func TestRCONLoginInSegments(t *testing.T) {
 }
 
 func skip(t *testing.T, problem string) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in gorcon/rcon v1.4.0, https://github.com/gorcon/rcon/issues/13: " + problem)
 	}
 }

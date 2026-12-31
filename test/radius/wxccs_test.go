@@ -18,7 +18,7 @@ import (
 	"github.com/wxccs/radius/transport"
 	"github.com/wxccs/radius/types"
 
-	"github.com/amikai/testkit/radiustest"
+	"github.com/amikai/antlion/radiustest"
 )
 
 const (

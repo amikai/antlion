@@ -20,7 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/restconftest"
+	"github.com/amikai/antlion/restconftest"
 )
 
 const routerYANG = `module example-router {

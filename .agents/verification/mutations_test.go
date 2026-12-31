@@ -132,7 +132,7 @@ var netconf = []mutation{
 		{"se.writeLocked(rep.render(p.env))", "se.write(rep.render(p.env))"},
 	}, "RespondLockOrder", "NotificationFramingOrder"},
 	{"sync-mutex", "session.go", []edit{
-		{"\"github.com/amikai/testkit/internal/lock\"", "\"sync\""},
+		{"\"github.com/amikai/antlion/internal/lock\"", "\"sync\""},
 		{"wmu lock.ChanMutex", "wmu sync.Mutex"},
 		{"wmu:       lock.NewChanMutex(),", ""},
 	}, "WmuIsChannelMutex", "SynctestWmuDurableBlocking"},

@@ -9,7 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/launchdarkly/eventsource"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,7 +22,7 @@ import (
 // http.Transport with a ResponseHeaderTimeout avoids it, but nothing tells the
 // caller to set one.
 func TestEventsourceReadTimeoutDuringReconnect(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream problem in launchdarkly/eventsource v1.14.3, https://github.com/launchdarkly/eventsource/issues/87: the read timeout does not cover a reconnect, so one silent connection stops the stream forever")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -60,7 +60,7 @@ func TestEventsourceReadTimeoutDuringReconnect(t *testing.T) {
 // "The stream constructor will not return until a connection has been made, or
 // until the specified timeout expires."
 func TestEventsourceFirstConnectionTimeout(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in launchdarkly/eventsource v1.14.3, https://github.com/launchdarkly/eventsource/issues/88: StreamOptionCanRetryFirstConnection does not end an attempt that hangs, so subscribing blocks forever")
 	}
 	synctest.Test(t, func(t *testing.T) {

@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
 
-	"github.com/amikai/testkit/sshtest"
+	"github.com/amikai/antlion/sshtest"
 )
 
 type expectSession struct {

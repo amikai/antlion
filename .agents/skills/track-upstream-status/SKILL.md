@@ -56,7 +56,7 @@ When at least one **Fixed candidate** is not already covered by an open PR in th
 
 For each such **Fixed candidate**:
 
-1. Locate the corresponding test(s) under `test/upstream/` and its `TESTKIT_UPSTREAM_BUGS` skip (inline `if os.Getenv("TESTKIT_UPSTREAM_BUGS") == ""` or a file-local `skip*Bug(...)` helper).
+1. Locate the corresponding test(s) under `test/upstream/` and its `ANTLION_UPSTREAM_BUGS` skip (inline `if os.Getenv("ANTLION_UPSTREAM_BUGS") == ""` or a file-local `skip*Bug(...)` helper).
 2. Identify the owning module (`test/go.mod` or the specific `test/upstream/<pkg>/go.mod`).
 3. Bump only that dependency to the minimal tagged release or pseudo-version containing the fix commit (`go -C <mod> get <pkg>@<version>` and tidy only if required; avoid unrelated dependency upgrades). Note: if multiple bugs share one dependency in the same module, bump to the lowest version covering the verified fixes.
 4. Remove the skip guard from the fixed test(s) (and remove unused helper/import declarations if no tests in that file still use them).

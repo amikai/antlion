@@ -36,7 +36,7 @@
 // # testing/synctest
 //
 // Inside a [testing/synctest] bubble, use the in-memory transports from
-// [github.com/amikai/testkit/wiretest]. Construct a [Server] with
+// [github.com/amikai/antlion/wiretest]. Construct a [Server] with
 // [NewUnstartedServer], assign a listener from wiretest.NewNet (via MustListen)
 // or wiretest.NewPipeListener to [Server.Listener] before calling
 // [Server.Start], and dial through wiretest.Net.DialContext or the listener's

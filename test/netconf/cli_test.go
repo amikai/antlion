@@ -14,8 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
 
-	"github.com/amikai/testkit/netconftest"
-	"github.com/amikai/testkit/test/internal/clitest"
+	"github.com/amikai/antlion/netconftest"
+	"github.com/amikai/antlion/test/internal/clitest"
 )
 
 const pythonNcclient = `

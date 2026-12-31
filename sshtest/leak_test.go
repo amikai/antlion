@@ -6,8 +6,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/amikai/testkit/internal/leaktest"
-	"github.com/amikai/testkit/sshtest"
+	"github.com/amikai/antlion/internal/leaktest"
+	"github.com/amikai/antlion/sshtest"
 )
 
 func TestMain(m *testing.M) {

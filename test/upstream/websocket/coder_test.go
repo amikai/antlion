@@ -19,7 +19,7 @@ import (
 // timer treats it as an active read and closes the WebSocket connection instead
 // of returning a timeout error.
 func TestCoderWSBug_ReadAfterPastDeadlineClosesConn(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in coder/websocket v1.8.17, https://github.com/coder/websocket/issues/633: NetConn Read right after SetReadDeadline with a past time closes the connection instead of timing out")
 	}
 

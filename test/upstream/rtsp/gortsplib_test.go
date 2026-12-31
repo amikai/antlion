@@ -15,8 +15,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/wrap"
 	"github.com/bluenviron/gortsplib/v5"
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/conn"
@@ -68,7 +68,7 @@ func (l tcpAddrListener) Addr() net.Addr { return asTCPAddr(l.Listener.Addr()) }
 // out-of-range TCP interleaved channel IDs (> 255), causing silent 8-bit
 // truncation and cross-track channel collision on the wire.
 func TestGortsplibInterleavedChannelOverflowServer(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in bluenviron/gortsplib/v5 e6753c8, not reported yet: server accepts interleaved channel IDs > 255 and truncates to uint8")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -208,7 +208,7 @@ func TestGortsplibInterleavedChannelOverflowServer(t *testing.T) {
 // TestBug1b_InterleavedChannelOverflowClient verifies that Client accepts a server's
 // Transport response with interleaved=256-257 and blackholes incoming packets.
 func TestGortsplibInterleavedChannelOverflowClient(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in bluenviron/gortsplib/v5 e6753c8, not reported yet: client accepts interleaved channel IDs > 255")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -285,7 +285,7 @@ func TestGortsplibInterleavedChannelOverflowClient(t *testing.T) {
 // and ServerSession mutating ss.state under ss.propsMutex via a second connection
 // from the same IP.
 func TestGortsplibServerConnReaderSessionStateRace(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in bluenviron/gortsplib/v5 e6753c8, not reported yet: data race reading ServerSession.state in serverConnReader.readFuncStandard")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -418,7 +418,7 @@ func TestGortsplibServerConnReaderSessionStateRace(t *testing.T) {
 // TestBug3_ClientStatsRaceWithClose triggers the data race (and possible nil deref)
 // when Client.Stats() runs concurrently with Client.Close().
 func TestGortsplibClientStatsRaceWithClose(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in bluenviron/gortsplib/v5 e6753c8, not reported yet: data race between Client.Stats and Client.Close")
 	}
 	for iter := 0; iter < 5; iter++ {
@@ -503,7 +503,7 @@ func TestGortsplibClientStatsRaceWithClose(t *testing.T) {
 // TestBug7_RTPReceiverWrapAndTCPUnderflow checks jitter explosion on 32-bit RTP timestamp
 // wraparound and uint16 loss underflow on duplicate/reordered packet over TCP.
 func TestGortsplibRTPReceiverWrapAndTCPUnderflow(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in bluenviron/gortsplib/v5 e6753c8, not reported yet: rtpreceiver uint16 loss underflow and 32-bit RTP timestamp wrap jitter spike")
 	}
 	rr := &rtpreceiver.Receiver{
@@ -536,7 +536,7 @@ func TestGortsplibRTPReceiverWrapAndTCPUnderflow(t *testing.T) {
 // TestBug9_ClientCloseBlocksOnStalledPeer checks how long Client.Close() blocks when the
 // server stops reading TCP after PLAY.
 func TestGortsplibClientCloseBlocksOnStalledPeer(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in bluenviron/gortsplib/v5 e6753c8, not reported yet: Client.Close blocks for full WriteTimeout on stalled peer")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -627,7 +627,7 @@ func TestGortsplibClientCloseBlocksOnStalledPeer(t *testing.T) {
 // TestBug10_ClientDoPlayUDPWriteErrorCorruptsState checks that when the UDP firewall-opening
 // packet write fails inside doPlay, Client fails to clean up state/writer/UDP listeners.
 func TestGortsplibClientDoPlayUDPWriteErrorCorruptsState(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in bluenviron/gortsplib/v5 e6753c8, not reported yet: Client.doPlay leaves client stuck in play state on UDP write error")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -719,7 +719,7 @@ func TestGortsplibClientDoPlayUDPWriteErrorCorruptsState(t *testing.T) {
 // TestBug11_ServerUDPPlayWriteErrorLeaksSession checks whether a UDP write error during
 // PLAY leaves the server session stuck in state=play with emptyTimer(), leaking it forever.
 func TestGortsplibServerUDPPlayWriteErrorLeaksSession(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in bluenviron/gortsplib/v5 e6753c8, not reported yet: server UDP RECORD session leaks forever when sm.start fails")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -843,7 +843,7 @@ func TestGortsplibServerUDPPlayWriteErrorLeaksSession(t *testing.T) {
 // TestBug14_HTTPTunnelBase64CRLF checks whether HTTP tunnel server handles standard
 // line-wrapped base64 from clients.
 func TestGortsplibHTTPTunnelBase64CRLF(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in bluenviron/gortsplib/v5 e6753c8, not reported yet: HTTP tunnel server fails on CRLF-wrapped base64 POST stream")
 	}
 	synctest.Test(t, func(t *testing.T) {

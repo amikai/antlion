@@ -7,11 +7,11 @@ import (
 	"github.com/facebookincubator/tacquito"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/tacacstest"
+	"github.com/amikai/antlion/tacacstest"
 )
 
 func TestTacquitoSetClientDialerWithLocalAddrRejectsInvalidAddr(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/facebookincubator/tacquito/issues/26")
 	}
 	srv := tacacstest.NewServer(t, "testing123")
@@ -25,7 +25,7 @@ func TestTacquitoSetClientDialerWithLocalAddrRejectsInvalidAddr(t *testing.T) {
 }
 
 func TestTacquitoPacketUnmarshalBinaryTruncatedBody(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/facebookincubator/tacquito/issues/27")
 	}
 	hdr := tacquito.NewHeader(

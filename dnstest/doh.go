@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/amikai/testkit/internal/nettest"
+	"github.com/amikai/antlion/internal/nettest"
 )
 
 // MediaTypeDNSMessage is the RFC 8484 DNS-over-HTTPS media type.

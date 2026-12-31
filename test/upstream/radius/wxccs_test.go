@@ -12,7 +12,7 @@ import (
 	"github.com/wxccs/radius/protocol"
 	"github.com/wxccs/radius/types"
 
-	"github.com/amikai/testkit/radiustest"
+	"github.com/amikai/antlion/radiustest"
 )
 
 func newWxccsUDPClient(t *testing.T, addr, secret string, cfg client.Config) *client.UDPClient {
@@ -29,7 +29,7 @@ func newWxccsUDPClient(t *testing.T, addr, secret string, cfg client.Config) *cl
 }
 
 func TestWxccsDisconnectUsesRFC5176Codes(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in github.com/wxccs/radius v1.1.0, not reported yet: Disconnect codes are 46/47/48 instead of RFC 5176 §2.1 codes 40/41/42")
 	}
 
@@ -54,7 +54,7 @@ func TestWxccsDisconnectUsesRFC5176Codes(t *testing.T) {
 }
 
 func TestWxccsReplyMessageAuthenticatorVerification(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in github.com/wxccs/radius v1.1.0, not reported yet: packet.VerifyMessageAuthenticator zeroes bytes 4..20 on reply packets instead of substituting Request Authenticator")
 	}
 

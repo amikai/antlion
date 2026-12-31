@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/amikai/testkit/internal/nettest"
+	"github.com/amikai/antlion/internal/nettest"
 	"golang.org/x/crypto/ssh"
 )
 

@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/tacacstest"
+	"github.com/amikai/antlion/tacacstest"
 )
 
 func chapData(pppID byte, password string, challenge []byte) []byte {

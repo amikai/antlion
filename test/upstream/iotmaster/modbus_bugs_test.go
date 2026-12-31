@@ -13,9 +13,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/modbustest"
-	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/modbustest"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/wrap"
 
 	"github.com/god-jason/iot-master/pkg/protocol"
 	"github.com/god-jason/iot-master/pkg/protocol/modbus"

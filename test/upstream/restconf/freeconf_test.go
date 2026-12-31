@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/restconftest"
+	"github.com/amikai/antlion/restconftest"
 )
 
 const exampleDeviceYANG = `module example-device {
@@ -66,7 +66,7 @@ func exampleDeviceYPath() source.Opener {
 }
 
 func TestFreeconfEditWithoutWithDefaultsCapability(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in github.com/freeconf/restconf (client/node.go:startEditMode), not reported yet: unconditionally sends ?with-defaults=trim without checking server capabilities")
 	}
 
@@ -110,7 +110,7 @@ func TestFreeconfEditWithoutWithDefaultsCapability(t *testing.T) {
 }
 
 func TestFreeconfStrictContainerGetUnwrapsRFC8040Wrapper(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in github.com/freeconf/restconf (client/node.go:jsonNode), not reported yet: Strict container GET does not unwrap RFC 8040 §4.3 resource wrapper")
 	}
 
@@ -154,7 +154,7 @@ func TestFreeconfStrictContainerGetUnwrapsRFC8040Wrapper(t *testing.T) {
 }
 
 func TestFreeconfListEntryDeleteSendsHTTPDelete(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in github.com/freeconf/restconf (client/node.go:OnNext), not reported yet: list entry Delete() ignores r.Delete and never issues HTTP DELETE")
 	}
 

@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/wiretest/wrap"
 	"github.com/robinson/gos7"
 )
 
@@ -137,7 +137,7 @@ func handleDefaultHandshake(c net.Conn, frame []byte, pduLen uint16) bool {
 }
 
 func TestGos7ConnectContextIgnoresContextInHandshake(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in robinson/gos7 df9d9b0, not reported yet: ConnectContext ignores ctx during COTP and PDU negotiation")
 	}
 	t.Run("COTP", func(t *testing.T) {
@@ -184,7 +184,7 @@ func TestGos7ConnectContextIgnoresContextInHandshake(t *testing.T) {
 }
 
 func TestGos7SendLeavesDeadConnOpenBlockingReconnect(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in robinson/gos7 df9d9b0, not reported yet: tcpTransporter.Send leaves dead/desynced conn open blocking reconnect")
 	}
 	t.Run("EOF", func(t *testing.T) {
@@ -342,7 +342,7 @@ func TestGos7SendLeavesDeadConnOpenBlockingReconnect(t *testing.T) {
 }
 
 func TestGos7AGReadMultiShortReplyZeroPadsAndPanics(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in robinson/gos7 df9d9b0, not reported yet: AGReadMulti zero-pads short replies and panics on truncated/oversized items")
 	}
 	t.Run("ZeroPadsShortReply", func(t *testing.T) {
@@ -439,7 +439,7 @@ func TestGos7AGReadMultiShortReplyZeroPadsAndPanics(t *testing.T) {
 }
 
 func TestGos7AGWriteMultiCounterAndShortReply(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in robinson/gos7 df9d9b0, not reported yet: AGWriteMulti/writeArea missing fallthrough on s7wlcounter and short reply panic")
 	}
 	t.Run("CounterDropsTransportSizeAndPayload", func(t *testing.T) {
@@ -548,7 +548,7 @@ func TestGos7AGWriteMultiCounterAndShortReply(t *testing.T) {
 }
 
 func TestGos7ReadSzlAndGetOrderCode(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in robinson/gos7 df9d9b0, not reported yet: multi-slice readSzl wipes prior data and GetOrderCode panics")
 	}
 	t.Run("MultiSliceWipesPriorData", func(t *testing.T) {
@@ -646,7 +646,7 @@ func TestGos7ReadSzlAndGetOrderCode(t *testing.T) {
 }
 
 func TestGos7NegotiatedSmallPDULengthPanicsAndLoops(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in robinson/gos7 df9d9b0, not reported yet: negotiatePduLength accepts 1..34 causing panic and infinite loop")
 	}
 	t.Run("WriteAreaPanicsOnPDU20", func(t *testing.T) {
@@ -700,7 +700,7 @@ func TestGos7NegotiatedSmallPDULengthPanicsAndLoops(t *testing.T) {
 }
 
 func TestGos7TruncatedBlockInfoAndPGListBlocksSwallowsErrors(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in robinson/gos7 df9d9b0 (PGListBlocks symptom https://github.com/robinson/gos7/issues/85): GetAgBlockInfo panics on truncated reply, PGListBlocks swallows errors, AGReadCT/AGWriteCT drop high byte")
 	}
 	t.Run("GetAgBlockInfoPanicsOn40ByteReply", func(t *testing.T) {

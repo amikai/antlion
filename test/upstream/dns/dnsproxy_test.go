@@ -11,11 +11,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/dnstest"
+	"github.com/amikai/antlion/dnstest"
 )
 
 func TestAdguardDNSProxyDoTZeroTimeoutDisablesDeadline(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/AdguardTeam/dnsproxy/issues/564")
 	}
 	srv := dnstest.NewTLSServer(t)
@@ -42,7 +42,7 @@ func TestAdguardDNSProxyDoTZeroTimeoutDisablesDeadline(t *testing.T) {
 }
 
 func TestAdguardDNSProxyDoTOtherQuestion(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in AdguardTeam/dnsproxy v0.87.1, not reported yet: DoT accepts a response to another question")
 	}
 	for _, tc := range []struct {

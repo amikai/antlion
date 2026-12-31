@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/restconftest"
-	"github.com/amikai/testkit/test/internal/clitest"
+	"github.com/amikai/antlion/restconftest"
+	"github.com/amikai/antlion/test/internal/clitest"
 )
 
 func TestCurlRestconfInterop(t *testing.T) {

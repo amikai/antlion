@@ -11,8 +11,8 @@ import (
 
 	"pgregory.net/rapid"
 
-	"github.com/amikai/testkit/syslogtest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/syslogtest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 type metaSyslogTB interface {

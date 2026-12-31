@@ -10,7 +10,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/amikai/testkit/internal/tlstest"
+	"github.com/amikai/antlion/internal/tlstest"
 )
 
 const chapMinDataLen = 1 + 16 // 1-byte PPP ID + 16-byte MD5 response (challenge may be 0+ bytes)

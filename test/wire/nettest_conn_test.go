@@ -8,8 +8,8 @@ import (
 
 	"golang.org/x/net/nettest"
 
-	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func makeNetStreamPair(seed uint64, cfg wiretest.StreamConfig) (c1, c2 net.Conn, stop func(), err error) {

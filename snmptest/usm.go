@@ -17,7 +17,7 @@ import (
 	"hash"
 	"sync/atomic"
 
-	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/antlion/internal/lock"
 )
 
 // AuthProtocol identifies an SNMPv3 USM authentication protocol (RFC 3414, RFC 7860).

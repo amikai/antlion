@@ -8,7 +8,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/antlion/internal/lock"
 )
 
 // ErrDisconnected is returned by Gate.AcquireDir when the gate is in the

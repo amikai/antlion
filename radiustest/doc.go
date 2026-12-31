@@ -27,8 +27,8 @@
 // # testing/synctest
 //
 // Inside a [testing/synctest] bubble, use the in-memory transports from
-// [github.com/amikai/testkit/wiretest] and fault-injection wrappers from
-// [github.com/amikai/testkit/wiretest/wrap]. Construct a [Server] with
+// [github.com/amikai/antlion/wiretest] and fault-injection wrappers from
+// [github.com/amikai/antlion/wiretest/wrap]. Construct a [Server] with
 // [NewUnstartedServer], set [Server.Secret] (required unless [Server.TLS] is
 // non-nil, which defaults empty [Server.Secret] to [DefaultRadSecSecret]), and
 // assign a UDP endpoint from wiretest.NewNet (via MustListenPacket) or

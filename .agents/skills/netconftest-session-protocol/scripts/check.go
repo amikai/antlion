@@ -35,8 +35,8 @@ type coveredFile struct {
 }
 
 var coveredFiles = []coveredFile{
-	{path: "netconftest/server.go", sha256: "d820abb9973b9eb229a765b47adb806517fdbd2d35c5bb18db34d7c084c7563b"},
-	{path: "netconftest/session.go", sha256: "e69df866b5bfcfd8869a3be8bdf19db8aa01f15c1f462f612de105ecaf50d97a"},
+	{path: "netconftest/server.go", sha256: "1de9c65a972fc6142f136a692b86937689db663fb2a1b9e45984524870f5f5bc"},
+	{path: "netconftest/session.go", sha256: "85c077f77ffd24dae739ce38ae8470899e288ca74e15ce7a536bdb4be65b13a3"},
 	{path: "netconftest/ops.go", sha256: "62fe9c95da45d97149152a27e98776687068d01f575a871ca985390beca0a9de"},
 }
 
@@ -150,7 +150,7 @@ func run() int {
 	stageDir := *exportDir
 	cleanup := func() {}
 	if stageDir == "" {
-		tmp, err := os.MkdirTemp("", "testkit-netconf-tlc-*")
+		tmp, err := os.MkdirTemp("", "antlion-netconf-tlc-*")
 		if err != nil {
 			return failf("create temp dir: %v", err)
 		}
@@ -334,7 +334,7 @@ func resolveTLA2Tools() (string, error) {
 
 	var targetJar string
 	if home, err := os.UserHomeDir(); err == nil {
-		dotCacheJar := filepath.Join(home, ".cache", "testkit-tla", "tla2tools-"+tlaVersion+".jar")
+		dotCacheJar := filepath.Join(home, ".cache", "antlion-tla", "tla2tools-"+tlaVersion+".jar")
 		if ok, _ := verifySHA256(dotCacheJar, tlaSHA256); ok {
 			return dotCacheJar, nil
 		}
@@ -350,7 +350,7 @@ func resolveTLA2Tools() (string, error) {
 	if err != nil {
 		cacheBase = os.TempDir()
 	}
-	userCacheJar := filepath.Join(cacheBase, "testkit-tla", "tla2tools-"+tlaVersion+".jar")
+	userCacheJar := filepath.Join(cacheBase, "antlion-tla", "tla2tools-"+tlaVersion+".jar")
 	if ok, _ := verifySHA256(userCacheJar, tlaSHA256); ok {
 		return userCacheJar, nil
 	}
@@ -507,7 +507,7 @@ func checkWmuChannelMutex(file *ast.File) bool {
 	lockAlias := ""
 	for _, imp := range file.Imports {
 		path, err := strconv.Unquote(imp.Path.Value)
-		if err != nil || path != "github.com/amikai/testkit/internal/lock" {
+		if err != nil || path != "github.com/amikai/antlion/internal/lock" {
 			continue
 		}
 		if imp.Name == nil {

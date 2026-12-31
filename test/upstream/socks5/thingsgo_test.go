@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/things-go/go-socks5"
@@ -44,7 +44,7 @@ func TestThingsGoUDPReplySource(t *testing.T) {
 // "An implementation that does not support fragmentation MUST drop any
 // datagram whose FRAG field is other than X'00'" (RFC 1928 section 7).
 func TestThingsGoUDPFragment(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/things-go/go-socks5/issues/155")
 	}
 	target := netip.MustParseAddrPort("192.0.2.1:53")

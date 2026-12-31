@@ -1,11 +1,11 @@
 // A module of its own: evcc pulls in many charger/meter/inverter modules that
 // the other tests do not need.
-module github.com/amikai/testkit/test/upstream/evcc
+module github.com/amikai/antlion/test/upstream/evcc
 
 go 1.27.5
 
 replace (
-	github.com/amikai/testkit => ../../../
+	github.com/amikai/antlion => ../../../
 	github.com/enbility/eebus-go => github.com/andig/eebus-go v0.7.1-0.20261130230853-d7357e5e38b1
 	github.com/enbility/spine-go => github.com/andig/spine-go v0.7.1-0.20261130230853-fbddb744aaa2
 	github.com/grid-x/modbus => github.com/evcc-io/modbus v0.0.0-20250501165638-8b6f1fbdb7ea
@@ -14,7 +14,7 @@ replace (
 )
 
 require (
-	github.com/amikai/testkit v0.0.0-00010101000000-000000000000
+	github.com/amikai/antlion v0.0.0-00010101000000-000000000000
 	github.com/coder/websocket v1.8.17
 	github.com/evcc-io/evcc v0.0.0-20261230133236-07379b9117f7
 )

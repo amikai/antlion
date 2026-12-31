@@ -7,7 +7,7 @@ import (
 	"net"
 	"time"
 
-	"github.com/amikai/testkit/syslogtest"
+	"github.com/amikai/antlion/syslogtest"
 )
 
 func Example() {

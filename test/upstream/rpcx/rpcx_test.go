@@ -8,7 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/smallnest/rpcx/client"
 	"github.com/smallnest/rpcx/server"
 	"github.com/stretchr/testify/require"
@@ -62,7 +62,7 @@ func newClient(t *testing.T, vnet *wiretest.Net, mode client.FailMode, addrs ...
 // fails with "context canceled" although nobody cancelled it, and its reply is
 // lost.
 func TestRpcxCancelledCallLeavesOthersAlone(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in smallnest/rpcx v1.9.4, https://github.com/smallnest/rpcx/issues/947: a call with a cancelled context cancels another caller's call")
 	}
 	synctest.Test(t, func(t *testing.T) {
@@ -116,7 +116,7 @@ func TestRpcxFailbackupWithUnreachableBackup(t *testing.T) {
 // and Success only when all servers return OK." It leaves out the servers that
 // it cannot connect to and reports success.
 func TestRpcxBroadcastWithUnreachableServer(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in smallnest/rpcx v1.9.4, not reported yet: Broadcast reports success although a server is down")
 	}
 	synctest.Test(t, func(t *testing.T) {

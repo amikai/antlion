@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/wrap"
 	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -24,7 +24,7 @@ import (
 // shutdown(&Error{Code: FrameError, ...}), which sends that error to NotifyClose
 // listeners.
 func TestAMQP091CloseDeadlineTimeoutDoesNotNotifyClose(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in rabbitmq/amqp091-go v1.17.0, not reported yet: CloseDeadline notifies NotifyClose on I/O timeout")
 	}
 	conn, serverConn := dialAMQP(t, 0)
@@ -50,7 +50,7 @@ func TestAMQP091CloseDeadlineTimeoutDoesNotNotifyClose(t *testing.T) {
 // connection.close-ok, heartbeater() resets the socket read deadline on every
 // frame and CloseDeadline hangs indefinitely.
 func TestAMQP091CloseDeadlineNotExtendedByHeartbeats(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/rabbitmq/amqp091-go/pull/457")
 	}
 	conn, serverConn := dialAMQP(t, 10)
@@ -94,7 +94,7 @@ func TestAMQP091CloseDeadlineNotExtendedByHeartbeats(t *testing.T) {
 // c.published, so a multiple ack past the published count fabricates
 // confirmations for messages that were never published.
 func TestAMQP091ConfirmsMultipleBeyondPublished(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in rabbitmq/amqp091-go v1.17.0, not reported yet: confirms.Multiple fabricates confirmations past the number of published messages")
 	}
 	conn, serverConn := dialAMQP(t, 0)
@@ -126,7 +126,7 @@ func TestAMQP091ConfirmsMultipleBeyondPublished(t *testing.T) {
 // write error, leaving IsClosed()==false and NotifyClose silent while
 // bufio.Writer permanently sticks the error.
 func TestAMQP091FlushWriteErrorClosesConnection(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in rabbitmq/amqp091-go v1.17.0, not reported yet: flush write failure during Publish leaves Connection open and silent on NotifyClose")
 	}
 	serverConn, rawClient := wiretest.NewPipePair()

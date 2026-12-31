@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/wiretest/wrap"
 	"github.com/aws/amazon-ssm-agent/agent/appconfig"
 	"github.com/aws/amazon-ssm-agent/agent/context"
 	"github.com/aws/amazon-ssm-agent/agent/log"
@@ -32,7 +32,7 @@ import (
 
 func skipUpstreamBug(t *testing.T, issue int, symptom string) {
 	t.Helper()
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skipf("upstream bug in aws/amazon-ssm-agent 3.3.6133.0, https://github.com/aws/amazon-ssm-agent/issues/%d: %s", issue, symptom)
 	}
 }

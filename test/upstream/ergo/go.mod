@@ -1,5 +1,5 @@
 // A module of its own: Ergo is a framework that the other tests do not need.
-module github.com/amikai/testkit/test/upstream/ergo
+module github.com/amikai/antlion/test/upstream/ergo
 
 go 1.27.5
 

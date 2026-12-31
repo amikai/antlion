@@ -1,4 +1,4 @@
-//go:build !testkit_deadlock
+//go:build !antlion_deadlock
 
 package lock_test
 
@@ -9,7 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/antlion/internal/lock"
 )
 
 func TestLockDefaultDisabled(t *testing.T) {

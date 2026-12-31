@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/amikai/testkit/snmptest"
+	"github.com/amikai/antlion/snmptest"
 )
 
 const (
@@ -46,7 +46,7 @@ func (c *trackingConn) Close() error {
 }
 
 func TestGoSNMPTCPEOFReconnectClosesPreviousConn(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/gosnmp/gosnmp/issues/666")
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

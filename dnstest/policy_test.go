@@ -4,8 +4,8 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/amikai/testkit/dnstest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/dnstest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func TestServerUDPSizeLimitBeforeStart(t *testing.T) {

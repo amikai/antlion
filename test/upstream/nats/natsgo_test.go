@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/wrap"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,7 +23,7 @@ import (
 // connection but leaves a phantom entry in nc.pongs. Every later Flush/RTT on
 // the healthy connection matches the wrong pong slot and times out forever.
 func TestNatsGoFlusherTimeoutDesyncsPongs(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in nats-io/nats.go v1.56.0, not reported yet: a 0-byte FlusherTimeout on PING permanently desynchronizes pongs so every later Flush times out")
 	}
 	ln := wiretest.NewPipeListener()
@@ -80,7 +80,7 @@ func TestNatsGoFlusherTimeoutDesyncsPongs(t *testing.T) {
 // subscription permission error. Subscription.NextMsgWithContext omits s.errCh
 // from its select and blocks until the context expires instead.
 func TestNatsGoNextMsgWithContextPermissionErr(t *testing.T) {
-	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
+	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/nats-io/nats.go/issues/2350")
 	}
 	ln := wiretest.NewPipeListener()

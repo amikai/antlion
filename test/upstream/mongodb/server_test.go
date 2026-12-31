@@ -9,8 +9,8 @@ import (
 	"net"
 	"sync"
 
-	"github.com/amikai/testkit/wiretest"
-	"github.com/amikai/testkit/wiretest/wrap"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/wrap"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 

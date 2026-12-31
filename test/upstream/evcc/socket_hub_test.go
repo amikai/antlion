@@ -10,7 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/coder/websocket"
 	"github.com/evcc-io/evcc/server"
 	"github.com/evcc-io/evcc/util"

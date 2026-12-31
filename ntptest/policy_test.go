@@ -7,8 +7,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/testkit/ntptest"
-	"github.com/amikai/testkit/wiretest"
+	"github.com/amikai/antlion/ntptest"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func TestServerRequireAuthBeforeStart(t *testing.T) {
