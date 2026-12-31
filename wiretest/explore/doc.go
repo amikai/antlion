@@ -1,6 +1,6 @@
 // Package explore runs deterministic bounded fault-plan exploration, single-line
-// replay, reachability checks, and real-time stall detection for [wiretest] and
-// protocol test doubles.
+// replay, reachability checks, and real-time stall detection for
+// [github.com/amikai/antlion/wiretest] and protocol test doubles.
 //
 // # Bounded fault exploration
 //
@@ -45,7 +45,7 @@
 //     its state change and drop the outbound TCP or UDP reply without double
 //     counting the dropped reply as a separate transport fault site. Unwrapped
 //     [FaultControl] endpoints support at most one armed outbound drop per
-//     connection lifetime because unwrapped writes bypass [explore]. Wrap
+//     connection lifetime because unwrapped writes bypass explore. Wrap
 //     persistent connections with [T.WrapListener] or [T.WrapConn] to explore
 //     [wiretest.DropSilent] retries or queue multiple reply drops on one
 //     connection.
