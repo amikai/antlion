@@ -568,8 +568,8 @@ func (s *Server) SetUDPSizeLimit(n int) {
 }
 
 // SetOnQuery sets a per-query hook invoked before encoding and sending the DNS
-// response. The hook runs without holding the server lock so it may safely call
-// other [Server] methods; concurrent queries are not serialized across the hook.
+// response. The hook may safely call other [Server] methods except
+// [Server.Close]; concurrent queries are not serialized across the hook.
 func (s *Server) SetOnQuery(fn func(*Exchange)) {
 	s.mu.Lock()
 	s.core.onQuery = fn

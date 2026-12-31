@@ -6,6 +6,23 @@
 // [Server.MaxPDULength], data tables, delays, or hooks before calling
 // [Server.Start].
 //
+// # Core concepts
+//
+//   - [Server] serves Modbus MBAP requests over TCP, TLS, or mTLS, manages the
+//     default coil and register tables, and issues test client certificates
+//     ([Server.IssueClientCert], [Server.IssueClientCertWithRole]).
+//   - [Unit] provides isolated per-unit coil and register tables via
+//     [Server.Unit] when simulating multi-unit Modbus gateways.
+//   - [Exchange] is passed to [Server.SetOnRequest] to inspect the request and
+//     mTLS [Exchange.ClientRole], return a Modbus exception
+//     ([Exchange.ReplyException]), send a custom PDU or raw bytes
+//     ([Exchange.ReplyPDU], [Exchange.SendRaw]), drop or delay a reply, or
+//     close the connection.
+//   - [RecordedRequest] entries capture requests for assertions via
+//     [Server.Requests], [Server.WaitForRequest], and [Server.ResetRequests].
+//   - [Frame], [MBAPHeader], and [WordOrder] helpers ([Uint32Registers],
+//     [Float64Registers], [PackCoils]) encode and decode wire payloads.
+//
 // # Supported Modbus Surface
 //
 //   - Transport and framing: 7-byte MBAP header + PDU framing over TCP (Modbus

@@ -6,6 +6,19 @@
 // [Server.Start]. The server has canned output, not a command parser: a line is
 // looked up exactly as sent, so the test decides what the device knows.
 //
+// # Core concepts
+//
+//   - [Server] accepts SSH password logins, serves interactive shell and
+//     one-shot exec channels, maps exact command lines to canned responses
+//     ([Server.SetOutput]), and issues client configs ([Server.ClientConfig]).
+//   - [Mode] defines a CLI prompt, optional enable [Mode.Password], and command
+//     transitions ([Mode.Next]) registered via [Server.SetModes].
+//   - [Exchange] and [Chunk] are passed to [Server.SetOnCommand] to compute
+//     dynamic output, stream delayed chunks, change modes, set
+//     [Exchange.ExitStatus], or drop the session.
+//   - [Command] records received shell and exec commands for assertions via
+//     [Server.Commands], [Server.WaitForCommand], and [Server.ResetCommands].
+//
 // # Shell sessions
 //
 // A shell starts in the first mode passed to [Server.SetModes] (by default a

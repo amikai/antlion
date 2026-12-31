@@ -11,6 +11,23 @@
 // [Server.TLS], [Server.DoH], [Server.DoHPath], records, delays, or hooks
 // before calling [Server.Start].
 //
+// # Core concepts
+//
+//   - [Server] hosts an in-memory authoritative zone over UDP, TCP, DoT, or
+//     DoH, and returns pre-wired [Server.Resolver] and [Server.HTTPClient]
+//     helpers for client tests.
+//   - [Record] values (built with [RecordA], [RecordAAAA], [RecordCNAME],
+//     [RecordTXT], [RecordMX], [RecordSRV], [RecordHTTPS], and sibling
+//     constructors) populate the zone via [Server.AddRecord] or
+//     [Server.SetRecords].
+//   - [Exchange] is passed to [Server.SetOnQuery] to inspect a query, override
+//     answers or [RCode] ([Exchange.SetRCode]), add latency ([Exchange.Delay]),
+//     drop a reply ([Exchange.Drop]), or write raw wire bytes
+//     ([Exchange.SendRaw]).
+//   - [RecordedQuery] entries capture received queries for assertions via
+//     [Server.Queries], [Server.WaitForQuery], and [Server.ResetQueries].
+//   - [Message] and [ParseMessage] decode and encode raw DNS wire messages.
+//
 // # Supported DNS Surface
 //
 //   - Record types: A, AAAA, CNAME, PTR, NS, TXT, MX, SRV, SOA, CAA, SVCB,

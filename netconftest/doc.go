@@ -4,6 +4,21 @@
 // Use [NewServer] in tests, or [NewUnstartedServer] to configure fields before
 // [Server.Start].
 //
+// # Core concepts
+//
+//   - [Server] accepts SSH connections on the "netconf" subsystem, manages the
+//     [Running], [Candidate], and [Startup] [Datastore] buffers, tracks locks
+//     and confirmed commits, and broadcasts RFC 5277 notifications via
+//     [Server.Notify].
+//   - [Session] describes an active NETCONF session returned by
+//     [Server.Sessions].
+//   - [Request] is passed to [Server.SetOnRPC] to inspect incoming XML RPCs,
+//     answer with [Request.ReplyData], [Request.ReplyOK], or
+//     [Request.ReplyError] ([RPCError]), inject delays, send raw bytes, or
+//     disconnect the channel.
+//   - [RPC] records completed requests for assertions via [Server.RPCs],
+//     [Server.WaitForRPC], and [Server.ResetRPCs].
+//
 // # Sessions and framing
 //
 // Each SSH channel that requests the "netconf" subsystem starts one NETCONF
@@ -18,9 +33,9 @@
 // Missing message-id, missing operation, or extra operation elements return an
 // rpc-error and keep the session open. Malformed XML returns malformed-message
 // on base:1.1 and closes the session on base:1.0. Broken framing always closes
-// the session. XML parsing uses [encoding/xml] plus checks for a single root
-// element, no DTDs or directives (RFC 6241 §3.2), declared prefixes, and no
-// duplicate attributes.
+// the session. Incoming messages must contain a single root element with
+// declared prefixes, unique attributes, and no DTDs or directives
+// (RFC 6241 §3.2).
 //
 // # Scope
 //
@@ -70,13 +85,12 @@
 // [golang.org/x/crypto/ssh] handshake. That restriction applies whenever
 // [github.com/amikai/antlion/wiretest.StreamFault] has a positive Delay with
 // [github.com/amikai/antlion/wiretest.DirOutbound] or
-// [github.com/amikai/antlion/wiretest.DirBoth]. During the handshake,
-// handshakeTransport.writePacket holds a [sync.Mutex] across Write while
-// kexLoop acquires the same mutex. In [testing/synctest], locking a
-// [sync.Mutex] is intentionally not durably blocking because a mutex is not
-// bound to a bubble and may be unlocked from outside it, so the fake clock
-// stalls. Use [github.com/amikai/antlion/wiretest.DirInbound] delays instead,
-// or wrap the accepted [net.Conn] with a zero
+// [github.com/amikai/antlion/wiretest.DirBoth]. During the SSH handshake,
+// [golang.org/x/crypto/ssh] holds a [sync.Mutex] across handshake writes; in
+// [testing/synctest], waiting on a [sync.Mutex] while a peer write sleeps
+// synchronously on a [github.com/amikai/antlion/wiretest.FaultConn] timer
+// stalls the fake clock. Use [github.com/amikai/antlion/wiretest.DirInbound]
+// delays instead, or wrap the accepted [net.Conn] with a zero
 // [github.com/amikai/antlion/wiretest.StreamFault] and call
 // [github.com/amikai/antlion/wiretest.FaultConn.SetFault] after
 // [testing/synctest.Wait] confirms the handshake has settled. Do not close the
@@ -98,7 +112,7 @@
 //     confirmed commit timers and rollback, RFC 5277 notifications, and RPC
 //     recording ([Server.RPCs], [Server.WaitForRPC]).
 //   - The external [Server.SetOnRPC] handler owns YANG parsing and validation
-//     of [Request.Body] and [Request.Message], schema-aware <edit-config> and
+//     of [RPC.Body] and [RPC.Message], schema-aware <edit-config> and
 //     filter evaluation, and custom YANG RPCs. Update [Server.SetConfig] if
 //     built-in <get-config>, <commit>, or rollback should reflect those edits,
 //     and return without replying for operations that should fall through to

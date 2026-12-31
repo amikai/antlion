@@ -345,8 +345,8 @@ func (s *Server) onConnState(c net.Conn, state http.ConnState) {
 //
 // Each invocation receives a cloned [*http.Request] whose Body contains the
 // raw request bytes, so mutating r.URL or draining r.Body inside h does not
-// affect recorded requests. The server does not hold its lock while h runs, so
-// h may call other [Server] methods except [Server.Close].
+// affect recorded requests. Handlers may safely call other [Server] methods
+// except [Server.Close].
 func (s *Server) SetHandler(h http.Handler) {
 	s.mu.Lock()
 	s.handler = h
@@ -431,9 +431,8 @@ func (s *Server) SetDelay(d time.Duration) {
 
 // SetOnRequest sets a per-request hook invoked before writing the HTTP
 // response (or on the first [http.Flusher.Flush] of a streaming handler). The
-// hook runs without holding the server lock so it may safely call other
-// [Server] methods except [Server.Close]. Concurrent requests are not
-// serialized across the hook.
+// hook may safely call other [Server] methods except [Server.Close]. Concurrent
+// requests are not serialized across the hook.
 func (s *Server) SetOnRequest(fn func(*Exchange)) {
 	s.mu.Lock()
 	s.onRequest = fn

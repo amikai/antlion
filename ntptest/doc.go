@@ -2,11 +2,23 @@
 // 48-byte wire header codec for testing NTP and SNTP clients.
 //
 // Use [NewServer] in tests, or [NewUnstartedServer] to configure [Server.PacketConn]
-// or runtime controls before [Server.Start]. Valid Mode 3
-// client requests are recorded for inspection via [Server.Requests],
-// [Server.ResetRequests], and [Server.WaitForRequest], while
-// [Server.RequestCount] counts all received datagrams (including discarded
-// packets). Use [Server.SetOnPacket] to inspect or mutate individual replies.
+// or runtime controls before [Server.Start].
+//
+// # Core concepts
+//
+//   - [Server] answers Mode 3 client requests over UDP with configurable clock
+//     offset ([Server.SetOffset], [Server.SetTime]), one-way propagation delays
+//     ([Server.SetNetworkDelay]), and symmetric authentication keys
+//     ([Server.SetKey], [Server.SetRequireAuth]).
+//   - [Exchange] is passed to [Server.SetOnPacket] to mutate reply header
+//     fields, send a Kiss-o'-Death ([Exchange.Kiss]) or crypto-NAK
+//     ([Exchange.CryptoNAK]), drop or delay a reply, or send raw bytes.
+//   - [RecordedRequest] entries capture valid Mode 3 requests via
+//     [Server.Requests], [Server.WaitForRequest], and [Server.ResetRequests],
+//     while [Server.RequestCount] counts all received datagrams (including
+//     discarded packets).
+//   - [Packet], [ParsePacket], [Timestamp], [ShortFormat], and MAC helpers
+//     ([AppendMAC], [VerifyMAC]) encode and decode wire headers.
 //
 // # Scope
 //

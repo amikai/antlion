@@ -5,6 +5,17 @@
 // tests, or [NewUnstartedServer] to
 // configure fields before [Server.Start].
 //
+// # Core concepts
+//
+//   - [Server] collects syslog datagrams over UDP or RFC 6587 streams over TCP,
+//     TLS, and mTLS, notifying optional [Server.SetOnMessage] callbacks and
+//     waking [Server.Wait] and [Server.WaitFor] callers.
+//   - [Message] stores the decoded [Format], [Facility], [Severity], header
+//     fields, RFC 5424 [SDElement] structured data, deframed [Message.Raw]
+//     bytes, and any [Message.ParseErr], returned by [Server.Messages].
+//   - [ParseMessage] decodes standalone RFC 5424 and RFC 3164 payloads without
+//     starting a server.
+//
 // # Scope
 //
 // Datagram transports (UDP, unixgram, or an injected [net.PacketConn]) read
