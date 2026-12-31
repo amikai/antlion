@@ -922,3 +922,69 @@ func TestNetPendingDialPhysicalChangeReflectedInFaultAndStats(t *testing.T) {
 		})
 	})
 }
+
+func TestNetLivePhysicalUpdateDoesNotActivateExcludedSetFaultDirection(t *testing.T) {
+	t.Run("DirOutbound stays inactive on inbound after live update", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(1)
+			defer vnet.Close()
+			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
+			ln.SetOnAccept(func(info wiretest.ConnInfo) {
+				info.Conn.SetFault(wiretest.StreamFault{
+					DisconnectAfterBytes: 4,
+					MaxSegment:           2,
+					Direction:            wiretest.DirOutbound,
+				})
+			})
+			srv, cli := acceptDialPair(t, vnet, ln, "10.0.0.1:41001", "10.0.1.1:8080")
+			defer srv.Close()
+			defer cli.Close()
+
+			vnet.SetStreamConfig(wiretest.StreamConfig{
+				MinDelay: time.Millisecond,
+				MaxDelay: time.Millisecond,
+			})
+
+			if _, err := cli.Write([]byte("0123456789")); err != nil {
+				t.Fatalf("cli.Write: %v", err)
+			}
+			_ = cli.(*wiretest.StreamConn).CloseWrite()
+			got, err := io.ReadAll(srv)
+			if err != nil || string(got) != "0123456789" {
+				t.Fatalf("srv.ReadAll = (%q, %v), want (\"0123456789\", nil)", got, err)
+			}
+		})
+	})
+
+	t.Run("DirInbound stays inactive on outbound after live update", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(1)
+			defer vnet.Close()
+			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
+			ln.SetOnAccept(func(info wiretest.ConnInfo) {
+				info.Conn.SetFault(wiretest.StreamFault{
+					DisconnectAfterBytes: 4,
+					MaxSegment:           2,
+					Direction:            wiretest.DirInbound,
+				})
+			})
+			srv, cli := acceptDialPair(t, vnet, ln, "10.0.0.1:41001", "10.0.1.1:8080")
+			defer srv.Close()
+			defer cli.Close()
+
+			vnet.SetStreamConfig(wiretest.StreamConfig{
+				MinDelay: time.Millisecond,
+				MaxDelay: time.Millisecond,
+			})
+
+			if n, err := srv.Write([]byte("0123456789")); n != 10 || err != nil {
+				t.Fatalf("srv.Write = (%d, %v), want (10, nil)", n, err)
+			}
+			_ = srv.(*wiretest.StreamConn).CloseWrite()
+			got, err := io.ReadAll(cli)
+			if err != nil || string(got) != "0123456789" {
+				t.Fatalf("cli.ReadAll = (%q, %v), want (\"0123456789\", nil)", got, err)
+			}
+		})
+	})
+}

@@ -686,29 +686,37 @@ func (c *StreamConn) applyFault(fault StreamFault, explicit bool) {
 	inActive := fault.Direction.inbound()
 	outActive := fault.Direction.outbound()
 
-	c.r.rxFault = halfFaultCfg{
-		active:               inActive && fault.active(),
-		delay:                fault.Delay,
-		jitter:               fault.Jitter,
-		tailRate:             fault.TailRate,
-		tailDelay:            fault.TailDelay,
-		bandwidth:            fault.Bandwidth,
-		maxSegment:           fault.MaxSegment,
-		disconnectAfterBytes: fault.DisconnectAfterBytes,
-		resetOnDisconnect:    fault.ResetOnDisconnect,
-		rng:                  newRNG(fault.Seed, 0),
+	if inActive && fault.active() {
+		c.r.rxFault = halfFaultCfg{
+			active:               true,
+			delay:                fault.Delay,
+			jitter:               fault.Jitter,
+			tailRate:             fault.TailRate,
+			tailDelay:            fault.TailDelay,
+			bandwidth:            fault.Bandwidth,
+			maxSegment:           fault.MaxSegment,
+			disconnectAfterBytes: fault.DisconnectAfterBytes,
+			resetOnDisconnect:    fault.ResetOnDisconnect,
+			rng:                  newRNG(fault.Seed, 0),
+		}
+	} else {
+		c.r.rxFault = halfFaultCfg{}
 	}
-	c.w.txFault = halfFaultCfg{
-		active:               outActive && fault.active(),
-		delay:                fault.Delay,
-		jitter:               fault.Jitter,
-		tailRate:             fault.TailRate,
-		tailDelay:            fault.TailDelay,
-		bandwidth:            fault.Bandwidth,
-		maxSegment:           fault.MaxSegment,
-		disconnectAfterBytes: fault.DisconnectAfterBytes,
-		resetOnDisconnect:    fault.ResetOnDisconnect,
-		rng:                  newRNG(fault.Seed, 1),
+	if outActive && fault.active() {
+		c.w.txFault = halfFaultCfg{
+			active:               true,
+			delay:                fault.Delay,
+			jitter:               fault.Jitter,
+			tailRate:             fault.TailRate,
+			tailDelay:            fault.TailDelay,
+			bandwidth:            fault.Bandwidth,
+			maxSegment:           fault.MaxSegment,
+			disconnectAfterBytes: fault.DisconnectAfterBytes,
+			resetOnDisconnect:    fault.ResetOnDisconnect,
+			rng:                  newRNG(fault.Seed, 1),
+		}
+	} else {
+		c.w.txFault = halfFaultCfg{}
 	}
 	if explicit {
 		// Suppress link-level physical & one-shot faults on both halves so
@@ -751,29 +759,37 @@ func (c *StreamConn) initAcceptedFault(fault StreamFault, linkDriven bool) {
 		outDelay, outJitter, outTailRate, outTailDelay, outBW = 0, 0, 0, 0, 0
 	}
 
-	c.r.rxFault = halfFaultCfg{
-		active:               inActive && (inDelay > 0 || inJitter > 0 || (inTailRate > 0 && inTailDelay > 0) || inBW > 0 || fault.MaxSegment > 0 || fault.DisconnectAfterBytes > 0),
-		delay:                inDelay,
-		jitter:               inJitter,
-		tailRate:             inTailRate,
-		tailDelay:            inTailDelay,
-		bandwidth:            inBW,
-		maxSegment:           fault.MaxSegment,
-		disconnectAfterBytes: fault.DisconnectAfterBytes,
-		resetOnDisconnect:    fault.ResetOnDisconnect,
-		rng:                  newRNG(fault.Seed, 0),
+	if inActive && (inDelay > 0 || inJitter > 0 || (inTailRate > 0 && inTailDelay > 0) || inBW > 0 || fault.MaxSegment > 0 || fault.DisconnectAfterBytes > 0) {
+		c.r.rxFault = halfFaultCfg{
+			active:               true,
+			delay:                inDelay,
+			jitter:               inJitter,
+			tailRate:             inTailRate,
+			tailDelay:            inTailDelay,
+			bandwidth:            inBW,
+			maxSegment:           fault.MaxSegment,
+			disconnectAfterBytes: fault.DisconnectAfterBytes,
+			resetOnDisconnect:    fault.ResetOnDisconnect,
+			rng:                  newRNG(fault.Seed, 0),
+		}
+	} else {
+		c.r.rxFault = halfFaultCfg{}
 	}
-	c.w.txFault = halfFaultCfg{
-		active:               outActive && (outDelay > 0 || outJitter > 0 || (outTailRate > 0 && outTailDelay > 0) || outBW > 0 || fault.MaxSegment > 0 || fault.DisconnectAfterBytes > 0),
-		delay:                outDelay,
-		jitter:               outJitter,
-		tailRate:             outTailRate,
-		tailDelay:            outTailDelay,
-		bandwidth:            outBW,
-		maxSegment:           fault.MaxSegment,
-		disconnectAfterBytes: fault.DisconnectAfterBytes,
-		resetOnDisconnect:    fault.ResetOnDisconnect,
-		rng:                  newRNG(fault.Seed, 1),
+	if outActive && (outDelay > 0 || outJitter > 0 || (outTailRate > 0 && outTailDelay > 0) || outBW > 0 || fault.MaxSegment > 0 || fault.DisconnectAfterBytes > 0) {
+		c.w.txFault = halfFaultCfg{
+			active:               true,
+			delay:                outDelay,
+			jitter:               outJitter,
+			tailRate:             outTailRate,
+			tailDelay:            outTailDelay,
+			bandwidth:            outBW,
+			maxSegment:           fault.MaxSegment,
+			disconnectAfterBytes: fault.DisconnectAfterBytes,
+			resetOnDisconnect:    fault.ResetOnDisconnect,
+			rng:                  newRNG(fault.Seed, 1),
+		}
+	} else {
+		c.w.txFault = halfFaultCfg{}
 	}
 	second.mu.Unlock()
 	first.mu.Unlock()
@@ -1041,7 +1057,7 @@ func (f *halfFaultCfg) clearPhys() {
 	f.tailRate = 0
 	f.tailDelay = 0
 	f.bandwidth = 0
-	f.active = f.maxSegment > 0 || f.disconnectAfterBytes > 0
+	f.active = f.active && (f.maxSegment > 0 || f.disconnectAfterBytes > 0)
 }
 
 // setLinkPhys updates the continuous physical link parameters on h under
