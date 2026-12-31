@@ -106,9 +106,9 @@ func TestAbruptDisconnectHijackOversizeAndCloseNoLeak(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rst dial: %v", err)
 	}
-	rstPipe, ok := rstConn.(*wiretest.PipeConn)
+	rstPipe, ok := rstConn.(*wiretest.StreamConn)
 	if !ok {
-		t.Fatalf("expected *wiretest.PipeConn, got %T", rstConn)
+		t.Fatalf("expected *wiretest.StreamConn, got %T", rstConn)
 	}
 	const rstHdr = "POST /restconf/data/example:rst HTTP/1.1\r\n" +
 		"Host: localhost\r\n" +
@@ -269,10 +269,10 @@ func TestOversizedContentLengthEOFAllocationBounded(t *testing.T) {
 		if err != nil {
 			t.Fatalf("DialContext: %v", err)
 		}
-		pc, ok := c.(*wiretest.PipeConn)
+		pc, ok := c.(*wiretest.StreamConn)
 		if !ok {
 			_ = c.Close()
-			t.Fatalf("expected *wiretest.PipeConn, got %T", c)
+			t.Fatalf("expected *wiretest.StreamConn, got %T", c)
 		}
 		if _, err := pc.Write([]byte(rawReq)); err != nil {
 			_ = pc.Close()
@@ -318,12 +318,12 @@ func TestStreamingAbruptDisconnectAndServerCloseNoLeak(t *testing.T) {
 	srv.Listener = ln
 	srv.Start()
 
-	// Client 1: raw PipeConn subscribes and resets abruptly after headers + 1 event.
+	// Client 1: raw StreamConn subscribes and resets abruptly after headers + 1 event.
 	c1, err := ln.DialContext(t.Context(), "tcp", srv.Addr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p1 := c1.(*wiretest.PipeConn)
+	p1 := c1.(*wiretest.StreamConn)
 	_, err = p1.Write([]byte("GET /restconf/streams/NETCONF HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\n\r\n"))
 	if err != nil {
 		t.Fatal(err)

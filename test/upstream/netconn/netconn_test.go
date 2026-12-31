@@ -117,7 +117,10 @@ func TestNettest(t *testing.T) {
 	}{
 		{"whole", wiretest.StreamConfig{}},
 		{"segmented", wiretest.StreamConfig{
-			MinDelay: time.Millisecond, MinSegment: 100, Direction: wiretest.DirOutbound,
+			MinDelay:   time.Millisecond,
+			Bandwidth:  100_000, // 100 bytes per 1ms so 100-byte segments arrive 1ms apart
+			MinSegment: 100,
+			MaxSegment: 100,
 		}},
 	}
 	libraries := []struct {
@@ -204,6 +207,38 @@ func TestBfeProxyKeepsReadDeadline(t *testing.T) {
 	})
 }
 
+// TestSegmentedNetworkDeliversSeparateReads verifies that the segmented
+// test-network config paces 100-byte chunks separately instead of coalescing
+// them into a single Read.
+func TestSegmentedNetworkDeliversSeparateReads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, client, server := newConns(t, wiretest.StreamConfig{
+			MinDelay:   time.Millisecond,
+			Bandwidth:  100_000,
+			MinSegment: 100,
+			MaxSegment: 100,
+		})
+		payload := make([]byte, 250)
+		for i := range payload {
+			payload[i] = byte('a' + i%26)
+		}
+		_, err := server.Write(payload)
+		require.NoError(t, err)
+
+		var sizes []int
+		var got []byte
+		buf := make([]byte, 512)
+		for len(got) < len(payload) {
+			n, err := client.Read(buf)
+			require.NoError(t, err)
+			sizes = append(sizes, n)
+			got = append(got, buf[:n]...)
+		}
+		assert.Equal(t, []int{100, 100, 50}, sizes)
+		assert.Equal(t, payload, got)
+	})
+}
+
 // io.EOF means that the peer ended the stream. The HTTP obfuscation of mihomo
 // expects the whole response header in one Read. TCP may deliver it in pieces,
 // and then the client reports io.EOF on a healthy connection.
@@ -213,17 +248,20 @@ func TestBfeProxyKeepsReadDeadline(t *testing.T) {
 func TestMihomoHTTPObfsSegmentedHeader(t *testing.T) {
 	skipUnlessUpstreamBugs(t, "in MetaCubeX/mihomo v1.19.36, fix proposed in https://github.com/MetaCubeX/mihomo/pull/3311")
 	for _, tt := range []struct {
-		name       string
-		maxSegment int
+		name string
+		cfg  wiretest.StreamConfig
 	}{
-		{"whole", 0},
-		{"segmented", 100},
+		{"whole", wiretest.StreamConfig{MinDelay: time.Millisecond}},
+		{"segmented", wiretest.StreamConfig{
+			MinDelay:   time.Millisecond,
+			Bandwidth:  100_000,
+			MinSegment: 100,
+			MaxSegment: 100,
+		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				_, client, server := newConns(t, wiretest.StreamConfig{
-					MinDelay: time.Millisecond, MinSegment: tt.maxSegment, Direction: wiretest.DirOutbound,
-				})
+				_, client, server := newConns(t, tt.cfg)
 				go func() {
 					conn := obfs.NewHTTPObfsServer(server)
 					io.ReadFull(conn, make([]byte, 4))
@@ -291,7 +329,7 @@ func TestMihomoDeadlineInsideRecord(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				_, client, server := newConns(t, wiretest.StreamConfig{
-					MinDelay: 10 * time.Millisecond, MinSegment: 8, Direction: wiretest.DirOutbound,
+					MinDelay: 10 * time.Millisecond, MinSegment: 8, Bandwidth: 800,
 				})
 				cipher, err := core.PickCipher("AEAD_CHACHA20_POLY1305", nil, "password")
 				require.NoError(t, err)

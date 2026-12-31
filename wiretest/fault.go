@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/amikai/testkit/internal/lock"
+	"github.com/amikai/testkit/wiretest/internal/streamctl"
 )
 
 // ErrDisconnected is returned by [FaultPacketConn] and [FaultConn] operations
@@ -115,6 +116,10 @@ type StreamFault struct {
 	// disables tail latency.
 	TailDelay time.Duration
 
+	// Bandwidth caps stream throughput in bytes per second when positive. Zero
+	// disables bandwidth pacing, and negative values panic.
+	Bandwidth int64
+
 	// MaxSegment caps each read and write chunk to MaxSegment bytes when
 	// positive. Over an unbuffered transport such as [net.Pipe], peers must
 	// read and write concurrently when MaxSegment is set; buffered transports
@@ -133,7 +138,7 @@ type StreamFault struct {
 	// ResetOnDisconnect aborts the underlying connection with Reset (sending
 	// [syscall.ECONNRESET] and discarding unread peer bytes) instead of Close
 	// when DisconnectAfterBytes triggers, if the underlying Conn implements
-	// Reset() error (such as [PipeConn]) or SetLinger(int) error (such as
+	// Reset() error (such as [StreamConn]) or SetLinger(int) error (such as
 	// [*net.TCPConn]). Otherwise it falls back to Close.
 	ResetOnDisconnect bool
 
@@ -146,7 +151,7 @@ type StreamFault struct {
 }
 
 func (f StreamFault) active() bool {
-	return f.Delay > 0 || f.Jitter > 0 || (f.TailRate > 0 && f.TailDelay > 0) || f.MaxSegment > 0 || f.DisconnectAfterBytes > 0
+	return f.Delay > 0 || f.Jitter > 0 || (f.TailRate > 0 && f.TailDelay > 0) || f.Bandwidth > 0 || f.MaxSegment > 0 || f.DisconnectAfterBytes > 0
 }
 
 func validatePacketFault(f PacketFault) {
@@ -211,6 +216,9 @@ func validateStreamFault(f StreamFault) {
 		if maxBase > math.MaxInt64-f.TailDelay {
 			panic("wiretest: Delay + Jitter + TailDelay overflows time.Duration")
 		}
+	}
+	if f.Bandwidth < 0 {
+		panic("wiretest: negative Bandwidth")
 	}
 	if f.MaxSegment < 0 {
 		panic("wiretest: negative MaxSegment")
@@ -1457,6 +1465,13 @@ func (f *FaultConn) Read(b []byte) (int, error) {
 		var delay time.Duration
 		if enabled && n > 0 {
 			delay = nextDelay(f.inRNG, f.fault.Delay, f.fault.Jitter, f.fault.TailRate, f.fault.TailDelay)
+			if txDur := serializationDuration(n, f.fault.Bandwidth); txDur > 0 {
+				if delay > math.MaxInt64-txDur {
+					delay = math.MaxInt64
+				} else {
+					delay += txDur
+				}
+			}
 		}
 		if delay > 0 {
 			f.pending = append([]byte(nil), readBuf[:n]...)
@@ -1530,6 +1545,13 @@ func (f *FaultConn) Write(p []byte) (int, error) {
 		if enabled && chunkLen > 0 {
 			chunkLen = f.clampLenLocked(chunkLen)
 			delay = nextDelay(f.outRNG, f.fault.Delay, f.fault.Jitter, f.fault.TailRate, f.fault.TailDelay)
+			if txDur := serializationDuration(chunkLen, f.fault.Bandwidth); txDur > 0 {
+				if delay > math.MaxInt64-txDur {
+					delay = math.MaxInt64
+				} else {
+					delay += txDur
+				}
+			}
 		}
 		f.mu.Unlock()
 
@@ -1812,3 +1834,116 @@ func (l *FaultListener) Close() error {
 	return l.closeOnce.do(l.ln.Close)
 }
 func (l *FaultListener) Addr() net.Addr { return l.ln.Addr() }
+
+func init() {
+	streamctl.Resolve = resolveStreamBackend
+}
+
+func resolveStreamBackend(c net.Conn) (streamctl.Backend, bool) {
+	switch v := c.(type) {
+	case *StreamConn:
+		if v == nil {
+			return nil, false
+		}
+		return streamConnBackend{c: v}, true
+	case *FaultConn:
+		if v == nil {
+			return nil, false
+		}
+		return faultConnBackend{c: v}, true
+	default:
+		return nil, false
+	}
+}
+
+func toFaultGateState(st gateState) streamctl.GateState {
+	switch st {
+	case gateClosed:
+		return streamctl.GateClosed
+	case gateDisconnected:
+		return streamctl.GateDisconnected
+	default:
+		return streamctl.GateOpen
+	}
+}
+
+type faultConnBackend struct {
+	c *FaultConn
+}
+
+func (b faultConnBackend) Key() any { return b.c }
+
+func (b faultConnBackend) Inspect() streamctl.Snapshot {
+	b.c.mu.Lock()
+	snap := streamctl.Snapshot{
+		Gate:     toFaultGateState(b.c.state),
+		ClosedCh: b.c.closedCh,
+		Read: streamctl.DirSnapshot{
+			Closed:      b.c.readClosed,
+			ClosedCh:    b.c.readClosedCh,
+			Failing:     b.c.readFault.mode == dirModeFail,
+			FailErr:     b.c.readFault.err,
+			Stalled:     b.c.readFault.mode == dirModeStall,
+			PendingDrop: uint8(b.c.readFault.drop),
+			Deadline:    b.c.readDeadline,
+			Wake:        b.c.readWake,
+		},
+		Write: streamctl.DirSnapshot{
+			Closed:      b.c.writeClosed,
+			ClosedCh:    b.c.writeClosedCh,
+			Failing:     b.c.writeFault.mode == dirModeFail,
+			FailErr:     b.c.writeFault.err,
+			Stalled:     b.c.writeFault.mode == dirModeStall,
+			PendingDrop: uint8(b.c.writeFault.drop),
+			Deadline:    b.c.writeDeadline,
+			Wake:        b.c.writeWake,
+		},
+	}
+	b.c.mu.Unlock()
+	return snap
+}
+
+func (b faultConnBackend) TakeOutboundDrop(expected uint8) bool {
+	b.c.mu.Lock()
+	matched := expected != 0 && b.c.writeFault.drop == DropAction(expected)
+	if matched {
+		b.c.writeFault.setDrop(DropNone, nil)
+	}
+	b.c.mu.Unlock()
+	return matched
+}
+
+func (b faultConnBackend) ArmDrop(isRead bool, action uint8) (uint64, *atomic.Bool) {
+	act := DropAction(action)
+	if !act.valid() {
+		panic("wiretest: invalid DropAction")
+	}
+	consumed := new(atomic.Bool)
+	b.c.mu.Lock()
+	token := b.c.dirFaultLocked(isRead).setDrop(act, consumed)
+	b.c.mu.Unlock()
+	return token, consumed
+}
+
+func (b faultConnBackend) ClearDropIfToken(isRead bool, token uint64) {
+	if token == 0 {
+		return
+	}
+	b.c.mu.Lock()
+	df := b.c.dirFaultLocked(isRead)
+	if df.dropToken == token {
+		df.setDrop(DropNone, nil)
+	}
+	b.c.mu.Unlock()
+}
+
+func (b faultConnBackend) DisconnectReset() error {
+	b.c.mu.Lock()
+	needClose, useReset := b.c.disconnectDropLocked(DropReset)
+	b.c.mu.Unlock()
+	if needClose {
+		_, err := b.c.teardownUnderlying(useReset, true)
+		return err
+	}
+	return nil
+}

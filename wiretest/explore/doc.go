@@ -32,7 +32,7 @@
 //     multiplexer on [*wiretest.Net]. [T.TrackListenerAccept] and
 //     [T.HookListenerAccept] attach directly to a [*wiretest.StreamListener].
 //   - [T.WrapConn] and [T.WrapListener] explore per-transfer Read and Write
-//     faults while forwarding [*wiretest.FaultConn] controls and virtual
+//     faults while forwarding [wiretest.FaultControl] controls and virtual
 //     DialContext methods. [T.WrapDialContext] explores client dial failures
 //     and optional stream faults on established connections.
 //   - [T.Op], [T.RunOp], [T.BeginOp], [T.FailBefore], and [T.FailAfter] split
@@ -41,7 +41,7 @@
 //     [T.DropReplyAddr], or [T.DropReplyPacket] lets a protocol server commit
 //     its state change and drop the outbound TCP or UDP reply without double
 //     counting the dropped reply as a separate transport fault site. Unwrapped
-//     [*wiretest.FaultConn] endpoints support at most one armed outbound drop
+//     [wiretest.FaultControl] endpoints support at most one armed outbound drop
 //     per connection lifetime because unwrapped writes bypass [explore]. Wrap
 //     persistent connections with [T.WrapListener] or [T.WrapConn] to explore
 //     [wiretest.DropSilent] retries or queue multiple reply drops on one

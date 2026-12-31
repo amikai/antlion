@@ -45,11 +45,10 @@ func TestPromHTTPFailoverMetricsAndTailLatency(t *testing.T) {
 
 		link := func(cfg wiretest.StreamConfig) {
 			cfg.MinDelay = 5 * time.Millisecond
-			cfg.Direction = wiretest.DirOutbound
-			vnet.SetLinkStreamConfig(fc.addr, primary, cfg)
+			vnet.SetLinkStreamConfig(primary, fc.addr, cfg)
 		}
 		link(wiretest.StreamConfig{})
-		vnet.SetLinkStreamConfig(fc.addr, backup, wiretest.StreamConfig{MinDelay: 5 * time.Millisecond, Direction: wiretest.DirOutbound})
+		vnet.SetLinkStreamConfig(backup, fc.addr, wiretest.StreamConfig{MinDelay: 5 * time.Millisecond})
 
 		assert.Equal(t, "primary-ok", fc.mustGet(t))
 

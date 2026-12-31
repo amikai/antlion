@@ -250,7 +250,6 @@ func runModbusDST(t *testing.T, seed uint64, steps int) modbusSimResult {
 			MinDisconnectByte: 3,
 			MaxDisconnectByte: 340,
 			ResetRate:         0.50,
-			Direction:         wiretest.DirInbound,
 		})
 
 		tcpLn := vnet.MustListen("tcp", "127.0.0.1:5020")
@@ -702,7 +701,6 @@ func runModbusDST(t *testing.T, seed uint64, steps int) modbusSimResult {
 			MinSegment:     16,
 			MaxSegment:     96,
 			DisconnectRate: 0,
-			Direction:      wiretest.DirInbound,
 		})
 		activeGen += 10
 		applyGeneration(activeGen)
@@ -789,7 +787,6 @@ func TestDSTModbusChaos(t *testing.T) {
 				MinDisconnectByte: 4,
 				MaxDisconnectByte: 96,
 				ResetRate:         0.50,
-				Direction:         wiretest.DirInbound,
 			})
 			defer ln.Close()
 
@@ -819,7 +816,6 @@ func TestDSTModbusChaos(t *testing.T) {
 									MaxDelay:   2 * time.Millisecond,
 									MinSegment: 8,
 									MaxSegment: 64,
-									Direction:  wiretest.DirInbound,
 								})
 							}
 							c, err := ln.DialContext(context.Background(), "tcp", srv.Addr)

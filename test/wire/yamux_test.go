@@ -755,9 +755,9 @@ func TestYamuxNetFaults(t *testing.T) {
 			yamuxConfig(false),
 		)
 
-		pipeConn, ok := cliConn.(*wiretest.PipeConn)
+		pipeConn, ok := cliConn.(*wiretest.StreamConn)
 		if !ok {
-			t.Fatalf("expected *wiretest.PipeConn from Net.Dial, got %T", cliConn)
+			t.Fatalf("expected *wiretest.StreamConn from Net.Dial, got %T", cliConn)
 		}
 
 		srvReady := make(chan struct{})

@@ -8,21 +8,25 @@
 //
 // Point-to-point transports replace OS sockets with channel-based and
 // timer-based equivalents that block durably under [testing/synctest].
-// [PacketConn] pairs two UDP datagram endpoints, while [PipeConn] and
+// [PacketConn] pairs two UDP datagram endpoints, while [StreamConn] and
 // [PipeListener] pair buffered full-duplex byte streams with half-close, TCP
-// reset, and read-buffer backpressure.
+// reset, read-buffer backpressure, asynchronous inflight delay and bandwidth
+// pacing, and live fault injection ([StreamConn.Fail], [StreamConn.Stall],
+// [StreamConn.DropNext], [StreamConn.SetFault], and [StreamConn.Reset]).
 //
-// Fault wrappers wrap any [net.PacketConn], [net.Conn], or [net.Listener] to
-// inject deterministic delay, jitter, packet drops, truncation, stream
-// segmentation, and mid-connection disconnects. See [FaultPacketConn],
-// [FaultConn], and [FaultListener]. On established virtual ([PipeConn]) and
-// real ([*net.TCPConn]) connections, [FaultConn.Fail], [FaultConn.Stall], and
-// [FaultConn.DropNext] inject directional errors, stalls, and one-shot reply
-// drops on demand, and [FaultConn.Reset] sends a TCP RST via Reset() or
-// SetLinger(0)+Close(). Delay waits block synchronously on
-// bubble-local timers without reordering traffic. Random faults draw from
-// independent inbound and outbound [math/rand/v2] PCG streams seeded by Seed,
-// and [FaultListener] derives distinct streams per accepted connection.
+// Fault wrappers wrap external [net.PacketConn], [net.Conn], or [net.Listener]
+// implementations (such as OS [*net.TCPConn] and [*net.UDPConn] sockets) to
+// inject deterministic delay, jitter, bandwidth pacing, packet drops,
+// truncation, stream segmentation, and mid-connection disconnects. See
+// [FaultPacketConn], [FaultConn], and [FaultListener]. Both [*StreamConn] and
+// [*FaultConn] implement [FaultControl]. Delay waits on [FaultConn] block
+// synchronously on bubble-local timers without reordering traffic; delay and
+// bandwidth waits on [StreamConn] queue chunks asynchronously into each half's
+// inflight queue so [StreamConn.Write] returns immediately while buffer space
+// remains and never holds caller locks across virtual sleeps. Random faults
+// draw from independent inbound and outbound [math/rand/v2] PCG streams seeded
+// by Seed, and [FaultListener] derives distinct streams per accepted
+// connection.
 //
 // [Net] routes multi-endpoint IPv4 and IPv6 TCP and UDP traffic by virtual
 // host:port address. [Net.Listen] binds [StreamListener] endpoints that assign
@@ -36,9 +40,11 @@
 // library and third-party dialers over the same virtual address table, and
 // [Net.SetResolver] resolves non-literal host names (for example through a
 // virtual DNS server hosted on the same [Net]) before dialing.
-// [Net.SetLinkPacketConfig] and [Net.SetLinkStreamConfig] apply per-path
-// gray-failure impairments (including [StreamConfig.HandshakeDelay] for TCP
-// dials) that override switch-wide defaults. [Net.SetOnPacket] installs a
+// [Net.SetLinkPacketConfig] and [Net.SetLinkStreamConfig] apply directed
+// per-link (from -> to) gray-failure impairments (including
+// [StreamConfig.Bandwidth] and [StreamConfig.HandshakeDelay] for TCP) that
+// override switch-wide defaults; continuous physical parameters update live on
+// active TCP streams. [Net.SetOnPacket] installs a
 // per-packet hook receiving [PacketInfo] and returning a [PacketAction] for
 // deterministic UDP fault injection. [Net.Hold],
 // [Net.Release], and [Net.ReleaseAll] stall directed links and flush buffered
@@ -52,7 +58,7 @@
 // connections and refuse or re-allow TCP dials for selected hosts or endpoints
 // independently of holds and partitions. [Net.SetOnAccept] and
 // [StreamListener.SetOnAccept] inspect or rewrite the [StreamFault] and apply
-// live [FaultConn] controls for specific accepted connections (for example,
+// live [StreamConn] controls for specific accepted connections (for example,
 // faulting only the nth connection) using [ConnInfo].
 //
 // # Reproducible event order
@@ -82,26 +88,26 @@
 // outside any bubble so PreferGo resolvers work across multiple
 // [testing/synctest] bubbles.
 //
-// [FaultConn] outbound [StreamFault.Delay] sleeps on a bubble timer inside
-// [FaultConn.Write]. If a protocol holds a [sync.Mutex] across Write while
-// another goroutine acquires that mutex, the contended mutex stalls the
-// [testing/synctest] clock. Locking a [sync.Mutex] is intentionally not durably
-// blocking because a mutex is not bound to a bubble and may be unlocked from
-// outside it. For example, [golang.org/x/crypto/ssh] handshakeTransport hits
-// this lock pattern during its handshake. Enable outbound delay on a
-// [FaultConn] with [FaultConn.SetFault] after the handshake settles, or use
-// [DirInbound] instead.
+// [StreamConn.Write] enqueues delayed and bandwidth-paced chunks asynchronously
+// into each half's inflight queue and returns immediately while buffer space
+// remains, so protocols that hold a [sync.Mutex] across Write (such as
+// [golang.org/x/crypto/ssh] handshakeTransport) never stall the
+// [testing/synctest] clock. On external connections wrapped with [FaultConn],
+// outbound [StreamFault.Delay] still sleeps synchronously inside
+// [FaultConn.Write]; avoid holding an unbubbled [sync.Mutex] across a delayed
+// [FaultConn.Write] inside a bubble, or enable outbound delay via
+// [FaultConn.SetFault] after handshake settles.
 //
 // # Differences from OS sockets
 //
 // Virtual transports align with OS loopback sockets ([*net.TCPConn],
 // [*net.UDPConn], and [*net.TCPListener]) on observable Go contracts that
 // callers branch on, including deadlines, peer half-close draining, error
-// classes, and [PipeConn.SetLinger]. Where kernel scheduling, asynchronous
+// classes, and [StreamConn.SetLinger]. Where kernel scheduling, asynchronous
 // packet timing, or hidden socket buffers would make [testing/synctest] runs
 // nondeterministic, wiretest chooses synchronous, predictable semantics instead.
 // OS file-descriptor APIs such as File and SyscallConn are omitted. Buffer
-// sizing is exposed explicitly through [PipeConn.SetReadBufferSize],
+// sizing is exposed explicitly through [StreamConn.SetReadBufferSize],
 // [PipeListener.SetReadBufferSize], and [PacketConfig.QueueCap]. On [Net],
 // [StreamListener.Accept] timeout errors report "tcp" and [PacketEndpoint]
 // deadline setter errors report "udp" in [*net.OpError.Net] rather than
@@ -109,20 +115,21 @@
 //
 // Three TCP behaviors intentionally differ from OS sockets:
 //
-//   - Local half-close errors. After [PipeConn.CloseRead] or
+//   - Local half-close errors. After [StreamConn.CloseRead] or
 //     [FaultConn.CloseRead], subsequent local Read calls return [net.ErrClosed]
-//     instead of [io.EOF]. After [PipeConn.CloseWrite] or
+//     instead of [io.EOF]. After [StreamConn.CloseWrite] or
 //     [FaultConn.CloseWrite], subsequent local Write calls return
 //     [net.ErrClosed] instead of [syscall.EPIPE]. This rule applies to
 //     [FaultConn] even when it wraps a real [*net.TCPConn].
 //   - First write after peer close. Once the peer closes its read half, the
-//     first subsequent [PipeConn.Write] immediately returns [syscall.EPIPE].
+//     first subsequent [StreamConn.Write] immediately returns [syscall.EPIPE].
 //     An OS TCP socket in CLOSE_WAIT accepts the initial probe write and
 //     reports [syscall.EPIPE] only after the peer kernel's asynchronous RST
 //     arrives.
-//   - Close with unread inbound bytes. [PipeConn.Close] sends a graceful FIN
+//   - Close with unread inbound bytes. [StreamConn.Close] sends a graceful FIN
 //     even when unread bytes remain in the local receive buffer, so outbound
 //     bytes already written still drain before [io.EOF]. An OS TCP socket emits
-//     RST in that state. Call [PipeConn.SetLinger] with 0 before Close, or call
-//     [PipeConn.Reset] or [FaultConn.Reset], to deliver [syscall.ECONNRESET].
+//     RST in that state. Call [StreamConn.SetLinger] with 0 before Close, or
+//     call [StreamConn.Reset] or [FaultConn.Reset], to deliver
+//     [syscall.ECONNRESET].
 package wiretest

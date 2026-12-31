@@ -224,7 +224,7 @@ func TestPipeListenerCloseErrorPriority(t *testing.T) {
 		srv3, cli3 := dialPair()
 		defer srv3.Close()
 		defer cli3.Close()
-		if err := srv3.(*wiretest.PipeConn).SetReadBufferSize(0); err != nil {
+		if err := srv3.(*wiretest.StreamConn).SetReadBufferSize(0); err != nil {
 			t.Fatal(err)
 		}
 
@@ -271,7 +271,7 @@ func TestPipePairDirectAndComparability(t *testing.T) {
 		defer srv.Close()
 		defer cli.Close()
 
-		for _, c := range []*wiretest.PipeConn{srv, cli} {
+		for _, c := range []*wiretest.StreamConn{srv, cli} {
 			if a := c.LocalAddr(); a.Network() != "pipe" || a.String() != "localhost:0" {
 				t.Fatalf("LocalAddr = %s %q, want pipe \"localhost:0\"", a.Network(), a.String())
 			}
@@ -281,7 +281,7 @@ func TestPipePairDirectAndComparability(t *testing.T) {
 		}
 
 		byNetConn := map[net.Conn]string{srv: "srv", cli: "cli"}
-		byPipeConn := map[*wiretest.PipeConn]int{srv: 1, cli: 2}
+		byPipeConn := map[*wiretest.StreamConn]int{srv: 1, cli: 2}
 		if byNetConn[srv] != "srv" || byNetConn[cli] != "cli" || byPipeConn[srv] != 1 || byPipeConn[cli] != 2 {
 			t.Fatalf("map lookup failed: %v %v", byNetConn, byPipeConn)
 		}
@@ -607,10 +607,10 @@ func TestPipeConnSetReadBufferSize(t *testing.T) {
 func TestPipeConnPartialWrite(t *testing.T) {
 	for _, closer := range []struct {
 		name  string
-		close func(*wiretest.PipeConn) error
+		close func(*wiretest.StreamConn) error
 	}{
-		{name: "Close", close: (*wiretest.PipeConn).Close},
-		{name: "CloseRead", close: (*wiretest.PipeConn).CloseRead},
+		{name: "Close", close: (*wiretest.StreamConn).Close},
+		{name: "CloseRead", close: (*wiretest.StreamConn).CloseRead},
 	} {
 		t.Run("Peer"+closer.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -963,12 +963,12 @@ func runPipeDeadlineMatrix(t *testing.T, setup func() pipeDeadlineCase) {
 func TestPipeConnReadDeadline(t *testing.T) {
 	for _, unblock := range []struct {
 		name  string
-		fn    func(*wiretest.PipeConn)
+		fn    func(*wiretest.StreamConn)
 		check func(t *testing.T, n int, buf []byte, err error)
 	}{
 		{
 			name: "Write",
-			fn:   func(c *wiretest.PipeConn) { _, _ = c.Write([]byte("x")) },
+			fn:   func(c *wiretest.StreamConn) { _, _ = c.Write([]byte("x")) },
 			check: func(t *testing.T, n int, buf []byte, err error) {
 				t.Helper()
 				if err != nil || n != 1 || string(buf[:n]) != "x" {
@@ -978,7 +978,7 @@ func TestPipeConnReadDeadline(t *testing.T) {
 		},
 		{
 			name: "Close",
-			fn:   func(c *wiretest.PipeConn) { _ = c.Close() },
+			fn:   func(c *wiretest.StreamConn) { _ = c.Close() },
 			check: func(t *testing.T, n int, _ []byte, err error) {
 				t.Helper()
 				if n != 0 || err != io.EOF {
@@ -988,7 +988,7 @@ func TestPipeConnReadDeadline(t *testing.T) {
 		},
 		{
 			name: "CloseWrite",
-			fn:   func(c *wiretest.PipeConn) { _ = c.CloseWrite() },
+			fn:   func(c *wiretest.StreamConn) { _ = c.CloseWrite() },
 			check: func(t *testing.T, n int, _ []byte, err error) {
 				t.Helper()
 				if n != 0 || err != io.EOF {
@@ -999,10 +999,10 @@ func TestPipeConnReadDeadline(t *testing.T) {
 	} {
 		for _, setter := range []struct {
 			name string
-			fn   func(*wiretest.PipeConn, time.Time) error
+			fn   func(*wiretest.StreamConn, time.Time) error
 		}{
-			{name: "SetDeadline", fn: (*wiretest.PipeConn).SetDeadline},
-			{name: "SetReadDeadline", fn: (*wiretest.PipeConn).SetReadDeadline},
+			{name: "SetDeadline", fn: (*wiretest.StreamConn).SetDeadline},
+			{name: "SetReadDeadline", fn: (*wiretest.StreamConn).SetReadDeadline},
 		} {
 			t.Run(unblock.name+"/"+setter.name, func(t *testing.T) {
 				runPipeDeadlineMatrix(t, func() pipeDeadlineCase {
@@ -1032,13 +1032,13 @@ func TestPipeConnReadDeadline(t *testing.T) {
 func TestPipeConnWriteDeadline(t *testing.T) {
 	for _, unblock := range []struct {
 		name       string
-		fn         func(c *wiretest.PipeConn, drained chan []byte)
+		fn         func(c *wiretest.StreamConn, drained chan []byte)
 		expiredErr error
 		check      func(t *testing.T, n int, err error, drained chan []byte, blocked bool)
 	}{
 		{
 			name: "Read",
-			fn: func(c *wiretest.PipeConn, drained chan []byte) {
+			fn: func(c *wiretest.StreamConn, drained chan []byte) {
 				b, _ := io.ReadAll(c)
 				drained <- b
 			},
@@ -1054,7 +1054,7 @@ func TestPipeConnWriteDeadline(t *testing.T) {
 		},
 		{
 			name:       "Close",
-			fn:         func(c *wiretest.PipeConn, _ chan []byte) { _ = c.Close() },
+			fn:         func(c *wiretest.StreamConn, _ chan []byte) { _ = c.Close() },
 			expiredErr: syscall.EPIPE,
 			check: func(t *testing.T, n int, err error, _ chan []byte, blocked bool) {
 				t.Helper()
@@ -1070,7 +1070,7 @@ func TestPipeConnWriteDeadline(t *testing.T) {
 		},
 		{
 			name:       "CloseRead",
-			fn:         func(c *wiretest.PipeConn, _ chan []byte) { _ = c.CloseRead() },
+			fn:         func(c *wiretest.StreamConn, _ chan []byte) { _ = c.CloseRead() },
 			expiredErr: syscall.EPIPE,
 			check: func(t *testing.T, n int, err error, _ chan []byte, blocked bool) {
 				t.Helper()
@@ -1087,10 +1087,10 @@ func TestPipeConnWriteDeadline(t *testing.T) {
 	} {
 		for _, setter := range []struct {
 			name string
-			fn   func(*wiretest.PipeConn, time.Time) error
+			fn   func(*wiretest.StreamConn, time.Time) error
 		}{
-			{name: "SetDeadline", fn: (*wiretest.PipeConn).SetDeadline},
-			{name: "SetWriteDeadline", fn: (*wiretest.PipeConn).SetWriteDeadline},
+			{name: "SetDeadline", fn: (*wiretest.StreamConn).SetDeadline},
+			{name: "SetWriteDeadline", fn: (*wiretest.StreamConn).SetWriteDeadline},
 		} {
 			t.Run(unblock.name+"/"+setter.name, func(t *testing.T) {
 				runPipeDeadlineMatrix(t, func() pipeDeadlineCase {
@@ -1623,10 +1623,10 @@ func TestResetAfterCloseKeepsUnreadPeerData(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name string
-		wrap func(*wiretest.PipeConn) resetConn
+		wrap func(*wiretest.StreamConn) resetConn
 	}{
-		{"PipeConn", func(c *wiretest.PipeConn) resetConn { return c }},
-		{"FaultConn", func(c *wiretest.PipeConn) resetConn { return wiretest.WrapConn(c, wiretest.StreamFault{}) }},
+		{"PipeConn", func(c *wiretest.StreamConn) resetConn { return c }},
+		{"FaultConn", func(c *wiretest.StreamConn) resetConn { return wiretest.WrapConn(c, wiretest.StreamFault{}) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pipe, cli := wiretest.NewPipePair()
@@ -2336,7 +2336,7 @@ func TestPipeConnDeadlineAfterCloseAndReset(t *testing.T) {
 			srv := <-srvCh
 			defer srv.Close()
 
-			cliPipe := cli.(*wiretest.PipeConn)
+			cliPipe := cli.(*wiretest.StreamConn)
 			if err := cliPipe.Reset(); err != nil {
 				t.Fatal(err)
 			}
@@ -2411,8 +2411,8 @@ func TestPipeConnSetLinger(t *testing.T) {
 				t.Fatal(err)
 			}
 			srvRaw := <-srvCh
-			cli := cliRaw.(*wiretest.PipeConn)
-			srv := srvRaw.(*wiretest.PipeConn)
+			cli := cliRaw.(*wiretest.StreamConn)
+			srv := srvRaw.(*wiretest.StreamConn)
 
 			if _, err := cli.Write([]byte("cli2srv")); err != nil {
 				t.Fatal(err)

@@ -347,14 +347,13 @@ func TestDialerHostControls(t *testing.T) {
 			t.Fatalf("udp read after Release = (%q, %v), want held-A", buf[:n], ok)
 		}
 
-		vnet.SetLinkStreamConfig(dA.Addr(), tcpPrimary.Addr(), wiretest.StreamConfig{
+		vnet.SetLinkStreamConfig(tcpPrimary.Addr(), dA.Addr(), wiretest.StreamConfig{
 			MinDelay:          25 * time.Millisecond,
 			MaxDelay:          25 * time.Millisecond,
 			DisconnectRate:    1.0,
 			MinDisconnectByte: 4,
 			MaxDisconnectByte: 4,
 			ResetRate:         1.0,
-			Direction:         wiretest.DirOutbound,
 		})
 		startB := time.Now()
 		cleanConn, err := dB.DialContext(t.Context(), "tcp", tcpPrimary.Addr().String())
@@ -377,7 +376,7 @@ func TestDialerHostControls(t *testing.T) {
 		if !errors.Is(degErr, syscall.ECONNRESET) || time.Since(startA) < 25*time.Millisecond {
 			t.Fatalf("dA read err = %v after %v, want ECONNRESET after >=25ms", degErr, time.Since(startA))
 		}
-		vnet.ClearLinkStreamConfig(dA.Addr(), tcpPrimary.Addr())
+		vnet.ClearLinkStreamConfig(tcpPrimary.Addr(), dA.Addr())
 
 		vnet.SetLinkPacketConfig(dA.Addr(), udpSrv.LocalAddr(), wiretest.PacketConfig{
 			MinDelay: 30 * time.Millisecond,
@@ -420,7 +419,6 @@ func TestDialerSeededFaultReproducibility(t *testing.T) {
 					DisconnectRate:    1,
 					MinDisconnectByte: 1,
 					MaxDisconnectByte: 5000,
-					Direction:         wiretest.DirInbound,
 				})
 				ln := vnet.MustListen("tcp", "10.0.1.1:8080")
 				dialers := []*wiretest.Dialer{

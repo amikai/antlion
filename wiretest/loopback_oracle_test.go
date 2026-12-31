@@ -144,7 +144,7 @@ func openOSLoopbackTCPPair(t *testing.T) (*net.TCPConn, *net.TCPConn) {
 	return res.conn, cli
 }
 
-func openNetTCPPair(t *testing.T) (*wiretest.PipeConn, *wiretest.PipeConn) {
+func openNetTCPPair(t *testing.T) (*wiretest.StreamConn, *wiretest.StreamConn) {
 	t.Helper()
 	vnet := wiretest.NewNet(20261229)
 	t.Cleanup(func() { _ = vnet.Close() })
@@ -175,7 +175,7 @@ func openNetTCPPair(t *testing.T) (*wiretest.PipeConn, *wiretest.PipeConn) {
 		_ = cli.Close()
 		_ = res.conn.Close()
 	})
-	return res.conn.(*wiretest.PipeConn), cli.(*wiretest.PipeConn)
+	return res.conn.(*wiretest.StreamConn), cli.(*wiretest.StreamConn)
 }
 
 func streamOracleBackends() []streamBackend {
@@ -547,7 +547,7 @@ func TestLoopbackOracleLocalHalfCloseReadWriteBoundary(t *testing.T) {
 
 	for _, name := range []string{"PipePair", "NetTCP"} {
 		t.Run(name, func(t *testing.T) {
-			var cli *wiretest.PipeConn
+			var cli *wiretest.StreamConn
 			if name == "PipePair" {
 				srv, c := wiretest.NewPipePair()
 				t.Cleanup(func() { _ = srv.Close(); _ = c.Close() })

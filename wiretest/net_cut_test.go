@@ -207,20 +207,19 @@ func TestNetCloseConnectionsSemantics(t *testing.T) {
 		})
 	})
 
-	t.Run("FaultConn discards staged delay buffer and wakes blocked Read", func(t *testing.T) {
+	t.Run("StreamConn discards inflight delay buffer and wakes blocked Read", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			vnet := wiretest.NewNet(1)
 			defer vnet.Close()
 			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
 			ln.SetConfig(wiretest.StreamConfig{
-				MinDelay:  time.Minute,
-				Direction: wiretest.DirInbound,
+				MinDelay: time.Minute,
 			})
 			srv, cli := acceptDialPair(t, vnet, ln, "10.0.0.1:41001", "10.0.1.1:8080")
 			defer srv.Close()
 			defer cli.Close()
-			if _, ok := srv.(*wiretest.FaultConn); !ok {
-				t.Fatalf("srv type = %T, want *wiretest.FaultConn", srv)
+			if _, ok := srv.(*wiretest.StreamConn); !ok {
+				t.Fatalf("srv type = %T, want *wiretest.StreamConn", srv)
 			}
 
 			if _, err := cli.Write([]byte("delayed")); err != nil {
@@ -298,21 +297,20 @@ func TestNetResetConnectionsSemantics(t *testing.T) {
 		})
 	})
 
-	t.Run("FaultConn forwards Reset and preserves prior FIN", func(t *testing.T) {
+	t.Run("StreamConn forwards Reset and preserves prior FIN", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			vnet := wiretest.NewNet(1)
 			defer vnet.Close()
 			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
 			ln.SetConfig(wiretest.StreamConfig{
-				MinDelay:  time.Second,
-				Direction: wiretest.DirInbound,
+				MinDelay: time.Second,
 			})
 
 			srv1, cli1 := acceptDialPair(t, vnet, ln, "10.0.0.1:41001", "10.0.1.1:8080")
 			defer srv1.Close()
 			defer cli1.Close()
-			if _, ok := srv1.(*wiretest.FaultConn); !ok {
-				t.Fatalf("srv1 type = %T, want *wiretest.FaultConn", srv1)
+			if _, ok := srv1.(*wiretest.StreamConn); !ok {
+				t.Fatalf("srv1 type = %T, want *wiretest.StreamConn", srv1)
 			}
 			if _, err := srv1.Write([]byte("drop-me")); err != nil {
 				t.Fatalf("srv1 Write: %v", err)

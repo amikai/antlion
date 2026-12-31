@@ -1553,7 +1553,6 @@ func runStreamProtocolsDST(t *testing.T, seed uint64, rounds int, extraHandshake
 			MinDisconnectByte: 40,
 			MaxDisconnectByte: 900,
 			ResetRate:         0.50,
-			Direction:         wiretest.DirInbound,
 		})
 
 		smtpChaosCfg := wiretest.StreamConfig{
@@ -1566,7 +1565,6 @@ func runStreamProtocolsDST(t *testing.T, seed uint64, rounds int, extraHandshake
 			MinDisconnectByte: 30,
 			MaxDisconnectByte: 4500,
 			ResetRate:         0.50,
-			Direction:         wiretest.DirInbound,
 		}
 		lnSMTPPlain := vnet.MustListen("tcp", "127.0.0.1:2525")
 		lnSMTPPlain.SetConfig(smtpChaosCfg)
@@ -1607,7 +1605,6 @@ func runStreamProtocolsDST(t *testing.T, seed uint64, rounds int, extraHandshake
 			MinDisconnectByte: 1800,
 			MaxDisconnectByte: 4200,
 			ResetRate:         0.50,
-			Direction:         wiretest.DirInbound,
 		})
 		ncSrv := netconftest.NewUnstartedServer(t)
 		ncSrv.Listener = lnNC
@@ -1787,7 +1784,6 @@ func runStreamProtocolsDST(t *testing.T, seed uint64, rounds int, extraHandshake
 			MinSegment:     24,
 			MaxSegment:     96,
 			DisconnectRate: 0,
-			Direction:      wiretest.DirInbound,
 		}
 		vnet.SetStreamConfig(healedCfg)
 
@@ -1989,6 +1985,11 @@ func TestDSTSMTPOutboundDisconnectAtLeastOnce(t *testing.T) {
 		var st wiretest.StreamStats
 		synctest.Test(t, func(t *testing.T) {
 			ln := wiretest.NewStreamListener(seed, cfg)
+			ln.SetOnAccept(func(info wiretest.ConnInfo) {
+				f := info.Conn.Fault()
+				f.Direction = wiretest.DirOutbound
+				info.Conn.SetFault(f)
+			})
 			defer ln.Close()
 
 			srv := smtptest.NewUnstartedServer(t)
@@ -2070,7 +2071,6 @@ func TestDSTSMTPOutboundDisconnectAtLeastOnce(t *testing.T) {
 		MaxJitter:  time.Millisecond,
 		MinSegment: 8,
 		MaxSegment: 48,
-		Direction:  wiretest.DirOutbound,
 	}
 
 	twoGenCfg := baseCfg

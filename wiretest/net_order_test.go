@@ -109,8 +109,8 @@ func TestNetCutConnectionsOrderIsStable(t *testing.T) {
 			for i := count; i > 0; i-- {
 				cliAP := netip.AddrPortFrom(cliHost, uint16(1000+i))
 				port := cliAP.Port()
-				var srv, cli *PipeConn
-				srv, cli = newAddressedPipePair(DefaultPipeBufferSize, tcpAddrFromAddrPort(srvAP), tcpAddrFromAddrPort(cliAP), func() {
+				var srv, cli *StreamConn
+				srv, cli = newAddressedPipePair(DefaultPipeBufferSize, DefaultPipeBufferSize, tcpAddrFromAddrPort(srvAP), tcpAddrFromAddrPort(cliAP), func() {
 					got = append(got, port)
 					n.removeStream(srv, cliAP)
 				})

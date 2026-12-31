@@ -49,7 +49,7 @@ func readCommand(br *bufio.Reader) ([]string, error) {
 // servePubSub runs a RESP2 server for one subscriber. It confirms every
 // subscription. The first connection then publishes nothing, and loses its
 // link as lose says; later connections publish "hello" and answer PING.
-func servePubSub(ln *wiretest.PipeListener, lose func(c *wiretest.PipeConn)) {
+func servePubSub(ln *wiretest.PipeListener, lose func(c *wiretest.StreamConn)) {
 	for first := true; ; first = false {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -68,7 +68,7 @@ func servePubSub(ln *wiretest.PipeListener, lose func(c *wiretest.PipeConn)) {
 					ch := cmd[1]
 					fmt.Fprintf(conn, "*3\r\n$9\r\nsubscribe\r\n$%d\r\n%s\r\n:1\r\n", len(ch), ch)
 					if first {
-						lose(conn.(*wiretest.PipeConn))
+						lose(conn.(*wiretest.StreamConn))
 						continue
 					}
 					fmt.Fprintf(conn, "*3\r\n$7\r\nmessage\r\n$%d\r\n%s\r\n$5\r\nhello\r\n", len(ch), ch)
@@ -86,7 +86,7 @@ func servePubSub(ln *wiretest.PipeListener, lose func(c *wiretest.PipeConn)) {
 
 // testPubSubReconnect checks that a subscriber whose first connection is lost
 // gets the message published on the second one.
-func testPubSubReconnect(t *testing.T, lose func(c *wiretest.PipeConn)) {
+func testPubSubReconnect(t *testing.T, lose func(c *wiretest.StreamConn)) {
 	synctest.Test(t, func(t *testing.T) {
 		ln := wiretest.NewPipeListener()
 		defer ln.Close()
@@ -118,7 +118,7 @@ func testPubSubReconnect(t *testing.T, lose func(c *wiretest.PipeConn)) {
 }
 
 func TestGoRedisPubSubReconnectAfterReset(t *testing.T) {
-	testPubSubReconnect(t, func(c *wiretest.PipeConn) { c.Reset() })
+	testPubSubReconnect(t, func(c *wiretest.StreamConn) { c.Reset() })
 }
 
 // PubSub.Channel documents that go-redis "periodically sends ping messages to
@@ -129,5 +129,5 @@ func TestGoRedisPubSubReconnectWithoutPong(t *testing.T) {
 	if os.Getenv("TESTKIT_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug: https://github.com/redis/go-redis/issues/4620")
 	}
-	testPubSubReconnect(t, func(*wiretest.PipeConn) {})
+	testPubSubReconnect(t, func(*wiretest.StreamConn) {})
 }

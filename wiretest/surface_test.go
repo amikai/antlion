@@ -210,9 +210,9 @@ func TestStdlibMethodSurfaceAudit(t *testing.T) {
 
 	specs := []surfaceAuditSpec{
 		{
-			name:     "TCPConn_vs_PipeConn",
+			name:     "TCPConn_vs_StreamConn",
 			stdType:  reflect.TypeFor[*net.TCPConn](),
-			wireType: reflect.TypeFor[*wiretest.PipeConn](),
+			wireType: reflect.TypeFor[*wiretest.StreamConn](),
 			implemented: []string{
 				"Close",
 				"CloseRead",
@@ -232,15 +232,20 @@ func TestStdlibMethodSurfaceAudit(t *testing.T) {
 				"SetKeepAlive":       "TCP keep-alive toggle deferred (issue #65)",
 				"SetKeepAliveConfig": "TCP keep-alive probe config deferred (issue #65)",
 				"SetKeepAlivePeriod": "TCP keep-alive period setter deferred (issue #65)",
-				"SetNoDelay":         "TCP_NODELAY toggle deferred; PipeConn never coalesces on a Nagle timer (issue #65)",
-				"SetReadBuffer":      "OS SO_RCVBUF setter deferred; PipeConn exposes SetReadBufferSize (issue #65)",
-				"SetWriteBuffer":     "OS SO_SNDBUF setter deferred; PipeConn buffers per inbound half (issue #65)",
+				"SetNoDelay":         "TCP_NODELAY toggle deferred; StreamConn never coalesces on a Nagle timer (issue #65)",
+				"SetReadBuffer":      "OS SO_RCVBUF setter deferred; StreamConn exposes SetReadBufferSize (issue #65)",
+				"SetWriteBuffer":     "OS SO_SNDBUF setter deferred; StreamConn buffers per inbound half (issue #65)",
 				"WriteTo":            "io.WriterTo fast path deferred; io.Copy uses Read and Write (issue #65)",
 			},
 			osOnly: commonOSDescriptorOnly(),
 			extensions: map[string]string{
+				"DropNext":          "arms directional silent, close, or reset drop on the next non-empty transfer",
+				"Fail":              "injects sticky directional error into subsequent Read or Write calls",
+				"Fault":             "returns a snapshot of the active StreamFault configuration",
 				"Reset":             "aborts both directions with syscall.ECONNRESET like a TCP RST",
+				"SetFault":          "dynamically replaces the StreamFault configuration",
 				"SetReadBufferSize": "dynamically resizes inbound buffer capacity for deterministic backpressure tests",
+				"Stall":             "pauses or resumes directional Read or Write transfers",
 			},
 		},
 		{
@@ -324,8 +329,8 @@ func TestStdlibMethodSurfaceAudit(t *testing.T) {
 				"SyscallConn": "exposes raw OS listener socket control (syscall.RawConn)",
 			},
 			extensions: map[string]string{
-				"DialContext":       "pairs caller directly with Accept over a new buffered PipeConn stream",
-				"SetReadBufferSize": "configures initial per-direction buffer size for newly dialed PipeConn pairs",
+				"DialContext":       "pairs caller directly with Accept over a new buffered StreamConn stream",
+				"SetReadBufferSize": "configures initial per-direction buffer size for newly dialed StreamConn pairs",
 			},
 		},
 		{
