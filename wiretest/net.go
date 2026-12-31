@@ -3049,17 +3049,57 @@ func applyNetAcceptedFaults(n *Net, st *activeStream, seed, clientIdx uint64, ba
 		onePhys := linkPhysFromConfig(oneC2SCfg)
 		c2sPhys := linkPhysFromConfig(liveC2SCfg)
 		s2cPhys := linkPhysFromConfig(liveS2CCfg)
+		var c2sLive, s2cLive drawnLinkPhys
 		if c2sPhys == onePhys {
 			st.cliToSrv.initLinkPhysFromDrawn(c2sPhys, fault.Delay, fault.Jitter, fault.TailDelay, fault.Seed)
+			c2sLive = drawnLinkPhys{
+				delay:     fault.Delay,
+				jitter:    fault.Jitter,
+				tailRate:  fault.TailRate,
+				tailDelay: fault.TailDelay,
+				bandwidth: fault.Bandwidth,
+			}
 		} else {
 			st.cliToSrv.initLinkRNG(fault.Seed)
-			st.cliToSrv.setLinkPhys(c2sPhys, true)
+			c2sLive = st.cliToSrv.setLinkPhys(c2sPhys, true)
 		}
 		if s2cPhys == onePhys {
 			st.srvToCli.initLinkPhysFromDrawn(s2cPhys, fault.Delay, fault.Jitter, fault.TailDelay, fault.Seed^0x5332435f4c494e4b)
+			s2cLive = drawnLinkPhys{
+				delay:     fault.Delay,
+				jitter:    fault.Jitter,
+				tailRate:  fault.TailRate,
+				tailDelay: fault.TailDelay,
+				bandwidth: fault.Bandwidth,
+			}
 		} else {
 			st.srvToCli.initLinkRNG(fault.Seed ^ 0x5332435f4c494e4b)
-			st.srvToCli.setLinkPhys(s2cPhys, true)
+			s2cLive = st.srvToCli.setLinkPhys(s2cPhys, true)
+		}
+		if c2sPhys != onePhys || s2cPhys != onePhys {
+			fault.Delay = s2cLive.delay
+			if fault.Delay == 0 {
+				fault.Delay = c2sLive.delay
+			}
+			fault.Jitter = s2cLive.jitter
+			if fault.Jitter == 0 {
+				fault.Jitter = c2sLive.jitter
+			}
+			if s2cLive.tailRate > 0 && s2cLive.tailDelay > 0 {
+				fault.TailRate = s2cLive.tailRate
+				fault.TailDelay = s2cLive.tailDelay
+			} else if c2sLive.tailRate > 0 && c2sLive.tailDelay > 0 {
+				fault.TailRate = c2sLive.tailRate
+				fault.TailDelay = c2sLive.tailDelay
+			} else {
+				fault.TailRate = 0
+				fault.TailDelay = 0
+			}
+			fault.Bandwidth = s2cLive.bandwidth
+			if fault.Bandwidth == 0 {
+				fault.Bandwidth = c2sLive.bandwidth
+			}
+			clampSummaryTiming(&fault)
 		}
 		st.srvConn.initAcceptedFault(fault, true)
 		return fault
@@ -3076,7 +3116,12 @@ func applyNetAcceptedFaults(n *Net, st *activeStream, seed, clientIdx uint64, ba
 		st.cliToSrv.initLinkPhysFromDrawn(c2sPhys, fC2S.Delay, fC2S.Jitter, fC2S.TailDelay, fC2S.Seed)
 	} else {
 		st.cliToSrv.initLinkRNG(fC2S.Seed)
-		st.cliToSrv.setLinkPhys(c2sPhys, true)
+		live := st.cliToSrv.setLinkPhys(c2sPhys, true)
+		fC2S.Delay = live.delay
+		fC2S.Jitter = live.jitter
+		fC2S.TailRate = live.tailRate
+		fC2S.TailDelay = live.tailDelay
+		fC2S.Bandwidth = live.bandwidth
 	}
 	st.cliToSrv.setLinkOneShot(fC2S.MaxSegment, fC2S.DisconnectAfterBytes, fC2S.ResetOnDisconnect)
 
@@ -3085,7 +3130,12 @@ func applyNetAcceptedFaults(n *Net, st *activeStream, seed, clientIdx uint64, ba
 		st.srvToCli.initLinkPhysFromDrawn(s2cPhys, fS2C.Delay, fS2C.Jitter, fS2C.TailDelay, fS2C.Seed)
 	} else {
 		st.srvToCli.initLinkRNG(fS2C.Seed)
-		st.srvToCli.setLinkPhys(s2cPhys, true)
+		live := st.srvToCli.setLinkPhys(s2cPhys, true)
+		fS2C.Delay = live.delay
+		fS2C.Jitter = live.jitter
+		fS2C.TailRate = live.tailRate
+		fS2C.TailDelay = live.tailDelay
+		fS2C.Bandwidth = live.bandwidth
 	}
 	st.srvToCli.setLinkOneShot(fS2C.MaxSegment, fS2C.DisconnectAfterBytes, fS2C.ResetOnDisconnect)
 

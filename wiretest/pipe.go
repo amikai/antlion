@@ -711,16 +711,13 @@ func (c *StreamConn) applyFault(fault StreamFault, explicit bool) {
 		rng:                  newRNG(fault.Seed, 1),
 	}
 	if explicit {
-		// Suppress link-level physical & one-shot faults on the directions
-		// covered by this explicit SetFault until a later Net config change.
-		if inActive {
-			c.r.linkPhysSuppressed = true
-			c.r.linkOneShotSuppressed = true
-		}
-		if outActive {
-			c.w.linkPhysSuppressed = true
-			c.w.linkOneShotSuppressed = true
-		}
+		// Suppress link-level physical & one-shot faults on both halves so
+		// single-direction SetFault replaces any Net-drawn faults on the
+		// opposite direction as well, until a later Net config change.
+		c.r.linkPhysSuppressed = true
+		c.r.linkOneShotSuppressed = true
+		c.w.linkPhysSuppressed = true
+		c.w.linkOneShotSuppressed = true
 	}
 	second.mu.Unlock()
 	first.mu.Unlock()
@@ -1030,20 +1027,48 @@ func (h *pipeHalf) initLinkRNG(seed uint64) {
 	h.mu.Unlock()
 }
 
+type drawnLinkPhys struct {
+	delay     time.Duration
+	jitter    time.Duration
+	tailRate  float64
+	tailDelay time.Duration
+	bandwidth int64
+}
+
+func (f *halfFaultCfg) clearPhys() {
+	f.delay = 0
+	f.jitter = 0
+	f.tailRate = 0
+	f.tailDelay = 0
+	f.bandwidth = 0
+	f.active = f.maxSegment > 0 || f.disconnectAfterBytes > 0
+}
+
 // setLinkPhys updates the continuous physical link parameters on h under
 // Net.mu -> pipeHalf.mu. Unchanged configs are a no-op so PRNG state and
 // explicit endpoint overrides stay intact across SetPartition/Hold/Heal calls.
-func (h *pipeHalf) setLinkPhys(phys linkStreamPhys, initial bool) {
+func (h *pipeHalf) setLinkPhys(phys linkStreamPhys, initial bool) drawnLinkPhys {
 	h.mu.Lock()
 	if !initial && h.hasLinkPhys && h.lastNetPhys == phys {
+		res := drawnLinkPhys{
+			delay:     h.linkDelay,
+			jitter:    h.linkJitter,
+			tailRate:  h.linkTailRate,
+			tailDelay: h.linkTailDelay,
+			bandwidth: h.linkBandwidth,
+		}
 		h.mu.Unlock()
-		return
+		return res
 	}
 	prevBuf := h.lastNetPhys.readBufferSize
 	h.hasLinkPhys = true
 	h.lastNetPhys = phys
 	if !initial {
 		h.linkPhysSuppressed = false
+		// Clear any explicit SetFault physical timing so live Net physical
+		// updates cleanly replace it instead of summing or blocking heal.
+		h.txFault.clearPhys()
+		h.rxFault.clearPhys()
 	}
 
 	// Draw base delay and jitter for this physical config.
@@ -1091,7 +1116,15 @@ func (h *pipeHalf) setLinkPhys(phys linkStreamPhys, initial bool) {
 			notifyChan(&h.writable)
 		}
 	}
+	res := drawnLinkPhys{
+		delay:     h.linkDelay,
+		jitter:    h.linkJitter,
+		tailRate:  h.linkTailRate,
+		tailDelay: h.linkTailDelay,
+		bandwidth: h.linkBandwidth,
+	}
 	h.mu.Unlock()
+	return res
 }
 
 func (h *pipeHalf) initLinkPhysFromDrawn(phys linkStreamPhys, delay, jitter, tailDelay time.Duration, seed uint64) {
@@ -1237,8 +1270,8 @@ func (h *pipeHalf) releaseWrite() {
 }
 
 // flushDueLocked promotes all inflight chunks whose deliverAt <= now into
-// h.buf, stopping before a trailing disconnect reset marker if unread bytes
-// remain in h.buf.
+// h.buf. When a due disconnect reset marker is reached, it discards h.buf and
+// marks h.writeReset so subsequent reads observe syscall.ECONNRESET.
 func (h *pipeHalf) flushDueLocked(now time.Time) {
 	i := 0
 	for i < len(h.inflight) && !h.inflight[i].deliverAt.After(now) {

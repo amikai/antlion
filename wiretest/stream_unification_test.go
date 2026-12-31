@@ -732,3 +732,193 @@ func TestNetAsymmetricMaxInt64DelayAndTailSummarySetFaultValid(t *testing.T) {
 		sc.SetFault(sc.Fault())
 	})
 }
+
+func TestStreamConnSetFaultSingleDirectionOverridesOppositeNetLinkFault(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		vnet := wiretest.NewNet(1)
+		defer vnet.Close()
+		ln := vnet.MustListen("tcp", "10.0.1.1:8080")
+		cliHost := &net.IPAddr{IP: net.ParseIP("10.0.0.1")}
+
+		vnet.SetLinkStreamConfig(cliHost, ln.Addr(), wiretest.StreamConfig{
+			MinDelay:          100 * time.Millisecond,
+			MaxDelay:          100 * time.Millisecond,
+			DisconnectRate:    1.0,
+			MinDisconnectByte: 3,
+			MaxDisconnectByte: 3,
+		})
+		ln.SetOnAccept(func(info wiretest.ConnInfo) {
+			info.Conn.SetFault(wiretest.StreamFault{
+				Delay:     5 * time.Millisecond,
+				Direction: wiretest.DirOutbound,
+			})
+		})
+
+		srv, cli := acceptDialPair(t, vnet, ln, "10.0.0.1:41001", "10.0.1.1:8080")
+		defer srv.Close()
+		defer cli.Close()
+
+		// Inbound client->server traffic must not retain the superseded link
+		// delay or 3-byte disconnect cutoff.
+		start := time.Now()
+		if n, err := cli.Write([]byte("hello")); n != 5 || err != nil {
+			t.Fatalf("cli.Write = (%d, %v), want (5, nil)", n, err)
+		}
+		buf := make([]byte, 5)
+		if _, err := io.ReadFull(srv, buf); err != nil || string(buf) != "hello" {
+			t.Fatalf("srv.ReadFull = (%q, %v), want (\"hello\", nil)", buf, err)
+		}
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Fatalf("inbound elapsed = %v, want 0", elapsed)
+		}
+
+		// Outbound server->client traffic still uses the explicit 5ms delay.
+		outStart := time.Now()
+		if _, err := srv.Write([]byte("reply")); err != nil {
+			t.Fatalf("srv.Write: %v", err)
+		}
+		if _, err := io.ReadFull(cli, buf); err != nil || string(buf) != "reply" {
+			t.Fatalf("cli.ReadFull = (%q, %v), want (\"reply\", nil)", buf, err)
+		}
+		if elapsed := time.Since(outStart); elapsed != 5*time.Millisecond {
+			t.Fatalf("outbound elapsed = %v, want 5ms", elapsed)
+		}
+	})
+}
+
+func TestNetLivePhysicalUpdateAfterSetFaultDoesNotSumOrBlockHeal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		vnet := wiretest.NewNet(1)
+		defer vnet.Close()
+		vnet.SetStreamConfig(wiretest.StreamConfig{
+			MinDelay: 20 * time.Millisecond,
+			MaxDelay: 20 * time.Millisecond,
+		})
+		ln := vnet.MustListen("tcp", "10.0.1.1:8080")
+		ln.SetOnAccept(func(info wiretest.ConnInfo) {
+			f := info.Conn.Fault()
+			f.DisconnectAfterBytes = 100
+			info.Conn.SetFault(f)
+		})
+
+		srv, cli := acceptDialPair(t, vnet, ln, "10.0.0.1:41001", "10.0.1.1:8080")
+		defer srv.Close()
+		defer cli.Close()
+
+		// Live update to 30ms must replace (not sum with) the 20ms SetFault delay.
+		vnet.SetStreamConfig(wiretest.StreamConfig{
+			MinDelay: 30 * time.Millisecond,
+			MaxDelay: 30 * time.Millisecond,
+		})
+		start := time.Now()
+		if _, err := srv.Write([]byte("ping")); err != nil {
+			t.Fatalf("srv.Write 1: %v", err)
+		}
+		buf := make([]byte, 4)
+		if _, err := io.ReadFull(cli, buf); err != nil {
+			t.Fatalf("cli.ReadFull 1: %v", err)
+		}
+		if elapsed := time.Since(start); elapsed != 30*time.Millisecond {
+			t.Fatalf("after SetStreamConfig(30ms) elapsed = %v, want 30ms", elapsed)
+		}
+
+		// Live heal to 0ms must heal cleanly to 0ms while keeping one-shot budget.
+		vnet.SetStreamConfig(wiretest.StreamConfig{})
+		healStart := time.Now()
+		if _, err := srv.Write([]byte("pong")); err != nil {
+			t.Fatalf("srv.Write 2: %v", err)
+		}
+		if _, err := io.ReadFull(cli, buf); err != nil {
+			t.Fatalf("cli.ReadFull 2: %v", err)
+		}
+		if elapsed := time.Since(healStart); elapsed != 0 {
+			t.Fatalf("after SetStreamConfig(0) elapsed = %v, want 0", elapsed)
+		}
+	})
+}
+
+func TestNetPendingDialPhysicalChangeReflectedInFaultAndStats(t *testing.T) {
+	t.Run("clear delay while pending reports zero delay", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(1)
+			defer vnet.Close()
+			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
+			cliHost := &net.IPAddr{IP: net.ParseIP("10.0.0.1")}
+			vnet.SetLinkStreamConfig(cliHost, ln.Addr(), wiretest.StreamConfig{
+				MinDelay: time.Second,
+				MaxDelay: time.Second,
+			})
+
+			cliCh := make(chan net.Conn, 1)
+			go func() {
+				c, err := vnet.DialFromContext(t.Context(), "tcp", "10.0.0.1:41001", "10.0.1.1:8080")
+				if err != nil {
+					t.Errorf("DialFromContext: %v", err)
+					return
+				}
+				cliCh <- c
+			}()
+			synctest.Wait()
+
+			vnet.ClearLinkStreamConfig(cliHost, ln.Addr())
+			srv, err := ln.Accept()
+			if err != nil {
+				t.Fatalf("Accept: %v", err)
+			}
+			defer srv.Close()
+			cli := <-cliCh
+			defer cli.Close()
+
+			sc := srv.(*wiretest.StreamConn)
+			if f := sc.Fault(); f.Delay != 0 {
+				t.Fatalf("srv.Fault().Delay = %v, want 0", f.Delay)
+			}
+			if f := ln.Faults()[0]; f.Delay != 0 {
+				t.Fatalf("ln.Faults()[0].Delay = %v, want 0", f.Delay)
+			}
+			if st := ln.Stats(); st.DelayedConns != 0 {
+				t.Fatalf("ln.Stats().DelayedConns = %d, want 0", st.DelayedConns)
+			}
+		})
+	})
+
+	t.Run("add delay while pending reports live delay", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(1)
+			defer vnet.Close()
+			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
+			cliHost := &net.IPAddr{IP: net.ParseIP("10.0.0.1")}
+
+			cliCh := make(chan net.Conn, 1)
+			go func() {
+				c, err := vnet.DialFromContext(t.Context(), "tcp", "10.0.0.1:41001", "10.0.1.1:8080")
+				if err != nil {
+					t.Errorf("DialFromContext: %v", err)
+					return
+				}
+				cliCh <- c
+			}()
+			synctest.Wait()
+
+			vnet.SetLinkStreamConfig(ln.Addr(), cliHost, wiretest.StreamConfig{
+				MinDelay: 50 * time.Millisecond,
+				MaxDelay: 50 * time.Millisecond,
+			})
+			srv, err := ln.Accept()
+			if err != nil {
+				t.Fatalf("Accept: %v", err)
+			}
+			defer srv.Close()
+			cli := <-cliCh
+			defer cli.Close()
+
+			sc := srv.(*wiretest.StreamConn)
+			if f := sc.Fault(); f.Delay != 50*time.Millisecond {
+				t.Fatalf("srv.Fault().Delay = %v, want 50ms", f.Delay)
+			}
+			if st := ln.Stats(); st.DelayedConns != 1 {
+				t.Fatalf("ln.Stats().DelayedConns = %d, want 1", st.DelayedConns)
+			}
+		})
+	})
+}

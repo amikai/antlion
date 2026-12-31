@@ -37,9 +37,9 @@ type coveredFile struct {
 
 var coveredFiles = []coveredFile{
 	{path: "wiretest/packet.go", sha256: "f188c80b7e5fb92250699dd30bf98c6f93db16fe6eeaa5707f4d17ef8c99e254"},
-	{path: "wiretest/pipe.go", sha256: "1973f1cb642d5a1b59383754d9a29c1f8bee8073e5dbf122f5c95a544751e8bb"},
+	{path: "wiretest/pipe.go", sha256: "f85a8f318df833711f39919a47ca85e56bb428c0022df7957ae81b9724ab20ad"},
 	{path: "wiretest/fault.go", sha256: "f0c18ceed09eb1a6bf1f824eed9796080a6beab865d237c898a21aedb2a3463e"},
-	{path: "wiretest/net.go", sha256: "4388d6e98587c1b7b8f910ccfe8642280db7b2a1817b899fb0ecb2ab3a43a53e"},
+	{path: "wiretest/net.go", sha256: "9c0eb52a554f6a45c8532f96c42c35f7e8221d681dc32e6e125eff402e28500b"},
 }
 
 type extractedFacts struct {
@@ -721,11 +721,17 @@ func checkLockHalvesOrder(pipeFile *ast.File) bool {
 	if !checkPairHalfOrders(pipeFile) {
 		return false
 	}
-	for _, method := range []string{"Close", "Reset", "SetDeadline", "SetLinger"} {
+	for _, method := range []string{
+		"Close", "Reset", "disconnect", "SetDeadline", "SetLinger",
+		"applyFault", "initAcceptedFault", "Fault", "Fail", "Stall", "DropNext",
+	} {
 		m := findMethod(pipeFile, "StreamConn", method)
 		if m == nil || !blockCallsMethod(m.Body, "lockHalves") {
 			return false
 		}
+	}
+	if inspectFn := findMethod(pipeFile, "streamConnBackend", "Inspect"); inspectFn == nil || !blockCallsMethod(inspectFn.Body, "lockHalves") {
+		return false
 	}
 
 	fn := findMethod(pipeFile, "StreamConn", "lockHalves")
@@ -1087,6 +1093,7 @@ func checkCloseTrackerOutsideHalfMu(pipeFile, netFile *ast.File) bool {
 	closeWriteLockedFn := findMethod(pipeFile, "pipeHalf", "closeWriteLocked")
 	closeFn := findMethod(pipeFile, "StreamConn", "Close")
 	resetFn := findMethod(pipeFile, "StreamConn", "Reset")
+	disconnectFn := findMethod(pipeFile, "StreamConn", "disconnect")
 	resetReadFn := findMethod(pipeFile, "pipeHalf", "resetReadLocked")
 	resetWriteFn := findMethod(pipeFile, "pipeHalf", "resetWriteLocked")
 	netCloseFn := findMethod(netFile, "Net", "Close")
@@ -1094,7 +1101,7 @@ func checkCloseTrackerOutsideHalfMu(pipeFile, netFile *ast.File) bool {
 	if !checkSingleLockTrackerFire(closeReadFn) || !checkSingleLockTrackerFire(closeWriteFn) {
 		return false
 	}
-	if !checkDualLockTrackerFire(closeFn) || !checkDualLockTrackerFire(resetFn) {
+	if !checkDualLockTrackerFire(closeFn) || !checkDualLockTrackerFire(resetFn) || !checkDualLockTrackerFire(disconnectFn) {
 		return false
 	}
 	for _, lockedFn := range []*ast.FuncDecl{closeReadLockedFn, closeWriteLockedFn, resetReadFn, resetWriteFn} {
