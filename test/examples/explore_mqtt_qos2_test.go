@@ -1,0 +1,276 @@
+package examples_test
+
+import (
+	"io"
+	"log/slog"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/explore"
+	v5 "github.com/eclipse/paho.golang/packets"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	comqtt "github.com/wind-c/comqtt/v2/mqtt"
+	"github.com/wind-c/comqtt/v2/mqtt/hooks/auth"
+	"github.com/wind-c/comqtt/v2/mqtt/listeners"
+)
+
+func TestExploreMQTTQoS2Reconnect(t *testing.T) {
+	runScenario := func(resendOnReset bool) func(x *explore.T) {
+		return func(x *explore.T) {
+			retriedPublish := x.Goal("retried-after-disconnect")
+
+			vnet := wiretest.NewNet(1)
+			x.Cleanup(func() { _ = vnet.Close() })
+			// AttachNet records the wiretest.Net trace for failure.pcapng without
+			// injecting automatic packet/accept faults; WrapDialContext drives
+			// the client-side TCP write resets below.
+			x.AttachNet(vnet)
+
+			broker := comqtt.New(&comqtt.Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+			if err := broker.AddHook(new(auth.AllowHook), nil); err != nil {
+				x.Fatal(err)
+			}
+			ln := vnet.MustListen("tcp", "10.0.0.1:1883")
+			if err := broker.AddListener(listeners.NewNet("explore", ln)); err != nil {
+				x.Fatal(err)
+			}
+			if err := broker.Serve(); err != nil {
+				x.Fatal(err)
+			}
+			x.Cleanup(func() { _ = broker.Close() })
+
+			subHost := vnet.NewHost("10.0.0.2")
+			subConn, err := subHost.DialContext(x.Context(), "tcp", "10.0.0.1:1883")
+			if err != nil {
+				x.Fatal(err)
+			}
+			defer subConn.Close()
+			mqttConnectV5(x, subConn, "subscriber", 0)
+			mqttSubscribeV5(x, subConn, "home")
+
+			pubHost := vnet.NewHost("10.0.0.3")
+			dial := x.WrapDialContext(
+				pubHost.DialContext,
+				"dial:mqtt",
+				explore.WithDialFaults(explore.DialRefused()),
+				explore.WithDialStreamOptions(
+					explore.WithWriteFaults(explore.TransferReset()),
+				),
+			)
+
+			// Publish one QoS 2 message with persistent session (3600s).
+			published := false
+			for attempt := range 4 {
+				conn, err := dial(x.Context(), "tcp", "10.0.0.1:1883")
+				if err != nil {
+					continue
+				}
+				if err := mqttTryConnectV5(conn, "publisher", 3600); err != nil {
+					_ = conn.Close()
+					continue
+				}
+				err = mqttPublishQoS2(conn, "home", "alarm", 1, attempt > 0 && resendOnReset)
+				_ = conn.Close()
+				if err == nil {
+					published = true
+					if attempt > 0 {
+						retriedPublish.Reach()
+					}
+					break
+				}
+				if !resendOnReset {
+					// Buggy publisher stops retrying after a mid-handshake reset.
+					break
+				}
+			}
+
+			if !published {
+				x.Fatal("QoS 2 publish did not complete")
+			}
+
+			got := mqttReceiveV5(subConn)
+			if len(got) != 1 || got[0] != "alarm" {
+				x.Fatalf("subscriber received %v, want [alarm]", got)
+			}
+		}
+	}
+
+	var discoveredPlan string
+
+	t.Run("FindsMinimalOneFaultCounterexample", func(t *testing.T) {
+		_, err := explore.Check(t, runScenario(false), explore.WithMaxFaults(1))
+		require.Error(t, err)
+
+		var expErr *explore.Error
+		require.ErrorAs(t, err, &expErr)
+		require.Len(t, expErr.Failures, 1)
+
+		f := expErr.Failures[0]
+		assert.Equal(t, explore.FailureAssertion, f.Kind)
+		assert.Equal(t, 1, f.Plan.Len(), "expected minimal 1-fault counterexample, got plan %s", f.Plan)
+		discoveredPlan = f.Plan.String()
+		t.Logf("minimal counterexample:\n%s", expErr.Error())
+
+		require.NotEmpty(t, f.PCAPNG)
+		assert.Equal(t, "failure.pcapng", filepath.Base(f.PCAPNG))
+		parsed, rerr := readPCAPNGBlocks(f.PCAPNG)
+		require.NoError(t, rerr)
+		assert.NotEmpty(t, parsed.epbs)
+	})
+
+	t.Run("ReplayRegression", func(t *testing.T) {
+		require.NotEmpty(t, discoveredPlan)
+
+		_, err := explore.Check(t, runScenario(false), explore.WithReplay(discoveredPlan))
+		require.Error(t, err)
+
+		rep := explore.Replay(t, discoveredPlan, runScenario(true))
+		assert.True(t, rep.Replay)
+		assert.Equal(t, 1, rep.Runs)
+	})
+
+	t.Run("PassesWithPersistentQoS2Retry", func(t *testing.T) {
+		rep := explore.Run(t, runScenario(true), explore.WithMaxFaults(1), explore.WithMaxPerSite(4))
+		assert.Greater(t, rep.FaultPlans, 0)
+		assert.Greater(t, rep.Sometimes["retried-after-disconnect"].TrueCount, 0)
+		t.Logf("explored runs=%d faultPlans=%d discovered=%d retried=%d",
+			rep.Runs,
+			rep.FaultPlans,
+			rep.DiscoveredPlans,
+			rep.Sometimes["retried-after-disconnect"].TrueCount,
+		)
+	})
+}
+
+func mqttSessionProps(expiry uint32) *v5.Properties {
+	if expiry == 0 {
+		return &v5.Properties{}
+	}
+	return &v5.Properties{SessionExpiryInterval: &expiry}
+}
+
+func mqttWritePacket(conn io.Writer, typ byte, content v5.Packet) error {
+	pkt := v5.NewControlPacket(typ)
+	pkt.Content = content
+	_, err := pkt.WriteTo(conn)
+	return err
+}
+
+func mqttTryConnectV5(conn interface {
+	io.ReadWriter
+	SetReadDeadline(time.Time) error
+}, clientID string, expiry uint32) error {
+	err := mqttWritePacket(conn, v5.CONNECT, &v5.Connect{
+		ProtocolName:    "MQTT",
+		ProtocolVersion: 5,
+		ClientID:        clientID,
+		KeepAlive:       60,
+		CleanStart:      expiry == 0,
+		Properties:      mqttSessionProps(expiry),
+	})
+	if err != nil {
+		return err
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	pkt, err := v5.ReadPacket(conn)
+	if err != nil {
+		return err
+	}
+	ack, ok := pkt.Content.(*v5.Connack)
+	if !ok || ack.ReasonCode != 0 {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+
+func mqttConnectV5(x *explore.T, conn interface {
+	io.ReadWriter
+	SetReadDeadline(time.Time) error
+}, clientID string, expiry uint32) {
+	if err := mqttTryConnectV5(conn, clientID, expiry); err != nil {
+		x.Fatalf("connect %s: %v", clientID, err)
+	}
+}
+
+func mqttSubscribeV5(x *explore.T, conn interface {
+	io.ReadWriter
+	SetReadDeadline(time.Time) error
+}, topic string) {
+	err := mqttWritePacket(conn, v5.SUBSCRIBE, &v5.Subscribe{
+		PacketID:      1,
+		Properties:    &v5.Properties{},
+		Subscriptions: []v5.SubOptions{{Topic: topic, QoS: 1}},
+	})
+	if err != nil {
+		x.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	pkt, err := v5.ReadPacket(conn)
+	if err != nil {
+		x.Fatal(err)
+	}
+	if _, ok := pkt.Content.(*v5.Suback); !ok {
+		x.Fatalf("expected SUBACK, got %T", pkt.Content)
+	}
+}
+
+func mqttPublishQoS2(conn interface {
+	io.ReadWriter
+	SetReadDeadline(time.Time) error
+}, topic, payload string, packetID uint16, dup bool) error {
+	err := mqttWritePacket(conn, v5.PUBLISH, &v5.Publish{
+		Topic:      topic,
+		Payload:    []byte(payload),
+		QoS:        2,
+		PacketID:   packetID,
+		Duplicate:  dup,
+		Properties: &v5.Properties{},
+	})
+	if err != nil {
+		return err
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	pkt, err := v5.ReadPacket(conn)
+	if err != nil {
+		return err
+	}
+	if _, ok := pkt.Content.(*v5.Pubrec); !ok {
+		return io.ErrUnexpectedEOF
+	}
+	err = mqttWritePacket(conn, v5.PUBREL, &v5.Pubrel{
+		PacketID:   packetID,
+		Properties: &v5.Properties{},
+	})
+	if err != nil {
+		return err
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	pkt, err = v5.ReadPacket(conn)
+	if err != nil {
+		return err
+	}
+	if _, ok := pkt.Content.(*v5.Pubcomp); !ok {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+
+func mqttReceiveV5(conn interface {
+	io.Reader
+	SetReadDeadline(time.Time) error
+}) []string {
+	var out []string
+	for {
+		_ = conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		pkt, err := v5.ReadPacket(conn)
+		if err != nil {
+			return out
+		}
+		if pub, ok := pkt.Content.(*v5.Publish); ok {
+			out = append(out, string(pub.Payload))
+		}
+	}
+}
