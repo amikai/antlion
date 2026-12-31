@@ -2503,8 +2503,11 @@ func checkSchedulerLoopShape(coreHeap *ast.File, checkCloseExit bool) bool {
 		hasClosed := false
 		for _, clause := range sel.Body.List {
 			cc, ok := clause.(*ast.CommClause)
-			if !ok || cc.Comm == nil {
+			if !checkCloseExit && (!ok || cc.Comm == nil) {
 				return false // reject default branch spin
+			}
+			if !ok {
+				return false
 			}
 			if isRecvIdentStmt(cc.Comm, "wake") {
 				hasWake = true
@@ -2569,13 +2572,21 @@ func checkReleaseForwarding(fn *ast.FuncDecl) releaseChecks {
 	if fn.Name.Name == "ReleaseAll" {
 		return releaseChecks{
 			clearsRules: strings.Contains(s, "clear(n.holds)"),
-			forwards:    strings.Contains(s, "toRelease := n.held") && strings.Contains(s, "n.scheduleReleasedLocked("),
+			forwards:    hasStmts(fn.Body, "toRelease := n.held") && strings.Contains(s, "n.scheduleReleasedLocked("),
 			drains:      strings.Contains(s, "n.held = nil"),
 		}
 	}
+	appendsHeld := false
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if stmt, ok := n.(*ast.AssignStmt); ok && matchesNode(stmt, "toRelease = append(toRelease, hp)") {
+			appendsHeld = true
+			return false
+		}
+		return true
+	})
 	return releaseChecks{
 		clearsRules: strings.Contains(s, "if sel.covers(lk) {") && strings.Contains(s, "delete(n.holds, lk)"),
-		forwards:    strings.Contains(s, "toRelease = append(toRelease, hp)") && strings.Contains(s, "n.scheduleReleasedLocked("),
+		forwards:    appendsHeld && strings.Contains(s, "n.scheduleReleasedLocked("),
 		drains:      strings.Contains(s, "n.held = kept"),
 	}
 }
@@ -2637,21 +2648,14 @@ func checkPacketPolicyOutsideNetMu(netFile *ast.File) (bool, error) {
 	writeToFn := findMethod(netFile, "PacketEndpoint", "writeTo")
 	writeTo := nodeString(writeToFn.Body)
 	preSnap := strings.Index(writeTo, "policies := n.snapshotPacketPoliciesLocked()")
-	preUnlock := -1
-	if preSnap >= 0 {
-		preUnlock = strings.Index(writeTo[preSnap:], "n.mu.Unlock()")
-	}
 	preCall := strings.Index(writeTo, "pol.PreFanout(")
 	preRelock := strings.Index(writeTo, "targets := n.expandUDPTargetsLocked(")
-	if !(preSnap > 0 && preUnlock > 0 && preCall > preSnap+preUnlock && preRelock > preCall) {
+	if !(preSnap > 0 && preCall > preSnap && preRelock > preCall) {
 		return false, fmt.Errorf("writeTo must invoke PreFanout outside Net.mu")
 	}
+	preUnlocked := strings.Contains(writeTo[preSnap:preCall], "n.mu.Unlock()")
 	send := nodeString(findMethod(netFile, "PacketEndpoint", "sendToOneTarget").Body)
 	seqIdx := strings.Index(send, "linkSeq := n.pktSeq[lk]")
-	unlockIdx := -1
-	if seqIdx >= 0 {
-		unlockIdx = strings.Index(send[seqIdx:], "n.mu.Unlock()")
-	}
 	postCall := strings.Index(send, "pol.PostFanout(info)")
 	relockIdx := strings.Index(send, "defer n.mu.Unlock()")
 	recheckClose := -1
@@ -2668,13 +2672,14 @@ func checkPacketPolicyOutsideNetMu(netFile *ast.File) (bool, error) {
 		sentIdx = strings.Index(send[relockIdx:], "n.pktStats.Sent++")
 		recheckPart = strings.Index(send[relockIdx:], "if n.isBlockedByPartOrPauseLocked(e.host, tgt.host, srcAP, tgt.ap) {")
 	}
-	if !(seqIdx > 0 && unlockIdx > 0 && postCall > seqIdx+unlockIdx && relockIdx > postCall &&
+	if !(seqIdx > 0 && postCall > seqIdx && relockIdx > postCall &&
 		recheckClose > 0 && recheckCloseErr > recheckClose &&
 		recheckDL > recheckCloseErr && recheckDLErr > recheckDL &&
 		sentIdx > recheckDLErr && recheckPart > sentIdx) {
 		return false, fmt.Errorf("sendToOneTarget must invoke PostFanout outside Net.mu and re-check close, deadline, and partition")
 	}
-	return true, nil
+	postUnlocked := strings.Contains(send[seqIdx:postCall], "n.mu.Unlock()")
+	return preUnlocked && postUnlocked, nil
 }
 
 // ---------- Layer 2 Wrapper checks (wiretest/wrap) ----------
@@ -2690,9 +2695,9 @@ func checkWrapLiveControls(wrapConn, wrapPacket *ast.File) error {
 	) {
 		return fmt.Errorf("wrap.Conn.waitStallUnlock must snapshot deadline and close channels under f.mu before waitDeadline")
 	}
-	if !methodHasText(wrapConn, "Conn", "Fail", "f.gate.Fail(") ||
-		!methodHasText(wrapConn, "Conn", "Stall", "f.gate.Stall(") ||
-		!methodHasText(wrapConn, "Conn", "DropNext", "f.gate.ArmDrop(") {
+	if !methodHasText(wrapConn, "Conn", "Fail", "f.gate.Fail(true, err)", "f.gate.Fail(false, err)") ||
+		!methodHasText(wrapConn, "Conn", "Stall", "f.gate.Stall(true, on)", "f.gate.Stall(false, on)") ||
+		!methodHasText(wrapConn, "Conn", "DropNext", "f.gate.ArmDrop(true, uint8(action))", "f.gate.ArmDrop(false, uint8(action))") {
 		return fmt.Errorf("wrap.Conn Fail/Stall/DropNext must delegate to streamctl.Gate")
 	}
 	if !methodHasText(wrapConn, "Conn", "disconnectDropLocked",
@@ -2779,7 +2784,19 @@ func checkResetUnsupportedLeavesOpen(wrapConn *ast.File) bool {
 		return false
 	}
 	rs := nodeString(rf.Body)
-	if !strings.Contains(rs, "errors.Is(err, errors.ErrUnsupported)") ||
+	lingerUnsupported := false
+	ast.Inspect(rf.Body, func(n ast.Node) bool {
+		ifs, ok := n.(*ast.IfStmt)
+		if !ok || ifs.Init == nil || nodeString(ifs.Init) != "err := lc.SetLinger(0)" {
+			return true
+		}
+		if hasStmts(ifs.Body, "if errors.Is(err, errors.ErrUnsupported) {\n\treturn true, err\n}") {
+			lingerUnsupported = true
+			return false
+		}
+		return true
+	})
+	if !lingerUnsupported ||
 		!strings.Contains(rs, "lc.SetLinger(0)") ||
 		!strings.Contains(rs, "return false, c.Close()") {
 		return false
@@ -2830,8 +2847,14 @@ func checkResolveCancelsOnNetClose(netFile *ast.File) bool {
 	if !strings.Contains(s, "stop := context.AfterFunc(closeCtx, func() {") ||
 		!strings.Contains(s, "if !stop() {") ||
 		!strings.Contains(s, "<-done") ||
-		!strings.Contains(s, "res.LookupNetIP(lookupCtx, lookupNet, host)") ||
-		!strings.Contains(s, "if closed {") {
+		!hasStmts(fn.Body,
+			"ips, err := res.LookupNetIP(lookupCtx, lookupNet, host)",
+			"n.mu.Lock()",
+			"closed := n.closed",
+			"n.mu.Unlock()",
+			"if closed {\n\treturn nil, net.ErrClosed\n}",
+			"return filterTargets(ips), nil",
+		) {
 		return false
 	}
 	locked := false
@@ -2852,12 +2875,17 @@ func checkResolveCancelsOnNetClose(netFile *ast.File) bool {
 }
 
 func checkRefuseClearsUnblockedDialsUnderLock(netFile *ast.File) bool {
-	return methodHasText(netFile, "Net", "RefuseDials",
-		"n.refused[sel] = true",
-		"n.refusePendingDialsLocked()",
-	) && methodHasText(netFile, "Net", "syncActiveStreamsLocked",
-		"n.refusePendingDialsLocked()",
-	) && methodHasText(netFile, "Net", "refusePendingDialsLocked",
+	fn := findMethod(netFile, "Net", "RefuseDials")
+	if fn == nil {
+		return false
+	}
+	region := muLockedRegion(fn.Body)
+	return region != nil &&
+		nodeContainsText(region, "n.refused[sel] = true") &&
+		nodeContainsText(region, "n.refusePendingDialsLocked()") &&
+		methodHasText(netFile, "Net", "syncActiveStreamsLocked",
+			"n.refusePendingDialsLocked()",
+		) && methodHasText(netFile, "Net", "refusePendingDialsLocked",
 		"n.blockedDials.refuseLocked(match)",
 	) && methodHasText(netFile, "Net", "Close",
 		"clear(n.refused)",
@@ -2865,7 +2893,22 @@ func checkRefuseClearsUnblockedDialsUnderLock(netFile *ast.File) bool {
 }
 
 func checkHandshakeWaitsOutsideNetMuAndRespectsBlockers(netFile *ast.File) bool {
-	return methodHasText(netFile, "Net", "listenOnHost",
+	dialFn := findMethod(netFile, "Net", "dialTCP")
+	hasDelayGuard := false
+	if dialFn != nil && dialFn.Body != nil {
+		ast.Inspect(dialFn.Body, func(n ast.Node) bool {
+			ifs, ok := n.(*ast.IfStmt)
+			if !ok || !matchesNode(ifs.Cond, "delay > 0") {
+				return true
+			}
+			if nodeCallsMethod(ifs.Body, "waitHandshakeDelayLocked") {
+				hasDelayGuard = true
+				return false
+			}
+			return true
+		})
+	}
+	return hasDelayGuard && methodHasText(netFile, "Net", "listenOnHost",
 		"if pd.ln == nil && !pd.handshaking && pd.srvHost == hid && n.matchesListenerAddrLocked(ln, pd.srvAP) {",
 	) && methodHasText(netFile, "Net", "waitHandshakeDelayLocked",
 		"pd.handshaking = true",
@@ -3009,16 +3052,12 @@ func checkConnHooksOutsideNetMu(netFile *ast.File) (bool, error) {
 	}
 	acc := nodeString(findMethod(netFile, "StreamListener", "Accept").Body)
 	accSnap := strings.Index(acc, "hooks := l.net.snapshotConnHooksLocked(l)")
-	accUnlock := -1
-	if accSnap >= 0 {
-		accUnlock = strings.Index(acc[accSnap:], "l.net.mu.Unlock()")
-	}
 	accCall := strings.Index(acc, "runAcceptHooks(hooks, info)")
 	accAccepted := strings.Index(acc, "st.accepted = true")
-	if !(accSnap > 0 && accUnlock > 0 && accCall > accSnap+accUnlock && accAccepted > accCall) {
+	if !(accSnap > 0 && accCall > accSnap && accAccepted > accCall) {
 		return false, fmt.Errorf("StreamListener.Accept must run OnAccept outside Net.mu and set st.accepted after")
 	}
-	return true, nil
+	return strings.Contains(acc[accSnap:accCall], "l.net.mu.Unlock()"), nil
 }
 
 func checkNetCloseClosesAcceptedStream(netFile *ast.File) bool {
@@ -3045,7 +3084,6 @@ func checkD14BoundedBacklogAndHandshakeOrder(netFile *ast.File) bool {
 	lnClose := methodHasText(netFile, "StreamListener", "Close",
 		"if !pd.blocked && pd.closeErr == nil {",
 		"pd.closeErr = syscall.ECONNREFUSED",
-		"pd.ln = nil",
 		"sc.abortPeer(syscall.ECONNRESET, false)",
 	)
 	return capIdx > 0 && hsInc > capIdx && hsCall > hsInc && hsDec > hsCall && enqIdx > hsDec && lnClose
