@@ -245,10 +245,17 @@ func runModel(stageDir, jarPath, modelName, cfgName string, workers int) (string
 		return "", false
 	}
 	defer os.RemoveAll(metaDir)
+	javaTmp, err := os.MkdirTemp("", "antlion-tlc-tmp-*")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "create java.io.tmpdir for %s: %v\n", modelName, err)
+		return "", false
+	}
+	defer os.RemoveAll(javaTmp)
 
 	start := time.Now()
 	cmd := exec.Command(
 		"java",
+		"-Djava.io.tmpdir="+javaTmp,
 		"-XX:+UseParallelGC",
 		"-cp", jarPath,
 		"tlc2.TLC",
