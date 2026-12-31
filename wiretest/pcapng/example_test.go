@@ -63,3 +63,25 @@ func ExampleNewWriter() {
 	// Output:
 	// packets=2 shb=0x0a0d0d0a
 }
+
+func ExampleNewRawIPWriter() {
+	var capture bytes.Buffer
+	pw := pcapng.NewRawIPWriter(&capture)
+
+	rawIPv4 := []byte{
+		0x45, 0x00, 0x00, 0x14, 0x00, 0x01, 0x00, 0x00, 0x40, 0x11,
+		0x00, 0x00, 10, 0, 0, 1, 10, 0, 0, 2,
+	}
+	pw.OnEvent(wiretest.TraceEvent{
+		Seq:  1,
+		Kind: wiretest.TracePacketSent,
+	}, rawIPv4)
+	if err := pw.Flush(); err != nil {
+		panic(err)
+	}
+
+	shbMagic := binary.LittleEndian.Uint32(capture.Bytes()[:4])
+	fmt.Printf("packets=%d shb=0x%08x\n", pw.Count(), shbMagic)
+	// Output:
+	// packets=1 shb=0x0a0d0d0a
+}

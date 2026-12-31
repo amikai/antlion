@@ -1,9 +1,11 @@
 // Package pcapng exports [wiretest.Net] trace events as Wireshark-compatible
 // PCAPNG captures using only the Go standard library.
 //
-// Create a [*Writer] with [NewWriter], attach it to a virtual network with
-// [wiretest.Net.AddObserver], and call [Writer.Flush] after the scenario
-// completes. See [Writer] for UDP and TCP Enhanced Packet Block details.
+// Create a [*Writer] with [NewWriter] for synthetic IP/UDP and IP/TCP framing,
+// or with [NewRawIPWriter] to record raw IP packet payloads as LINKTYPE_RAW
+// blocks. Attach it to a virtual network with [wiretest.Net.AddObserver], and
+// call [Writer.Flush] after the scenario completes. See [Writer] for Enhanced
+// Packet Block details.
 package pcapng
 
 import (
@@ -35,18 +37,21 @@ const (
 	optSHBUser   uint16 = 4
 	optIFTsResol uint16 = 9
 
-	ipProtoTCP  = 6
-	ipProtoUDP  = 17
-	ipv4HdrLen  = 20
-	ipv6HdrLen  = 40
-	udpHdrLen   = 8
-	tcpHdrLen   = 20
-	maxIPPacket = 65535
+	ipProtoTCP     = 6
+	ipProtoUDP     = 17
+	ipv4HdrLen     = 20
+	ipv6HdrLen     = 40
+	udpHdrLen      = 8
+	tcpHdrLen      = 20
+	maxIPPacket    = 65535
+	maxRawIPPacket = 262144 // Wireshark WTAP_MAX_PACKET_SIZE_STANDARD
 
 	tcpFlagFIN uint8 = 0x01
 	tcpFlagSYN uint8 = 0x02
 	tcpFlagRST uint8 = 0x04
 	tcpFlagACK uint8 = 0x10
+
+	initialTCPSeq uint32 = 1
 
 	sectionLenUnspecified uint64 = ^uint64(0)
 	tsResolNanoseconds    byte   = 9
@@ -59,30 +64,58 @@ var _ wiretest.Observer = (*Writer)(nil)
 // Writer implements [wiretest.Observer] and encodes observed [wiretest.Net]
 // events as PCAPNG Enhanced Packet Blocks:
 //
-//   - UDP packet events ([wiretest.TracePacketSent],
+//   - With [NewWriter], UDP packet events ([wiretest.TracePacketSent],
 //     [wiretest.TracePacketDelivered], [wiretest.TracePacketDropped], and
 //     related packet kinds) are written as IPv4 or IPv6 UDP blocks carrying the
 //     observed payload bytes.
-//   - TCP connection lifecycle events ([wiretest.TraceConnDialed],
-//     [wiretest.TraceConnEstablished], [wiretest.TraceConnAccepted],
-//     [wiretest.TraceConnClosed], [wiretest.TraceConnReset], and
-//     [wiretest.TraceConnTimedOut]) are written as synthetic IPv4 or IPv6 TCP
-//     frames with matching SYN, SYN+ACK, ACK, FIN, or RST flags.
+//   - With [NewWriter], TCP connection lifecycle events
+//     ([wiretest.TraceConnDialed], [wiretest.TraceConnEstablished],
+//     [wiretest.TraceConnAccepted], [wiretest.TraceConnClosed],
+//     [wiretest.TraceConnReset], and [wiretest.TraceConnTimedOut]) are written
+//     as synthetic IPv4 or IPv6 TCP frames with matching SYN, SYN+ACK (swapped
+//     from server to client), ACK, FIN+ACK, or RST flags and per-flow synthetic
+//     sequence and acknowledgment tracking.
+//   - With [NewRawIPWriter], non-empty packet event payloads are written
+//     verbatim as LINKTYPE_RAW blocks without synthetic IP or UDP wrappers, and
+//     TCP connection lifecycle events are skipped.
 //   - Every block records nanosecond timestamps from [wiretest.TraceEvent.At]
 //     and an opt_comment annotation containing the event kind, sequence number,
-//     flight delay, and reason tag. Topology-only events (partition, hold, and
-//     host crash or pause updates) are omitted.
+//     flight delay, sampled delay (when distinct), and reason tag.
+//     Topology-only events (partition, hold, and host crash or pause updates)
+//     are omitted.
 //
 // Writer is safe for concurrent use. Attach it to a [wiretest.Net] with
 // [wiretest.Net.AddObserver] and call [Writer.Flush] when done.
 type Writer struct {
 	mu          lock.Mutex
 	bw          *bufio.Writer
+	rawIP       bool
 	wroteHeader bool
 	err         error
 	count       uint64
+	tcpFlows    map[tcpFlowKey]*tcpFlow
 	pktBuf      []byte
 	optBuf      []byte
+}
+
+type tcpFlowKey struct {
+	a, b netip.AddrPort
+}
+
+type tcpFlow struct {
+	cli    netip.AddrPort
+	cliSeq uint32
+	srvSeq uint32
+	cliFIN bool
+	srvFIN bool
+}
+
+type tcpSegment struct {
+	from  netip.AddrPort
+	to    netip.AddrPort
+	flags uint8
+	seq   uint32
+	ack   uint32
 }
 
 // NewWriter returns a [Writer] writing PCAPNG blocks to w. Panics if w is nil.
@@ -93,10 +126,27 @@ func NewWriter(w io.Writer) *Writer {
 	return &Writer{bw: bufio.NewWriter(w)}
 }
 
+// NewRawIPWriter returns a [Writer] that writes non-empty packet event payloads
+// verbatim as LINKTYPE_RAW Enhanced Packet Blocks without wrapping them in
+// synthetic IP or UDP headers. Topology events, TCP connection lifecycle
+// events, and empty payloads are skipped. Panics if w is nil.
+func NewRawIPWriter(w io.Writer) *Writer {
+	if w == nil {
+		panic("wiretest/pcapng: NewRawIPWriter requires non-nil io.Writer")
+	}
+	return &Writer{bw: bufio.NewWriter(w), rawIP: true}
+}
+
 // OnEvent writes ev as an Enhanced Packet Block without retaining payload.
-// Non-packet topology events are skipped.
+// Non-packet topology events are skipped, and writers created with
+// [NewRawIPWriter] also skip TCP connection lifecycle events and empty
+// payloads.
 func (w *Writer) OnEvent(ev wiretest.TraceEvent, payload []byte) {
-	if isTopologyEvent(ev.Kind) {
+	if w.rawIP {
+		if !isPacketEvent(ev.Kind) || len(payload) == 0 {
+			return
+		}
+	} else if isTopologyEvent(ev.Kind) {
 		return
 	}
 	w.mu.Lock()
@@ -197,12 +247,21 @@ func (w *Writer) writeEPBLocked(ev wiretest.TraceEvent, payload []byte) error {
 		pkt     []byte
 		origLen uint32
 	)
-	if flags, isTCP := tcpFlagsForKind(ev.Kind); isTCP {
-		pkt, origLen = buildIPTCP(w.pktBuf[:0], ev, flags, payload)
+	if w.rawIP {
+		origLen = clampedOrigLen(0, len(payload), ev.PayloadLen)
+		if len(payload) > maxRawIPPacket {
+			pkt = payload[:maxRawIPPacket]
+		} else {
+			pkt = payload
+		}
 	} else {
-		pkt, origLen = buildIPUDP(w.pktBuf[:0], ev, payload)
+		if seg, isTCP := w.synthTCPSegmentLocked(ev); isTCP {
+			pkt, origLen = buildIPTCP(w.pktBuf[:0], ev, seg, payload)
+		} else {
+			pkt, origLen = buildIPUDP(w.pktBuf[:0], ev, payload)
+		}
+		w.pktBuf = pkt
 	}
-	w.pktBuf = pkt
 
 	comment := formatEventComment(ev)
 	w.optBuf = appendOption(w.optBuf[:0], optComment, []byte(comment))
@@ -250,6 +309,23 @@ func (w *Writer) writeBlockLocked(hdr, pkt, opts []byte, totalLen uint32) error 
 	return err
 }
 
+func isPacketEvent(k wiretest.TraceKind) bool {
+	switch k {
+	case wiretest.TracePacketSent,
+		wiretest.TracePacketDelivered,
+		wiretest.TracePacketDropped,
+		wiretest.TracePacketQueueDropped,
+		wiretest.TracePacketPartitioned,
+		wiretest.TracePacketHeld,
+		wiretest.TracePacketReleased,
+		wiretest.TracePacketModified,
+		wiretest.TracePacketDuplicated:
+		return true
+	default:
+		return false
+	}
+}
+
 func isTopologyEvent(k wiretest.TraceKind) bool {
 	switch k {
 	case wiretest.TracePartitionChanged,
@@ -262,20 +338,145 @@ func isTopologyEvent(k wiretest.TraceKind) bool {
 	}
 }
 
-func tcpFlagsForKind(k wiretest.TraceKind) (uint8, bool) {
-	switch k {
+func normalizeAddrPort(ap netip.AddrPort) netip.AddrPort {
+	if !ap.IsValid() {
+		return ap
+	}
+	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
+}
+
+func makeTCPFlowKey(from, to netip.AddrPort) tcpFlowKey {
+	a := normalizeAddrPort(from)
+	b := normalizeAddrPort(to)
+	if a.Compare(b) > 0 {
+		a, b = b, a
+	}
+	return tcpFlowKey{a: a, b: b}
+}
+
+func (w *Writer) ensureTCPFlowLocked(key tcpFlowKey, cli netip.AddrPort) *tcpFlow {
+	if w.tcpFlows == nil {
+		w.tcpFlows = make(map[tcpFlowKey]*tcpFlow)
+	}
+	f := w.tcpFlows[key]
+	if f == nil {
+		f = &tcpFlow{
+			cli:    cli,
+			cliSeq: initialTCPSeq,
+			srvSeq: initialTCPSeq,
+		}
+		w.tcpFlows[key] = f
+	}
+	return f
+}
+
+func (w *Writer) synthTCPSegmentLocked(ev wiretest.TraceEvent) (tcpSegment, bool) {
+	fromNorm := normalizeAddrPort(ev.From)
+	key := makeTCPFlowKey(ev.From, ev.To)
+
+	switch ev.Kind {
 	case wiretest.TraceConnDialed:
-		return tcpFlagSYN, true
+		if w.tcpFlows == nil {
+			w.tcpFlows = make(map[tcpFlowKey]*tcpFlow)
+		}
+		f := &tcpFlow{
+			cli:    fromNorm,
+			cliSeq: initialTCPSeq,
+			srvSeq: initialTCPSeq,
+		}
+		w.tcpFlows[key] = f
+		seg := tcpSegment{
+			from:  ev.From,
+			to:    ev.To,
+			flags: tcpFlagSYN,
+			seq:   f.cliSeq,
+			ack:   0,
+		}
+		f.cliSeq++
+		return seg, true
+
 	case wiretest.TraceConnEstablished:
-		return tcpFlagSYN | tcpFlagACK, true
+		f := w.ensureTCPFlowLocked(key, fromNorm)
+		seg := tcpSegment{
+			from:  ev.To,
+			to:    ev.From,
+			flags: tcpFlagSYN | tcpFlagACK,
+			seq:   f.srvSeq,
+			ack:   f.cliSeq,
+		}
+		f.srvSeq++
+		return seg, true
+
 	case wiretest.TraceConnAccepted:
-		return tcpFlagACK, true
+		f := w.ensureTCPFlowLocked(key, fromNorm)
+		return tcpSegment{
+			from:  ev.From,
+			to:    ev.To,
+			flags: tcpFlagACK,
+			seq:   f.cliSeq,
+			ack:   f.srvSeq,
+		}, true
+
 	case wiretest.TraceConnClosed:
-		return tcpFlagFIN, true
+		f := w.ensureTCPFlowLocked(key, fromNorm)
+		from := ev.From
+		to := ev.To
+		isCli := fromNorm == f.cli
+		if ev.Reason == "closed" {
+			if isCli && f.cliFIN && !f.srvFIN {
+				isCli = false
+				from, to = ev.To, ev.From
+			} else if !isCli && f.srvFIN && !f.cliFIN {
+				isCli = true
+				from, to = ev.To, ev.From
+			}
+		}
+		var seg tcpSegment
+		if isCli {
+			seg = tcpSegment{
+				from:  from,
+				to:    to,
+				flags: tcpFlagFIN | tcpFlagACK,
+				seq:   f.cliSeq,
+				ack:   f.srvSeq,
+			}
+			f.cliSeq++
+			f.cliFIN = true
+		} else {
+			seg = tcpSegment{
+				from:  from,
+				to:    to,
+				flags: tcpFlagFIN | tcpFlagACK,
+				seq:   f.srvSeq,
+				ack:   f.cliSeq,
+			}
+			f.srvSeq++
+			f.srvFIN = true
+		}
+		if ev.Reason == "closed" {
+			delete(w.tcpFlows, key)
+		}
+		return seg, true
+
 	case wiretest.TraceConnReset, wiretest.TraceConnTimedOut:
-		return tcpFlagRST, true
+		seq := initialTCPSeq
+		if f := w.tcpFlows[key]; f != nil {
+			if fromNorm == f.cli {
+				seq = f.cliSeq
+			} else {
+				seq = f.srvSeq
+			}
+		}
+		return tcpSegment{
+			from:  ev.From,
+			to:    ev.To,
+			flags: tcpFlagRST,
+			seq:   seq,
+			ack:   0,
+		}, true
+
 	default:
-		return 0, false
+		return tcpSegment{}, false
 	}
 }
 
@@ -317,14 +518,16 @@ func clampedOrigLen(hdrLen, payloadLen, evPayloadLen int) uint32 {
 
 func buildIPPacket(
 	dst []byte,
-	ev wiretest.TraceEvent,
+	from, to netip.AddrPort,
+	ipID uint16,
 	proto byte,
 	transportHdrLen int,
 	payload []byte,
+	evPayloadLen int,
 	fillTransport func(seg []byte, src4, dst4 [4]byte, src6, dst6 [16]byte, useV6 bool, payload []byte),
 ) (pkt []byte, origLen uint32) {
-	fromAddr := ev.From.Addr().Unmap()
-	toAddr := ev.To.Addr().Unmap()
+	fromAddr := from.Addr().Unmap()
+	toAddr := to.Addr().Unmap()
 
 	useV6 := (fromAddr.IsValid() && fromAddr.Is6()) || (toAddr.IsValid() && toAddr.Is6())
 	hdrLen := ipv4HdrLen + transportHdrLen
@@ -334,7 +537,7 @@ func buildIPPacket(
 		maxPayload = maxIPPacket - transportHdrLen
 	}
 
-	origLen = clampedOrigLen(hdrLen, len(payload), ev.PayloadLen)
+	origLen = clampedOrigLen(hdrLen, len(payload), evPayloadLen)
 
 	if len(payload) > maxPayload {
 		payload = payload[:maxPayload]
@@ -382,7 +585,7 @@ func buildIPPacket(
 	dst[0] = 0x45
 	dst[1] = 0
 	binary.BigEndian.PutUint16(dst[2:4], uint16(pktLen))
-	binary.BigEndian.PutUint16(dst[4:6], uint16(ev.Seq))
+	binary.BigEndian.PutUint16(dst[4:6], ipID)
 	binary.BigEndian.PutUint16(dst[6:8], 0)
 	dst[8] = 64
 	dst[9] = proto
@@ -396,7 +599,7 @@ func buildIPPacket(
 }
 
 func buildIPUDP(dst []byte, ev wiretest.TraceEvent, payload []byte) (pkt []byte, origLen uint32) {
-	return buildIPPacket(dst, ev, ipProtoUDP, udpHdrLen, payload, func(udp []byte, _, _ [4]byte, src6, dst6 [16]byte, useV6 bool, payload []byte) {
+	return buildIPPacket(dst, ev.From, ev.To, uint16(ev.Seq), ipProtoUDP, udpHdrLen, payload, ev.PayloadLen, func(udp []byte, _, _ [4]byte, src6, dst6 [16]byte, useV6 bool, payload []byte) {
 		udpLen := uint16(udpHdrLen + len(payload))
 		binary.BigEndian.PutUint16(udp[0:2], ev.From.Port())
 		binary.BigEndian.PutUint16(udp[2:4], ev.To.Port())
@@ -413,14 +616,14 @@ func buildIPUDP(dst []byte, ev wiretest.TraceEvent, payload []byte) (pkt []byte,
 	})
 }
 
-func buildIPTCP(dst []byte, ev wiretest.TraceEvent, flags uint8, payload []byte) (pkt []byte, origLen uint32) {
-	return buildIPPacket(dst, ev, ipProtoTCP, tcpHdrLen, payload, func(tcp []byte, src4, dst4 [4]byte, src6, dst6 [16]byte, useV6 bool, payload []byte) {
-		binary.BigEndian.PutUint16(tcp[0:2], ev.From.Port())
-		binary.BigEndian.PutUint16(tcp[2:4], ev.To.Port())
-		binary.BigEndian.PutUint32(tcp[4:8], uint32(ev.Seq))
-		binary.BigEndian.PutUint32(tcp[8:12], 0)
+func buildIPTCP(dst []byte, ev wiretest.TraceEvent, seg tcpSegment, payload []byte) (pkt []byte, origLen uint32) {
+	return buildIPPacket(dst, seg.from, seg.to, uint16(ev.Seq), ipProtoTCP, tcpHdrLen, payload, ev.PayloadLen, func(tcp []byte, src4, dst4 [4]byte, src6, dst6 [16]byte, useV6 bool, payload []byte) {
+		binary.BigEndian.PutUint16(tcp[0:2], seg.from.Port())
+		binary.BigEndian.PutUint16(tcp[2:4], seg.to.Port())
+		binary.BigEndian.PutUint32(tcp[4:8], seg.seq)
+		binary.BigEndian.PutUint32(tcp[8:12], seg.ack)
 		tcp[12] = (tcpHdrLen / 4) << 4
-		tcp[13] = flags
+		tcp[13] = seg.flags
 		binary.BigEndian.PutUint16(tcp[14:16], 0xFFFF)
 		binary.BigEndian.PutUint16(tcp[16:18], 0)
 		binary.BigEndian.PutUint16(tcp[18:20], 0)
@@ -512,6 +715,9 @@ func formatEventComment(ev wiretest.TraceEvent) string {
 	}
 	if ev.TotalDelay > 0 {
 		fmt.Fprintf(&b, " delay=%s", ev.TotalDelay)
+	}
+	if ev.SampledDelay > 0 && ev.SampledDelay != ev.TotalDelay {
+		fmt.Fprintf(&b, " sampled_delay=%s", ev.SampledDelay)
 	}
 	if ev.Reason != "" {
 		fmt.Fprintf(&b, " reason=%s", ev.Reason)

@@ -377,13 +377,16 @@ func TestWriterTCPFramingAndFlags(t *testing.T) {
 		kind      wiretest.TraceKind
 		wantFlags uint8
 		wantLabel string
+		wantSwap  bool
+		wantSeq   uint32
+		wantAck   uint32
 	}{
-		{name: "dial", kind: wiretest.TraceConnDialed, wantFlags: flagSYN, wantLabel: "dial"},
-		{name: "established", kind: wiretest.TraceConnEstablished, wantFlags: flagSYN | flagACK, wantLabel: "established"},
-		{name: "accept", kind: wiretest.TraceConnAccepted, wantFlags: flagACK, wantLabel: "accept"},
-		{name: "close", kind: wiretest.TraceConnClosed, wantFlags: flagFIN, wantLabel: "close"},
-		{name: "reset", kind: wiretest.TraceConnReset, wantFlags: flagRST, wantLabel: "rst"},
-		{name: "timeout", kind: wiretest.TraceConnTimedOut, wantFlags: flagRST, wantLabel: "timeout"},
+		{name: "dial", kind: wiretest.TraceConnDialed, wantFlags: flagSYN, wantLabel: "dial", wantSeq: 1, wantAck: 0},
+		{name: "established", kind: wiretest.TraceConnEstablished, wantFlags: flagSYN | flagACK, wantLabel: "established", wantSwap: true, wantSeq: 1, wantAck: 2},
+		{name: "accept", kind: wiretest.TraceConnAccepted, wantFlags: flagACK, wantLabel: "accept", wantSeq: 2, wantAck: 2},
+		{name: "close", kind: wiretest.TraceConnClosed, wantFlags: flagFIN | flagACK, wantLabel: "close", wantSeq: 2, wantAck: 2},
+		{name: "reset", kind: wiretest.TraceConnReset, wantFlags: flagRST, wantLabel: "rst", wantSeq: 3, wantAck: 0},
+		{name: "timeout", kind: wiretest.TraceConnTimedOut, wantFlags: flagRST, wantLabel: "timeout", wantSeq: 3, wantAck: 0},
 	}
 
 	for _, useV6 := range []bool{false, true} {
@@ -441,6 +444,11 @@ func TestWriterTCPFramingAndFlags(t *testing.T) {
 			origLen := int(binary.LittleEndian.Uint32(epb.body[16:20]))
 			pkt := epb.body[20 : 20+capLen]
 
+			wantFrom, wantTo := from, to
+			if tc.wantSwap {
+				wantFrom, wantTo = to, from
+			}
+
 			var tcp []byte
 			if useV6 {
 				if capLen != 60 || origLen != 60 {
@@ -451,6 +459,12 @@ func TestWriterTCPFramingAndFlags(t *testing.T) {
 				}
 				if pkt[6] != 6 {
 					t.Fatalf("%s v6 next header = %d, want 6 (TCP)", tc.name, pkt[6])
+				}
+				if got := netip.AddrFrom16([16]byte(pkt[8:24])); got != wantFrom.Addr() {
+					t.Fatalf("%s v6 src IP = %v, want %v", tc.name, got, wantFrom.Addr())
+				}
+				if got := netip.AddrFrom16([16]byte(pkt[24:40])); got != wantTo.Addr() {
+					t.Fatalf("%s v6 dst IP = %v, want %v", tc.name, got, wantTo.Addr())
 				}
 				if !verifyTCPv6Checksum(pkt) {
 					t.Fatalf("%s v6 invalid TCP checksum", tc.name)
@@ -466,17 +480,29 @@ func TestWriterTCPFramingAndFlags(t *testing.T) {
 				if pkt[9] != 6 {
 					t.Fatalf("%s v4 IP proto = %d, want 6 (TCP)", tc.name, pkt[9])
 				}
+				if got := netip.AddrFrom4([4]byte(pkt[12:16])); got != wantFrom.Addr() {
+					t.Fatalf("%s v4 src IP = %v, want %v", tc.name, got, wantFrom.Addr())
+				}
+				if got := netip.AddrFrom4([4]byte(pkt[16:20])); got != wantTo.Addr() {
+					t.Fatalf("%s v4 dst IP = %v, want %v", tc.name, got, wantTo.Addr())
+				}
 				if !verifyTCPv4Checksum(pkt) {
 					t.Fatalf("%s v4 invalid TCP checksum", tc.name)
 				}
 				tcp = pkt[20:]
 			}
 
-			if got := binary.BigEndian.Uint16(tcp[0:2]); got != 41000 {
-				t.Fatalf("%s src port = %d, want 41000", tc.name, got)
+			if got := binary.BigEndian.Uint16(tcp[0:2]); got != wantFrom.Port() {
+				t.Fatalf("%s src port = %d, want %d", tc.name, got, wantFrom.Port())
 			}
-			if got := binary.BigEndian.Uint16(tcp[2:4]); got != 8080 {
-				t.Fatalf("%s dst port = %d, want 8080", tc.name, got)
+			if got := binary.BigEndian.Uint16(tcp[2:4]); got != wantTo.Port() {
+				t.Fatalf("%s dst port = %d, want %d", tc.name, got, wantTo.Port())
+			}
+			if got := binary.BigEndian.Uint32(tcp[4:8]); got != tc.wantSeq {
+				t.Fatalf("%s TCP seq = %d, want %d", tc.name, got, tc.wantSeq)
+			}
+			if got := binary.BigEndian.Uint32(tcp[8:12]); got != tc.wantAck {
+				t.Fatalf("%s TCP ack = %d, want %d", tc.name, got, tc.wantAck)
 			}
 			if tcp[12] != 0x50 {
 				t.Fatalf("%s TCP data offset byte = 0x%02x, want 0x50", tc.name, tcp[12])
@@ -605,20 +631,15 @@ func TestWriterCapturesWiretestNetTCPEvents(t *testing.T) {
 		ln := vnet.MustListen("tcp", "10.0.0.1:8080")
 		defer ln.Close()
 
-		accepted := make(chan *wiretest.StreamConn, 1)
-		go func() {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			accepted <- c.(*wiretest.StreamConn)
-		}()
-
 		cli, err := vnet.Dial("tcp", "10.0.0.1:8080")
 		if err != nil {
 			t.Fatalf("Dial: %v", err)
 		}
-		srv := <-accepted
+		srvConn, err := ln.Accept()
+		if err != nil {
+			t.Fatalf("Accept: %v", err)
+		}
+		srv := srvConn.(*wiretest.StreamConn)
 
 		// Trigger topology events that must be skipped (no bogus UDP packets).
 		vnet.Isolate(ln.Addr())
@@ -641,6 +662,14 @@ func TestWriterCapturesWiretestNetTCPEvents(t *testing.T) {
 			t.Fatal("expected TCP lifecycle EPBs")
 		}
 
+		type observedTCP struct {
+			src   netip.AddrPort
+			dst   netip.AddrPort
+			flags uint8
+			seq   uint32
+			ack   uint32
+		}
+		var got []observedTCP
 		seenFlags := map[uint8]bool{}
 		for i, blk := range blocks[2:] {
 			capLen := int(binary.LittleEndian.Uint32(blk.body[12:16]))
@@ -654,13 +683,458 @@ func TestWriterCapturesWiretestNetTCPEvents(t *testing.T) {
 			if !verifyTCPv4Checksum(pkt) {
 				t.Fatalf("block[%d] invalid TCP checksum", i+2)
 			}
-			seenFlags[pkt[20+13]] = true
+			srcIP := netip.AddrFrom4([4]byte(pkt[12:16]))
+			dstIP := netip.AddrFrom4([4]byte(pkt[16:20]))
+			tcp := pkt[20:]
+			flags := tcp[13]
+			seenFlags[flags] = true
+			got = append(got, observedTCP{
+				src:   netip.AddrPortFrom(srcIP, binary.BigEndian.Uint16(tcp[0:2])),
+				dst:   netip.AddrPortFrom(dstIP, binary.BigEndian.Uint16(tcp[2:4])),
+				flags: flags,
+				seq:   binary.BigEndian.Uint32(tcp[4:8]),
+				ack:   binary.BigEndian.Uint32(tcp[8:12]),
+			})
 		}
 
-		for _, want := range []uint8{0x02, 0x12, 0x10, 0x04, 0x01} {
+		for _, want := range []uint8{0x02, 0x12, 0x10, 0x04, 0x11} {
 			if !seenFlags[want] {
 				t.Errorf("missing expected TCP flags 0x%02x in captured flags %v", want, seenFlags)
 			}
 		}
+
+		wantCli := netip.MustParseAddrPort(cli.LocalAddr().String())
+		wantSrv := netip.MustParseAddrPort(srv.LocalAddr().String())
+		want := []observedTCP{
+			{src: wantCli, dst: wantSrv, flags: 0x02, seq: 1, ack: 0},
+			{src: wantSrv, dst: wantCli, flags: 0x12, seq: 1, ack: 2},
+			{src: wantCli, dst: wantSrv, flags: 0x10, seq: 2, ack: 2},
+			{src: wantSrv, dst: wantCli, flags: 0x04, seq: 2, ack: 0},
+			{src: wantCli, dst: wantSrv, flags: 0x11, seq: 2, ack: 2},
+		}
+		if len(got) != len(want) {
+			t.Fatalf("captured TCP events len=%d, want %d: %+v", len(got), len(want), got)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("event[%d] = %+v, want %+v", i, got[i], want[i])
+			}
+		}
 	})
+}
+
+func TestWriterTCPInterleavedUDPAndLifecycle(t *testing.T) {
+	const (
+		flagFIN uint8 = 0x01
+		flagSYN uint8 = 0x02
+		flagACK uint8 = 0x10
+	)
+	cli := netip.MustParseAddrPort("10.0.0.10:50000")
+	srv := netip.MustParseAddrPort("10.0.0.20:8443")
+	udpCli := netip.MustParseAddrPort("10.0.0.10:51000")
+	udpSrv := netip.MustParseAddrPort("10.0.0.20:53")
+
+	type tcpCheck struct {
+		src   netip.AddrPort
+		dst   netip.AddrPort
+		flags uint8
+		seq   uint32
+		ack   uint32
+	}
+
+	readTCPChecks := func(t *testing.T, raw []byte) []tcpCheck {
+		t.Helper()
+		var out []tcpCheck
+		for _, blk := range parseBlocks(t, raw)[2:] {
+			capLen := int(binary.LittleEndian.Uint32(blk.body[12:16]))
+			pkt := blk.body[20 : 20+capLen]
+			if pkt[9] != 6 {
+				continue
+			}
+			if !verifyIPv4Checksum(pkt) || !verifyTCPv4Checksum(pkt) {
+				t.Fatalf("invalid IPv4/TCP checksum")
+			}
+			tcp := pkt[20:]
+			out = append(out, tcpCheck{
+				src:   netip.AddrPortFrom(netip.AddrFrom4([4]byte(pkt[12:16])), binary.BigEndian.Uint16(tcp[0:2])),
+				dst:   netip.AddrPortFrom(netip.AddrFrom4([4]byte(pkt[16:20])), binary.BigEndian.Uint16(tcp[2:4])),
+				flags: tcp[13],
+				seq:   binary.BigEndian.Uint32(tcp[4:8]),
+				ack:   binary.BigEndian.Uint32(tcp[8:12]),
+			})
+		}
+		return out
+	}
+
+	t.Run("interleaved-udp-does-not-perturb-tcp-seq", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := pcapng.NewWriter(&buf)
+		w.OnEvent(wiretest.TraceEvent{Seq: 1, Kind: wiretest.TraceConnDialed, From: cli, To: srv}, nil)
+		for s := uint64(2); s <= 10; s++ {
+			w.OnEvent(wiretest.TraceEvent{Seq: s, Kind: wiretest.TracePacketSent, From: udpCli, To: udpSrv}, []byte("udp"))
+		}
+		w.OnEvent(wiretest.TraceEvent{Seq: 11, Kind: wiretest.TraceConnEstablished, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 12, Kind: wiretest.TracePacketDelivered, From: udpCli, To: udpSrv}, []byte("udp"))
+		w.OnEvent(wiretest.TraceEvent{Seq: 13, Kind: wiretest.TraceConnAccepted, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 14, Kind: wiretest.TraceConnClosed, From: cli, To: srv, Reason: "closed"}, nil)
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		got := readTCPChecks(t, buf.Bytes())
+		want := []tcpCheck{
+			{src: cli, dst: srv, flags: flagSYN, seq: 1, ack: 0},
+			{src: srv, dst: cli, flags: flagSYN | flagACK, seq: 1, ack: 2},
+			{src: cli, dst: srv, flags: flagACK, seq: 2, ack: 2},
+			{src: cli, dst: srv, flags: flagFIN | flagACK, seq: 2, ack: 2},
+		}
+		if len(got) != len(want) {
+			t.Fatalf("len=%d, want %d: %+v", len(got), len(want), got)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("tcp[%d] = %+v, want %+v", i, got[i], want[i])
+			}
+		}
+	})
+
+	t.Run("bidirectional-fin-client-disconnect-then-closed-and-redial", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := pcapng.NewWriter(&buf)
+		w.OnEvent(wiretest.TraceEvent{Seq: 1, Kind: wiretest.TraceConnDialed, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 2, Kind: wiretest.TraceConnEstablished, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 3, Kind: wiretest.TraceConnAccepted, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 4, Kind: wiretest.TraceConnClosed, From: cli, To: srv, Reason: "disconnect"}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 5, Kind: wiretest.TraceConnClosed, From: cli, To: srv, Reason: "closed"}, nil)
+		// Re-dial the same 4-tuple resets seq to 1 and has no stale FIN flags.
+		w.OnEvent(wiretest.TraceEvent{Seq: 6, Kind: wiretest.TraceConnDialed, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 7, Kind: wiretest.TraceConnEstablished, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 8, Kind: wiretest.TraceConnClosed, From: cli, To: srv, Reason: "closed"}, nil)
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		got := readTCPChecks(t, buf.Bytes())
+		want := []tcpCheck{
+			{src: cli, dst: srv, flags: flagSYN, seq: 1, ack: 0},
+			{src: srv, dst: cli, flags: flagSYN | flagACK, seq: 1, ack: 2},
+			{src: cli, dst: srv, flags: flagACK, seq: 2, ack: 2},
+			{src: cli, dst: srv, flags: flagFIN | flagACK, seq: 2, ack: 2},
+			{src: srv, dst: cli, flags: flagFIN | flagACK, seq: 2, ack: 3},
+			{src: cli, dst: srv, flags: flagSYN, seq: 1, ack: 0},
+			{src: srv, dst: cli, flags: flagSYN | flagACK, seq: 1, ack: 2},
+			{src: cli, dst: srv, flags: flagFIN | flagACK, seq: 2, ack: 2},
+		}
+		if len(got) != len(want) {
+			t.Fatalf("len=%d, want %d: %+v", len(got), len(want), got)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("tcp[%d] = %+v, want %+v", i, got[i], want[i])
+			}
+		}
+	})
+
+	t.Run("bidirectional-fin-server-disconnect-then-closed", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := pcapng.NewWriter(&buf)
+		w.OnEvent(wiretest.TraceEvent{Seq: 1, Kind: wiretest.TraceConnDialed, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 2, Kind: wiretest.TraceConnEstablished, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 3, Kind: wiretest.TraceConnAccepted, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 4, Kind: wiretest.TraceConnClosed, From: srv, To: cli, Reason: "disconnect"}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 5, Kind: wiretest.TraceConnClosed, From: cli, To: srv, Reason: "closed"}, nil)
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		got := readTCPChecks(t, buf.Bytes())
+		want := []tcpCheck{
+			{src: cli, dst: srv, flags: flagSYN, seq: 1, ack: 0},
+			{src: srv, dst: cli, flags: flagSYN | flagACK, seq: 1, ack: 2},
+			{src: cli, dst: srv, flags: flagACK, seq: 2, ack: 2},
+			{src: srv, dst: cli, flags: flagFIN | flagACK, seq: 2, ack: 2},
+			{src: cli, dst: srv, flags: flagFIN | flagACK, seq: 2, ack: 3},
+		}
+		if len(got) != len(want) {
+			t.Fatalf("len=%d, want %d: %+v", len(got), len(want), got)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("tcp[%d] = %+v, want %+v", i, got[i], want[i])
+			}
+		}
+	})
+
+	t.Run("established-without-dial", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := pcapng.NewWriter(&buf)
+		w.OnEvent(wiretest.TraceEvent{Seq: 1, Kind: wiretest.TraceConnEstablished, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 2, Kind: wiretest.TraceConnAccepted, From: cli, To: srv}, nil)
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		got := readTCPChecks(t, buf.Bytes())
+		want := []tcpCheck{
+			{src: srv, dst: cli, flags: flagSYN | flagACK, seq: 1, ack: 1},
+			{src: cli, dst: srv, flags: flagACK, seq: 1, ack: 2},
+		}
+		if len(got) != len(want) {
+			t.Fatalf("len=%d, want %d: %+v", len(got), len(want), got)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("tcp[%d] = %+v, want %+v", i, got[i], want[i])
+			}
+		}
+	})
+
+	t.Run("established-followed-by-closed-clears-state", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := pcapng.NewWriter(&buf)
+		w.OnEvent(wiretest.TraceEvent{Seq: 1, Kind: wiretest.TraceConnDialed, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 2, Kind: wiretest.TraceConnEstablished, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 3, Kind: wiretest.TraceConnClosed, From: cli, To: srv, Reason: "disconnect"}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 4, Kind: wiretest.TraceConnClosed, From: cli, To: srv, Reason: "closed"}, nil)
+		// After closed deletes the flow, a fresh Established without Dial starts at seq=1, ack=1.
+		w.OnEvent(wiretest.TraceEvent{Seq: 5, Kind: wiretest.TraceConnEstablished, From: cli, To: srv}, nil)
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		got := readTCPChecks(t, buf.Bytes())
+		want := tcpCheck{src: srv, dst: cli, flags: flagSYN | flagACK, seq: 1, ack: 1}
+		if got[len(got)-1] != want {
+			t.Fatalf("last segment = %+v, want %+v", got[len(got)-1], want)
+		}
+	})
+}
+
+func TestNewRawIPWriter(t *testing.T) {
+	t.Run("panics-on-nil-writer", func(t *testing.T) {
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("expected panic on nil io.Writer")
+			}
+		}()
+		_ = pcapng.NewRawIPWriter(nil)
+	})
+
+	t.Run("passthrough-and-truncation", func(t *testing.T) {
+		rawIPv4 := []byte{
+			0x45, 0x00, 0x00, 0x18, 0x00, 0x01, 0x00, 0x00, 0x40, 0x11,
+			0x00, 0x00, 10, 0, 0, 1, 10, 0, 0, 2, 'p', 'i', 'n', 'g',
+		}
+		// 65575 bytes: max IPv6 packet (40-byte header + 65535-byte payload).
+		rawIPv6Large := make([]byte, 40+65535)
+		binary.BigEndian.PutUint32(rawIPv6Large[0:4], 0x60000000)
+		binary.BigEndian.PutUint16(rawIPv6Large[4:6], 65535)
+		rawIPv6Large[6] = 17
+		rawIPv6Large[7] = 64
+		for i := 40; i < len(rawIPv6Large); i++ {
+			rawIPv6Large[i] = byte(i)
+		}
+		// Larger than WTAP_MAX_PACKET_SIZE_STANDARD (262144).
+		oversized := make([]byte, 262144+100)
+		oversized[0] = 0x60
+		for i := 1; i < len(oversized); i++ {
+			oversized[i] = byte(i % 251)
+		}
+		// Corrupted IP version nibble (0x45 ^ 0x10 = 0x55) must still be written verbatim.
+		corrupted := append([]byte(nil), rawIPv4...)
+		corrupted[0] ^= 0x10
+
+		var buf bytes.Buffer
+		w := pcapng.NewRawIPWriter(&buf)
+		w.OnEvent(wiretest.TraceEvent{Seq: 1, At: time.Unix(100, 1), Kind: wiretest.TracePacketSent}, rawIPv4)
+		w.OnEvent(wiretest.TraceEvent{Seq: 2, At: time.Unix(100, 2), Kind: wiretest.TracePacketDelivered}, rawIPv6Large)
+		w.OnEvent(wiretest.TraceEvent{Seq: 3, At: time.Unix(100, 3), Kind: wiretest.TracePacketSent, PayloadLen: len(oversized)}, oversized)
+		w.OnEvent(wiretest.TraceEvent{Seq: 4, At: time.Unix(100, 4), Kind: wiretest.TracePacketModified, Reason: "corrupt"}, corrupted)
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if got := w.Count(); got != 4 {
+			t.Fatalf("Count() = %d, want 4", got)
+		}
+
+		blocks := parseBlocks(t, buf.Bytes())
+		if len(blocks) != 6 {
+			t.Fatalf("blocks = %d, want 6", len(blocks))
+		}
+		if lt := binary.LittleEndian.Uint16(blocks[1].body[0:2]); lt != 101 {
+			t.Fatalf("IDB LinkType = %d, want 101", lt)
+		}
+
+		assertEPB := func(idx int, wantPkt []byte, wantOrigLen uint32, wantCommentSub string) {
+			t.Helper()
+			epb := blocks[2+idx]
+			capLen := int(binary.LittleEndian.Uint32(epb.body[12:16]))
+			origLen := binary.LittleEndian.Uint32(epb.body[16:20])
+			if capLen != len(wantPkt) {
+				t.Fatalf("epb[%d] capLen=%d, want %d", idx, capLen, len(wantPkt))
+			}
+			if origLen != wantOrigLen {
+				t.Fatalf("epb[%d] origLen=%d, want %d", idx, origLen, wantOrigLen)
+			}
+			gotPkt := epb.body[20 : 20+capLen]
+			if !bytes.Equal(gotPkt, wantPkt) {
+				t.Fatalf("epb[%d] payload mismatch", idx)
+			}
+			opts := parseOptions(t, epb.body[20+((capLen+3)&^3):])
+			if comment := string(opts[1]); !strings.Contains(comment, wantCommentSub) {
+				t.Errorf("epb[%d] comment %q missing %q", idx, comment, wantCommentSub)
+			}
+		}
+
+		assertEPB(0, rawIPv4, uint32(len(rawIPv4)), "sent seq=1")
+		assertEPB(1, rawIPv6Large, uint32(len(rawIPv6Large)), "deliver seq=2")
+		assertEPB(2, oversized[:262144], uint32(len(oversized)), "sent seq=3")
+		assertEPB(3, corrupted, uint32(len(corrupted)), "modify seq=4 reason=corrupt")
+	})
+
+	t.Run("skips-non-packet-and-empty-events", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := pcapng.NewRawIPWriter(&buf)
+		skipKinds := []wiretest.TraceKind{
+			wiretest.TraceConnDialed,
+			wiretest.TraceConnEstablished,
+			wiretest.TraceConnAccepted,
+			wiretest.TraceConnReset,
+			wiretest.TraceConnClosed,
+			wiretest.TraceConnTimedOut,
+			wiretest.TracePartitionChanged,
+			wiretest.TraceHoldChanged,
+			wiretest.TraceHostCrashed,
+			wiretest.TraceHostPaused,
+		}
+		for i, k := range skipKinds {
+			w.OnEvent(wiretest.TraceEvent{Seq: uint64(i + 1), Kind: k}, []byte{0x45, 0x00})
+		}
+		w.OnEvent(wiretest.TraceEvent{Seq: 100, Kind: wiretest.TracePacketSent}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 101, Kind: wiretest.TracePacketDelivered}, []byte{})
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if got := w.Count(); got != 0 {
+			t.Fatalf("Count() = %d, want 0", got)
+		}
+		if blocks := parseBlocks(t, buf.Bytes()); len(blocks) != 2 {
+			t.Fatalf("blocks = %d, want 2 (SHB + IDB only)", len(blocks))
+		}
+	})
+
+	t.Run("does-not-retain-caller-payload", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := pcapng.NewRawIPWriter(&buf)
+
+		first := []byte{0x45, 0x00, 0x00, 0x14, 'A', 'A', 'A', 'A', 0x40, 0x11, 0, 0, 10, 0, 0, 1, 10, 0, 0, 2}
+		firstSnapshot := append([]byte(nil), first...)
+		w.OnEvent(wiretest.TraceEvent{Seq: 1, Kind: wiretest.TracePacketSent}, first)
+		for i := range first {
+			first[i] = 0xEE
+		}
+
+		copy(first, []byte{0x45, 0x00, 0x00, 0x14, 'B', 'B', 'B', 'B', 0x40, 0x11, 0, 0, 10, 0, 0, 1, 10, 0, 0, 2})
+		secondSnapshot := append([]byte(nil), first...)
+		w.OnEvent(wiretest.TraceEvent{Seq: 2, Kind: wiretest.TracePacketDelivered}, first)
+		for i := range first {
+			first[i] = 0xFF
+		}
+
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		blocks := parseBlocks(t, buf.Bytes())
+		if len(blocks) != 4 {
+			t.Fatalf("blocks = %d, want 4", len(blocks))
+		}
+		for i, want := range [][]byte{firstSnapshot, secondSnapshot} {
+			epb := blocks[2+i]
+			capLen := int(binary.LittleEndian.Uint32(epb.body[12:16]))
+			got := epb.body[20 : 20+capLen]
+			if !bytes.Equal(got, want) {
+				t.Fatalf("epb[%d] = %x, want %x", i, got, want)
+			}
+		}
+	})
+}
+
+func TestWriterSampledDelayComment(t *testing.T) {
+	tests := []struct {
+		name        string
+		kind        wiretest.TraceKind
+		totalDelay  time.Duration
+		sampled     time.Duration
+		wantSub     []string
+		wantMissing []string
+	}{
+		{
+			name:        "hold-only-sampled-delay",
+			kind:        wiretest.TracePacketHeld,
+			sampled:     5 * time.Millisecond,
+			wantSub:     []string{"hold", "sampled_delay=5ms"},
+			wantMissing: []string{" delay="},
+		},
+		{
+			name:        "dup-only-sampled-delay",
+			kind:        wiretest.TracePacketDuplicated,
+			sampled:     3 * time.Millisecond,
+			wantSub:     []string{"dup", "sampled_delay=3ms"},
+			wantMissing: []string{" delay="},
+		},
+		{
+			name:        "deliver-equal-delays-no-duplicate",
+			kind:        wiretest.TracePacketDelivered,
+			totalDelay:  4 * time.Millisecond,
+			sampled:     4 * time.Millisecond,
+			wantSub:     []string{"deliver", " delay=4ms"},
+			wantMissing: []string{"sampled_delay="},
+		},
+		{
+			name:        "release-equal-delays-no-duplicate",
+			kind:        wiretest.TracePacketReleased,
+			totalDelay:  6 * time.Millisecond,
+			sampled:     6 * time.Millisecond,
+			wantSub:     []string{"release", " delay=6ms"},
+			wantMissing: []string{"sampled_delay="},
+		},
+		{
+			name:       "different-total-and-sampled-delay",
+			kind:       wiretest.TracePacketReleased,
+			totalDelay: 12 * time.Millisecond,
+			sampled:    4 * time.Millisecond,
+			wantSub:    []string{"release", " delay=12ms", " sampled_delay=4ms"},
+		},
+	}
+
+	var buf bytes.Buffer
+	w := pcapng.NewWriter(&buf)
+	for i, tc := range tests {
+		w.OnEvent(wiretest.TraceEvent{
+			Seq:          uint64(i + 1),
+			Kind:         tc.kind,
+			From:         netip.MustParseAddrPort("10.0.0.1:1000"),
+			To:           netip.MustParseAddrPort("10.0.0.2:2000"),
+			TotalDelay:   tc.totalDelay,
+			SampledDelay: tc.sampled,
+		}, []byte("x"))
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	blocks := parseBlocks(t, buf.Bytes())
+	if len(blocks) != len(tests)+2 {
+		t.Fatalf("blocks = %d, want %d", len(blocks), len(tests)+2)
+	}
+	for i, tc := range tests {
+		epb := blocks[2+i]
+		capLen := int(binary.LittleEndian.Uint32(epb.body[12:16]))
+		opts := parseOptions(t, epb.body[20+((capLen+3)&^3):])
+		comment := string(opts[1])
+		for _, sub := range tc.wantSub {
+			if !strings.Contains(comment, sub) {
+				t.Errorf("%s comment %q missing %q", tc.name, comment, sub)
+			}
+		}
+		for _, miss := range tc.wantMissing {
+			if strings.Contains(comment, miss) {
+				t.Errorf("%s comment %q unexpectedly contains %q", tc.name, comment, miss)
+			}
+		}
+	}
 }
