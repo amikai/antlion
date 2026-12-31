@@ -601,18 +601,17 @@ func evalAcceptFault(x *T, cfg *acceptConfig, info wiretest.ConnInfo) {
 	}
 }
 
-// AttachNet registers x's packet and accept hooks on vnet via
-// [wiretest.Net.AddPacketHook] and [wiretest.Net.AddConnHook] without enabling
-// automatic packet or accept faults. It tracks accepted [*wiretest.StreamConn]
-// endpoints by client address so [T.DropReplyConn], [T.DropReplyAddr],
-// [T.ConnFor], and [T.DropReplyPacket] work inside protocol-double hooks.
+// AttachNet attaches x to vnet without enabling automatic packet or TCP accept
+// faults. It tracks accepted [*wiretest.StreamConn] connections by client
+// address so [T.DropReplyConn], [T.DropReplyAddr], [T.ConnFor], and
+// [T.DropReplyPacket] work inside protocol-double callbacks.
 func (x *T) AttachNet(vnet *wiretest.Net) {
 	_ = x.ensureNetBinding(vnet)
 }
 
-// HookPackets enables systematic UDP packet fault exploration on vnet via
-// [wiretest.Net.AddPacketHook], composing with [T.AttachNet], [T.HookAccept],
-// and [T.DropReplyPacket] on the same [wiretest.Net].
+// HookPackets enables systematic UDP packet fault exploration on vnet,
+// composing with [T.AttachNet], [T.HookAccept], and [T.DropReplyPacket] on the
+// same [wiretest.Net].
 func (x *T) HookPackets(vnet *wiretest.Net, opts ...PacketOption) {
 	cfg := newPacketConfig(opts)
 	b := x.ensureNetBinding(vnet)
@@ -621,9 +620,9 @@ func (x *T) HookPackets(vnet *wiretest.Net, opts ...PacketOption) {
 	b.mu.Unlock()
 }
 
-// HookAccept enables systematic TCP connection fault exploration on vnet via
-// [wiretest.Net.AddConnHook], composing with [T.AttachNet], [T.HookPackets],
-// and [T.DropReplyConn] on the same [wiretest.Net].
+// HookAccept enables systematic TCP connection fault exploration on vnet,
+// composing with [T.AttachNet], [T.HookPackets], and [T.DropReplyConn] on the
+// same [wiretest.Net].
 func (x *T) HookAccept(vnet *wiretest.Net, opts ...AcceptOption) {
 	cfg := newAcceptConfig(opts)
 	b := x.ensureNetBinding(vnet)
@@ -632,17 +631,15 @@ func (x *T) HookAccept(vnet *wiretest.Net, opts ...AcceptOption) {
 	b.mu.Unlock()
 }
 
-// TrackListenerAccept installs an OnAccept hook on ln via
-// [wiretest.StreamListener.AddConnHook] solely to track accepted
-// [*wiretest.StreamConn] connections in LIFO order for [T.DropReplyConn],
-// [T.DropReplyAddr], and [T.ConnFor].
+// TrackListenerAccept tracks connections accepted on ln in most-recent-first
+// order for [T.DropReplyConn], [T.DropReplyAddr], and [T.ConnFor] without
+// injecting automatic accept faults.
 func (x *T) TrackListenerAccept(ln *wiretest.StreamListener) {
 	_ = x.ensureListenerBinding(ln)
 }
 
-// HookListenerAccept tracks accepted connections on ln for [T.DropReplyConn]
-// and explores systematic TCP accept faults via
-// [wiretest.StreamListener.AddConnHook].
+// HookListenerAccept tracks connections accepted on ln for [T.DropReplyConn]
+// and explores systematic TCP accept faults on ln.
 func (x *T) HookListenerAccept(ln *wiretest.StreamListener, opts ...AcceptOption) {
 	cfg := newAcceptConfig(opts)
 	b := x.ensureListenerBinding(ln)

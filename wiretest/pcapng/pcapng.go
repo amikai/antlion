@@ -1,5 +1,24 @@
-// Package pcapng writes [wiretest.Observer] traces as PCAPNG files using only
-// the standard library.
+// Package pcapng writes [wiretest.Net] trace events as Wireshark-compatible
+// PCAPNG captures using only the Go standard library.
+//
+// # Core concepts
+//
+//   - [Writer] implements [wiretest.Observer]. Attach a [*Writer] created by
+//     [NewWriter] to a virtual network with [wiretest.Net.AddObserver] and call
+//     [Writer.Flush] after the scenario completes.
+//   - UDP packet events ([wiretest.TracePacketSent],
+//     [wiretest.TracePacketDelivered], [wiretest.TracePacketDropped], and
+//     related packet kinds) are written as IPv4 or IPv6 UDP Enhanced Packet
+//     Blocks carrying the observed payload bytes.
+//   - TCP connection lifecycle events ([wiretest.TraceConnDialed],
+//     [wiretest.TraceConnEstablished], [wiretest.TraceConnAccepted],
+//     [wiretest.TraceConnClosed], [wiretest.TraceConnReset], and
+//     [wiretest.TraceConnTimedOut]) are written as synthetic IPv4 or IPv6 TCP
+//     frames with matching SYN, SYN+ACK, ACK, FIN, or RST flags.
+//   - Every packet block records nanosecond timestamps from
+//     [wiretest.TraceEvent.At] and an opt_comment annotation containing the
+//     event kind, sequence number, flight delay, and reason tag. Topology-only
+//     events (partition, hold, and host crash or pause updates) are omitted.
 package pcapng
 
 import (

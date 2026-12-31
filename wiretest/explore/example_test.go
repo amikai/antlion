@@ -2,8 +2,12 @@ package explore_test
 
 import (
 	"fmt"
+	"io"
+	"net"
 	"testing"
+	"time"
 
+	"github.com/amikai/antlion/wiretest"
 	"github.com/amikai/antlion/wiretest/explore"
 )
 
@@ -63,4 +67,109 @@ func ExampleReplay() {
 	fmt.Printf("runs=%d replay=%v\n", rep.Runs, rep.Replay)
 	// Output:
 	// runs=1 replay=true
+}
+
+func ExampleT_HookPackets() {
+	var t testing.T
+	rep := explore.Run(&t, func(x *explore.T) {
+		retried := x.Goal("retried-after-packet-loss")
+
+		vnet := wiretest.NewNet(1)
+		defer vnet.Close()
+
+		srv := vnet.MustListenPacket("udp", "10.0.0.1:9000")
+		x.HookPackets(vnet, explore.WithPacketServers(srv.LocalAddr()))
+
+		go func() {
+			var req [16]byte
+			for {
+				n, from, err := srv.ReadFrom(req[:])
+				if err != nil {
+					return
+				}
+				_, _ = srv.WriteTo(req[:n], from)
+			}
+		}()
+
+		cliHost := vnet.NewHost("10.0.0.2")
+		var got string
+		for attempt := range 4 {
+			conn, err := cliHost.Dial("udp", "10.0.0.1:9000")
+			if err != nil {
+				x.Fatal(err)
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+			_, _ = conn.Write([]byte("ping"))
+			var resp [16]byte
+			n, err := conn.Read(resp[:])
+			_ = conn.Close()
+			if err == nil {
+				got = string(resp[:n])
+				retried.ReachIf(attempt > 0)
+				break
+			}
+		}
+		if got != "ping" {
+			x.Fatalf("got %q, want ping", got)
+		}
+	})
+
+	fmt.Println("fault plans > 0:", rep.FaultPlans > 0, "retried:", rep.Sometimes["retried-after-packet-loss"].TrueCount > 0)
+	// Output:
+	// fault plans > 0: true retried: true
+}
+
+func ExampleT_WrapDialContext() {
+	var t testing.T
+	rep := explore.Run(&t, func(x *explore.T) {
+		reconnected := x.Goal("reconnected-after-fault")
+
+		vnet := wiretest.NewNet(1)
+		defer vnet.Close()
+
+		ln := vnet.MustListen("tcp", "10.0.0.1:8080")
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func(c net.Conn) {
+					defer c.Close()
+					_, _ = io.Copy(c, c)
+				}(conn)
+			}
+		}()
+
+		cliHost := vnet.NewHost("10.0.0.2")
+		dial := x.WrapDialContext(
+			cliHost.DialContext,
+			"dial:echo",
+			explore.WithDialStreamOptions(),
+		)
+
+		var echoed string
+		for attempt := range 4 {
+			conn, err := dial(x.Context(), "tcp", "10.0.0.1:8080")
+			if err != nil {
+				continue
+			}
+			_, werr := io.WriteString(conn, "hello")
+			_ = conn.(*explore.Conn).CloseWrite()
+			body, rerr := io.ReadAll(conn)
+			_ = conn.Close()
+			if werr == nil && rerr == nil && string(body) == "hello" {
+				echoed = string(body)
+				reconnected.ReachIf(attempt > 0)
+				break
+			}
+		}
+		if echoed != "hello" {
+			x.Fatalf("echoed = %q, want hello", echoed)
+		}
+	})
+
+	fmt.Println("fault plans > 0:", rep.FaultPlans > 0, "reconnected:", rep.Sometimes["reconnected-after-fault"].TrueCount > 0)
+	// Output:
+	// fault plans > 0: true reconnected: true
 }

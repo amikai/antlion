@@ -235,48 +235,77 @@ func (k FailureKind) String() string {
 
 // TraceEvent records one fault decision point encountered during an iteration.
 type TraceEvent struct {
-	Seq      int
-	Elapsed  time.Duration
-	Site     string
-	At       uint64
-	Action   string
+	// Seq is the 1-based decision-point sequence number within the iteration.
+	Seq int
+	// Elapsed is the time elapsed since the start of the iteration when the site was evaluated.
+	Elapsed time.Duration
+	// Site is the fault site identifier.
+	Site string
+	// At is the 1-based occurrence count of Site within the iteration.
+	At uint64
+	// Action is "pass" on non-faulting evaluations or the injected action token.
+	Action string
+	// Injected reports whether a fault was injected at this decision point.
 	Injected bool
-	File     string
-	Line     int
-	Func     string
+	// File is the caller source file path resolved for this fault site.
+	File string
+	// Line is the 1-based caller source line number resolved for this fault site.
+	Line int
+	// Func is the fully qualified caller function name resolved for this fault site.
+	Func string
 }
 
 // SometimesStat records evaluation and passing-run satisfaction counts for a
 // named [T.Sometimes] or [T.Goal] reachability check.
 type SometimesStat struct {
-	Name      string
-	File      string
-	Line      int
+	// Name is the registered reachability check identifier.
+	Name string
+	// File is the source file where the check was first registered or evaluated.
+	File string
+	// Line is the 1-based source line where the check was first registered or evaluated.
+	Line int
+	// EvalCount is the total number of evaluations across all runs (including failed runs).
 	EvalCount int
+	// TrueCount is the number of evaluations that were true in passing, non-skipped runs.
 	TrueCount int
 }
 
 // Failure describes one failing iteration or post-exploration check.
 type Failure struct {
-	Kind               FailureKind
-	RunIndex           int
-	Plan               Plan
-	Message            string
-	File               string
-	Line               int
-	Stack              string
-	Injected           []TraceEvent
-	Trace              []TraceEvent
-	Logs               []string
+	// Kind classifies the failure reason.
+	Kind FailureKind
+	// RunIndex is the 0-based iteration index on which the failure occurred.
+	RunIndex int
+	// Plan is the fault plan executed by the failing iteration.
+	Plan Plan
+	// Message is the formatted failure description.
+	Message string
+	// File is the caller source file associated with the failure, when available.
+	File string
+	// Line is the 1-based caller line number associated with the failure, when available.
+	Line int
+	// Stack holds captured goroutine stack traces for panics, deadlocks, and stalls.
+	Stack string
+	// Injected lists the scheduled fault steps that fired during the iteration.
+	Injected []TraceEvent
+	// Trace lists recent pass and injected fault points leading up to the failure.
+	Trace []TraceEvent
+	// Logs contains lines buffered via T.Log, T.Logf, T.Attr, and T.Output during the iteration.
+	Logs []string
+	// UnreachedSometimes lists unsatisfied Sometimes or Goal obligations for FailureSometimes.
 	UnreachedSometimes []SometimesStat
-	UnfiredSteps       []Step
+	// UnfiredSteps lists scheduled replay steps that did not fire for FailureReplay.
+	UnfiredSteps []Step
 }
 
 // Error is the concrete error returned by [Check] when exploration or replay fails.
 type Error struct {
-	TestName  string
+	// TestName is the outer *testing.T name.
+	TestName string
+	// TotalRuns is the number of iterations executed before Check returned.
 	TotalRuns int
-	Failures  []Failure
+	// Failures lists every recorded iteration or post-exploration failure.
+	Failures []Failure
 }
 
 // Error formats all failures with caller file:line traces and single-line replay commands.
@@ -412,13 +441,20 @@ func formatShortLoc(file string, line int) string {
 
 // Report summarizes a completed [Run], [Replay], or [Check] execution.
 type Report struct {
-	Runs            int
-	FaultPlans      int
+	// Runs is the total number of iterations executed (including baseline and skipped runs).
+	Runs int
+	// FaultPlans is the number of non-baseline fault plans executed.
+	FaultPlans int
+	// DiscoveredPlans is the total number of distinct non-baseline fault plans discovered.
 	DiscoveredPlans int
-	SkippedRuns     int
-	Truncated       bool
-	Replay          bool
-	Sometimes       map[string]SometimesStat
+	// SkippedRuns is the number of iterations skipped via T.Skip, T.Skipf, or T.SkipNow.
+	SkippedRuns int
+	// Truncated reports whether WithMaxPlans stopped exploration before all discovered plans ran.
+	Truncated bool
+	// Replay reports whether execution ran in single-plan replay mode.
+	Replay bool
+	// Sometimes maps each registered Sometimes or Goal name to its summary counts.
+	Sometimes map[string]SometimesStat
 }
 
 // Run systematically runs fn across bounded fault plans (or replays one
@@ -1753,8 +1789,8 @@ func (x *T) Failed() bool {
 	return x.iter.failed.Load()
 }
 
-// Fatal records an assertion failure and aborts the calling goroutine via
-// [runtime.Goexit].
+// Fatal records an assertion failure and stops execution of the calling
+// goroutine in the current iteration.
 func (x *T) Fatal(args ...any) {
 	x.bumpProgress()
 	frame := x.caller(false)
@@ -1763,8 +1799,8 @@ func (x *T) Fatal(args ...any) {
 	runtime.Goexit()
 }
 
-// Fatalf records a formatted assertion failure and aborts the calling goroutine
-// via [runtime.Goexit].
+// Fatalf records a formatted assertion failure and stops execution of the
+// calling goroutine in the current iteration.
 func (x *T) Fatalf(format string, args ...any) {
 	x.bumpProgress()
 	frame := x.caller(false)
@@ -1773,8 +1809,8 @@ func (x *T) Fatalf(format string, args ...any) {
 	runtime.Goexit()
 }
 
-// FailNow marks the current iteration as failed and aborts the calling
-// goroutine via [runtime.Goexit].
+// FailNow marks the current iteration as failed and stops execution of the
+// calling goroutine in the current iteration.
 func (x *T) FailNow() {
 	x.bumpProgress()
 	frame := x.caller(false)
@@ -1802,8 +1838,8 @@ func (x *T) Skipf(format string, args ...any) {
 	x.SkipNow()
 }
 
-// SkipNow marks the current iteration as skipped and aborts the calling
-// goroutine via [runtime.Goexit].
+// SkipNow marks the current iteration as skipped and stops execution of the
+// calling goroutine in the current iteration.
 func (x *T) SkipNow() {
 	x.bumpProgress()
 	x.iter.skipped.Store(true)
