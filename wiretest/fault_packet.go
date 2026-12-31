@@ -1,4 +1,4 @@
-package wrap
+package wiretest
 
 import (
 	"context"
@@ -8,21 +8,20 @@ import (
 	"net"
 	"time"
 
-	"github.com/amikai/antlion/wiretest"
 	"github.com/amikai/antlion/wiretest/internal/streamctl"
 )
 
 var (
-	_ net.PacketConn = (*PacketConn)(nil)
-	_ net.Conn       = (*PacketConn)(nil)
+	_ net.PacketConn = (*FaultPacketConn)(nil)
+	_ net.Conn       = (*FaultPacketConn)(nil)
 )
 
 type contextDialer interface {
 	DialContext(ctx context.Context, network, address string) (net.Conn, error)
 }
 
-// PacketConn wraps a [net.PacketConn] with deterministic packet faults.
-type PacketConn struct {
+// FaultPacketConn wraps a [net.PacketConn] with deterministic packet faults.
+type FaultPacketConn struct {
 	wrapperGate
 	pc         net.PacketConn
 	fault      PacketFault
@@ -39,13 +38,13 @@ type PacketConn struct {
 	deliverAt   time.Time
 }
 
-// WrapPacketConn returns a [PacketConn] that applies fault to pc.
-func WrapPacketConn(pc net.PacketConn, fault PacketFault) *PacketConn {
+// WrapPacketConn returns a [FaultPacketConn] that applies fault to pc.
+func WrapPacketConn(pc net.PacketConn, fault PacketFault) *FaultPacketConn {
 	if pc == nil {
 		panic("wiretest: WrapPacketConn requires non-nil PacketConn")
 	}
 	validatePacketFault(fault)
-	f := &PacketConn{
+	f := &FaultPacketConn{
 		pc:     pc,
 		fault:  fault,
 		inRNG:  newPCG(fault.Seed, 0),
@@ -58,11 +57,11 @@ func WrapPacketConn(pc net.PacketConn, fault PacketFault) *PacketConn {
 // SetFault replaces the active fault configuration, re-seeds the PRNGs, and
 // resets DropFirst and DisconnectAfter counters. Call SetFault between
 // operations; it does not wake an active delay wait. If called while an
-// operation is already in flight, [PacketConn.WriteTo] does not re-evaluate
-// its captured drop, delay, or truncation, any buffered inbound datagram
-// retains its scheduled delivery time, and delivered datagrams count toward
-// the active fault's DisconnectAfter threshold.
-func (f *PacketConn) SetFault(fault PacketFault) {
+// operation is already in flight, [FaultPacketConn.WriteTo] does not
+// re-evaluate its captured drop, delay, or truncation, any buffered inbound
+// datagram retains its scheduled delivery time, and delivered datagrams count
+// toward the active fault's DisconnectAfter threshold.
+func (f *FaultPacketConn) SetFault(fault PacketFault) {
 	validatePacketFault(fault)
 	f.mu.Lock()
 	f.fault = fault
@@ -74,7 +73,7 @@ func (f *PacketConn) SetFault(fault PacketFault) {
 	f.mu.Unlock()
 }
 
-func (f *PacketConn) shouldDropLocked(inbound bool) bool {
+func (f *FaultPacketConn) shouldDropLocked(inbound bool) bool {
 	dropped := &f.outDropped
 	rng := f.outRNG
 	if inbound {
@@ -88,16 +87,16 @@ func (f *PacketConn) shouldDropLocked(inbound bool) bool {
 	return f.fault.DropRate > 0 && rollProb(rng, f.fault.DropRate)
 }
 
-func (f *PacketConn) closeUnderlying() error {
+func (f *FaultPacketConn) closeUnderlying() error {
 	return f.closeOnce.do(f.pc.Close)
 }
 
-func (f *PacketConn) recordDelivered(inbound bool) {
+func (f *FaultPacketConn) recordDelivered(inbound bool) {
 	f.mu.Lock()
 	needClose := false
-	dirMatch := dirOutbound(f.fault.Direction)
+	dirMatch := f.fault.Direction.includesWrite()
 	if inbound {
-		dirMatch = dirInbound(f.fault.Direction)
+		dirMatch = f.fault.Direction.includesRead()
 	}
 	if dirMatch && f.fault.DisconnectAfter > 0 {
 		f.delivered++
@@ -111,7 +110,7 @@ func (f *PacketConn) recordDelivered(inbound bool) {
 	}
 }
 
-func (f *PacketConn) deliverPending(p []byte) (int, net.Addr, error) {
+func (f *FaultPacketConn) deliverPending(p []byte) (int, net.Addr, error) {
 	f.mu.Lock()
 	if err := stateErr(f.gate.Inspect(streamctl.Snapshot{})); err != nil {
 		f.mu.Unlock()
@@ -136,7 +135,7 @@ func (f *PacketConn) deliverPending(p []byte) (int, net.Addr, error) {
 // underlying connection is staged internally for a later ReadFrom without
 // modifying p; any truncation caused by a caller buffer smaller than the
 // datagram cannot be undone on retry.
-func (f *PacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
+func (f *FaultPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	if err := f.acquireDir(true); err != nil {
 		return 0, nil, err
 	}
@@ -179,7 +178,7 @@ func (f *PacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 			f.mu.Unlock()
 			return 0, nil, gateErr
 		}
-		if !dirInbound(f.fault.Direction) {
+		if !f.fault.Direction.includesRead() {
 			f.mu.Unlock()
 			copy(p, buf[:n])
 			return n, addr, nil
@@ -216,12 +215,12 @@ func (f *PacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 }
 
 // Read reads a datagram into b with inbound faults applied.
-func (f *PacketConn) Read(b []byte) (int, error) {
+func (f *FaultPacketConn) Read(b []byte) (int, error) {
 	n, _, err := f.ReadFrom(b)
 	return n, err
 }
 
-func (f *PacketConn) writePacket(p []byte, preflight func() error, send func([]byte) (int, error)) (int, error) {
+func (f *FaultPacketConn) writePacket(p []byte, preflight func() error, send func([]byte) (int, error)) (int, error) {
 	if err := f.acquireDir(false); err != nil {
 		return 0, err
 	}
@@ -241,7 +240,7 @@ func (f *PacketConn) writePacket(p []byte, preflight func() error, send func([]b
 		f.mu.Unlock()
 		return 0, err
 	}
-	enabled := dirOutbound(f.fault.Direction)
+	enabled := f.fault.Direction.includesWrite()
 	var delay time.Duration
 	var truncateAt int
 	if enabled {
@@ -283,15 +282,15 @@ func (f *PacketConn) writePacket(p []byte, preflight func() error, send func([]b
 	return n, nil
 }
 
-func (f *PacketConn) preflightWriteTo(p []byte, addr net.Addr) error {
+func (f *FaultPacketConn) preflightWriteTo(p []byte, addr net.Addr) error {
 	for cur := f; ; {
 		if err := cur.checkDir(false); err != nil {
 			return err
 		}
-		next, ok := cur.pc.(*PacketConn)
+		next, ok := cur.pc.(*FaultPacketConn)
 		if !ok {
 			var err error
-			if ep, ok := cur.pc.(*wiretest.PacketEndpoint); ok {
+			if ep, ok := cur.pc.(*PacketEndpoint); ok {
 				if ep.RemoteAddr() != nil {
 					_, err = ep.WriteTo(p, addr)
 				}
@@ -309,15 +308,15 @@ func (f *PacketConn) preflightWriteTo(p []byte, addr net.Addr) error {
 	}
 }
 
-func (f *PacketConn) preflightWrite(b []byte) error {
+func (f *FaultPacketConn) preflightWrite(b []byte) error {
 	for cur := f; ; {
 		if err := cur.checkDir(false); err != nil {
 			return err
 		}
-		next, ok := cur.pc.(*PacketConn)
+		next, ok := cur.pc.(*FaultPacketConn)
 		if !ok {
 			var err error
-			if ep, ok := cur.pc.(*wiretest.PacketEndpoint); ok {
+			if ep, ok := cur.pc.(*PacketEndpoint); ok {
 				if ep.RemoteAddr() == nil {
 					_, err = ep.Write(b)
 				}
@@ -349,7 +348,7 @@ func (f *PacketConn) preflightWrite(b []byte) error {
 
 // WriteTo writes a datagram with outbound faults applied. Concurrent WriteTo
 // calls are serialized without guaranteeing strict FIFO order.
-func (f *PacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+func (f *FaultPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	return f.writePacket(p, func() error {
 		return f.preflightWriteTo(p, addr)
 	}, func(payload []byte) (int, error) {
@@ -359,9 +358,9 @@ func (f *PacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 
 // Write writes a datagram with outbound faults applied when the underlying
 // [net.PacketConn] also implements [net.Conn], such as a connected
-// [wiretest.PacketEndpoint] or [wiretest.PacketConn]. Otherwise Write returns
-// a [*net.OpError] wrapping [errors.ErrUnsupported].
-func (f *PacketConn) Write(b []byte) (int, error) {
+// [PacketEndpoint] or [PacketConn]. Otherwise Write returns a [*net.OpError]
+// wrapping [errors.ErrUnsupported].
+func (f *FaultPacketConn) Write(b []byte) (int, error) {
 	return f.writePacket(b, func() error {
 		return f.preflightWrite(b)
 	}, func(payload []byte) (int, error) {
@@ -373,7 +372,7 @@ func (f *PacketConn) Write(b []byte) (int, error) {
 // pending operations with [net.ErrClosed]. Close is safe to call concurrently
 // and returns the cached result of the underlying Close call, including when an
 // injected [PacketFault.DisconnectAfter] closed it earlier.
-func (f *PacketConn) Close() error {
+func (f *FaultPacketConn) Close() error {
 	f.mu.Lock()
 	f.gate.MarkClosed()
 	f.hasPending = false
@@ -384,11 +383,11 @@ func (f *PacketConn) Close() error {
 	return f.closeUnderlying()
 }
 
-func (f *PacketConn) LocalAddr() net.Addr { return f.pc.LocalAddr() }
+func (f *FaultPacketConn) LocalAddr() net.Addr { return f.pc.LocalAddr() }
 
 // RemoteAddr forwards to the underlying connection's RemoteAddr when it
 // implements [net.Conn], or returns nil otherwise.
-func (f *PacketConn) RemoteAddr() net.Addr {
+func (f *FaultPacketConn) RemoteAddr() net.Addr {
 	if conn, ok := f.pc.(net.Conn); ok {
 		return conn.RemoteAddr()
 	}
@@ -396,12 +395,11 @@ func (f *PacketConn) RemoteAddr() net.Addr {
 }
 
 // DialContext forwards to the underlying [net.PacketConn]'s DialContext method
-// if it implements one, such as [wiretest.PacketEndpoint] or
-// [wiretest.PacketConn]. The returned client-side connection is unwrapped;
-// faults apply to the server-side [PacketConn]. If the underlying connection
-// does not implement DialContext, DialContext returns an error wrapping
-// [errors.ErrUnsupported].
-func (f *PacketConn) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+// if it implements one, such as [PacketEndpoint] or [PacketConn]. The returned
+// client-side connection is unwrapped; faults apply to the server-side
+// [FaultPacketConn]. If the underlying connection does not implement
+// DialContext, DialContext returns an error wrapping [errors.ErrUnsupported].
+func (f *FaultPacketConn) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	d, ok := f.pc.(contextDialer)
 	if !ok {
 		return nil, fmt.Errorf("wiretest: underlying packet conn does not support DialContext: %w", errors.ErrUnsupported)
@@ -412,20 +410,20 @@ func (f *PacketConn) DialContext(ctx context.Context, network, address string) (
 // SetDeadline forwards t to the underlying [net.PacketConn] and, on success,
 // updates the wrapper's read and write deadlines. Concurrent deadline updates
 // are not serialized across the underlying connection and the wrapper.
-func (f *PacketConn) SetDeadline(t time.Time) error {
+func (f *FaultPacketConn) SetDeadline(t time.Time) error {
 	return f.setDeadline(t, f.pc.SetDeadline)
 }
 
 // SetReadDeadline forwards t to the underlying [net.PacketConn] and, on
 // success, updates the wrapper's read deadline. Concurrent deadline updates are
 // not serialized across the underlying connection and the wrapper.
-func (f *PacketConn) SetReadDeadline(t time.Time) error {
+func (f *FaultPacketConn) SetReadDeadline(t time.Time) error {
 	return f.setReadDeadline(t, f.pc.SetReadDeadline)
 }
 
 // SetWriteDeadline forwards t to the underlying [net.PacketConn] and, on
-// success, updates the wrapper's write deadline. Concurrent deadline updates
-// are not serialized across the underlying connection and the wrapper.
-func (f *PacketConn) SetWriteDeadline(t time.Time) error {
+// success, updates the wrapper's write deadline. Concurrent deadline updates are
+// not serialized across the underlying connection and the wrapper.
+func (f *FaultPacketConn) SetWriteDeadline(t time.Time) error {
 	return f.setWriteDeadline(t, f.pc.SetWriteDeadline)
 }

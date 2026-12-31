@@ -11,7 +11,6 @@ import (
 
 	"github.com/amikai/antlion/netconftest"
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func TestSynctestPipeListener(t *testing.T) {
@@ -178,13 +177,13 @@ func TestHalfCloseStillReceivesDelayedReply(t *testing.T) {
 
 type deferredFaultListener struct {
 	*wiretest.PipeListener
-	accepted chan *wrap.Conn
+	accepted chan *wiretest.FaultConn
 }
 
 func newDeferredFaultListener() *deferredFaultListener {
 	return &deferredFaultListener{
 		PipeListener: wiretest.NewPipeListener(),
-		accepted:     make(chan *wrap.Conn, 1),
+		accepted:     make(chan *wiretest.FaultConn, 1),
 	}
 }
 
@@ -193,7 +192,7 @@ func (l *deferredFaultListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	fc := wrap.WrapConn(c, wrap.StreamFault{})
+	fc := wiretest.WrapConn(c, wiretest.StreamFault{})
 	l.accepted <- fc
 	return fc, nil
 }
@@ -217,7 +216,7 @@ func TestSynctestOutboundFaultDelayWithConcurrentNotify(t *testing.T) {
 		c.rpc(`<create-subscription xmlns="urn:ietf:params:xml:ns:netconf:notification:1.0"/>`).ok(t)
 		synctest.Wait()
 
-		fc.SetFault(wrap.StreamFault{
+		fc.SetFault(wiretest.StreamFault{
 			Delay:     5 * time.Millisecond,
 			Direction: wiretest.DirOutbound,
 		})

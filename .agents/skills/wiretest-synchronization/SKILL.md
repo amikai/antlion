@@ -1,6 +1,6 @@
 ---
 name: wiretest-synchronization
-description: Formally verifies wiretest's three-layer architecture (wiretest/internal/core, wiretest/internal/streamctl, wiretest Layer 1A switch, and wiretest/wrap teardown) with TLA+ and TLC across lock ordering, lazy scheduling, timer preemption, partition isolation, bounded TCP accept backlog, host crash/pause semantics, shared endpoint gate synchronization, wrapper teardown, and testing/synctest progress. Run whenever editing or reviewing covered files under wiretest/internal/core/, wiretest/internal/streamctl/gate.go, wiretest/{host,net,packet,pipe}.go, or wiretest/wrap/{conn,fault,packet}.go.
+description: Formally verifies wiretest's three-layer architecture (wiretest/internal/core, wiretest/internal/streamctl, wiretest Layer 1A switch, and wiretest fault-wrapper teardown) with TLA+ and TLC across lock ordering, lazy scheduling, timer preemption, partition isolation, bounded TCP accept backlog, host crash/pause semantics, shared endpoint gate synchronization, wrapper teardown, and testing/synctest progress. Run whenever editing or reviewing covered files under wiretest/internal/core/, wiretest/internal/streamctl/gate.go, or wiretest/{fault,fault_conn,fault_packet,host,net,packet,pipe}.go.
 ---
 
 # Wiretest three-layer synchronization, scheduler, teardown, dial queue, and gate verification
@@ -27,9 +27,9 @@ Pinned LF-normalized SHA-256 digests live solely in `scripts/check.go` (`covered
   - `pipe.go`: `StreamConn` (`Close`, `Read`, `Write` two-phase reserved writes outside core locks, `PreTransferHook` invocation outside `Gate.mu`, `BaseWake` stall waits, `LifeAborted` -> `GateAborted` mapping, `SetDisconnectResetHook`, no `*Net` field).
   - `net.go`: `listenOnHost`, `dialTCP`, `waitHandshakeDelayLocked`, `recordTCPBlockedTimeoutLocked`, `(*pendingTCPDial).ended`, `syncPendingDialsLocked`, `refusePendingDialsLocked`, `syncActiveStreamsLocked`, `syncOneStreamLocked`, `applyHealResets`, `SetPartition`, `Isolate`, `Rejoin`, `Hold`, `Release`, `ReleaseAll`, `Heal`, `HealAll`, `RefuseDials`, `scheduleReleasedLocked`, `flushDueLocked`, `deliverLocked`, `resolveDialTargets`, `removeStream`, `releaseClientPortLocked`, `Close`, `setHostPaused`, `crashHost`, `(*PacketEndpoint).TryReadFrom`, `ReadFrom`, `writeTo`, `sendToOneTarget`, `Close`, `closeLocked`, `SetDeadline`, `SetReadDeadline`, `(*StreamListener).Accept`, `Close`, `snapshotConnHooksLocked`.
 - **Layer 2 Wrapper teardown (`S11`):**
-  - `wiretest/wrap/conn.go`: `(*Conn).waitStallUnlock`, `disconnectDropLocked`, `teardownDropUnlock`, `finishDropUnlock`, `Fail`, `Stall`, `DropNext`, `teardownUnderlying`, `runTeardown`, `recordTransferred`, `Read`, `Write`, `Close`, `resetUnderlyingConn`, `Reset`.
-  - `wiretest/wrap/fault.go`: `notifyChan`, `waitDeadline`, `(*closeOnce).do`.
-  - `wiretest/wrap/packet.go`: `(*PacketConn).Close`, `closeUnderlying`.
+  - `wiretest/fault_conn.go`: `(*FaultConn).waitStallUnlock`, `disconnectDropLocked`, `teardownDropUnlock`, `finishDropUnlock`, `Fail`, `Stall`, `DropNext`, `teardownUnderlying`, `runTeardown`, `recordTransferred`, `Read`, `Write`, `Close`, `resetUnderlyingConn`, `Reset`.
+  - `wiretest/fault.go`: `waitDeadline`, `(*closeOnce).do` (reuses `core.NotifyChan`).
+  - `wiretest/fault_packet.go`: `(*FaultPacketConn).Close`, `closeUnderlying`.
 
 Check whether covered files drifted from the pinned digests:
 
@@ -83,11 +83,11 @@ go run ./.agents/skills/wiretest-synchronization/scripts/check.go --export-dir /
 6. **QueueBoundAndDeliveryAccounting.** `deliverLocked` uses `(*core.PacketQueue).TryPush(msg, qCap)`; `Release`/`ReleaseAll` clear covered hold rules before collecting and forwarding to `scheduleReleasedLocked`; `scheduleReleasedLocked` counts blocked releases under `Partitioned`.
 7. **OnPacketHookOutsideNetMu.** `writeTo` invokes `PreFanout` and `sendToOneTarget` invokes `PostFanout` strictly outside `Net.mu`, then re-locks and re-checks close, deadline, and `isBlockedByPartOrPauseLocked` before incrementing `Sent`/`Partitioned`. `Net.Close` clears `n.packetPolicies` under `Net.mu`.
 
-`WiretestFaultTeardown.tla` verifies `wiretest/wrap` teardown serialization (`wrap/conn.go`, `wrap/fault.go`, `wrap/packet.go`):
+`WiretestFaultTeardown.tla` verifies `wiretest` fault-wrapper teardown serialization (`fault_conn.go`, `fault.go`, `fault_packet.go`):
 
 1. **NoDoubleUnderlyingTeardown.** Concurrent `Close`, `Reset`, `DisconnectAfterBytes` (`recordTransferred`), and `DropNext` (`teardownDropUnlock`/`finishDropUnlock`/`Write`) serialize through `closeMu`/`closeInFlight`, and `(*closeOnce).do` invokes `fn` at most once.
-2. **NoStrandedTeardownWaiter.** `(*Conn).runTeardown` defer clears `closeInFlight` and closes `inFlight` under `closeMu`; `(*closeOnce).do` unlocks before `<-done` and defers `close(done)`.
-3. **TeardownResultMonotonicAndExact.** `closedUnderlying` and `closeErr` remain monotonic; `resetUnderlyingConn` returns `(unsupported, err)` and unsupported `Reset` without fallback leaves `wrap.Conn` and its `streamctl.Gate` open.
+2. **NoStrandedTeardownWaiter.** `(*FaultConn).runTeardown` defer clears `closeInFlight` and closes `inFlight` under `closeMu`; `(*closeOnce).do` unlocks before `<-done` and defers `close(done)`.
+3. **TeardownResultMonotonicAndExact.** `closedUnderlying` and `closeErr` remain monotonic; `resetUnderlyingConn` returns `(unsupported, err)` and unsupported `Reset` without fallback leaves `wiretest.FaultConn` and its `streamctl.Gate` open.
 
 `WiretestDialQueue.tla` verifies multi-dial ordering, D14 bounded accept backlog, D15 host crash/pause, and `resolveDialTargets`:
 
@@ -126,4 +126,4 @@ go run ./.agents/skills/wiretest-synchronization/scripts/check.go --export-dir /
   - `WiretestFaultTeardownThorough.cfg`: `30,680` distinct states (`70,374` generated).
   - `WiretestDialQueueThorough.cfg`: `1,313,163` distinct states (`3,957,865` generated).
   - `StreamctlGateThorough.cfg`: `447,816` distinct states (`1,818,701` generated).
-- **Exclusions.** Layer 1B policy and trace files (`wiretest/policy.go`, `wiretest/trace.go`), probabilistic `DropRate`/`DupRate`/`TruncateRate`/`CorruptRate` draws, host-port string parsing, DNS address filtering, `StreamConfig.ReadBufferSize` dynamic growth/shrink notifications, `wrap.Conn.lingerMu` contention with `SetLinger`, `Net.CloseConnections`/`ResetConnections`, and `PipeListener`/`StreamListener` accept deadlines are outside the bounded TLA+ models and are covered by Go unit, `-race`, `testing/synctest`, `rapid`, and fuzz tests.
+- **Exclusions.** Layer 1B policy and trace files (`wiretest/policy.go`, `wiretest/trace.go`), probabilistic `DropRate`/`DupRate`/`TruncateRate`/`CorruptRate` draws, host-port string parsing, DNS address filtering, `StreamConfig.ReadBufferSize` dynamic growth/shrink notifications, `FaultConn.lingerMu` contention with `SetLinger`, `Net.CloseConnections`/`ResetConnections`, and `PipeListener`/`StreamListener` accept deadlines are outside the bounded TLA+ models and are covered by Go unit, `-race`, `testing/synctest`, `rapid`, and fuzz tests.

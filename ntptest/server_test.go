@@ -19,7 +19,6 @@ import (
 
 	"github.com/amikai/antlion/internal/nettest"
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 type ntpResult struct {
@@ -335,7 +334,7 @@ func TestSynctestWireFaultRetryAndDelay(t *testing.T) {
 		srvConn, cliConn := wiretest.NewPacketPair(12301, 12302)
 		defer cliConn.Close()
 
-		faulty := wrap.WrapPacketConn(srvConn, wrap.PacketFault{
+		faulty := wiretest.WrapPacketConn(srvConn, wiretest.PacketFault{
 			DropFirst: 2,
 			Delay:     50 * time.Millisecond,
 			Direction: wiretest.DirInbound,

@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func TestNetMultiClientUDPRoutingAndDial(t *testing.T) {
@@ -2300,7 +2299,7 @@ func TestNetVirtualHostnameResolutionAndEndpointDialers(t *testing.T) {
 			}
 		})
 
-		faultyDNS := wrap.WrapPacketConn(dnsUDP, wrap.PacketFault{})
+		faultyDNS := wiretest.WrapPacketConn(dnsUDP, wiretest.PacketFault{})
 		res := &net.Resolver{
 			PreferGo: true,
 			Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
@@ -2316,7 +2315,7 @@ func TestNetVirtualHostnameResolutionAndEndpointDialers(t *testing.T) {
 		defer pairA.Close()
 		defer pairB.Close()
 		var pairOpErr *net.OpError
-		if _, err := wrap.WrapPacketConn(pairA, wrap.PacketFault{}).DialContext(t.Context(), "udp", "127.0.0.1:5300"); !errors.As(err, &pairOpErr) || errors.Is(err, errors.ErrUnsupported) {
+		if _, err := wiretest.WrapPacketConn(pairA, wiretest.PacketFault{}).DialContext(t.Context(), "udp", "127.0.0.1:5300"); !errors.As(err, &pairOpErr) || errors.Is(err, errors.ErrUnsupported) {
 			t.Fatalf("FaultPacketConn on PacketPair DialContext err = %v, want non-ErrUnsupported *net.OpError", err)
 		}
 

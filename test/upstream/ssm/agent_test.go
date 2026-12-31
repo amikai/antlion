@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/antlion/wiretest/wrap"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/aws/amazon-ssm-agent/agent/appconfig"
 	"github.com/aws/amazon-ssm-agent/agent/context"
 	"github.com/aws/amazon-ssm-agent/agent/log"
@@ -43,7 +43,7 @@ func skipUpstreamBug(t *testing.T, issue int, symptom string) {
 func startGateway(t *testing.T, handler http.HandlerFunc) context.T {
 	t.Helper()
 	srv := httptest.NewUnstartedServer(handler)
-	srv.Listener = wrap.WrapListener(srv.Listener, wrap.StreamFault{})
+	srv.Listener = wiretest.WrapListener(srv.Listener, wiretest.StreamFault{})
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 
@@ -126,7 +126,7 @@ func (c *client) serve(w http.ResponseWriter, r *http.Request) {
 	if first && c.resetBefore {
 		<-c.processing
 		tcp := ws.NetConn().(interface{ NetConn() net.Conn }).NetConn()
-		tcp.(*wrap.Conn).Reset()
+		tcp.(*wiretest.FaultConn).Reset()
 		close(c.broken)
 		return
 	}

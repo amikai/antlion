@@ -23,7 +23,6 @@ import (
 
 	"github.com/amikai/antlion/internal/nettest"
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func exchangeUDP(t testing.TB, addr string, wire []byte) []byte {
@@ -675,7 +674,7 @@ func TestSynctestWireFaultRetry(t *testing.T) {
 		srvConn, cliConn := wiretest.NewPacketPair(18121, 18122)
 		defer cliConn.Close()
 
-		faulty := wrap.WrapPacketConn(srvConn, wrap.PacketFault{
+		faulty := wiretest.WrapPacketConn(srvConn, wiretest.PacketFault{
 			DropFirst: 1,
 			Delay:     25 * time.Millisecond,
 			Direction: wiretest.DirInbound,
@@ -1142,7 +1141,7 @@ func TestStandaloneOnPacketPanicAndGoexitRecovery(t *testing.T) {
 func TestSynctestRadSecSegmentedStreamAndCoA(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		baseLn := wiretest.NewPipeListener()
-		faultLn := wrap.WrapListener(baseLn, wrap.StreamFault{
+		faultLn := wiretest.WrapListener(baseLn, wiretest.StreamFault{
 			MaxSegment: 3,
 			Delay:      2 * time.Millisecond,
 			Direction:  wiretest.DirBoth,

@@ -16,7 +16,6 @@ import (
 
 	"github.com/amikai/antlion/internal/tlstest"
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func FuzzReadLine(f *testing.F) {
@@ -295,7 +294,7 @@ func FuzzSessionRawStream(f *testing.F) {
 			srv.SetRequireTLS(mode&4 != 0)
 
 			if seg := int(maxSeg % 32); seg > 0 {
-				fln := wrap.WrapListener(pipeLn, wrap.StreamFault{MaxSegment: seg})
+				fln := wiretest.WrapListener(pipeLn, wiretest.StreamFault{MaxSegment: seg})
 				srv.Listener = fln
 				dialer = func() (io.ReadWriteCloser, error) {
 					return fln.DialContext(t.Context(), "tcp", srv.Addr)

@@ -143,7 +143,7 @@ func TestConcurrentPreFirstFaultRaceClosure(t *testing.T) {
 
 func TestBeginOpAndPairedFailBeforeFailAfter(t *testing.T) {
 	var seenPlans []string
-	rep := explore.Explore(t, func(x *explore.T) {
+	rep := explore.Run(t, func(x *explore.T) {
 		seenPlans = append(seenPlans, x.Plan().String())
 		recBefore := x.Goal("recovered-before")
 		recAfter := x.Goal("recovered-after")
@@ -296,10 +296,10 @@ func TestReplayFailuresAndHelperCallerLocation(t *testing.T) {
 	if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureNoFaults {
 		t.Fatalf("zero-faults err = %v, want FailureNoFaults", err)
 	}
-	explore.Explore(t, func(x *explore.T) {}, explore.WithAllowNoFaults())
+	explore.Run(t, func(x *explore.T) {}, explore.WithAllowNoFaults())
 
 	var cleanupOrder []int
-	rep := explore.Explore(t, func(x *explore.T) {
+	rep := explore.Run(t, func(x *explore.T) {
 		cleanupOrder = nil
 		x.Cleanup(func() { cleanupOrder = append(cleanupOrder, 1) })
 		x.Cleanup(func() { cleanupOrder = append(cleanupOrder, 2) })
@@ -332,7 +332,7 @@ func TestPanicIsolationMaxPlansRealTimeAndTBMethods(t *testing.T) {
 		t.Fatalf("panic Error() missing panic text or buffered log:\n%s", expErr.Error())
 	}
 
-	rep := explore.Explore(t, func(x *explore.T) {
+	rep := explore.Run(t, func(x *explore.T) {
 		_ = x.Choose("step", "a", "b", "c")
 	}, explore.WithMaxFaults(1), explore.WithMaxPlans(2))
 	if rep.FaultPlans != 2 || rep.Runs != 3 || !rep.Truncated || rep.DiscoveredPlans != 3 {
@@ -374,7 +374,7 @@ func TestPanicIsolationMaxPlansRealTimeAndTBMethods(t *testing.T) {
 func TestPlannerPreFirstTracksActionAndUnfiredPlansDoNotCommitSometimes(t *testing.T) {
 	t.Run("begin_op_fail_before_does_not_pair_unreachable_fail_after", func(t *testing.T) {
 		var executedPlans []string
-		explore.Explore(t, func(x *explore.T) {
+		explore.Run(t, func(x *explore.T) {
 			executedPlans = append(executedPlans, x.Plan().String())
 			op := x.BeginOp("op")
 			if !op.FailBefore() && !x.Fault("transport") {
@@ -447,12 +447,12 @@ func TestSkippedBaselineEnforcesSometimesAndPropagatesOuterSkip(t *testing.T) {
 			defer func() {
 				exploreOuterSkipped = st.Skipped()
 			}()
-			explore.Explore(st, func(x *explore.T) {
+			explore.Run(st, func(x *explore.T) {
 				x.Skip("missing external tool")
 			})
 		})
 		if !exploreOuterSkipped {
-			t.Fatal("Explore did not mark outer *testing.T skipped when all runs skipped")
+			t.Fatal("Run did not mark outer *testing.T skipped when all runs skipped")
 		}
 
 		var replayOuterSkipped bool
@@ -500,7 +500,7 @@ func TestSetenvAndChdirEnforceParallelGuardsAndRestorePerIteration(t *testing.T)
 		var seenEnv []string
 		var seenWD []string
 
-		explore.Explore(st, func(x *explore.T) {
+		explore.Run(st, func(x *explore.T) {
 			_, hasEnv := os.LookupEnv(envKey)
 			if hasEnv {
 				x.Fatalf("env %s leaked from prior iteration", envKey)
@@ -642,7 +642,7 @@ func TestHostStateGuardInvalidCallsConcurrencyFDCountAndArtifactDir(t *testing.T
 			st.Fatalf("Getwd: %v", err)
 		}
 
-		explore.Explore(st, func(x *explore.T) {
+		explore.Run(st, func(x *explore.T) {
 			d1 := x.TempDir()
 			d2 := x.TempDir()
 			var wg sync.WaitGroup
@@ -671,10 +671,10 @@ func TestHostStateGuardInvalidCallsConcurrencyFDCountAndArtifactDir(t *testing.T
 			st.Fatalf("cwd after concurrent Chdir = (%q, %v), want %q", wd, wdErr, origWD)
 		}
 		if _, ok := os.LookupEnv(keyA); ok {
-			st.Fatalf("env %s leaked after Explore", keyA)
+			st.Fatalf("env %s leaked after Run", keyA)
 		}
 		if _, ok := os.LookupEnv(keyB); ok {
-			st.Fatalf("env %s leaked after Explore", keyB)
+			st.Fatalf("env %s leaked after Run", keyB)
 		}
 	})
 
@@ -710,7 +710,7 @@ func TestHostStateGuardInvalidCallsConcurrencyFDCountAndArtifactDir(t *testing.T
 		}
 
 		before := countOpenFDs()
-		explore.Explore(st, func(x *explore.T) {
+		explore.Run(st, func(x *explore.T) {
 			x.Chdir(x.TempDir())
 			x.Chdir(x.TempDir())
 			_ = x.Choose("step", actions...)
@@ -724,7 +724,7 @@ func TestHostStateGuardInvalidCallsConcurrencyFDCountAndArtifactDir(t *testing.T
 
 	t.Run("artifact_dir_is_distinct_per_iteration_under_real_time", func(st *testing.T) {
 		seen := make(map[string]int)
-		rep := explore.Explore(st, func(x *explore.T) {
+		rep := explore.Run(st, func(x *explore.T) {
 			d1 := x.ArtifactDir()
 			d2 := x.ArtifactDir()
 			if d1 == "" || d1 != d2 {

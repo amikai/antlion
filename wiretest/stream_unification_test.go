@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func newClosedPairConn(t *testing.T) net.Conn {
@@ -138,7 +137,7 @@ func TestStreamConnBandwidthValidationAndHugeValue(t *testing.T) {
 	vnet := wiretest.NewNet(1)
 	defer vnet.Close()
 	expectWiretestPanic(t, func() { vnet.SetStreamConfig(wiretest.StreamConfig{Bandwidth: -1}) })
-	expectWiretestPanic(t, func() { wrap.WrapConn(newClosedPairConn(t), wrap.StreamFault{Bandwidth: -1}) })
+	expectWiretestPanic(t, func() { wiretest.WrapConn(newClosedPairConn(t), wiretest.StreamFault{Bandwidth: -1}) })
 }
 
 func TestStreamConnPartitionedCloseReadAccountsInflightDeadBytes(t *testing.T) {

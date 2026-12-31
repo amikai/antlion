@@ -14,11 +14,10 @@ import (
 	"github.com/amikai/antlion/ntptest"
 	"github.com/amikai/antlion/syslogtest"
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func Example() {
-	ln := wrap.WrapListener(wiretest.NewPipeListener(), wrap.StreamFault{
+	ln := wiretest.WrapListener(wiretest.NewPipeListener(), wiretest.StreamFault{
 		MaxSegment: 8,
 	})
 	defer ln.Close()
@@ -58,7 +57,7 @@ func ExampleWrapPacketConn_syslogClient() {
 
 	// Drop the first syslog datagram and truncate subsequent ones mid-frame
 	// so the collector receives a malformed RFC 5424 message.
-	faulty := wrap.WrapPacketConn(cliConn, wrap.PacketFault{
+	faulty := wiretest.WrapPacketConn(cliConn, wiretest.PacketFault{
 		DropFirst:  1,
 		TruncateAt: 55,
 		Direction:  wiretest.DirOutbound,
@@ -73,7 +72,7 @@ func ExampleWrapPacketConn_syslogClient() {
 	}
 
 	// Clear the fault and resend a clean datagram.
-	faulty.SetFault(wrap.PacketFault{})
+	faulty.SetFault(wiretest.PacketFault{})
 	if _, err := faulty.WriteTo([]byte(wire), srvConn.LocalAddr()); err != nil {
 		panic(err)
 	}
@@ -101,7 +100,7 @@ func ExampleWrapPacketConn_syslogDropRate() {
 	defer srv.Close()
 
 	// Drop 50% of outbound syslog datagrams reproducibly with a fixed Seed.
-	faulty := wrap.WrapPacketConn(cliConn, wrap.PacketFault{
+	faulty := wiretest.WrapPacketConn(cliConn, wiretest.PacketFault{
 		DropRate:  0.5,
 		Direction: wiretest.DirOutbound,
 		Seed:      42,
@@ -115,7 +114,7 @@ func ExampleWrapPacketConn_syslogDropRate() {
 	}
 
 	// Clear faults and send a sentinel so we know all surviving packets arrived.
-	faulty.SetFault(wrap.PacketFault{})
+	faulty.SetFault(wiretest.PacketFault{})
 	sentinel := `<14>1 2026-12-02T19:40:01Z host app - DONE - sentinel`
 	if _, err := faulty.WriteTo([]byte(sentinel), srvConn.LocalAddr()); err != nil {
 		panic(err)
@@ -139,7 +138,7 @@ func ExampleWrapPacketConn_ntpTruncatedReply() {
 
 	// Truncate outbound NTP server replies to 24 bytes (shorter than the 48-byte header).
 	srv := ntptest.NewUnstartedServer(nil)
-	srv.PacketConn = wrap.WrapPacketConn(srvConn, wrap.PacketFault{
+	srv.PacketConn = wiretest.WrapPacketConn(srvConn, wiretest.PacketFault{
 		TruncateAt: 24,
 		Direction:  wiretest.DirOutbound,
 	})
@@ -172,7 +171,7 @@ func ExampleWrapPacketConn_ntpTruncatedReply() {
 func ExampleWrapListener_httpTruncatedBody() {
 	// Cut off server-to-client writes mid-response so the HTTP client receives
 	// headers with Content-Length: 1024 followed by an unexpected EOF.
-	ln := wrap.WrapListener(wiretest.NewPipeListener(), wrap.StreamFault{
+	ln := wiretest.WrapListener(wiretest.NewPipeListener(), wiretest.StreamFault{
 		DisconnectAfterBytes: 256,
 		Direction:            wiretest.DirOutbound,
 	})
@@ -209,7 +208,7 @@ func ExampleWrapListener_httpTruncatedBody() {
 func ExampleWrapListener_httpResetOnDisconnect() {
 	// Abort the connection with a simulated TCP RST (ECONNRESET) while the
 	// server is writing the response headers.
-	ln := wrap.WrapListener(wiretest.NewPipeListener(), wrap.StreamFault{
+	ln := wiretest.WrapListener(wiretest.NewPipeListener(), wiretest.StreamFault{
 		DisconnectAfterBytes: 16,
 		ResetOnDisconnect:    true,
 		Direction:            wiretest.DirOutbound,
@@ -240,7 +239,7 @@ func ExampleWrapListener_httpResetOnDisconnect() {
 
 func ExampleWrapListener_httpSegmented() {
 	// Split every read and write into 7-byte segments across HTTP headers and body.
-	ln := wrap.WrapListener(wiretest.NewPipeListener(), wrap.StreamFault{
+	ln := wiretest.WrapListener(wiretest.NewPipeListener(), wiretest.StreamFault{
 		MaxSegment: 7,
 	})
 	defer ln.Close()
@@ -277,8 +276,8 @@ func ExampleWrapListener_httpSegmented() {
 
 func ExampleWrapListener_httpTimeout() {
 	// Delay server responses long enough to trigger the HTTP client's timeout;
-	// wrap.Conn wakes immediately when the client closes the timed-out conn.
-	ln := wrap.WrapListener(wiretest.NewPipeListener(), wrap.StreamFault{
+	// wiretest.FaultConn wakes immediately when the client closes the timed-out conn.
+	ln := wiretest.WrapListener(wiretest.NewPipeListener(), wiretest.StreamFault{
 		Delay:     5 * time.Second,
 		Direction: wiretest.DirOutbound,
 	})
@@ -328,7 +327,7 @@ func ExampleWrapConn_syslogTCPDisconnect() {
 	frame2 := fmt.Sprintf("%d %s", len(payload2), payload2)
 
 	// Deliver frame1 in 16-byte TCP segments, then disconnect halfway through frame2.
-	conn := wrap.WrapConn(rawConn, wrap.StreamFault{
+	conn := wiretest.WrapConn(rawConn, wiretest.StreamFault{
 		MaxSegment:           16,
 		DisconnectAfterBytes: int64(len(frame1) + 20),
 		Direction:            wiretest.DirOutbound,

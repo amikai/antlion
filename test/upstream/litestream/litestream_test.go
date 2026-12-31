@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 	"github.com/benbjohnson/litestream"
 	"github.com/benbjohnson/litestream/file"
 	"github.com/benbjohnson/litestream/s3"
@@ -88,7 +87,7 @@ func restore(t *testing.T, r *litestream.Replica, at time.Time) (int, error) {
 // firstConnFault breaks only the first connection, all later ones are healthy.
 type firstConnFault struct {
 	net.Listener
-	fault wrap.StreamFault
+	fault wiretest.StreamFault
 	used  atomic.Bool
 }
 
@@ -97,7 +96,7 @@ func (l *firstConnFault) Accept() (net.Conn, error) {
 	if err != nil || l.used.Swap(true) {
 		return c, err
 	}
-	return wrap.WrapConn(c, l.fault), nil
+	return wiretest.WrapConn(c, l.fault), nil
 }
 
 func davClient(url string) *lswebdav.ReplicaClient {
@@ -119,7 +118,7 @@ func TestWebDAVInterruptedUploadIsRepeated(t *testing.T) {
 	srv := httptest.NewUnstartedServer(&webdav.Handler{FileSystem: webdav.NewMemFS(), LockSystem: webdav.NewMemLS()})
 	srv.Listener = &firstConnFault{
 		Listener: srv.Listener,
-		fault:    wrap.StreamFault{Direction: wiretest.DirInbound, DisconnectAfterBytes: 100_000},
+		fault:    wiretest.StreamFault{Direction: wiretest.DirInbound, DisconnectAfterBytes: 100_000},
 	}
 	srv.Start()
 	defer srv.Close()

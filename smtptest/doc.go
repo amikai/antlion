@@ -69,13 +69,13 @@
 //
 // # testing/synctest
 //
-// Inside a [testing/synctest] bubble, use the in-memory transports from
-// [github.com/amikai/antlion/wiretest] and fault-injection wrappers from
-// [github.com/amikai/antlion/wiretest/wrap]. Construct a [Server] with
-// [NewUnstartedServer], assign a listener from wiretest.NewNet (via MustListen)
-// or wiretest.NewPipeListener (optionally wrapped with wrap.WrapListener)
-// to [Server.Listener] before calling [Server.Start] or [Server.StartTLS], and
-// dial through wiretest.Net.DialContext or the listener's DialContext method.
+// Inside a [testing/synctest] bubble, use the in-memory transports and
+// fault-injection wrappers from [github.com/amikai/antlion/wiretest].
+// Construct a [Server] with [NewUnstartedServer], assign a listener from
+// wiretest.NewNet (via MustListen) or wiretest.NewPipeListener (optionally
+// wrapped with wiretest.WrapListener) to [Server.Listener] before calling
+// [Server.Start] or [Server.StartTLS], and dial through wiretest.Net.DialContext
+// or the listener's DialContext method.
 // For implicit TLS, wrap the dialed connection with [crypto/tls.Client] and
 // [Server.ClientTLSConfig]. A server from [NewUnstartedServer] with a nil t
 // records no transcripts.

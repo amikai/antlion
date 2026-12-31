@@ -10,7 +10,6 @@ import (
 	"testing/synctest"
 
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 	"github.com/gorcon/rcon"
 	"github.com/stretchr/testify/require"
 )
@@ -21,7 +20,7 @@ import (
 // rest is then taken for the start of the next packet, and the login fails.
 func TestRCONLoginInSegments(t *testing.T) {
 	skip(t, "the login fails when its response arrives in small pieces")
-	run(t, wrap.StreamFault{MaxSegment: 1}, func(conn net.Conn) {
+	run(t, 1, func(conn net.Conn) {
 		serve(conn, strings.ToUpper)
 	}, func(t *testing.T, client *rcon.Conn, err error) {
 		require.NoError(t, err)
@@ -37,7 +36,7 @@ func skip(t *testing.T, problem string) {
 	}
 }
 
-func run(t *testing.T, fault wrap.StreamFault, server func(net.Conn), client func(*testing.T, *rcon.Conn, error)) {
+func run(t *testing.T, maxSegment int, server func(net.Conn), client func(*testing.T, *rcon.Conn, error)) {
 	synctest.Test(t, func(t *testing.T) {
 		vnet := wiretest.NewNet(1)
 		defer vnet.Close()
@@ -49,7 +48,8 @@ func run(t *testing.T, fault wrap.StreamFault, server func(net.Conn), client fun
 		conn, err := vnet.Dial("tcp", "10.0.0.1:27015")
 		require.NoError(t, err)
 		defer conn.Close()
-		rc, err := rcon.Open(wrap.WrapConn(conn, fault), "secret")
+		conn.(*wiretest.StreamConn).SetMaxSegment(maxSegment)
+		rc, err := rcon.Open(conn, "secret")
 		client(t, rc, err)
 	})
 }

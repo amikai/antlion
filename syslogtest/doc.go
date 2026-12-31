@@ -32,12 +32,11 @@
 //
 // # testing/synctest
 //
-// Inside a [testing/synctest] bubble, use the in-memory transports from
-// [github.com/amikai/antlion/wiretest] and fault-injection wrappers from
-// [github.com/amikai/antlion/wiretest/wrap]. Construct a [Server] with
-// [NewUnstartedServer] and assign endpoints from wiretest.NewNet (via
-// MustListenPacket or MustListen) or point-to-point endpoints
-// (wiretest.NewPacketPair, wiretest.NewPipeListener, wrap.WrapPacketConn,
-// wrap.WrapListener) to [Server.PacketConn] or [Server.Listener] before
-// calling [Server.Start].
+// Inside a [testing/synctest] bubble, use the in-memory transports and
+// fault-injection wrappers from [github.com/amikai/antlion/wiretest].
+// Construct a [Server] with [NewUnstartedServer] and assign endpoints from
+// wiretest.NewNet (via MustListenPacket or MustListen) or point-to-point
+// endpoints (wiretest.NewPacketPair, wiretest.NewPipeListener,
+// wiretest.WrapPacketConn, wiretest.WrapListener) to [Server.PacketConn] or
+// [Server.Listener] before calling [Server.Start].
 package syslogtest

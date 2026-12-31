@@ -19,7 +19,6 @@ import (
 
 	"github.com/amikai/antlion/modbustest"
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 type modbusFuzzCursor struct {
@@ -278,7 +277,7 @@ func runGridXBidirectionalRoundtrip(t *testing.T, cur *modbusFuzzCursor) {
 	var ln net.Listener = pipeLn
 	dialFn := pipeLn.DialContext
 	if maxSeg > 0 {
-		segLn := wrap.WrapListener(pipeLn, wrap.StreamFault{
+		segLn := wiretest.WrapListener(pipeLn, wiretest.StreamFault{
 			MaxSegment: maxSeg,
 			Direction:  wiretest.DirBoth,
 		})

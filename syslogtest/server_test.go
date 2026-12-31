@@ -28,7 +28,6 @@ import (
 	"github.com/amikai/antlion/internal/nettest"
 	"github.com/amikai/antlion/internal/tlstest"
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func TestServerUDP(t *testing.T) {
@@ -755,7 +754,7 @@ func TestSynctestWireFaultStream(t *testing.T) {
 		frame2 := fmt.Sprintf("%d %s", len(msg2), msg2)
 		cutLimit := int64(len(frame1) + len(frame2)/2)
 
-		fln := wrap.WrapListener(wiretest.NewPipeListener(), wrap.StreamFault{
+		fln := wiretest.WrapListener(wiretest.NewPipeListener(), wiretest.StreamFault{
 			MaxSegment:           7,
 			DisconnectAfterBytes: cutLimit,
 		})
@@ -794,7 +793,7 @@ func TestSynctestWireFaultStream(t *testing.T) {
 			t.Fatalf("Count after mid-frame disconnect = %d, want 1", got)
 		}
 
-		fln.SetFault(wrap.StreamFault{})
+		fln.SetFault(wiretest.StreamFault{})
 		c2, err := fln.DialContext(t.Context(), "tcp", srv.Addr)
 		if err != nil {
 			t.Fatal(err)

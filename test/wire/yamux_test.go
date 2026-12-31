@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 	"github.com/hashicorp/yamux"
 )
 
@@ -221,7 +220,7 @@ func TestYamuxNetMultiplexedStreams(t *testing.T) {
 
 func TestYamuxWrapListenerPipeListenerSegmentation(t *testing.T) {
 	pipeLn := wiretest.NewPipeListener()
-	ln := wrap.WrapListener(pipeLn, wrap.StreamFault{
+	ln := wiretest.WrapListener(pipeLn, wiretest.StreamFault{
 		MaxSegment: 7,
 		Seed:       42,
 	})

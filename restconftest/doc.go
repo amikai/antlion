@@ -32,12 +32,12 @@
 //
 // # testing/synctest
 //
-// Inside a [testing/synctest] bubble, use the in-memory transports from
-// [github.com/amikai/antlion/wiretest] and fault-injection wrappers from
-// [github.com/amikai/antlion/wiretest/wrap]. Construct a [Server] with
-// [NewUnstartedServer] and assign a listener from wiretest.NewNet (via
-// MustListen) or wiretest.NewPipeListener (optionally wrapped with
-// wrap.WrapListener) to [Server.Listener] before calling [Server.Start].
+// Inside a [testing/synctest] bubble, use the in-memory transports and
+// fault-injection wrappers from [github.com/amikai/antlion/wiretest].
+// Construct a [Server] with [NewUnstartedServer] and assign a listener from
+// wiretest.NewNet (via MustListen) or wiretest.NewPipeListener (optionally
+// wrapped with wiretest.WrapListener) to [Server.Listener] before calling
+// [Server.Start].
 // [Server.Client] automatically dials through virtual listeners that implement
 // DialContext and closes idle keep-alive connections on [Server.Close].
 package restconftest

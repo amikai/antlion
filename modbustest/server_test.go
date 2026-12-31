@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func TestServerAllFunctionCodesOverOneByteSegmentedStream(t *testing.T) {
@@ -26,7 +25,7 @@ func TestServerAllFunctionCodesOverOneByteSegmentedStream(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		pipeLn := wiretest.NewPipeListener()
-		segLn := wrap.WrapListener(pipeLn, wrap.StreamFault{
+		segLn := wiretest.WrapListener(pipeLn, wiretest.StreamFault{
 			Delay:      time.Millisecond,
 			MaxSegment: 1,
 		})

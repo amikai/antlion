@@ -37,8 +37,8 @@ configuration with one TLC worker. Only the mutated copies run without strict di
   unexpected traces and tool failures also fail the suite.
 - `AST REJECTED` separately verifies that removing a wake channel from
   `waitDeadline` helpers, the closed-endpoint guard from `deliverLocked`, hold
-  rule removal from `Release` or `ReleaseAll`, `wrap.Conn` live-control
-  delegation or snapshot guards, `wrap.PacketConn.Close` gate marking,
+  rule removal from `Release` or `ReleaseAll`, `wiretest.FaultConn` live-control
+  delegation or snapshot guards, `wiretest.FaultPacketConn.Close` gate marking,
   post-`PostFanout` close and partition re-checks, or `StreamListener.Accept`
   and `Net.Close` connection-hook guards stops extraction before TLC.
   These checks do not count as detections.
@@ -170,15 +170,15 @@ See [wiretest bounds](../skills/wiretest-synchronization/SKILL.md). Paths are re
 
 | Invariant | Go implementation | AST facts | Mutations | Related Go tests |
 |---|---|---|---|---|
-| NoDoubleUnderlyingTeardown | wrap/conn.go Conn.teardownUnderlying, Close, recordTransferred, teardownDropUnlock, finishDropUnlock, Write | TeardownSerializesInFlightAndCachesResult | teardown-no-inflight-wait, teardown-no-cache | wiretest/wrap.TestFaultWrappersCloseIdempotentUnderlyingCall, wiretest/wrap.TestStreamDisconnectAfterBytes, wiretest/wrap.TestFaultConnDropNextVirtual |
-| NoStrandedTeardownWaiter | wrap/fault.go closeOnce.do, wrap/conn.go Conn.runTeardown | CloseOnceClosesDoneAndCachesErr, RunTeardownDefersClearAndCloseInFlight | close-once-no-close, close-once-no-cache, run-teardown-no-close-inflight, run-teardown-cache-unconditional | wiretest/wrap.TestFaultConcurrentCloseSynctestProgress, wiretest/wrap.TestCloseWakesBlockedDelay |
-| TeardownResultMonotonicAndExact | wrap/conn.go resetUnderlyingConn, Conn.teardownUnderlying, runTeardown, Reset | ResetUnsupportedLeavesFaultConnOpen | reset-unsupported-closes-gate, reset-unsupported-fallback-close, reset-linger-unsupported-closes, reset-close-unsupported-conflated | wiretest/wrap.TestFaultWrappersCloseIdempotentUnderlyingCall, wiretest/wrap.TestSetFaultDynamicHealingAndReset, wiretest/wrap.TestFaultConnResetViaSetLinger, wiretest/wrap.TestFaultConnRealTCPReset |
+| NoDoubleUnderlyingTeardown | fault_conn.go FaultConn.teardownUnderlying, Close, recordTransferred, teardownDropUnlock, finishDropUnlock, Write | TeardownSerializesInFlightAndCachesResult | teardown-no-inflight-wait, teardown-no-cache | wiretest.TestFaultWrappersCloseIdempotentUnderlyingCall, wiretest.TestStreamDisconnectAfterBytes, wiretest.TestFaultConnDropNextVirtual |
+| NoStrandedTeardownWaiter | fault.go closeOnce.do, fault_conn.go FaultConn.runTeardown | CloseOnceClosesDoneAndCachesErr, RunTeardownDefersClearAndCloseInFlight | close-once-no-close, close-once-no-cache, run-teardown-no-close-inflight, run-teardown-cache-unconditional | wiretest.TestFaultConcurrentCloseSynctestProgress, wiretest.TestCloseWakesBlockedDelay |
+| TeardownResultMonotonicAndExact | fault_conn.go resetUnderlyingConn, FaultConn.teardownUnderlying, runTeardown, Reset | ResetUnsupportedLeavesFaultConnOpen | reset-unsupported-closes-gate, reset-unsupported-fallback-close, reset-linger-unsupported-closes, reset-close-unsupported-conflated | wiretest.TestFaultWrappersCloseIdempotentUnderlyingCall, wiretest.TestSetFaultDynamicHealingAndReset, wiretest.TestFaultConnResetViaSetLinger, wiretest.TestFaultConnRealTCPReset |
 
 ## Fault teardown liveness
 
 | Property | When progress is required | Fairness control | Related Go test |
 |---|---|---|---|
-| FaultTeardownEventuallyCompletes | Every started teardownUnderlying or closeOnce.do call must complete | teardown-fairness | wiretest/wrap.TestFaultConcurrentCloseSynctestProgress |
+| FaultTeardownEventuallyCompletes | Every started teardownUnderlying or closeOnce.do call must complete | teardown-fairness | wiretest.TestFaultConcurrentCloseSynctestProgress |
 
 ## WiretestDialQueue
 

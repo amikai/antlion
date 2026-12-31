@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -130,7 +129,7 @@ func TestAMQP091FlushWriteErrorClosesConnection(t *testing.T) {
 		t.Skip("upstream bug in rabbitmq/amqp091-go v1.17.0, not reported yet: flush write failure during Publish leaves Connection open and silent on NotifyClose")
 	}
 	serverConn, rawClient := wiretest.NewPipePair()
-	clientConn := wrap.WrapConn(rawClient, wrap.StreamFault{})
+	clientConn := wiretest.WrapConn(rawClient, wiretest.StreamFault{})
 
 	go serveAMQPHandshake(serverConn, 0)
 	conn, err := amqp.Open(clientConn, amqp.Config{

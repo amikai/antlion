@@ -17,7 +17,6 @@ import (
 
 	"github.com/amikai/antlion/syslogtest"
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 type expectedSyslogMsg struct {
@@ -45,7 +44,7 @@ type syslogCollectorMachine struct {
 	udpSrv *wiretest.PacketConn
 	udpCli *wiretest.PacketConn
 
-	fln    *wrap.Listener
+	fln    *wiretest.FaultListener
 	tcpCli net.Conn
 
 	totalSeq int
@@ -71,7 +70,7 @@ func newSyslogCollectorMachine(rt *rapid.T, useSkip bool) *syslogCollectorMachin
 
 	if useTCP {
 		maxSeg := rapid.IntRange(1, 17).Draw(rt, "initMaxSegment")
-		fln := wrap.WrapListener(wiretest.NewPipeListener(), wrap.StreamFault{
+		fln := wiretest.WrapListener(wiretest.NewPipeListener(), wiretest.StreamFault{
 			MaxSegment: maxSeg,
 		})
 		srv.Listener = fln
@@ -415,7 +414,7 @@ func (m *syslogCollectorMachine) SendProbeOrRotateSegment(rt *rapid.T) {
 	synctest.Wait()
 
 	newSeg := rapid.IntRange(1, 17).Draw(rt, "newMaxSegment")
-	m.fln.SetFault(wrap.StreamFault{MaxSegment: newSeg})
+	m.fln.SetFault(wiretest.StreamFault{MaxSegment: newSeg})
 	cli, err := m.fln.DialContext(context.Background(), "tcp", m.srv.Addr)
 	if err != nil {
 		rt.Fatalf("reconnect DialContext: %v", err)
