@@ -17,8 +17,8 @@ type deadlineListener interface {
 }
 
 // FaultListener wraps a [net.Listener] and wraps each accepted [net.Conn] in a
-// [FaultConn] with an independent byte counter and per-connection PCG streams
-// derived from Seed and the connection sequence number.
+// [FaultConn] with an independent byte counter and a deterministic
+// per-connection random sequence derived from Seed and the accept order.
 type FaultListener struct {
 	ln        net.Listener
 	mu        lock.Mutex

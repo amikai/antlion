@@ -39,20 +39,36 @@ func validateGilbertElliott(g GilbertElliottConfig) {
 }
 
 // PacketConfig configures deterministic UDP delay, reordering, loss, burst
-// loss, duplication, truncation, corruption, and receive-queue capacity. Kept
-// flat so PacketConfig == PacketConfig remains valid.
+// loss, duplication, truncation, corruption, and receive-queue capacity on a
+// [Net]. Values are comparable with ==.
 type PacketConfig struct {
-	MinDelay     time.Duration
-	MaxDelay     time.Duration
-	TailRate     float64
-	TailDelay    time.Duration
-	DropRate     float64
-	DupRate      float64
+	// MinDelay is the minimum one-way flight delay added to each delivered datagram.
+	MinDelay time.Duration
+	// MaxDelay is the maximum one-way flight delay. When positive, each datagram
+	// samples a uniform delay in [MinDelay, MaxDelay], which can reorder datagrams.
+	// Zero uses MinDelay as a fixed delay.
+	MaxDelay time.Duration
+	// TailRate is the probability in [0, 1] of adding TailDelay on top of the sampled delay.
+	TailRate float64
+	// TailDelay is the extra delay added when TailRate triggers.
+	TailDelay time.Duration
+	// DropRate is the probability in [0, 1] of silently dropping a datagram.
+	DropRate float64
+	// DupRate is the probability in [0, 1] of delivering a duplicate copy after an
+	// additional random delay in [0, max(MinDelay, MaxDelay)].
+	DupRate float64
+	// TruncateRate is the probability in [0, 1] of truncating a non-empty datagram.
 	TruncateRate float64
-	CorruptRate  float64
-	MaxTruncate  int
-	QueueCap     int
-	BurstLoss    GilbertElliottConfig
+	// CorruptRate is the probability in [0, 1] of flipping one random bit in a non-empty datagram.
+	CorruptRate float64
+	// MaxTruncate bounds the post-truncation byte length when TruncateRate triggers.
+	// Zero truncates to a random length shorter than the original payload.
+	MaxTruncate int
+	// QueueCap sets the destination receive queue capacity in datagrams. Zero uses
+	// DefaultPacketQueueCap (128), or the switch-wide QueueCap on a per-link override.
+	QueueCap int
+	// BurstLoss configures optional two-state Markov burst loss evaluated before DropRate.
+	BurstLoss GilbertElliottConfig
 }
 
 func validatePacketConfig(cfg PacketConfig) {
@@ -83,25 +99,38 @@ func validatePacketConfig(cfg PacketConfig) {
 }
 
 // StreamConfig configures deterministic TCP link delay, jitter, tail latency,
-// bandwidth, segmentation, disconnect/reset probability, buffer size, accept
-// backlog, handshake delay, and opt-in blackhole handling. Kept flat so
-// StreamConfig == StreamConfig remains valid.
+// bandwidth, segmentation, disconnect and reset probability, buffer size,
+// accept backlog, handshake delay, and blackhole timeouts on a [Net]. Values
+// are comparable with ==.
 type StreamConfig struct {
-	MinDelay          time.Duration
-	MaxDelay          time.Duration
-	MaxJitter         time.Duration
-	TailRate          float64
-	TailDelay         time.Duration
-	Bandwidth         int64
-	MinSegment        int
-	MaxSegment        int
-	DisconnectRate    float64
+	// MinDelay is the minimum base one-way propagation delay drawn per direction at connection establishment.
+	MinDelay time.Duration
+	// MaxDelay is the maximum base one-way propagation delay drawn from [MinDelay, MaxDelay]. Zero uses MinDelay.
+	MaxDelay time.Duration
+	// MaxJitter is the maximum uniform per-chunk delay in [0, MaxJitter] added without reordering stream bytes.
+	MaxJitter time.Duration
+	// TailRate is the probability in [0, 1] of adding TailDelay to an outbound chunk without reordering bytes.
+	TailRate float64
+	// TailDelay is the extra per-chunk delay added when TailRate triggers.
+	TailDelay time.Duration
+	// Bandwidth caps stream throughput per direction in bytes per second when positive.
+	Bandwidth int64
+	// MinSegment is the minimum per-transfer byte cap drawn at connection establishment when MaxSegment > 0 (0 means 1).
+	MinSegment int
+	// MaxSegment is the maximum per-transfer byte cap drawn from [max(MinSegment, 1), MaxSegment] when positive.
+	MaxSegment int
+	// DisconnectRate is the probability in [0, 1] at connection establishment of arming a mid-stream byte-count disconnect.
+	DisconnectRate float64
+	// MinDisconnectByte is the minimum outbound byte threshold for an armed DisconnectRate cutoff (0 means 1).
 	MinDisconnectByte int64
+	// MaxDisconnectByte is the maximum outbound byte threshold for an armed DisconnectRate cutoff.
 	MaxDisconnectByte int64
-	ResetRate         float64
-	// ReadBufferSize configures the per-direction single-pool buffer limit.
+	// ResetRate is the probability in [0, 1] that an armed DisconnectRate cutoff aborts with syscall.ECONNRESET instead of io.EOF.
+	ResetRate float64
+	// ReadBufferSize configures the per-direction receive buffer capacity in bytes.
 	// Zero selects DefaultPipeBufferSize (256 KiB); -1 removes the limit.
 	ReadBufferSize int
+	// HandshakeDelay is the virtual duration a TCP dial spends in handshake before entering the listener backlog.
 	HandshakeDelay time.Duration
 	// Backlog configures the bounded TCP accept queue depth. Zero selects
 	// DefaultTCPBacklog (128).

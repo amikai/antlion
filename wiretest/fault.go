@@ -15,9 +15,9 @@ import (
 // PacketFault configures deterministic faults for a [FaultPacketConn].
 type PacketFault struct {
 	// Delay is the fixed delay added to each non-dropped datagram. Delay and
-	// Jitter block the caller synchronously using bubble-local timers, do not
-	// reorder datagrams, and apply once per enabled direction (DirBoth applies
-	// to both reads and writes).
+	// Jitter block the caller synchronously (advancing virtual time under
+	// [testing/synctest]), preserve datagram order, and apply once per enabled
+	// direction (DirBoth applies to both reads and writes).
 	Delay time.Duration
 
 	// Jitter is the uniform random delay in [0, Jitter) added to Delay.
@@ -56,8 +56,8 @@ type PacketFault struct {
 	// Direction selects which traffic direction this fault affects.
 	Direction Direction
 
-	// Seed seeds the deterministic math/rand/v2 PCG generators (separate
-	// streams for inbound and outbound).
+	// Seed seeds the deterministic random fault sequence (with independent
+	// sequences for inbound reads and outbound writes).
 	Seed uint64
 }
 
@@ -65,9 +65,9 @@ type PacketFault struct {
 // [FaultListener].
 type StreamFault struct {
 	// Delay is the fixed delay added to each read or write chunk. Delay and
-	// Jitter block the caller synchronously using bubble-local timers, do not
-	// reorder chunks, and apply once per enabled direction (DirBoth applies to
-	// both reads and writes).
+	// Jitter block the caller synchronously (advancing virtual time under
+	// [testing/synctest]), preserve byte order, and apply once per enabled
+	// direction (DirBoth applies to both reads and writes).
 	Delay time.Duration
 
 	// Jitter is the uniform random delay in [0, Jitter) added to Delay.
@@ -110,8 +110,8 @@ type StreamFault struct {
 	// Direction selects which traffic direction this fault affects.
 	Direction Direction
 
-	// Seed seeds the deterministic math/rand/v2 PCG generators (separate
-	// streams for inbound and outbound).
+	// Seed seeds the deterministic random fault sequence (with independent
+	// sequences for inbound reads and outbound writes).
 	Seed uint64
 }
 

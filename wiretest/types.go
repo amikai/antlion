@@ -67,29 +67,48 @@ func validateDropAction(a DropAction) {
 
 // PacketStats records UDP routing and fault counters observed on a [Net].
 type PacketStats struct {
-	Sent         uint64
-	Delivered    uint64
-	Partitioned  uint64
-	Held         uint64
-	Released     uint64
-	Dropped      uint64
+	// Sent is the total number of outbound UDP datagrams accepted for routing.
+	Sent uint64
+	// Delivered is the number of datagrams enqueued into destination receive queues.
+	Delivered uint64
+	// Partitioned is the number of datagrams dropped by a partition, isolation, or host pause.
+	Partitioned uint64
+	// Held is the number of datagrams stalled in flight by a Hold rule or PacketAction.Hold.
+	Held uint64
+	// Released is the number of held datagrams scheduled for delivery by Release or ReleaseAll.
+	Released uint64
+	// Dropped is the total number of datagrams discarded by loss policies, hooks, or full queues.
+	Dropped uint64
+	// QueueDropped is the number of datagrams dropped because a receive queue was full (also counted in Dropped).
 	QueueDropped uint64
-	Duplicated   uint64
-	Reordered    uint64
-	Truncated    uint64
-	Corrupted    uint64
+	// Duplicated is the number of extra datagram copies created by DupRate or PacketAction.Duplicate.
+	Duplicated uint64
+	// Reordered is the number of non-duplicate datagrams delivered out of per-link send order.
+	Reordered uint64
+	// Truncated is the number of datagrams shortened by TruncateRate or PacketAction.
+	Truncated uint64
+	// Corrupted is the number of datagrams whose payload bytes were altered by CorruptRate or PacketAction.
+	Corrupted uint64
 }
 
 // StreamStats records TCP dial, accept, timeout, and fault counters.
 type StreamStats struct {
-	Accepted       uint64
-	Dialed         uint64
-	Partitioned    uint64
-	Held           uint64
+	// Accepted is the number of connections returned by StreamListener.Accept.
+	Accepted uint64
+	// Dialed is the number of connections that completed handshake into a listener backlog.
+	Dialed uint64
+	// Partitioned is the number of TCP dials that timed out while blocked by a partition, isolation, or host pause.
+	Partitioned uint64
+	// Held is the number of TCP dials that timed out while blocked solely by a Hold rule.
+	Held uint64
+	// SegmentedConns is the number of connections whose default client-to-server policy enabled segmentation.
 	SegmentedConns uint64
-	DelayedConns   uint64
-	Disconnects    uint64
-	Resets         uint64
+	// DelayedConns is the number of connections whose default client-to-server policy enabled delay or bandwidth pacing.
+	DelayedConns uint64
+	// Disconnects is the number of connections torn down by an injected stream disconnect or drop-close/reset fault.
+	Disconnects uint64
+	// Resets is the subset of Disconnects that aborted the peer with syscall.ECONNRESET.
+	Resets uint64
 }
 
 // PacketInfo describes an outbound UDP datagram passed to a [PacketPolicy].
@@ -98,9 +117,13 @@ type StreamStats struct {
 // is a concrete resolved endpoint and Seq is 1-based per directed (From, To)
 // link. Data is a detached copy of the caller's send buffer.
 type PacketInfo struct {
+	// From is the sender's resolved UDP address and port.
 	From netip.AddrPort
-	To   netip.AddrPort
-	Seq  uint64
+	// To is the requested destination in PreFanout or the resolved target endpoint in PostFanout.
+	To netip.AddrPort
+	// Seq is 0 in PreFanout and a 1-based per-link datagram counter in PostFanout.
+	Seq uint64
+	// Data is a detached copy of the datagram payload as modified by earlier policies.
 	Data []byte
 }
 
@@ -217,30 +240,36 @@ func mergePacketAction(dst, src PacketAction) PacketAction {
 	return dst
 }
 
-// PacketPolicy is the two-phase UDP policy seam invoked strictly outside
-// Net.mu.
+// PacketPolicy intercepts outbound UDP datagrams on a [Net] in two phases.
+// Callbacks may safely call [Net] methods without deadlocking.
 type PacketPolicy interface {
-	// PreFanout runs once per WriteTo before broadcast/multicast fan-out.
-	// Returning a non-nil err synchronously fails WriteTo with err (e.g.
+	// PreFanout runs once per WriteTo before broadcast or multicast fan-out.
+	// Returning a non-nil err fails WriteTo synchronously with err (for example,
 	// syscall.EMSGSIZE).
 	PreFanout(info PacketInfo) (PacketAction, error)
 	// PostFanout runs once per resolved destination link (From -> To).
-	// Returning stop == true short-circuits later policies in the chain.
+	// Returning stop == true skips remaining policies in the chain for that copy.
 	PostFanout(info PacketInfo) (action PacketAction, stop bool)
 }
 
 // ConnInfo describes a TCP connection passed to [ConnHook] callbacks or
 // returned by [Net.ConnInfo].
 type ConnInfo struct {
-	Seq        uint64
-	ClientSeq  uint64
+	// Seq is the 1-based switch-wide connection sequence number on Net.
+	Seq uint64
+	// ClientSeq is the 1-based connection count from the client address to this listener.
+	ClientSeq uint64
+	// ClientAddr is the client's TCP address.
 	ClientAddr net.Addr
+	// ServerAddr is the server listener's TCP address.
 	ServerAddr net.Addr
-	Conn       *StreamConn
+	// Conn is the server-side StreamConn (or the queried endpoint in Net.ConnInfo).
+	Conn *StreamConn
 }
 
-// ConnHook is the TCP lifecycle hook seam invoked strictly outside Net.mu
-// and StreamListener.mu.
+// ConnHook observes or configures TCP connections during handshake and accept.
+// Callbacks may safely call [Net] and [StreamListener] methods without
+// deadlocking.
 type ConnHook struct {
 	// OnHandshake runs when a handshake completes into the listener backlog,
 	// before DialContext returns the client connection.
@@ -249,17 +278,22 @@ type ConnHook struct {
 	OnAccept func(ConnInfo)
 }
 
-// ChunkPlan is returned by [StreamOutboundPolicy.PlanChunk] for one reserved
-// outbound chunk.
+// ChunkPlan describes how an outbound [StreamConn] write chunk is delivered by
+// a [StreamOutboundPolicy].
 type ChunkPlan struct {
-	Size       int
-	DeliverAt  time.Time
+	// Size is the number of bytes from chunk to send in this segment (clamped to len(chunk)).
+	Size int
+	// DeliverAt is the timestamp at which the chunk becomes readable by the peer.
+	DeliverAt time.Time
+	// Disconnect tears down the connection after committing Size bytes.
 	Disconnect bool
-	Reset      bool
+	// Reset aborts the peer with syscall.ECONNRESET instead of io.EOF when Disconnect is true.
+	Reset bool
 }
 
-// StreamOutboundPolicy is the per-direction outbound stream policy seam.
-// It is invoked strictly outside core and Net locks, once per reserved chunk.
+// StreamOutboundPolicy schedules per-chunk segmentation, delivery time, and
+// disconnects for one direction of a TCP stream on [Net]. Callbacks may safely
+// call [Net] and [StreamConn] methods without deadlocking.
 type StreamOutboundPolicy interface {
 	PlanChunk(now time.Time, chunk []byte) ChunkPlan
 }
@@ -274,63 +308,97 @@ type StreamReadSegmenter interface {
 // StreamLinkMeta identifies one directed stream half when creating an outbound
 // policy via [Net.SetStreamPolicyFactory].
 type StreamLinkMeta struct {
-	From             netip.AddrPort
-	To               netip.AddrPort
-	DialedFrom       netip.AddrPort
-	Seed             uint64
+	// From is the sender's resolved TCP address and port.
+	From netip.AddrPort
+	// To is the receiver's resolved TCP address and port.
+	To netip.AddrPort
+	// DialedFrom is the client address requested before ephemeral port allocation.
+	DialedFrom netip.AddrPort
+	// Seed is a deterministic per-direction seed derived from the Net seed and connection count.
+	Seed uint64
+	// IsClientToServer reports whether this half carries client-to-server writes.
 	IsClientToServer bool
 }
 
 // StreamPolicyFactory creates a [StreamOutboundPolicy] for each direction of a
-// newly established TCP stream on [Net].
+// newly established TCP stream on [Net]. Returning nil selects the built-in
+// [StreamConfig] policy for that direction.
 type StreamPolicyFactory func(meta StreamLinkMeta) StreamOutboundPolicy
 
 // TraceKind identifies an event emitted to [Observer] callbacks.
 type TraceKind uint8
 
 const (
+	// TracePacketSent records an outbound UDP datagram accepted for delivery or drop on a link.
 	TracePacketSent TraceKind = iota + 1
+	// TracePacketDelivered records a UDP datagram enqueued at its destination endpoint.
 	TracePacketDelivered
+	// TracePacketDropped records a UDP datagram discarded by a loss policy or PacketAction.Drop.
 	TracePacketDropped
+	// TracePacketQueueDropped records a UDP datagram dropped because the destination receive queue was full.
 	TracePacketQueueDropped
+	// TracePacketPartitioned records a UDP datagram blocked by a partition, isolation, or host pause.
 	TracePacketPartitioned
+	// TracePacketHeld records a UDP datagram captured in flight by a Hold rule or PacketAction.Hold.
 	TracePacketHeld
+	// TracePacketReleased records a held UDP datagram released for delivery.
 	TracePacketReleased
+	// TracePacketModified records a UDP datagram truncated, corrupted, or replaced before delivery.
 	TracePacketModified
+	// TracePacketDuplicated records an extra copy scheduled for a duplicated UDP datagram.
 	TracePacketDuplicated
+	// TraceConnDialed records a TCP dial entering handshake setup.
 	TraceConnDialed
+	// TraceConnEstablished records a TCP connection completing handshake into the listener backlog.
 	TraceConnEstablished
+	// TraceConnAccepted records a TCP connection dequeued by StreamListener.Accept.
 	TraceConnAccepted
+	// TraceConnReset records a TCP connection aborted with RST (reset, disconnect, host crash, or heal-reset).
 	TraceConnReset
+	// TraceConnClosed records a TCP connection closed cleanly or cut without RST.
 	TraceConnClosed
+	// TraceConnTimedOut records a TCP connection aborted locally by BlackholeTimeout or keep-alive failure.
 	TraceConnTimedOut
+	// TracePartitionChanged records a partition, isolation, rejoin, or heal topology update.
 	TracePartitionChanged
+	// TraceHoldChanged records a Hold, Release, or ReleaseAll topology update.
 	TraceHoldChanged
+	// TraceHostCrashed records a Host.Crash event.
 	TraceHostCrashed
+	// TraceHostPaused records a Host.Pause or Host.Resume event.
 	TraceHostPaused
 )
 
-// TraceEvent is the comparable event header delivered to [Observer.OnEvent].
-// Seq is strictly monotonic and assigned under Net.mu before post-unlock
-// batch dispatch.
+// TraceEvent is a comparable event header delivered to [Observer.OnEvent].
 type TraceEvent struct {
-	Seq          uint64
-	At           time.Time
-	Kind         TraceKind
-	From         netip.AddrPort
-	To           netip.AddrPort
-	PayloadLen   int
+	// Seq is a strictly increasing 1-based sequence number across all events emitted by Net.
+	Seq uint64
+	// At is the virtual or wall-clock timestamp when the event occurred.
+	At time.Time
+	// Kind classifies the packet, connection, or topology event.
+	Kind TraceKind
+	// From is the source endpoint or selector associated with the event, when applicable.
+	From netip.AddrPort
+	// To is the destination endpoint or selector associated with the event, when applicable.
+	To netip.AddrPort
+	// PayloadLen is the byte length of the associated packet payload, or 0 for non-packet events.
+	PayloadLen int
+	// SampledDelay is the sampled propagation delay for packet events.
 	SampledDelay time.Duration
-	SerialDelay  time.Duration
-	TotalDelay   time.Duration
-	Reason       string
+	// SerialDelay is reserved for bandwidth serialization delay (currently 0 on all emitted events).
+	SerialDelay time.Duration
+	// TotalDelay is the total flight delay applied to released or delivered packets.
+	TotalDelay time.Duration
+	// Reason is a short machine-readable tag describing why the event occurred (for example, "drop" or "crash").
+	Reason string
 }
 
 var _ = TraceEvent{} == TraceEvent{}
 
-// Observer is the read-only observation tap invoked strictly outside
-// Net.mu with a comparable TraceEvent header and a read-only borrowed payload
-// slice (nil when not applicable). Copy payload if retaining past OnEvent.
+// Observer receives network trace events registered via [Net.AddObserver].
+// OnEvent may safely read [Net] state without deadlocking. The payload slice is
+// read-only and borrowed only for the duration of OnEvent (nil for non-packet
+// events); copy it if retaining bytes after OnEvent returns.
 type Observer interface {
 	OnEvent(ev TraceEvent, payload []byte)
 }

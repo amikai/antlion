@@ -16,8 +16,8 @@ import (
 	"github.com/amikai/antlion/wiretest/internal/streamctl"
 )
 
-// DefaultPipeBufferSize is the default per-direction single-pool buffer
-// capacity for [StreamConn] pairs: 256 KiB.
+// DefaultPipeBufferSize is the default per-direction receive buffer capacity
+// in bytes for [StreamConn] pairs: 256 KiB.
 const DefaultPipeBufferSize = core.DefaultPipeBufSize
 
 var (
@@ -236,10 +236,9 @@ func (l *PipeListener) DialContext(ctx context.Context, _, _ string) (net.Conn, 
 	return nil, err
 }
 
-// StreamConn is the single full-duplex stream connection type across both
-// [NewPipePair]/[PipeListener] and [Net]. Live endpoint controls run through
-// the shared [streamctl.Gate]; outbound shaping runs through an optional
-// [StreamOutboundPolicy].
+// StreamConn is an in-memory full-duplex stream connection returned by
+// [NewPipePair], [PipeListener], and [Net]. It implements [net.Conn] along with
+// TCP half-close, reset, buffer-sizing, and live directional fault controls.
 type StreamConn struct {
 	end        *core.PipeEnd
 	peer       *StreamConn
@@ -363,8 +362,9 @@ func (c *StreamConn) LocalAddr() net.Addr { return cloneAddr(c.localAddr) }
 // RemoteAddr returns the remote network address.
 func (c *StreamConn) RemoteAddr() net.Addr { return cloneAddr(c.remoteAddr) }
 
-// SetLinger configures Close behavior for sec == 0 (immediate RST via
-// AbortPeer) versus non-zero (graceful FIN).
+// SetLinger configures Close behavior. Passing sec == 0 causes [StreamConn.Close]
+// on an open connection to abort the peer immediately with
+// [syscall.ECONNRESET]; any non-zero sec closes cleanly with a graceful FIN.
 func (c *StreamConn) SetLinger(sec int) error {
 	if c.end.Snapshot().State != core.LifeOpen {
 		return c.setSockOptClosedErr()
@@ -476,7 +476,10 @@ func (c *StreamConn) SetKeepAliveConfig(cfg net.KeepAliveConfig) error {
 	return nil
 }
 
-// Fail injects or clears a sticky directional error through [streamctl.Gate].
+// Fail sets dir to return err immediately on subsequent Read or Write calls
+// until cleared with a nil error or replaced by [StreamConn.Stall]. Passing nil
+// clears any active failure or stall in dir and wakes stalled callers. Closed
+// connections and expired deadlines take precedence over err.
 func (c *StreamConn) Fail(dir Direction, err error) {
 	validateDirection(dir)
 	if dir.includesRead() {
@@ -487,7 +490,9 @@ func (c *StreamConn) Fail(dir Direction, err error) {
 	}
 }
 
-// Stall pauses or resumes reads and/or writes through [streamctl.Gate].
+// Stall blocks subsequent Read or Write calls in dir when on is true, until
+// resumed with on == false, replaced by [StreamConn.Fail], interrupted by a
+// deadline, or woken by closing or resetting the connection.
 func (c *StreamConn) Stall(dir Direction, on bool) {
 	validateDirection(dir)
 	if dir.includesRead() {
@@ -716,8 +721,9 @@ func (c *StreamConn) wrapIOErr(op string, err error) error {
 	return err
 }
 
-// Read reads bytes from the stream, enforcing Fail/Stall/DropNext via
-// [streamctl.Gate] and honoring cancel priority before reading ready data.
+// Read reads data from the stream into b. Active [StreamConn.Fail],
+// [StreamConn.Stall], and [StreamConn.DropNext] controls take precedence even
+// when unread bytes are already buffered.
 func (c *StreamConn) Read(b []byte) (int, error) {
 	for {
 		snap, err := c.gate.AcquireDir(true, c.inspectBase)
@@ -865,9 +871,10 @@ func (c *StreamConn) recordWriteBytes(n int) (seq uint64, fn func(uint64, time.T
 	return seq, fn
 }
 
-// Write writes bytes to the stream using two-phase reserved writes so
-// outbound policies execute strictly outside core locks and never retry on
-// concurrent buffer shrinking.
+// Write writes p to the stream. Outbound bytes buffer asynchronously up to the
+// peer's read buffer capacity without waiting for flight delay to elapse, and
+// block on backpressure when the buffer is full until the peer reads, the write
+// deadline expires, or the connection closes.
 func (c *StreamConn) Write(p []byte) (int, error) {
 	total := 0
 	rem := p

@@ -383,6 +383,7 @@ func (f *FaultPacketConn) Close() error {
 	return f.closeUnderlying()
 }
 
+// LocalAddr returns the underlying packet connection's local network address.
 func (f *FaultPacketConn) LocalAddr() net.Addr { return f.pc.LocalAddr() }
 
 // RemoteAddr forwards to the underlying connection's RemoteAddr when it

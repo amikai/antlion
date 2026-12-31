@@ -674,11 +674,11 @@ func (f *FaultConn) Reset() error {
 // CloseRead forwards CloseRead to the underlying [net.Conn] and, on success,
 // marks the inbound half of [FaultConn] closed, discards any staged [FaultConn]
 // read buffers, and wakes pending inbound fault waits with [net.ErrClosed]. If
-// an in-flight underlying Read is woken by the underlying CloseRead before
-// [FaultConn] updates its gate state, it may return the underlying error;
-// subsequent [FaultConn.Read] calls return [net.ErrClosed] (or
-// [ErrDisconnected] after an injected disconnect). If the underlying Conn lacks
-// CloseRead or returns an error, [FaultConn] state is left unchanged.
+// an in-flight underlying Read wakes before [FaultConn] marks its inbound half
+// closed, that call may return the underlying error; subsequent
+// [FaultConn.Read] calls return [net.ErrClosed] (or [ErrDisconnected] after an
+// injected disconnect). If the underlying Conn lacks CloseRead or returns an
+// error, [FaultConn] state is left unchanged.
 func (f *FaultConn) CloseRead() error {
 	cr, ok := f.c.(readCloserConn)
 	if !ok {
@@ -698,12 +698,11 @@ func (f *FaultConn) CloseRead() error {
 
 // CloseWrite forwards CloseWrite to the underlying [net.Conn] and, on success,
 // marks the outbound half of [FaultConn] closed and wakes pending outbound
-// fault waits with [net.ErrClosed]. If an in-flight underlying Write is woken
-// by the underlying CloseWrite before [FaultConn] updates its gate state, it
-// may return the underlying error; subsequent [FaultConn.Write] calls return
-// [net.ErrClosed] (or [ErrDisconnected] after an injected disconnect). If the
-// underlying Conn lacks CloseWrite or returns an error, [FaultConn] state is
-// left unchanged.
+// fault waits with [net.ErrClosed]. If an in-flight underlying Write wakes
+// before [FaultConn] marks its outbound half closed, that call may return the
+// underlying error; subsequent [FaultConn.Write] calls return [net.ErrClosed]
+// (or [ErrDisconnected] after an injected disconnect). If the underlying Conn
+// lacks CloseWrite or returns an error, [FaultConn] state is left unchanged.
 func (f *FaultConn) CloseWrite() error {
 	cw, ok := f.c.(writeCloserConn)
 	if !ok {
@@ -742,7 +741,10 @@ func (f *FaultConn) SetReadBufferSize(size int) error {
 	return rs.SetReadBufferSize(size)
 }
 
-func (f *FaultConn) LocalAddr() net.Addr  { return f.c.LocalAddr() }
+// LocalAddr returns the underlying connection's local network address.
+func (f *FaultConn) LocalAddr() net.Addr { return f.c.LocalAddr() }
+
+// RemoteAddr returns the underlying connection's remote network address.
 func (f *FaultConn) RemoteAddr() net.Addr { return f.c.RemoteAddr() }
 
 // SetDeadline forwards t to the underlying [net.Conn] and, on success, updates
