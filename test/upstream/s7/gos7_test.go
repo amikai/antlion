@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amikai/antlion/wiretest/wrap"
+	"github.com/amikai/antlion/wiretest"
 	"github.com/robinson/gos7"
 )
 
@@ -237,7 +237,7 @@ func TestGos7SendLeavesDeadConnOpenBlockingReconnect(t *testing.T) {
 		}
 		defer ln.Close()
 		var accepted atomic.Int32
-		var firstFC atomic.Pointer[wrap.Conn]
+		var firstFC atomic.Pointer[wiretest.FaultConn]
 		var wg sync.WaitGroup
 		defer func() {
 			_ = ln.Close()
@@ -252,12 +252,12 @@ func TestGos7SendLeavesDeadConnOpenBlockingReconnect(t *testing.T) {
 					return
 				}
 				n := accepted.Add(1)
-				fc := wrap.WrapConn(raw, wrap.StreamFault{})
+				fc := wiretest.WrapConn(raw, wiretest.StreamFault{})
 				if n == 1 {
 					firstFC.Store(fc)
 				}
 				wg.Add(1)
-				go func(c *wrap.Conn, connNum int32) {
+				go func(c *wiretest.FaultConn, connNum int32) {
 					defer wg.Done()
 					defer func() { _ = c.Close() }()
 					for i := 0; ; i++ {

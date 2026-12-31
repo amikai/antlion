@@ -45,7 +45,7 @@ func validateDirection(d Direction) {
 }
 
 // DropAction controls what happens on the next non-empty Read or Write after
-// [StreamConn.DropNext] (or wrap.Conn.DropNext).
+// [StreamConn.DropNext] or [FaultConn.DropNext].
 type DropAction uint8
 
 const (

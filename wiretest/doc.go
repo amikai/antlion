@@ -3,45 +3,51 @@
 //
 // # Architecture
 //
-// The package is organized into three layers with a strict acyclic dependency
-// chain:
+// Dependencies follow a strict acyclic chain:
 //
-//	wiretest/explore -> wiretest/wrap -> wiretest -> wiretest/internal/core
+//	wiretest/explore -> wiretest -> wiretest/internal/core
 //
-// Each layer has a distinct responsibility:
+// Layer 0 (`wiretest/internal/core`) isolates synchronization and virtual-clock
+// primitives: NotifyChan/WaitDeadline, caller-locked EventHeap/Scheduler,
+// bounded PacketQueue, and paired bidirectional PipePair with single-pool
+// 256 KiB default backpressure, two-phase reserved writes, blocking-period
+// rebasing, cancel priority, CloseWriteAt, AbortPeer, and AbortLocal.
 //
-//   - Layer 0 (`wiretest/internal/core`) isolates minimal synchronization and
-//     virtual-clock primitives (NotifyChan/WaitDeadline, caller-locked
-//     EventHeap/Scheduler, bounded PacketQueue, and paired bidirectional
-//     PipePair with single-pool 256 KiB default backpressure, two-phase reserved
-//     writes, blocking-period rebasing, cancel priority, CloseWriteAt,
-//     AbortPeer, and AbortLocal).
+// Automated fault exploration lives in
+// [github.com/amikai/antlion/wiretest/explore]. Optional packet-capture export
+// lives in [github.com/amikai/antlion/wiretest/pcapng].
+//
+// # Virtual network switch
+//
+// Use [Net] when a test needs multi-host topology, link-level fault policies,
+// partitions, holds, or packet tracing.
+//
 //   - Layer 1A ([Net], [Host], [StreamConn], [StreamListener], [PacketEndpoint])
-//     provides the virtual switch skeleton with internal hostID namespaces
-//     (per-host isolated loopback, multi-IP/CIDR, broadcast, multicast,
-//     [Host.Crash], and [Host.Pause]), bounded TCP accept backlogs, and four
-//     pluggable seams invoked strictly outside Net.mu and core locks:
-//     two-phase [PacketPolicy] (PreFanout/PostFanout), [ConnHook]
+//     provides the virtual switch skeleton with per-host isolated loopback,
+//     multi-IP/CIDR, broadcast, multicast, [Host.Crash], [Host.Pause], bounded
+//     TCP accept backlogs, and four pluggable seams invoked outside Net.mu and
+//     core locks: two-phase [PacketPolicy] (PreFanout/PostFanout), [ConnHook]
 //     (OnHandshake/OnAccept), [StreamOutboundPolicy], and read-only [Observer]
 //     with comparable [TraceEvent] headers and borrowed payloads.
 //   - Layer 1B ([StreamConfig], [PacketConfig], [GilbertElliottConfig],
-//     [TraceBuffer], and optional [github.com/amikai/antlion/wiretest/pcapng])
-//     provides flat default link policies with independent per-fault PCG
-//     streams, opt-in KeepAlive and blackhole ETIMEDOUT / HealReset handling,
-//     and ring-buffer tracing.
+//     [TraceBuffer]) provides asynchronous link policies with independent
+//     per-fault PCG streams, opt-in KeepAlive, blackhole ETIMEDOUT / HealReset
+//     handling, and ring-buffer tracing.
 //
-// Point-to-point zero-fault helpers ([NewPipePair], [NewPipeListener],
-// [NewPacketPair], and [NewPacketPairWithAddrs]) wrap Layer 0 directly for
-// protocol unit tests that do not need a virtual switch.
+// # Point-to-point transports and socket wrappers
 //
-// External OS socket wrappers ([github.com/amikai/antlion/wiretest/wrap.Conn],
-// [github.com/amikai/antlion/wiretest/wrap.Listener],
-// [github.com/amikai/antlion/wiretest/wrap.PacketConn],
-// [github.com/amikai/antlion/wiretest/wrap.StreamFault], and
-// [github.com/amikai/antlion/wiretest/wrap.PacketFault]) live in
-// [github.com/amikai/antlion/wiretest/wrap]. Automated fault exploration and
-// [github.com/amikai/antlion/wiretest/explore.FaultControl] live in
-// [github.com/amikai/antlion/wiretest/explore].
+// Use point-to-point helpers when a protocol unit test needs zero-fault
+// in-memory endpoints without a virtual switch: [NewPipePair],
+// [NewPipeListener], [NewPacketPair], and [NewPacketPairWithAddrs] wrap Layer 0
+// directly.
+//
+// Use the synchronous fault wrappers when injecting faults onto an existing
+// [net.Conn], [net.Listener], or [net.PacketConn] (including real OS sockets
+// or point-to-point transports): [WrapConn] returns [*FaultConn],
+// [WrapListener] returns [*FaultListener], and [WrapPacketConn] returns
+// [*FaultPacketConn], configured with [StreamFault] and [PacketFault]. Unlike
+// [Net] link policies, wrappers run synchronously on the caller's goroutine
+// with bubble-local timers and `wiretest/internal/streamctl` gates.
 //
 // # Reproducible event order
 //
@@ -58,13 +64,12 @@
 //
 // # Bubble creation rules
 //
-// Every transport, [Net] switch, [Host], and wrapper in
-// [github.com/amikai/antlion/wiretest/wrap] also runs outside a bubble with
-// real timers. When you run inside [testing/synctest], create each transport,
-// [Net], [Host], and wrapper inside the [testing/synctest.Test] callback that
-// drives it, and call [Net.Close] before the callback returns. Internal
-// channels, timers, and the lazy delivery scheduler bind to the bubble that
-// creates them. Crossing a bubble boundary panics under [testing/synctest].
+// Every transport, [Net] switch, [Host], and fault wrapper also runs outside a
+// bubble with real timers. When you run inside [testing/synctest], create each
+// transport, [Net], [Host], and wrapper inside the [testing/synctest.Test]
+// callback that drives it, and call [Net.Close] before the callback returns.
+// Internal channels, timers, and the lazy delivery scheduler bind to the bubble
+// that creates them. Crossing a bubble boundary panics under [testing/synctest].
 //
 // Package initialization warms Go's pure-Go [net.Resolver] configuration
 // outside any bubble so PreferGo resolvers work across multiple
@@ -74,14 +79,10 @@
 // into each half's inflight queue and returns immediately while buffer space
 // remains, so protocols that hold a [sync.Mutex] across Write (such as
 // [golang.org/x/crypto/ssh] handshakeTransport) never stall the
-// [testing/synctest] clock. On external connections wrapped with
-// [github.com/amikai/antlion/wiretest/wrap.Conn], outbound
-// [github.com/amikai/antlion/wiretest/wrap.StreamFault.Delay] still sleeps
-// synchronously inside [github.com/amikai/antlion/wiretest/wrap.Conn.Write];
-// avoid holding an unbubbled [sync.Mutex] across a delayed write inside a
-// bubble, or enable outbound delay via
-// [github.com/amikai/antlion/wiretest/wrap.Conn.SetFault] after handshake
-// settles.
+// [testing/synctest] clock. On connections wrapped with [FaultConn], outbound
+// [StreamFault.Delay] sleeps synchronously inside [FaultConn.Write]; avoid
+// holding an unbubbled [sync.Mutex] across a delayed write inside a bubble, or
+// enable outbound delay via [FaultConn.SetFault] after handshake settles.
 //
 // # Differences from OS sockets
 //
@@ -102,13 +103,11 @@
 // Three TCP behaviors intentionally differ from OS sockets:
 //
 //   - Local half-close errors. After [StreamConn.CloseRead] or
-//     [github.com/amikai/antlion/wiretest/wrap.Conn.CloseRead], subsequent
-//     local Read calls return [net.ErrClosed] instead of [io.EOF]. After
-//     [StreamConn.CloseWrite] or
-//     [github.com/amikai/antlion/wiretest/wrap.Conn.CloseWrite], subsequent
-//     local Write calls return [net.ErrClosed] instead of [syscall.EPIPE]. This
-//     rule applies to [github.com/amikai/antlion/wiretest/wrap.Conn] even when
-//     it wraps a real [*net.TCPConn].
+//     [FaultConn.CloseRead], subsequent local Read calls return [net.ErrClosed]
+//     instead of [io.EOF]. After [StreamConn.CloseWrite] or
+//     [FaultConn.CloseWrite], subsequent local Write calls return
+//     [net.ErrClosed] instead of [syscall.EPIPE]. This rule applies to
+//     [FaultConn] even when it wraps a real [*net.TCPConn].
 //   - First write after peer close. Once the peer closes its read half, the
 //     first subsequent [StreamConn.Write] immediately returns [syscall.EPIPE].
 //     An OS TCP socket in CLOSE_WAIT accepts the initial probe write and
@@ -118,7 +117,6 @@
 //     even when unread bytes remain in the local receive buffer, so outbound
 //     bytes already written still drain before [io.EOF]. An OS TCP socket emits
 //     RST in that state. Call [StreamConn.SetLinger] with 0 before Close, or
-//     call [StreamConn.Reset] or
-//     [github.com/amikai/antlion/wiretest/wrap.Conn.Reset], to deliver
+//     call [StreamConn.Reset] or [FaultConn.Reset], to deliver
 //     [syscall.ECONNRESET].
 package wiretest

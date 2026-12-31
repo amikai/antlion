@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,7 +28,7 @@ func TestNatsGoFlusherTimeoutDesyncsPongs(t *testing.T) {
 	ln := wiretest.NewPipeListener()
 	defer ln.Close()
 
-	var clientConn *wrap.Conn
+	var clientConn *wiretest.FaultConn
 
 	go func() {
 		c, err := ln.Accept()
@@ -52,7 +51,7 @@ func TestNatsGoFlusherTimeoutDesyncsPongs(t *testing.T) {
 
 	nc, err := nats.Connect("nats://192.0.2.1:4222",
 		nats.SetCustomDialer(&pipeDialer{ln: ln, wrap: func(c net.Conn) net.Conn {
-			clientConn = wrap.WrapConn(c, wrap.StreamFault{})
+			clientConn = wiretest.WrapConn(c, wiretest.StreamFault{})
 			return clientConn
 		}}),
 		nats.FlusherTimeout(30*time.Millisecond),

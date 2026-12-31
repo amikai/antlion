@@ -16,11 +16,10 @@ import (
 	"github.com/amikai/antlion/internal/lock"
 	"github.com/amikai/antlion/wiretest"
 	"github.com/amikai/antlion/wiretest/internal/streamctl"
-	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 // FaultControl is the stream fault-control interface satisfied by
-// [*wiretest.StreamConn], [*wrap.Conn], and [*Conn].
+// [*wiretest.StreamConn], [*wiretest.FaultConn], and [*Conn].
 type FaultControl interface {
 	net.Conn
 	CloseRead() error
@@ -35,7 +34,7 @@ type FaultControl interface {
 
 var (
 	_ FaultControl = (*wiretest.StreamConn)(nil)
-	_ FaultControl = (*wrap.Conn)(nil)
+	_ FaultControl = (*wiretest.FaultConn)(nil)
 	_ FaultControl = (*Conn)(nil)
 )
 
@@ -554,7 +553,7 @@ func canonicalKey(fc FaultControl, g *streamctl.Gate) FaultControl {
 	return fc
 }
 
-// Conn wraps a [FaultControl] ([*wiretest.StreamConn] or [*wrap.Conn]) to
+// Conn wraps a [FaultControl] ([*wiretest.StreamConn] or [*wiretest.FaultConn]) to
 // explore per-Write and per-Read faults while implementing [FaultControl].
 type Conn struct {
 	x         *T
@@ -574,8 +573,8 @@ var _ net.Conn = (*Conn)(nil)
 
 // WrapConn wraps c to explore per-Write and optional per-Read stream faults
 // under site. If c already implements [FaultControl] (such as
-// [*wiretest.StreamConn] or [*wrap.Conn]) or is a [*Conn], WrapConn reuses it
-// directly without adding another [*wrap.Conn] layer so [T.DropReplyConn] and
+// [*wiretest.StreamConn] or [*wiretest.FaultConn]) or is a [*Conn], WrapConn reuses it
+// directly without adding another [*wiretest.FaultConn] layer so [T.DropReplyConn] and
 // [T.HookAccept] controls target the same connection.
 func (x *T) WrapConn(c net.Conn, site string, opts ...StreamOption) *Conn {
 	if c == nil {
@@ -605,7 +604,7 @@ func (x *T) WrapConn(c net.Conn, site string, opts ...StreamOption) *Conn {
 		}
 		if g == nil {
 			rawConn = c
-			wrapped := wrap.WrapConn(c, wrap.StreamFault{})
+			wrapped := wiretest.WrapConn(c, wiretest.StreamFault{})
 			fc = wrapped
 			var ok bool
 			g, ok = streamctl.Lookup(wrapped)
@@ -713,7 +712,7 @@ func (c *Conn) transfer(isRead bool, buf []byte) (int, error) {
 }
 
 // FaultConn returns the underlying [FaultControl] ([*wiretest.StreamConn] or
-// [*wrap.Conn]).
+// [*wiretest.FaultConn]).
 func (c *Conn) FaultConn() FaultControl {
 	return c.fc
 }

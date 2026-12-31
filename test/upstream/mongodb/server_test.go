@@ -10,7 +10,6 @@ import (
 	"sync"
 
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
@@ -59,9 +58,9 @@ func startServer(vnet *wiretest.Net, ln net.Listener) *mongod {
 				return
 			}
 			go func() {
-				fc := wrap.WrapConn(conn, wrap.StreamFault{})
-				defer fc.Close()
-				for m.serveOne(fc) == nil {
+				sc := conn.(*wiretest.StreamConn)
+				defer sc.Close()
+				for m.serveOne(sc) == nil {
 				}
 			}()
 		}
@@ -92,7 +91,7 @@ func (m *mongod) docs(ns string) []bson.Raw {
 	return append([]bson.Raw(nil), m.colls[ns]...)
 }
 
-func (m *mongod) serveOne(conn *wrap.Conn) error {
+func (m *mongod) serveOne(conn *wiretest.StreamConn) error {
 	var header [16]byte
 	if _, err := io.ReadFull(conn, header[:]); err != nil {
 		return err

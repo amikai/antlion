@@ -14,7 +14,6 @@ import (
 
 	"github.com/amikai/antlion/modbustest"
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func TestGridXModbusInterop(t *testing.T) {
@@ -24,7 +23,7 @@ func TestGridXModbusInterop(t *testing.T) {
 		t.Parallel()
 
 		pipeLn := wiretest.NewPipeListener()
-		segLn := wrap.WrapListener(pipeLn, wrap.StreamFault{
+		segLn := wiretest.WrapListener(pipeLn, wiretest.StreamFault{
 			MaxSegment: 3,
 		})
 		t.Cleanup(func() { _ = segLn.Close() })

@@ -25,7 +25,6 @@ import (
 
 	"github.com/amikai/antlion/smtptest"
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 type tlsMode uint8
@@ -184,7 +183,7 @@ func newPipeSMTPSessionMachine(rt *rapid.T, useSkip bool) *smtpSessionMachine {
 
 	var dialRaw func() (net.Conn, error)
 	if maxSeg > 0 {
-		fln := wrap.WrapListener(pipeLn, wrap.StreamFault{MaxSegment: maxSeg})
+		fln := wiretest.WrapListener(pipeLn, wiretest.StreamFault{MaxSegment: maxSeg})
 		srv.Listener = fln
 		dialRaw = func() (net.Conn, error) {
 			return fln.DialContext(context.Background(), "tcp", srv.Addr)
@@ -258,7 +257,7 @@ func newLoopbackTranscriptMachine(tb testing.TB, rt *rapid.T) *smtpSessionMachin
 		}
 		_ = c.SetDeadline(time.Now().Add(15 * time.Second))
 		if maxSeg > 0 {
-			return wrap.WrapConn(c, wrap.StreamFault{MaxSegment: maxSeg}), nil
+			return wiretest.WrapConn(c, wiretest.StreamFault{MaxSegment: maxSeg}), nil
 		}
 		return c, nil
 	}

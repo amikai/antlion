@@ -11,7 +11,6 @@ import (
 
 	"github.com/amikai/antlion/internal/leaktest"
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func TestMain(m *testing.M) {
@@ -28,13 +27,13 @@ func TestBlockedFaultStreamsAndPacketsCloseNoLeak(t *testing.T) {
 	if _, err := cliRaw.Write([]byte("inbound-stream")); err != nil {
 		t.Fatalf("cliRaw.Write: %v", err)
 	}
-	fc := wrap.WrapConn(srvRaw, wrap.StreamFault{Delay: time.Hour, Direction: wiretest.DirBoth})
+	fc := wiretest.WrapConn(srvRaw, wiretest.StreamFault{Delay: time.Hour, Direction: wiretest.DirBoth})
 
 	srvPC, cliPC := wiretest.NewPacketPair(19000, 19001)
 	if _, err := cliPC.WriteTo([]byte("inbound-packet"), srvPC.LocalAddr()); err != nil {
 		t.Fatalf("cliPC.WriteTo: %v", err)
 	}
-	fpc := wrap.WrapPacketConn(srvPC, wrap.PacketFault{Delay: time.Hour, Direction: wiretest.DirBoth})
+	fpc := wiretest.WrapPacketConn(srvPC, wiretest.PacketFault{Delay: time.Hour, Direction: wiretest.DirBoth})
 
 	ops := []func() error{
 		func() error {

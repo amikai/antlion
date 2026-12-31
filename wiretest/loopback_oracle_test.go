@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 type oracleErrClass string
@@ -209,9 +208,9 @@ func streamOracleBackends() []streamBackend {
 			isFaultWrap: true,
 			openPair: func(t *testing.T) (net.Conn, net.Conn) {
 				rawSrv, rawCli := openOSLoopbackTCPPair(t)
-				fault := wrap.StreamFault{MaxSegment: 3}
-				srv := wrap.WrapConn(rawSrv, fault)
-				cli := wrap.WrapConn(rawCli, fault)
+				fault := wiretest.StreamFault{MaxSegment: 3}
+				srv := wiretest.WrapConn(rawSrv, fault)
+				cli := wiretest.WrapConn(rawCli, fault)
 				t.Cleanup(func() {
 					_ = cli.Close()
 					_ = srv.Close()
@@ -224,8 +223,8 @@ func streamOracleBackends() []streamBackend {
 			isFaultWrap: true,
 			openPair: func(t *testing.T) (net.Conn, net.Conn) {
 				rawSrv, rawCli := openNetTCPPair(t)
-				srv := wrap.WrapConn(rawSrv, wrap.StreamFault{})
-				cli := wrap.WrapConn(rawCli, wrap.StreamFault{})
+				srv := wiretest.WrapConn(rawSrv, wiretest.StreamFault{})
+				cli := wiretest.WrapConn(rawCli, wiretest.StreamFault{})
 				t.Cleanup(func() {
 					_ = cli.Close()
 					_ = srv.Close()
@@ -238,9 +237,9 @@ func streamOracleBackends() []streamBackend {
 			isFaultWrap: true,
 			openPair: func(t *testing.T) (net.Conn, net.Conn) {
 				rawSrv, rawCli := openNetTCPPair(t)
-				fault := wrap.StreamFault{MaxSegment: 3}
-				srv := wrap.WrapConn(rawSrv, fault)
-				cli := wrap.WrapConn(rawCli, fault)
+				fault := wiretest.StreamFault{MaxSegment: 3}
+				srv := wiretest.WrapConn(rawSrv, fault)
+				cli := wiretest.WrapConn(rawCli, fault)
 				t.Cleanup(func() {
 					_ = cli.Close()
 					_ = srv.Close()
@@ -585,7 +584,7 @@ func TestLoopbackOracleLocalHalfCloseReadWriteBoundary(t *testing.T) {
 			} else {
 				_, rawCli = openNetTCPPair(t)
 			}
-			fc := wrap.WrapConn(rawCli, wrap.StreamFault{})
+			fc := wiretest.WrapConn(rawCli, wiretest.StreamFault{})
 			t.Cleanup(func() { _ = fc.Close() })
 
 			if err := fc.CloseRead(); err != nil {
@@ -864,8 +863,8 @@ func packetOracleBackends() []packetBackend {
 			isFaultWrap: true,
 			openUnconn: func(t *testing.T) (packetConnReadWriter, packetConnReadWriter) {
 				rawSrv, rawCli := openOSUDPUnconnected(t)
-				srv := wrap.WrapPacketConn(rawSrv, wrap.PacketFault{})
-				cli := wrap.WrapPacketConn(rawCli, wrap.PacketFault{})
+				srv := wiretest.WrapPacketConn(rawSrv, wiretest.PacketFault{})
+				cli := wiretest.WrapPacketConn(rawCli, wiretest.PacketFault{})
 				t.Cleanup(func() {
 					_ = cli.Close()
 					_ = srv.Close()
@@ -874,8 +873,8 @@ func packetOracleBackends() []packetBackend {
 			},
 			openConn: func(t *testing.T) (packetConnReadWriter, packetConnReadWriter) {
 				rawSrv, rawCli := openOSUDPConnected(t)
-				srv := wrap.WrapPacketConn(rawSrv, wrap.PacketFault{})
-				cli := wrap.WrapPacketConn(rawCli, wrap.PacketFault{})
+				srv := wiretest.WrapPacketConn(rawSrv, wiretest.PacketFault{})
+				cli := wiretest.WrapPacketConn(rawCli, wiretest.PacketFault{})
 				t.Cleanup(func() {
 					_ = cli.Close()
 					_ = srv.Close()
@@ -891,8 +890,8 @@ func packetOracleBackends() []packetBackend {
 				t.Cleanup(func() { _ = vnet.Close() })
 				rawSrv := vnet.MustListenPacket("udp", "127.0.0.1:9100")
 				rawCli := vnet.MustListenPacket("udp", "127.0.0.1:9101")
-				srv := wrap.WrapPacketConn(rawSrv, wrap.PacketFault{})
-				cli := wrap.WrapPacketConn(rawCli, wrap.PacketFault{})
+				srv := wiretest.WrapPacketConn(rawSrv, wiretest.PacketFault{})
+				cli := wiretest.WrapPacketConn(rawCli, wiretest.PacketFault{})
 				t.Cleanup(func() {
 					_ = cli.Close()
 					_ = srv.Close()
@@ -907,8 +906,8 @@ func packetOracleBackends() []packetBackend {
 				if err != nil {
 					t.Fatalf("Net.Dial udp: %v", err)
 				}
-				srv := wrap.WrapPacketConn(rawSrv, wrap.PacketFault{})
-				cli := wrap.WrapPacketConn(rawCliConn.(*wiretest.PacketEndpoint), wrap.PacketFault{})
+				srv := wiretest.WrapPacketConn(rawSrv, wiretest.PacketFault{})
+				cli := wiretest.WrapPacketConn(rawCliConn.(*wiretest.PacketEndpoint), wiretest.PacketFault{})
 				t.Cleanup(func() {
 					_ = cli.Close()
 					_ = srv.Close()
@@ -1334,7 +1333,7 @@ func TestLoopbackOracleUDPPostCloseSetDeadlineBoundary(t *testing.T) {
 	t.Run("FaultPacketConnOSLoopback", func(t *testing.T) {
 		osWrapSrv, osWrapCli := openOSUDPUnconnected(t)
 		_ = osWrapSrv.Close()
-		f := wrap.WrapPacketConn(osWrapCli, wrap.PacketFault{})
+		f := wiretest.WrapPacketConn(osWrapCli, wiretest.PacketFault{})
 		checkSetters(t, "FaultPacketConnOSLoopback", f, f.Close)
 	})
 
@@ -1368,7 +1367,7 @@ func TestLoopbackOracleUDPPostCloseSetDeadlineBoundary(t *testing.T) {
 		vnet := wiretest.NewNet(20261237)
 		t.Cleanup(func() { _ = vnet.Close() })
 		epWrap := vnet.MustListenPacket("udp", "127.0.0.1:9103")
-		f := wrap.WrapPacketConn(epWrap, wrap.PacketFault{})
+		f := wiretest.WrapPacketConn(epWrap, wiretest.PacketFault{})
 		checkSetters(t, "FaultPacketConnNet", f, f.Close)
 	})
 
@@ -1381,7 +1380,7 @@ func TestLoopbackOracleUDPPostCloseSetDeadlineBoundary(t *testing.T) {
 	t.Run("FaultPacketConnPair", func(t *testing.T) {
 		pairA, pairB := wiretest.NewPacketPair(9106, 9107)
 		t.Cleanup(func() { _ = pairB.Close() })
-		f := wrap.WrapPacketConn(pairA, wrap.PacketFault{})
+		f := wiretest.WrapPacketConn(pairA, wiretest.PacketFault{})
 		checkSetters(t, "FaultPacketConnPair", f, f.Close)
 	})
 }
@@ -1448,7 +1447,7 @@ func TestLoopbackOracleListenerSetDeadline(t *testing.T) {
 			name: "FaultListenerOSLoopback",
 			open: func(t *testing.T) (deadlineListener, func(ctx context.Context) (net.Conn, error)) {
 				raw, dial := openTCP(t)
-				fl := wrap.WrapListener(raw, wrap.StreamFault{})
+				fl := wiretest.WrapListener(raw, wiretest.StreamFault{})
 				t.Cleanup(func() { _ = fl.Close() })
 				return fl, dial
 			},
@@ -1457,7 +1456,7 @@ func TestLoopbackOracleListenerSetDeadline(t *testing.T) {
 			name: "FaultListenerPipe",
 			open: func(t *testing.T) (deadlineListener, func(ctx context.Context) (net.Conn, error)) {
 				raw := wiretest.NewPipeListener()
-				fl := wrap.WrapListener(raw, wrap.StreamFault{})
+				fl := wiretest.WrapListener(raw, wiretest.StreamFault{})
 				t.Cleanup(func() { _ = fl.Close() })
 				return fl, func(ctx context.Context) (net.Conn, error) {
 					return fl.DialContext(ctx, "pipe", "")
@@ -1468,7 +1467,7 @@ func TestLoopbackOracleListenerSetDeadline(t *testing.T) {
 			name: "FaultListenerNetStream",
 			open: func(t *testing.T) (deadlineListener, func(ctx context.Context) (net.Conn, error)) {
 				raw, dial := openNetStream(t)
-				fl := wrap.WrapListener(raw, wrap.StreamFault{})
+				fl := wiretest.WrapListener(raw, wiretest.StreamFault{})
 				t.Cleanup(func() { _ = fl.Close() })
 				return fl, dial
 			},

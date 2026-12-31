@@ -7,9 +7,9 @@ import (
 	"github.com/amikai/antlion/wiretest/explore"
 )
 
-func ExampleExplore() {
+func ExampleRun() {
 	var t testing.T
-	rep := explore.Explore(&t, func(x *explore.T) {
+	rep := explore.Run(&t, func(x *explore.T) {
 		recovered := x.Goal("recovered-from-fault")
 
 		written := false

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func TestSynctestAgentDelayAndCloseCancelsDelay(t *testing.T) {
@@ -298,7 +297,7 @@ func TestSynctestWireFaultRetryAndMTU(t *testing.T) {
 		srvConn, cliConn := wiretest.NewPacketPair(16101, 16102)
 		defer cliConn.Close()
 
-		faulty := wrap.WrapPacketConn(srvConn, wrap.PacketFault{
+		faulty := wiretest.WrapPacketConn(srvConn, wiretest.PacketFault{
 			DropFirst: 1,
 			Delay:     30 * time.Millisecond,
 			Direction: wiretest.DirInbound,
@@ -348,7 +347,7 @@ func TestSynctestWireFaultRetryAndMTU(t *testing.T) {
 			t.Fatalf("retry GET response = (%+v, %v)", resp, err)
 		}
 
-		faulty.SetFault(wrap.PacketFault{
+		faulty.SetFault(wiretest.PacketFault{
 			TruncateAt: 12,
 			Direction:  wiretest.DirInbound,
 		})
@@ -370,7 +369,7 @@ func TestSynctestWireFaultRetryAndMTU(t *testing.T) {
 			t.Fatalf("truncated SET err = %v, want os.ErrDeadlineExceeded", err)
 		}
 
-		faulty.SetFault(wrap.PacketFault{})
+		faulty.SetFault(wiretest.PacketFault{})
 		if _, err := cliConn.Write(getWire); err != nil {
 			t.Fatal(err)
 		}

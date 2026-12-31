@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 	chclient "github.com/jpillora/chisel/client"
 	chserver "github.com/jpillora/chisel/server"
 	"github.com/stretchr/testify/assert"
@@ -126,13 +125,13 @@ func startClient(t *testing.T, cfg *chclient.Config) (*chclient.Client, <-chan e
 	return c, exited
 }
 
-func dialTCP(ctx context.Context, network, addr string) (*wrap.Conn, error) {
+func dialTCP(ctx context.Context, network, addr string) (*wiretest.FaultConn, error) {
 	var d net.Dialer
 	c, err := d.DialContext(ctx, network, addr)
 	if err != nil {
 		return nil, err
 	}
-	return wrap.WrapConn(c, wrap.StreamFault{}), nil
+	return wiretest.WrapConn(c, wiretest.StreamFault{}), nil
 }
 
 // README, Features: "Client auto-reconnects with exponential backoff". The help
@@ -148,7 +147,7 @@ func TestClientSurvivesLostConnection(t *testing.T) {
 		t.Run(network, func(t *testing.T) {
 			_, url := startServer(t, &chserver.Config{})
 			port := freePort(t, network)
-			links := make(chan *wrap.Conn, 100)
+			links := make(chan *wiretest.FaultConn, 100)
 			c, exited := startClient(t, &chclient.Config{
 				Server:  url,
 				Remotes: []string{"127.0.0.1:" + port + ":" + startEcho(t, network) + "/" + network},
@@ -192,7 +191,7 @@ func TestNewTunnelWaitsForReconnect(t *testing.T) {
 	skipUpstreamBug(t, "https://github.com/jpillora/chisel/issues/638", "local connections made while the client reconnects are closed at once")
 	_, url := startServer(t, &chserver.Config{})
 	port := freePort(t, "tcp")
-	links := make(chan *wrap.Conn, 100)
+	links := make(chan *wiretest.FaultConn, 100)
 	outage := make(chan struct{})
 	redialing := make(chan struct{}, 100)
 	var dials atomic.Int64
@@ -229,7 +228,7 @@ func TestNewTunnelWaitsForReconnect(t *testing.T) {
 // silentAfterUpgrade lets the WebSocket upgrade through. From the client's
 // second write on, which starts the SSH handshake, nothing arrives any more.
 type silentAfterUpgrade struct {
-	*wrap.Conn
+	*wiretest.FaultConn
 	writes atomic.Int64
 }
 
@@ -237,7 +236,7 @@ func (c *silentAfterUpgrade) Write(b []byte) (int, error) {
 	if c.writes.Add(1) == 2 {
 		c.Stall(wiretest.DirInbound, true)
 	}
-	return c.Conn.Write(b)
+	return c.FaultConn.Write(b)
 }
 
 // README, "Tuning with environment variables": SSH_TIMEOUT, client, 30s, "ssh
@@ -264,7 +263,7 @@ func TestSSHHandshakeTimeout(t *testing.T) {
 			if dials.Add(1) > 1 {
 				return link, nil // only the first connection goes silent
 			}
-			first := &silentAfterUpgrade{Conn: link}
+			first := &silentAfterUpgrade{FaultConn: link}
 			silent <- first
 			return first, nil
 		},

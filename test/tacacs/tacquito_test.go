@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/amikai/antlion/tacacstest"
-	"github.com/amikai/antlion/wiretest/wrap"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func TestTacquitoClientInterop(t *testing.T) {
@@ -20,7 +20,7 @@ func TestTacquitoClientInterop(t *testing.T) {
 
 		rawLn, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
-		segLn := wrap.WrapListener(rawLn, wrap.StreamFault{
+		segLn := wiretest.WrapListener(rawLn, wiretest.StreamFault{
 			MaxSegment: 3,
 			Delay:      time.Millisecond,
 		})

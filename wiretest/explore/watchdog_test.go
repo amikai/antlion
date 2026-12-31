@@ -126,7 +126,7 @@ func TestWatchdogDetectsUnbubbledChanAndSyncMutexStallsCleanly(t *testing.T) {
 	})
 
 	t.Run("multi_minute_virtual_sleeps_cause_zero_false_positives", func(t *testing.T) {
-		explore.Explore(t, func(x *explore.T) {
+		explore.Run(t, func(x *explore.T) {
 			if x.Fault("retry") {
 				time.Sleep(30 * time.Minute)
 			}
@@ -225,7 +225,7 @@ func TestWatchdogUnrecoverableStallAndNativeDeadlockSubprocess(t *testing.T) {
 	case "unrecoverable_stall":
 		var mu sync.Mutex
 		mu.Lock()
-		explore.Explore(t, func(x *explore.T) {
+		explore.Run(t, func(x *explore.T) {
 			if x.Fault("wedge") {
 				mu.Lock()
 			}
@@ -233,7 +233,7 @@ func TestWatchdogUnrecoverableStallAndNativeDeadlockSubprocess(t *testing.T) {
 		return
 
 	case "native_deadlock":
-		explore.Explore(t, func(x *explore.T) {
+		explore.Run(t, func(x *explore.T) {
 			if x.Fault("deadlock-trigger") {
 				ch := make(chan struct{})
 				<-ch

@@ -4,7 +4,7 @@
 //
 // # Bounded fault exploration
 //
-// [Explore] executes a scenario callback repeatedly across a 0-fault baseline
+// [Run] executes a scenario callback repeatedly across a 0-fault baseline
 // run, all discovered 1-fault plans, and up to [DefaultMaxFaults] (2) faults per
 // plan. Each iteration runs inside an isolated [testing/synctest.Test] bubble
 // by default (or on the real clock when [WithRealTime] is passed) and receives
@@ -35,7 +35,7 @@
 //     via [wiretest.StreamListener.AddConnHook].
 //   - [T.WrapConn] and [T.WrapListener] explore per-transfer Read and Write
 //     faults while forwarding [FaultControl] controls and virtual DialContext
-//     methods. Plain [net.Conn] values are wrapped with [wrap.WrapConn].
+//     methods. Plain [net.Conn] values are wrapped with [wiretest.WrapConn].
 //     [T.WrapDialContext] explores client dial failures and optional stream
 //     faults on established connections.
 //   - [T.Op], [T.RunOp], [T.BeginOp], [T.FailBefore], and [T.FailAfter] split
@@ -78,7 +78,7 @@
 //
 // Blocking inside a [testing/synctest] bubble on a contended [sync.Mutex], an
 // unbubbled channel, or an infinite loop is not durably blocking: virtual time
-// freezes and native synctest deadlock detection cannot trigger. [Explore] and
+// freezes and native synctest deadlock detection cannot trigger. [Run] and
 // [Check] monitor an atomic progress counter from a real-time timer goroutine
 // outside the bubble (configurable via [WithStallTimeout] or [StallEnvVar],
 // "WIRETEST_EXPLORE_STALL"). When progress stalls, the watchdog snapshots

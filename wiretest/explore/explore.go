@@ -83,7 +83,7 @@ func defaultConfig() config {
 	}
 }
 
-// Option configures [Explore], [Replay], and [Check].
+// Option configures [Run], [Replay], and [Check].
 type Option struct {
 	apply func(*config)
 }
@@ -410,7 +410,7 @@ func formatShortLoc(file string, line int) string {
 	return fmt.Sprintf("%s:%d", filepath.Base(file), line)
 }
 
-// Report summarizes a completed [Explore], [Replay], or [Check] execution.
+// Report summarizes a completed [Run], [Replay], or [Check] execution.
 type Report struct {
 	Runs            int
 	FaultPlans      int
@@ -421,11 +421,11 @@ type Report struct {
 	Sometimes       map[string]SometimesStat
 }
 
-// Explore systematically runs fn across bounded fault plans (or replays one
+// Run systematically runs fn across bounded fault plans (or replays one
 // plan when configured via [WithReplay], [WithReplayPlan], or [ReplayEnvVar]).
-// On failure, Explore calls t.Fatalf with caller file:line traces and a
+// On failure, Run calls t.Fatalf with caller file:line traces and a
 // single-line replay command.
-func Explore(t *testing.T, fn func(x *T), opts ...Option) *Report {
+func Run(t *testing.T, fn func(x *T), opts ...Option) *Report {
 	t.Helper()
 	rep, err := Check(t, fn, opts...)
 	if err != nil {
@@ -455,7 +455,7 @@ func Replay(t *testing.T, plan string, fn func(x *T), opts ...Option) *Report {
 	return rep
 }
 
-// Check executes the same exploration or replay as [Explore] and returns
+// Check executes the same exploration or replay as [Run] and returns
 // (*Report, error) without marking the outer t as failed when an iteration
 // fails through [*T], panics, deadlocks, misses a [T.Sometimes] or [T.Goal]
 // assertion, reaches zero fault points, leaves a replay step unfired, or trips
@@ -768,7 +768,7 @@ func (g *hostStateGuard) ensureParallelAllowedLocked() {
 	g.checkedOnce = true
 }
 
-// T is the per-iteration handle passed to [Explore], [Replay], and [Check]
+// T is the per-iteration handle passed to [Run], [Replay], and [Check]
 // callbacks. T implements [testing.TB] inside the active iteration.
 type T struct {
 	embeddedTB

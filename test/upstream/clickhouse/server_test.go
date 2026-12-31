@@ -9,7 +9,6 @@ import (
 	"github.com/ClickHouse/ch-go/proto"
 	chproto "github.com/ClickHouse/clickhouse-go/v2/lib/proto"
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 const revision = chproto.DBMS_TCP_PROTOCOL_VERSION
@@ -24,7 +23,7 @@ type server struct {
 	mu      sync.Mutex
 	closed  bool
 	stalled bool
-	conns   map[*wrap.Conn]struct{}
+	conns   map[*wiretest.StreamConn]struct{}
 
 	// answer is what follows the header of a SELECT: the rows and the end of the
 	// stream, unless a test sets it.
@@ -32,7 +31,7 @@ type server struct {
 }
 
 func newServer(ln net.Listener) *server {
-	s := &server{conns: make(map[*wrap.Conn]struct{})}
+	s := &server{conns: make(map[*wiretest.StreamConn]struct{})}
 	s.answer = func(out *proto.Buffer) {
 		putBlock(out, chproto.ServerData, 1, 2, 3)
 		endOfStream(out)
@@ -43,26 +42,26 @@ func newServer(ln net.Listener) *server {
 			if err != nil {
 				return
 			}
-			fc := wrap.WrapConn(conn, wrap.StreamFault{})
+			sc := conn.(*wiretest.StreamConn)
 			s.mu.Lock()
 			if s.closed {
 				s.mu.Unlock()
-				_ = fc.Close()
+				_ = sc.Close()
 				return
 			}
 			if s.stalled {
-				fc.Stall(wiretest.DirInbound, true)
+				sc.Stall(wiretest.DirInbound, true)
 			}
-			s.conns[fc] = struct{}{}
+			s.conns[sc] = struct{}{}
 			s.mu.Unlock()
 			go func() {
 				defer func() {
 					s.mu.Lock()
-					delete(s.conns, fc)
+					delete(s.conns, sc)
 					s.mu.Unlock()
-					fc.Close()
+					sc.Close()
 				}()
-				_ = s.handle(fc)
+				_ = s.handle(sc)
 			}()
 		}
 	}()
@@ -81,7 +80,7 @@ func (s *server) setStalled(on bool) {
 func (s *server) Close() {
 	s.mu.Lock()
 	s.closed = true
-	conns := make([]*wrap.Conn, 0, len(s.conns))
+	conns := make([]*wiretest.StreamConn, 0, len(s.conns))
 	for fc := range s.conns {
 		conns = append(conns, fc)
 	}

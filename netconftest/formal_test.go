@@ -24,7 +24,6 @@ import (
 
 	"github.com/amikai/antlion/internal/lock"
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 const (
@@ -1336,13 +1335,13 @@ func (ch *virtualDelayChannel) Stderr() io.ReadWriter                          {
 
 type deferredFaultListener struct {
 	*wiretest.PipeListener
-	accepted chan *wrap.Conn
+	accepted chan *wiretest.FaultConn
 }
 
 func newDeferredFaultListener() *deferredFaultListener {
 	return &deferredFaultListener{
 		PipeListener: wiretest.NewPipeListener(),
-		accepted:     make(chan *wrap.Conn, 1),
+		accepted:     make(chan *wiretest.FaultConn, 1),
 	}
 }
 
@@ -1351,12 +1350,12 @@ func (l *deferredFaultListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	fc := wrap.WrapConn(c, wrap.StreamFault{})
+	fc := wiretest.WrapConn(c, wiretest.StreamFault{})
 	l.accepted <- fc
 	return fc, nil
 }
 
-func dialSynctestNETCONF(t *testing.T, ln *deferredFaultListener, srv *Server) (ssh.Channel, *framer, *wrap.Conn) {
+func dialSynctestNETCONF(t *testing.T, ln *deferredFaultListener, srv *Server) (ssh.Channel, *framer, *wiretest.FaultConn) {
 	t.Helper()
 	rawConn, err := ln.DialContext(t.Context(), "tcp", srv.Addr)
 	if err != nil {
@@ -1647,7 +1646,7 @@ func TestFormalSessionConcurrencyInvariants(t *testing.T) {
 				}()
 				synctest.Wait()
 
-				fc.SetFault(wrap.StreamFault{
+				fc.SetFault(wiretest.StreamFault{
 					Delay:     5 * time.Millisecond,
 					Direction: wiretest.DirOutbound,
 				})
@@ -1718,7 +1717,7 @@ func TestFormalSessionConcurrencyInvariants(t *testing.T) {
 				}()
 				synctest.Wait()
 
-				fc.SetFault(wrap.StreamFault{
+				fc.SetFault(wiretest.StreamFault{
 					Delay:     5 * time.Millisecond,
 					Direction: wiretest.DirOutbound,
 				})
@@ -1789,7 +1788,7 @@ func TestFormalSessionConcurrencyInvariants(t *testing.T) {
 				}()
 				synctest.Wait()
 
-				fc.SetFault(wrap.StreamFault{
+				fc.SetFault(wiretest.StreamFault{
 					Delay:     5 * time.Millisecond,
 					Direction: wiretest.DirOutbound,
 				})

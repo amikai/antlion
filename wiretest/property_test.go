@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 type actionReader struct {
@@ -683,13 +682,13 @@ type fpktAction struct {
 	payloadLen int
 	bufLen     int
 	readWindow time.Duration
-	fault      wrap.PacketFault
+	fault      wiretest.PacketFault
 	dlMode     deadlineMode
 	dur        time.Duration
 }
 
-func decodePacketFault(r *actionReader, exact bool) wrap.PacketFault {
-	f := wrap.PacketFault{Direction: wiretest.Direction(r.intN(3)), Seed: r.u64()}
+func decodePacketFault(r *actionReader, exact bool) wiretest.PacketFault {
+	f := wiretest.PacketFault{Direction: wiretest.Direction(r.intN(3)), Seed: r.u64()}
 	if r.intN(5) >= 2 {
 		f.Delay = r.ms(1, 24)
 	}
@@ -768,7 +767,7 @@ func decodeFaultPacketOps(data []byte, exact bool) []fpktAction {
 type fpktModel struct {
 	gate                  modelGate
 	underlyingClosed      bool
-	fault                 wrap.PacketFault
+	fault                 wiretest.PacketFault
 	inDropped, outDropped int
 	delivered             int
 	readDL, writeDL       time.Time
@@ -914,7 +913,7 @@ func runFaultPacketConnOracle(actions []fpktAction, exact bool) (fpktTrace, erro
 		srv, cli := wiretest.NewPacketPair(22001, 22002)
 		closeSentinel := errors.New("fpkt-close-err")
 		spy := &closeSpyPacketConn{PacketConn: cli, closeErr: closeSentinel}
-		faulty := wrap.WrapPacketConn(spy, wrap.PacketFault{})
+		faulty := wiretest.WrapPacketConn(spy, wiretest.PacketFault{})
 		epoch := time.Now()
 
 		var peerMu sync.Mutex
@@ -1169,13 +1168,13 @@ type fconnAction struct {
 	payloadLen int
 	bufLen     int
 	readWindow time.Duration
-	fault      wrap.StreamFault
+	fault      wiretest.StreamFault
 	dlMode     deadlineMode
 	dur        time.Duration
 }
 
-func decodeStreamFault(r *actionReader, exact bool) wrap.StreamFault {
-	f := wrap.StreamFault{Direction: wiretest.Direction(r.intN(3)), Seed: r.u64()}
+func decodeStreamFault(r *actionReader, exact bool) wiretest.StreamFault {
+	f := wiretest.StreamFault{Direction: wiretest.Direction(r.intN(3)), Seed: r.u64()}
 	if r.intN(5) >= 2 {
 		f.Delay = r.ms(1, 20)
 	}
@@ -1250,7 +1249,7 @@ func decodeFaultConnOps(data []byte, exact bool) []fconnAction {
 type fconnModel struct {
 	gate             modelGate
 	underlyingClosed bool
-	fault            wrap.StreamFault
+	fault            wiretest.StreamFault
 	transferred      int64
 	readDL, writeDL  time.Time
 	pending          []byte
@@ -1443,7 +1442,7 @@ func runFaultConnOracle(actions []fconnAction, exact bool) (fconnTrace, error) {
 		peer, local := net.Pipe()
 		closeSentinel := errors.New("fconn-close-err")
 		spy := &closeSpyConn{Conn: local, closeErr: closeSentinel}
-		faulty := wrap.WrapConn(spy, wrap.StreamFault{})
+		faulty := wiretest.WrapConn(spy, wiretest.StreamFault{})
 		sp := startStreamPeer(peer, len(actions)+4)
 		epoch := time.Now()
 		defer func() {
@@ -1611,11 +1610,11 @@ const (
 type lnAction struct {
 	kind  lnOpKind
 	dur   time.Duration
-	fault wrap.StreamFault
+	fault wiretest.StreamFault
 }
 
-func decodeListenerFault(r *actionReader) wrap.StreamFault {
-	f := wrap.StreamFault{Direction: wiretest.DirOutbound, Seed: r.u64()}
+func decodeListenerFault(r *actionReader) wiretest.StreamFault {
+	f := wiretest.StreamFault{Direction: wiretest.DirOutbound, Seed: r.u64()}
 	if r.bool() {
 		f.Delay = r.ms(1, 8)
 	}
@@ -1678,7 +1677,7 @@ func verifyPairBijection(req reqFn, id int, cliConn, srvConn net.Conn) {
 	req(rErr == nil && err == nil && got == want, "pair %d: bijection token=%x want=%x rErr=%v wErr=%v", id, got, want, rErr, err)
 }
 
-func verifyConnIsolation(req reqFn, id int, cliConn, srvConn net.Conn, fault wrap.StreamFault) {
+func verifyConnIsolation(req reqFn, id int, cliConn, srvConn net.Conn, fault wiretest.StreamFault) {
 	if fault.DisconnectAfterBytes <= 0 {
 		verifyPairBijection(req, id+10000, cliConn, srvConn)
 		return
@@ -1758,19 +1757,19 @@ func runListenerOracle(actions []lnAction, wrapFault bool) error {
 		type acceptedPair struct {
 			id               int
 			cliConn, srvConn net.Conn
-			fault            wrap.StreamFault
+			fault            wiretest.StreamFault
 		}
 
 		raw := wiretest.NewPipeListener()
 		closeSentinel := errors.New("ln-close-err")
 		var spy *closeSpyListener
-		var fl *wrap.Listener
+		var fl *wiretest.FaultListener
 		var ln dialerListener = raw
-		var curFault wrap.StreamFault
+		var curFault wiretest.StreamFault
 		if wrapFault {
-			curFault = wrap.StreamFault{Direction: wiretest.DirOutbound, MaxSegment: 3, DisconnectAfterBytes: 6, Seed: 17}
+			curFault = wiretest.StreamFault{Direction: wiretest.DirOutbound, MaxSegment: 3, DisconnectAfterBytes: 6, Seed: 17}
 			spy = &closeSpyListener{Listener: raw, closeErr: closeSentinel}
-			fl = wrap.WrapListener(spy, curFault)
+			fl = wiretest.WrapListener(spy, curFault)
 			ln = fl
 		}
 
@@ -1948,7 +1947,7 @@ func runListenerOracle(actions []lnAction, wrapFault bool) error {
 }
 
 func runFaultListenerTiming(seed uint64, connCount int) ([][]time.Duration, error) {
-	ln := wrap.WrapListener(wiretest.NewPipeListener(), wrap.StreamFault{
+	ln := wiretest.WrapListener(wiretest.NewPipeListener(), wiretest.StreamFault{
 		Delay: 2 * time.Millisecond, Jitter: 50 * time.Millisecond, MaxSegment: 4, Direction: wiretest.DirOutbound, Seed: seed,
 	})
 	defer ln.Close()

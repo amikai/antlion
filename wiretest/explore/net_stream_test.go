@@ -24,7 +24,6 @@ import (
 	"github.com/amikai/antlion/snmptest"
 	"github.com/amikai/antlion/wiretest"
 	"github.com/amikai/antlion/wiretest/explore"
-	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func TestModbusTCPFailBeforeVsFailAfterAndArmedConnDrop(t *testing.T) {
@@ -194,7 +193,7 @@ func TestModbusTCPFailBeforeVsFailAfterAndArmedConnDrop(t *testing.T) {
 		t.Fatalf("replay = (runs=%d, err=%v), want 1 failing run", repReplay.Runs, errReplay)
 	}
 
-	repFixed := explore.Explore(t, func(x *explore.T) {
+	repFixed := explore.Run(t, func(x *explore.T) {
 		runScenario(x, true)
 	})
 	if repFixed.Sometimes["modbus-write-fail-before"].TrueCount == 0 ||
@@ -340,7 +339,7 @@ func TestSNMPUDPFailBeforeVsFailAfterAndDropReplyPacketDedup(t *testing.T) {
 			replySites, expErr.Failures[0].Trace)
 	}
 
-	rep := explore.Explore(t, func(x *explore.T) {
+	rep := explore.Run(t, func(x *explore.T) {
 		runSNMP(x, true)
 	})
 	if rep.Sometimes["snmp-reconciled-after-reply-loss"].TrueCount == 0 {
@@ -485,7 +484,7 @@ func TestDNSTestUDPToTCPFallbackRetryOnlySecondFault(t *testing.T) {
 		t.Fatalf("failPlan = %s, want retry-only tcp accept reset step", failPlan)
 	}
 
-	rep := explore.Explore(t, func(x *explore.T) {
+	rep := explore.Run(t, func(x *explore.T) {
 		runDNS(x, 2)
 	})
 	if rep.Sometimes["dns-tcp-fallback-after-reset"].TrueCount == 0 {
@@ -653,7 +652,7 @@ func TestCustomBatchServerCatchesInjectedTwoFaultRetryBug(t *testing.T) {
 		}
 	}
 
-	explore.Explore(t, func(x *explore.T) {
+	explore.Run(t, func(x *explore.T) {
 		runBatchScenario(x, false)
 	}, explore.WithMaxFaults(1))
 
@@ -676,7 +675,7 @@ func TestCustomBatchServerCatchesInjectedTwoFaultRetryBug(t *testing.T) {
 		t.Fatalf("WithReplayPlan(%s) = (runs=%d, err=%v), want 1 failing run", f.Plan, repReplay.Runs, errReplay)
 	}
 
-	explore.Explore(t, func(x *explore.T) {
+	explore.Run(t, func(x *explore.T) {
 		runBatchScenario(x, true)
 	}, explore.WithMaxFaults(2))
 }
@@ -690,7 +689,7 @@ func TestPacketAcceptStreamAndDialFaultVariants(t *testing.T) {
 	}()
 
 	t.Run("udp_packet_variants_and_custom_site", func(t *testing.T) {
-		rep := explore.Explore(t, func(x *explore.T) {
+		rep := explore.Run(t, func(x *explore.T) {
 			vnet := wiretest.NewNet(1)
 			x.Cleanup(func() { _ = vnet.Close() })
 
@@ -749,7 +748,7 @@ func TestPacketAcceptStreamAndDialFaultVariants(t *testing.T) {
 	})
 
 	t.Run("listener_accept_variants_track_lifo_and_standalone_pipe", func(t *testing.T) {
-		rep := explore.Explore(t, func(x *explore.T) {
+		rep := explore.Run(t, func(x *explore.T) {
 			vnet := wiretest.NewNet(1)
 			x.Cleanup(func() { _ = vnet.Close() })
 
@@ -809,7 +808,7 @@ func TestPacketAcceptStreamAndDialFaultVariants(t *testing.T) {
 			t.Fatalf("Accept FaultPlans = %d, want 5", rep.FaultPlans)
 		}
 
-		explore.Explore(t, func(x *explore.T) {
+		explore.Run(t, func(x *explore.T) {
 			pipeLn := wiretest.NewPipeListener()
 			wrappedLn := x.WrapListener(pipeLn, "pipe:srv", explore.WithWriteFaults())
 			x.Cleanup(func() { _ = wrappedLn.Close() })
@@ -850,7 +849,7 @@ func TestPacketAcceptStreamAndDialFaultVariants(t *testing.T) {
 		customErr := errors.New("custom stream failure")
 		customDialErr := errors.New("custom dial failure")
 
-		rep := explore.Explore(t, func(x *explore.T) {
+		rep := explore.Run(t, func(x *explore.T) {
 			vnet := wiretest.NewNet(1)
 			x.Cleanup(func() { _ = vnet.Close() })
 
@@ -979,7 +978,7 @@ func TestConnSerializesConcurrentDirectionalTransfers(t *testing.T) {
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wrap.WrapConn(cli, wrap.StreamFault{
+			fc := wiretest.WrapConn(cli, wiretest.StreamFault{
 				Delay:     20 * time.Millisecond,
 				Direction: wiretest.DirOutbound,
 			})
@@ -1077,7 +1076,7 @@ func TestConnSerializesConcurrentDirectionalTransfers(t *testing.T) {
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wrap.WrapConn(cli, wrap.StreamFault{
+			fc := wiretest.WrapConn(cli, wiretest.StreamFault{
 				Delay:     50 * time.Millisecond,
 				Direction: wiretest.DirOutbound,
 			})
@@ -1204,7 +1203,7 @@ func TestDropReplyQueuesOnWrappedConnAndRejectsUnwrappedOverlap(t *testing.T) {
 	}()
 
 	t.Run("pipelined_reply_drops_on_wrapped_listener_drain_fifo", func(t *testing.T) {
-		rep := explore.Explore(t, func(x *explore.T) {
+		rep := explore.Run(t, func(x *explore.T) {
 			pipeLn := wiretest.NewPipeListener()
 			wrappedLn := x.WrapListener(pipeLn, "srv:write", explore.WithWriteFaults(explore.TransferDropSilent()))
 			x.Cleanup(func() { _ = wrappedLn.Close() })
@@ -1429,7 +1428,7 @@ func TestUnwrappedConnSingleDropLifetimeAndLateWrapConnNoDoubleDrop(t *testing.T
 
 	t.Run("wrapped_persistent_conn_explores_two_fault_drop_silent_retries", func(t *testing.T) {
 		var executedPlans []string
-		explore.Explore(t, func(x *explore.T) {
+		explore.Run(t, func(x *explore.T) {
 			executedPlans = append(executedPlans, x.Plan().String())
 			vnet := wiretest.NewNet(1)
 			x.Cleanup(func() { _ = vnet.Close() })
@@ -1574,7 +1573,7 @@ func TestConnDisarmsUnconsumedDropNextOnTimeoutAndEOF(t *testing.T) {
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wrap.WrapConn(cli, wrap.StreamFault{})
+			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
 			ec := x.WrapConn(fc, "cli:write", explore.WithWriteFaults(explore.TransferDropSilent()))
 
 			fc.Stall(wiretest.DirOutbound, true)
@@ -1613,7 +1612,7 @@ func TestDeadConnTransitionsStateAndStopsProposingTransferFaults(t *testing.T) {
 
 	t.Run("write_disconnect_stops_subsequent_transfer_fault_discovery", func(t *testing.T) {
 		var executedPlans []string
-		explore.Explore(t, func(x *explore.T) {
+		explore.Run(t, func(x *explore.T) {
 			executedPlans = append(executedPlans, x.Plan().String())
 			srv, cli := wiretest.NewPipePair()
 			x.Cleanup(func() {
@@ -1637,7 +1636,7 @@ func TestDeadConnTransitionsStateAndStopsProposingTransferFaults(t *testing.T) {
 
 	t.Run("read_disconnect_stops_subsequent_transfer_fault_discovery", func(t *testing.T) {
 		var executedPlans []string
-		explore.Explore(t, func(x *explore.T) {
+		explore.Run(t, func(x *explore.T) {
 			executedPlans = append(executedPlans, x.Plan().String())
 			srv, cli := wiretest.NewPipePair()
 			x.Cleanup(func() {
@@ -1667,7 +1666,7 @@ func TestDeadConnTransitionsStateAndStopsProposingTransferFaults(t *testing.T) {
 
 	t.Run("drop_reply_conn_disconnect_stops_subsequent_wrapped_write_fault_discovery", func(t *testing.T) {
 		var executedPlans []string
-		explore.Explore(t, func(x *explore.T) {
+		explore.Run(t, func(x *explore.T) {
 			executedPlans = append(executedPlans, x.Plan().String())
 			vnet := wiretest.NewNet(1)
 			x.Cleanup(func() { _ = vnet.Close() })
@@ -1709,7 +1708,7 @@ func TestDeadConnTransitionsStateAndStopsProposingTransferFaults(t *testing.T) {
 
 	t.Run("accept_reset_and_close_with_wrap_listener_do_not_propose_stream_faults", func(t *testing.T) {
 		var executedPlans []string
-		rep := explore.Explore(t, func(x *explore.T) {
+		rep := explore.Run(t, func(x *explore.T) {
 			executedPlans = append(executedPlans, x.Plan().String())
 			vnet := wiretest.NewNet(1)
 			x.Cleanup(func() { _ = vnet.Close() })
@@ -1754,7 +1753,7 @@ func TestWithPacketServersBracketsIPv6Hosts(t *testing.T) {
 	}()
 
 	var executedPlans []string
-	explore.Explore(t, func(x *explore.T) {
+	explore.Run(t, func(x *explore.T) {
 		executedPlans = append(executedPlans, x.Plan().String())
 		vnet := wiretest.NewNet(1)
 		x.Cleanup(func() { _ = vnet.Close() })
@@ -1823,7 +1822,7 @@ func TestRewrappedConnSharesDirectionalSerialization(t *testing.T) {
 			_ = srv.Close()
 			_ = cli.Close()
 		})
-		fc := wrap.WrapConn(cli, wrap.StreamFault{
+		fc := wiretest.WrapConn(cli, wiretest.StreamFault{
 			Delay:     time.Second,
 			Direction: wiretest.DirOutbound,
 		})
@@ -1860,7 +1859,7 @@ func TestRewrappedConnSharesDirectionalSerialization(t *testing.T) {
 			_ = srv.Close()
 			_ = cli.Close()
 		})
-		fc := wrap.WrapConn(cli, wrap.StreamFault{})
+		fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
 		first := x.WrapConn(fc, "first:in", explore.WithWriteFaults(), explore.WithReadFaults(explore.TransferDropSilent()))
 		second := x.WrapConn(first, "second:in", explore.WithWriteFaults(), explore.WithReadFaults(explore.TransferDropSilent()))
 
@@ -1916,7 +1915,7 @@ func TestDirectWrapConnBeforeFirstWritePreservesPendingReplyDrop(t *testing.T) {
 
 	t.Run("direct_wrap_after_drop_reply_does_not_double_count_or_overwrite", func(t *testing.T) {
 		var executedPlans []string
-		explore.Explore(t, func(x *explore.T) {
+		explore.Run(t, func(x *explore.T) {
 			executedPlans = append(executedPlans, x.Plan().String())
 			vnet := wiretest.NewNet(1)
 			x.Cleanup(func() { _ = vnet.Close() })
@@ -2068,7 +2067,7 @@ func TestStreamFaultsOnlyCreditEffectiveInjections(t *testing.T) {
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wrap.WrapConn(cli, wrap.StreamFault{
+			fc := wiretest.WrapConn(cli, wiretest.StreamFault{
 				DisconnectAfterBytes: 1,
 				Direction:            wiretest.DirOutbound,
 			})
@@ -2088,14 +2087,14 @@ func TestStreamFaultsOnlyCreditEffectiveInjections(t *testing.T) {
 		}
 
 		var executedPlans []string
-		explore.Explore(t, func(x *explore.T) {
+		explore.Run(t, func(x *explore.T) {
 			executedPlans = append(executedPlans, x.Plan().String())
 			srv, cli := wiretest.NewPipePair()
 			x.Cleanup(func() {
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wrap.WrapConn(cli, wrap.StreamFault{
+			fc := wiretest.WrapConn(cli, wiretest.StreamFault{
 				DisconnectAfterBytes: 1,
 				Direction:            wiretest.DirOutbound,
 			})
@@ -2104,7 +2103,7 @@ func TestStreamFaultsOnlyCreditEffectiveInjections(t *testing.T) {
 			_, _ = ec.Write([]byte("B"))
 		}, explore.WithMaxFaults(1))
 		if slices.Contains(executedPlans, "write@2=reset") {
-			t.Fatalf("Explore discovered write@2=reset on disconnected transport: %v", executedPlans)
+			t.Fatalf("Run discovered write@2=reset on disconnected transport: %v", executedPlans)
 		}
 	})
 }
@@ -2124,7 +2123,7 @@ func TestReadCloseProbePreservesCallerInboundFailAndFailStaysDirectional(t *test
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wrap.WrapConn(cli, wrap.StreamFault{})
+			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
 			fc.Fail(wiretest.DirInbound, io.EOF)
 			if _, wErr := srv.Write([]byte("DATA")); wErr != nil {
 				x.Fatalf("srv Write: %v", wErr)
@@ -2188,7 +2187,7 @@ func TestReadCloseProbePreservesCallerInboundFailAndFailStaysDirectional(t *test
 
 	t.Run("read_drop_silent_credits_on_consumption_for_retry_discovery_and_deadlock_attribution", func(t *testing.T) {
 		var executedPlans []string
-		explore.Explore(t, func(x *explore.T) {
+		explore.Run(t, func(x *explore.T) {
 			executedPlans = append(executedPlans, x.Plan().String())
 			srv, cli := wiretest.NewPipePair()
 			x.Cleanup(func() {
@@ -2227,7 +2226,7 @@ func TestReadCloseProbePreservesCallerInboundFailAndFailStaysDirectional(t *test
 		}, explore.WithMaxFaults(2))
 
 		if !slices.Contains(executedPlans, "cli:read@1=drop-silent,srv:retransmit@1=fault") {
-			t.Fatalf("Explore missed retry-only 2-fault plan after inbound DropSilent; executed=%v", executedPlans)
+			t.Fatalf("Run missed retry-only 2-fault plan after inbound DropSilent; executed=%v", executedPlans)
 		}
 
 		_, err := explore.Check(t, func(x *explore.T) {
@@ -2269,7 +2268,7 @@ func TestReadCloseProbePreservesCallerInboundFailAndFailStaysDirectional(t *test
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wrap.WrapConn(cli, wrap.StreamFault{})
+			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
 			fc.DropNext(wiretest.DirInbound, wiretest.DropReset)
 			_, _ = srv.Write([]byte("DATA"))
 
@@ -2351,7 +2350,7 @@ func TestStreamFaultEdgeCasesFromPR114Review(t *testing.T) {
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wrap.WrapConn(cli, wrap.StreamFault{})
+			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
 			ec := x.WrapConn(fc, "out", explore.WithWriteFaults(explore.TransferDropSilent()))
 
 			fc.Stall(wiretest.DirOutbound, true)
@@ -2390,7 +2389,7 @@ func TestStreamFaultEdgeCasesFromPR114Review(t *testing.T) {
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wrap.WrapConn(cli, wrap.StreamFault{})
+			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
 			ec := x.WrapConn(fc, "out", explore.WithWriteFaults(explore.TransferDropSilent()))
 
 			fc.Stall(wiretest.DirOutbound, true)
@@ -2452,7 +2451,7 @@ func TestStreamFaultEdgeCasesFromPR114Review(t *testing.T) {
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wrap.WrapConn(cli, wrap.StreamFault{})
+			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
 			ec := x.WrapConn(fc, "out",
 				explore.WithWriteFaults(explore.TransferDropSilent()),
 				explore.WithTransferFilter(func(explore.TransferInfo) bool {
@@ -2505,7 +2504,7 @@ func TestStreamFaultEdgeCasesFromPR114Review(t *testing.T) {
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wrap.WrapConn(cli, wrap.StreamFault{})
+			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
 			releaseFilter := make(chan struct{})
 			inFilter := make(chan struct{})
 			first := x.WrapConn(fc, "first",
@@ -2548,13 +2547,13 @@ func TestStreamFaultEdgeCasesFromPR114Review(t *testing.T) {
 
 	t.Run("dynamic_uncomparable_error_value_does_not_panic", func(t *testing.T) {
 		uncompErr := dynamicUncomparableErr{v: []byte("payload")}
-		explore.Explore(t, func(x *explore.T) {
+		explore.Run(t, func(x *explore.T) {
 			srv, cli := wiretest.NewPipePair()
 			x.Cleanup(func() {
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wrap.WrapConn(cli, wrap.StreamFault{})
+			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
 			fc.Fail(wiretest.DirOutbound, uncompErr)
 			ec := x.WrapConn(fc, "out",
 				explore.WithWriteFaults(explore.TransferFail("uncomp", uncompErr)),
@@ -2655,7 +2654,7 @@ func TestStreamFaultEdgeCasesFromPR114Review(t *testing.T) {
 	})
 
 	t.Run("concurrent_writes_same_shared_slice", func(t *testing.T) {
-		explore.Explore(t, func(x *explore.T) {
+		explore.Run(t, func(x *explore.T) {
 			srv, cli := wiretest.NewPipePair()
 			x.Cleanup(func() {
 				_ = srv.Close()
@@ -2705,12 +2704,12 @@ func TestStreamFaultEdgeCasesFromPR114Review(t *testing.T) {
 			vnet := wiretest.NewNet(1)
 			x.Cleanup(func() { _ = vnet.Close() })
 
-			pc := wrap.WrapPacketConn(vnet.MustListenPacket("udp", "10.0.0.1:9601"), wrap.PacketFault{})
+			pc := wiretest.WrapPacketConn(vnet.MustListenPacket("udp", "10.0.0.1:9601"), wiretest.PacketFault{})
 			x.Cleanup(func() { _ = pc.Close() })
 
 			ec := x.WrapConn(pc, "udp-conn")
 			if ec == nil {
-				x.Fatal("WrapConn returned nil for *wrap.PacketConn")
+				x.Fatal("WrapConn returned nil for *wiretest.FaultPacketConn")
 			}
 		})
 	})
@@ -2843,7 +2842,7 @@ func TestTransferPartialResetUsesDisconnectReset(t *testing.T) {
 				_ = c2.Close()
 			})
 			rc := &resettablePipeConn{Conn: c1}
-			fc := wrap.WrapConn(rc, wrap.StreamFault{})
+			fc := wiretest.WrapConn(rc, wiretest.StreamFault{})
 			ec := x.WrapConn(fc, "tcpstyle:write", explore.WithWriteFaults(explore.TransferPartialReset(2)))
 
 			peerCh := make(chan []byte, 1)
@@ -2889,7 +2888,7 @@ func TestWrapConnFaultAttributionSkipsWiretestSubpackages(t *testing.T) {
 			_ = c1.Close()
 			_ = c2.Close()
 		})
-		fc := wrap.WrapConn(c1, wrap.StreamFault{})
+		fc := wiretest.WrapConn(c1, wiretest.StreamFault{})
 		ec := x.WrapConn(fc, "out", explore.WithWriteFaults(explore.TransferReset()))
 		if _, wErr := ec.Write([]byte("HELLO")); wErr != nil {
 			x.Fatalf("write failed: %v", wErr)
@@ -2904,9 +2903,9 @@ func TestWrapConnFaultAttributionSkipsWiretestSubpackages(t *testing.T) {
 	if !strings.HasSuffix(ev.File, "net_stream_test.go") {
 		t.Fatalf("injected fault attributed to %s:%d (%s), want net_stream_test.go", ev.File, ev.Line, ev.Func)
 	}
-	if strings.HasPrefix(ev.Func, "github.com/amikai/antlion/wiretest/wrap.") ||
+	if strings.HasPrefix(ev.Func, "github.com/amikai/antlion/wiretest.") ||
 		strings.HasPrefix(ev.Func, "github.com/amikai/antlion/wiretest/internal/") {
-		t.Fatalf("injected fault blamed internal wiretest subpackage frame %q", ev.Func)
+		t.Fatalf("injected fault blamed internal wiretest frame %q", ev.Func)
 	}
 }
 
@@ -3014,7 +3013,7 @@ func TestWithPacketServersUnspecifiedAndZonedIPv6(t *testing.T) {
 	runUDPExchange := func(t *testing.T, serverAddrs []net.Addr, bindAddr, clientHost, targetAddr string) []string {
 		t.Helper()
 		var executedPlans []string
-		explore.Explore(t, func(x *explore.T) {
+		explore.Run(t, func(x *explore.T) {
 			executedPlans = append(executedPlans, x.Plan().String())
 			vnet := wiretest.NewNet(1)
 			x.Cleanup(func() { _ = vnet.Close() })
@@ -3137,7 +3136,7 @@ func TestExpiredDeadlineTransferDoesNotLeakPendingDropToQueuedCaller(t *testing.
 				releaseFirst: make(chan struct{}),
 				secondData:   []byte("OK"),
 			}
-			fc := wrap.WrapConn(dc, wrap.StreamFault{})
+			fc := wiretest.WrapConn(dc, wiretest.StreamFault{})
 			ec := x.WrapConn(fc, "in",
 				explore.WithWriteFaults(),
 				explore.WithReadFaults(explore.TransferReset()),
@@ -3187,7 +3186,7 @@ func TestExpiredDeadlineTransferDoesNotLeakPendingDropToQueuedCaller(t *testing.
 				_ = srv.Close()
 				_ = cli.Close()
 			})
-			fc := wrap.WrapConn(cli, wrap.StreamFault{})
+			fc := wiretest.WrapConn(cli, wiretest.StreamFault{})
 			ec := x.WrapConn(fc, "out", explore.WithWriteFaults(explore.TransferPartialReset(0)))
 
 			fc.Stall(wiretest.DirOutbound, true)

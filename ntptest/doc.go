@@ -22,10 +22,10 @@
 //
 // # testing/synctest
 //
-// Inside a [testing/synctest] bubble, use the in-memory transports from
-// [github.com/amikai/antlion/wiretest] and fault-injection wrappers from
-// [github.com/amikai/antlion/wiretest/wrap]. Construct a [Server] with
-// [NewUnstartedServer] and assign a UDP endpoint from wiretest.NewNet (via
-// MustListenPacket) or wiretest.NewPacketPair (optionally wrapped with
-// wrap.WrapPacketConn) to [Server.PacketConn] before calling [Server.Start].
+// Inside a [testing/synctest] bubble, use the in-memory transports and
+// fault-injection wrappers from [github.com/amikai/antlion/wiretest].
+// Construct a [Server] with [NewUnstartedServer] and assign a UDP endpoint from
+// wiretest.NewNet (via MustListenPacket) or wiretest.NewPacketPair (optionally
+// wrapped with wiretest.WrapPacketConn) to [Server.PacketConn] before calling
+// [Server.Start].
 package ntptest

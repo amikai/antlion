@@ -9,7 +9,6 @@ import (
 	"golang.org/x/net/nettest"
 
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 )
 
 func makeNetStreamPair(seed uint64, cfg wiretest.StreamConfig) (c1, c2 net.Conn, stop func(), err error) {
@@ -111,8 +110,8 @@ func TestNettestConnConformance(t *testing.T) {
 	t.Run("FaultConn", func(t *testing.T) {
 		nettest.TestConn(t, func() (net.Conn, net.Conn, func(), error) {
 			rawSrv, rawCli := wiretest.NewPipePair()
-			srv := wrap.WrapConn(rawSrv, wrap.StreamFault{})
-			cli := wrap.WrapConn(rawCli, wrap.StreamFault{})
+			srv := wiretest.WrapConn(rawSrv, wiretest.StreamFault{})
+			cli := wiretest.WrapConn(rawCli, wiretest.StreamFault{})
 			stop := func() {
 				_ = cli.Close()
 				_ = srv.Close()
@@ -124,9 +123,9 @@ func TestNettestConnConformance(t *testing.T) {
 	t.Run("FaultConnSegmented", func(t *testing.T) {
 		nettest.TestConn(t, func() (net.Conn, net.Conn, func(), error) {
 			rawSrv, rawCli := wiretest.NewPipePair()
-			fault := wrap.StreamFault{MaxSegment: 97}
-			srv := wrap.WrapConn(rawSrv, fault)
-			cli := wrap.WrapConn(rawCli, fault)
+			fault := wiretest.StreamFault{MaxSegment: 97}
+			srv := wiretest.WrapConn(rawSrv, fault)
+			cli := wiretest.WrapConn(rawCli, fault)
 			stop := func() {
 				_ = cli.Close()
 				_ = srv.Close()

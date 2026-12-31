@@ -1,7 +1,6 @@
-package wrap
+package wiretest
 
 import (
-	"fmt"
 	"math"
 	"math/rand/v2"
 	"net"
@@ -9,11 +8,11 @@ import (
 	"time"
 
 	"github.com/amikai/antlion/internal/lock"
-	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/internal/core"
 	"github.com/amikai/antlion/wiretest/internal/streamctl"
 )
 
-// PacketFault configures deterministic faults for a [PacketConn].
+// PacketFault configures deterministic faults for a [FaultPacketConn].
 type PacketFault struct {
 	// Delay is the fixed delay added to each non-dropped datagram. Delay and
 	// Jitter block the caller synchronously using bubble-local timers, do not
@@ -47,22 +46,23 @@ type PacketFault struct {
 
 	// DisconnectAfter closes the connection after this many delivered
 	// datagrams when positive. Subsequent operations return
-	// [wiretest.ErrDisconnected]. With [wiretest.DirBoth], delivered inbound
-	// and outbound datagrams count toward the same total, and concurrent
-	// [PacketConn.ReadFrom] and [PacketConn.WriteTo] calls may both complete
-	// before disconnect triggers; use [wiretest.DirInbound] or
-	// [wiretest.DirOutbound] for an exact single-direction cutoff.
+	// [ErrDisconnected]. With [DirBoth], delivered inbound and outbound
+	// datagrams count toward the same total, and concurrent
+	// [FaultPacketConn.ReadFrom] and [FaultPacketConn.WriteTo] calls may both
+	// complete before disconnect triggers; use [DirInbound] or [DirOutbound]
+	// for an exact single-direction cutoff.
 	DisconnectAfter int
 
 	// Direction selects which traffic direction this fault affects.
-	Direction wiretest.Direction
+	Direction Direction
 
 	// Seed seeds the deterministic math/rand/v2 PCG generators (separate
 	// streams for inbound and outbound).
 	Seed uint64
 }
 
-// StreamFault configures deterministic faults for a [Conn] or [Listener].
+// StreamFault configures deterministic faults for a [FaultConn] or
+// [FaultListener].
 type StreamFault struct {
 	// Delay is the fixed delay added to each read or write chunk. Delay and
 	// Jitter block the caller synchronously using bubble-local timers, do not
@@ -88,54 +88,31 @@ type StreamFault struct {
 	// MaxSegment caps each read and write chunk to MaxSegment bytes when
 	// positive. Over an unbuffered transport such as [net.Pipe], peers must
 	// read and write concurrently when MaxSegment is set; buffered transports
-	// such as [wiretest.PipeListener] accept up to their read buffer size
-	// before blocking.
+	// such as [PipeListener] accept up to their read buffer size before
+	// blocking.
 	MaxSegment int
 
 	// DisconnectAfterBytes closes the connection after transferring this many
-	// bytes when positive. Subsequent operations return
-	// [wiretest.ErrDisconnected]. Under concurrent [Conn.Read] and [Conn.Write]
-	// with [wiretest.DirBoth], both operations may observe remaining
-	// DisconnectAfterBytes simultaneously; use [wiretest.DirInbound] or
-	// [wiretest.DirOutbound] for an exact single-direction cutoff.
+	// bytes when positive. Subsequent operations return [ErrDisconnected].
+	// Under concurrent [FaultConn.Read] and [FaultConn.Write] with [DirBoth],
+	// both operations may observe remaining DisconnectAfterBytes
+	// simultaneously; use [DirInbound] or [DirOutbound] for an exact
+	// single-direction cutoff.
 	DisconnectAfterBytes int64
 
 	// ResetOnDisconnect aborts the underlying connection with Reset (sending
 	// [syscall.ECONNRESET] and discarding unread peer bytes) instead of Close
 	// when DisconnectAfterBytes triggers, if the underlying Conn implements
-	// Reset() error (such as [wiretest.StreamConn]) or SetLinger(int) error
-	// (such as [*net.TCPConn]). Otherwise it falls back to Close.
+	// Reset() error (such as [StreamConn]) or SetLinger(int) error (such as
+	// [*net.TCPConn]). Otherwise it falls back to Close.
 	ResetOnDisconnect bool
 
 	// Direction selects which traffic direction this fault affects.
-	Direction wiretest.Direction
+	Direction Direction
 
 	// Seed seeds the deterministic math/rand/v2 PCG generators (separate
 	// streams for inbound and outbound).
 	Seed uint64
-}
-
-func validateDirection(d wiretest.Direction) {
-	if d > wiretest.DirOutbound {
-		panic("wiretest: invalid Direction")
-	}
-}
-
-func validateDropAction(a wiretest.DropAction) {
-	if a > wiretest.DropReset {
-		panic("wiretest: invalid DropAction")
-	}
-}
-
-func dirInbound(d wiretest.Direction) bool { return d == wiretest.DirBoth || d == wiretest.DirInbound }
-func dirOutbound(d wiretest.Direction) bool {
-	return d == wiretest.DirBoth || d == wiretest.DirOutbound
-}
-
-func checkFaultRate(name string, r float64) {
-	if math.IsNaN(r) || r < 0 || r > 1 {
-		panic(fmt.Sprintf("wiretest: %s must be in [0, 1]", name))
-	}
 }
 
 func validateDelayParams(delay, jitter time.Duration, tailRate float64, tailDelay time.Duration) {
@@ -192,43 +169,6 @@ func validateStreamFault(f StreamFault) {
 	validateDirection(f.Direction)
 }
 
-func splitMix64(x uint64) uint64 {
-	x += 0x9e3779b97f4a7c15
-	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
-	x = (x ^ (x >> 27)) * 0x94d049bb133111eb
-	return x ^ (x >> 31)
-}
-
-func newPCG(seed, salt uint64) *rand.PCG {
-	s1 := splitMix64(seed ^ salt)
-	s2 := splitMix64(s1 ^ 0xd6e8feb86659fd93)
-	return rand.NewPCG(s1, s2)
-}
-
-func rollProb(r *rand.PCG, p float64) bool {
-	if p <= 0 {
-		return false
-	}
-	if p >= 1 {
-		return true
-	}
-	u := float64(r.Uint64()>>11) / (1 << 53)
-	return u < p
-}
-
-func drawUint64Bound(r *rand.PCG, bound uint64) uint64 {
-	if bound <= 1 {
-		return 0
-	}
-	limit := math.MaxUint64 - (math.MaxUint64 % bound)
-	for {
-		x := r.Uint64()
-		if x < limit {
-			return x % bound
-		}
-	}
-}
-
 func nextDelay(r *rand.PCG, delay, jitter time.Duration, tailRate float64, tailDelay time.Duration) time.Duration {
 	if jitter > 0 {
 		delay += time.Duration(drawUint64Bound(r, uint64(jitter)))
@@ -240,30 +180,6 @@ func nextDelay(r *rand.PCG, delay, jitter time.Duration, tailRate float64, tailD
 		delay += tailDelay
 	}
 	return delay
-}
-
-func serializationDuration(n int, bps int64) time.Duration {
-	if n <= 0 || bps <= 0 {
-		return 0
-	}
-	const maxDur = uint64(math.MaxInt64)
-	if uint64(n) > maxDur/uint64(time.Second) {
-		return time.Duration(math.MaxInt64)
-	}
-	num := uint64(n) * uint64(time.Second)
-	d := num / uint64(bps)
-	if num%uint64(bps) != 0 {
-		d++
-	}
-	if d > maxDur {
-		return time.Duration(math.MaxInt64)
-	}
-	return time.Duration(d)
-}
-
-func notifyChan(ch *chan struct{}) {
-	close(*ch)
-	*ch = make(chan struct{})
 }
 
 func waitDeadline(dl time.Time, ch1, ch2, ch3, ch4 <-chan struct{}) bool {
@@ -343,7 +259,7 @@ func stateErr(snap streamctl.Snapshot) error {
 	case streamctl.GateClosed:
 		return net.ErrClosed
 	case streamctl.GateDisconnected:
-		return wiretest.ErrDisconnected
+		return ErrDisconnected
 	default:
 		return nil
 	}
@@ -424,8 +340,8 @@ func (g *wrapperGate) setDeadline(t time.Time, fn func(time.Time) error) error {
 	}
 	g.mu.Lock()
 	g.readDeadline, g.writeDeadline = t, t
-	notifyChan(&g.readWake)
-	notifyChan(&g.writeWake)
+	core.NotifyChan(&g.readWake)
+	core.NotifyChan(&g.writeWake)
 	g.gate.NotifyDeadline(true)
 	g.gate.NotifyDeadline(false)
 	g.mu.Unlock()
@@ -438,7 +354,7 @@ func (g *wrapperGate) setReadDeadline(t time.Time, fn func(time.Time) error) err
 	}
 	g.mu.Lock()
 	g.readDeadline = t
-	notifyChan(&g.readWake)
+	core.NotifyChan(&g.readWake)
 	g.gate.NotifyDeadline(true)
 	g.mu.Unlock()
 	return nil
@@ -450,7 +366,7 @@ func (g *wrapperGate) setWriteDeadline(t time.Time, fn func(time.Time) error) er
 	}
 	g.mu.Lock()
 	g.writeDeadline = t
-	notifyChan(&g.writeWake)
+	core.NotifyChan(&g.writeWake)
 	g.gate.NotifyDeadline(false)
 	g.mu.Unlock()
 	return nil

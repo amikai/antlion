@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/wrap"
 	"pgregory.net/rapid"
 )
 
@@ -495,10 +494,10 @@ func FuzzRapidPacketConn(f *testing.F) {
 type faultPacketConnMachine struct {
 	peer          *wiretest.PacketConn
 	tracked       *trackedPacketConn
-	fpc           *wrap.PacketConn
+	fpc           *wiretest.FaultPacketConn
 	closeErr      error
 	state         connState
-	fault         wrap.PacketFault
+	fault         wiretest.PacketFault
 	inDropped     int
 	outDropped    int
 	delivered     int
@@ -512,14 +511,14 @@ type faultPacketConnMachine struct {
 	useSkip       bool
 }
 
-func drawDeterministicPacketFault(rt *rapid.T, prefix string) wrap.PacketFault {
+func drawDeterministicPacketFault(rt *rapid.T, prefix string) wiretest.PacketFault {
 	delayOpts := []time.Duration{0, 10 * time.Millisecond, 25 * time.Millisecond, 50 * time.Millisecond}
 	tailRates := []float64{0, 1}
 	tailDelayOpts := []time.Duration{0, 15 * time.Millisecond, 30 * time.Millisecond}
 	dropRates := []float64{0, 1}
 	truncOpts := []int{0, 4, 8, 16}
 	discOpts := []int{0, 1, 2, 3}
-	return wrap.PacketFault{
+	return wiretest.PacketFault{
 		Delay:           rapid.SampledFrom(delayOpts).Draw(rt, prefix+"Delay"),
 		TailRate:        rapid.SampledFrom(tailRates).Draw(rt, prefix+"TailRate"),
 		TailDelay:       rapid.SampledFrom(tailDelayOpts).Draw(rt, prefix+"TailDelay"),
@@ -551,7 +550,7 @@ func newFaultPacketConnMachine(rt *rapid.T, useSkip bool) *faultPacketConnMachin
 	return &faultPacketConnMachine{
 		peer:     peer,
 		tracked:  tracked,
-		fpc:      wrap.WrapPacketConn(tracked, fault),
+		fpc:      wiretest.WrapPacketConn(tracked, fault),
 		closeErr: closeErr,
 		fault:    fault,
 		useSkip:  useSkip,
@@ -975,11 +974,11 @@ type packetTranscriptEntry struct {
 	elapsed time.Duration
 }
 
-func runPacketDeterminismBubble(rt *rapid.T, fault wrap.PacketFault, ops []packetScriptOp) []packetTranscriptEntry {
+func runPacketDeterminismBubble(rt *rapid.T, fault wiretest.PacketFault, ops []packetScriptOp) []packetTranscriptEntry {
 	var out []packetTranscriptEntry
 	rapid.SyncTest(rt, func(rt *rapid.T) {
 		peer, raw := wiretest.NewPacketPair(5340, 5341)
-		fpc := wrap.WrapPacketConn(raw, fault)
+		fpc := wiretest.WrapPacketConn(raw, fault)
 		defer fpc.Close()
 		defer peer.Close()
 
@@ -1030,7 +1029,7 @@ func TestRapidFaultPacketConn(t *testing.T) {
 	t.Run("StateMachine", rapid.MakeCheck(runFaultPacketConnProp(true)))
 
 	t.Run("SeedDeterminism", rapid.MakeCheck(func(rt *rapid.T) {
-		fault := wrap.PacketFault{
+		fault := wiretest.PacketFault{
 			Delay:           time.Duration(rapid.IntRange(0, 20).Draw(rt, "delayMs")) * time.Millisecond,
 			Jitter:          time.Duration(rapid.IntRange(1, 30).Draw(rt, "jitterMs")) * time.Millisecond,
 			TailRate:        rapid.Float64Range(0, 1).Draw(rt, "tailRate"),
@@ -1185,12 +1184,12 @@ func (p *streamPeer) receivedSnapshot() ([]byte, []int) {
 type faultConnMachine struct {
 	peer            *streamPeer
 	tracked         *trackedConn
-	fc              *wrap.Conn
+	fc              *wiretest.FaultConn
 	closeErr        error
 	state           connState
 	peerClosed      bool
 	peerDelivered   int
-	fault           wrap.StreamFault
+	fault           wiretest.StreamFault
 	transferred     int64
 	readDeadline    time.Time
 	writeDeadline   time.Time
@@ -1204,13 +1203,13 @@ type faultConnMachine struct {
 	useSkip         bool
 }
 
-func drawDeterministicStreamFault(rt *rapid.T, prefix string) wrap.StreamFault {
+func drawDeterministicStreamFault(rt *rapid.T, prefix string) wiretest.StreamFault {
 	delayOpts := []time.Duration{0, 10 * time.Millisecond, 25 * time.Millisecond}
 	tailRates := []float64{0, 1}
 	tailDelayOpts := []time.Duration{0, 15 * time.Millisecond, 30 * time.Millisecond}
 	segOpts := []int{0, 3, 7, 16}
 	discOpts := []int64{0, 8, 16, 32}
-	return wrap.StreamFault{
+	return wiretest.StreamFault{
 		Delay:                rapid.SampledFrom(delayOpts).Draw(rt, prefix+"Delay"),
 		TailRate:             rapid.SampledFrom(tailRates).Draw(rt, prefix+"TailRate"),
 		TailDelay:            rapid.SampledFrom(tailDelayOpts).Draw(rt, prefix+"TailDelay"),
@@ -1240,7 +1239,7 @@ func newFaultConnMachine(rt *rapid.T, useSkip bool) *faultConnMachine {
 	return &faultConnMachine{
 		peer:     newStreamPeer(rawSrv),
 		tracked:  tracked,
-		fc:       wrap.WrapConn(tracked, fault),
+		fc:       wiretest.WrapConn(tracked, fault),
 		closeErr: closeErr,
 		fault:    fault,
 		useSkip:  useSkip,
@@ -1613,11 +1612,11 @@ type streamTranscriptEntry struct {
 	elapsed time.Duration
 }
 
-func runStreamDeterminismBubble(rt *rapid.T, fault wrap.StreamFault, writes [][]byte, peerWrites [][]byte) []streamTranscriptEntry {
+func runStreamDeterminismBubble(rt *rapid.T, fault wiretest.StreamFault, writes [][]byte, peerWrites [][]byte) []streamTranscriptEntry {
 	var out []streamTranscriptEntry
 	rapid.SyncTest(rt, func(rt *rapid.T) {
 		rawCli, rawSrv := net.Pipe()
-		fc := wrap.WrapConn(rawCli, fault)
+		fc := wiretest.WrapConn(rawCli, fault)
 		peer := newStreamPeer(rawSrv)
 		defer func() {
 			_ = fc.Close()
@@ -1671,7 +1670,7 @@ func TestRapidFaultConn(t *testing.T) {
 			defer rawSrv.Close()
 			base := &eofTailConn{Conn: rawCli, data: payload}
 			delay := time.Duration(delayMs) * time.Millisecond
-			fc := wrap.WrapConn(base, wrap.StreamFault{
+			fc := wiretest.WrapConn(base, wiretest.StreamFault{
 				Delay:     delay,
 				Direction: wiretest.DirInbound,
 			})
@@ -1712,7 +1711,7 @@ func TestRapidFaultConn(t *testing.T) {
 	}))
 
 	t.Run("SeedDeterminism", rapid.MakeCheck(func(rt *rapid.T) {
-		fault := wrap.StreamFault{
+		fault := wiretest.StreamFault{
 			Delay:                time.Duration(rapid.IntRange(1, 15).Draw(rt, "delayMs")) * time.Millisecond,
 			Jitter:               time.Duration(rapid.IntRange(1, 25).Draw(rt, "jitterMs")) * time.Millisecond,
 			TailRate:             rapid.Float64Range(0, 1).Draw(rt, "tailRate"),
@@ -1770,7 +1769,7 @@ type acceptedPair struct {
 type listenerMachine struct {
 	withFault      bool
 	tracked        *trackedListener
-	fln            *wrap.Listener
+	fln            *wiretest.FaultListener
 	ln             net.Listener
 	dialer         func(context.Context, string, string) (net.Conn, error)
 	closeErr       error
@@ -1782,8 +1781,8 @@ type listenerMachine struct {
 	useSkip        bool
 }
 
-func drawListenerFault(rt *rapid.T, prefix string) wrap.StreamFault {
-	return wrap.StreamFault{
+func drawListenerFault(rt *rapid.T, prefix string) wiretest.StreamFault {
+	return wiretest.StreamFault{
 		Delay:                time.Duration(rapid.SampledFrom([]int{0, 5, 10}).Draw(rt, prefix+"DelayMs")) * time.Millisecond,
 		MaxSegment:           rapid.SampledFrom([]int{0, 4, 8}).Draw(rt, prefix+"MaxSeg"),
 		DisconnectAfterBytes: rapid.SampledFrom([]int64{0, 24, 32}).Draw(rt, prefix+"DiscBytes"),
@@ -1802,7 +1801,7 @@ func newListenerMachine(rt *rapid.T, withFault, useSkip bool) *listenerMachine {
 		}
 		m.tracked = &trackedListener{PipeListener: raw, closeErr: closeErr}
 		m.closeErr = closeErr
-		m.fln = wrap.WrapListener(m.tracked, drawListenerFault(rt, "init"))
+		m.fln = wiretest.WrapListener(m.tracked, drawListenerFault(rt, "init"))
 		m.ln = m.fln
 		m.dialer = m.fln.DialContext
 	} else {
@@ -2185,7 +2184,7 @@ func runListenerProp(withFault, useSkip bool) func(*rapid.T) {
 func measureListenerDelays(rt *rapid.T, seed uint64, connCount, chunksPerConn int) [][]time.Duration {
 	var delays [][]time.Duration
 	rapid.SyncTest(rt, func(rt *rapid.T) {
-		ln := wrap.WrapListener(wiretest.NewPipeListener(), wrap.StreamFault{
+		ln := wiretest.WrapListener(wiretest.NewPipeListener(), wiretest.StreamFault{
 			Delay:      time.Millisecond,
 			Jitter:     20 * time.Millisecond,
 			MaxSegment: 4,
@@ -2254,7 +2253,7 @@ func TestRapidPipeAndFaultListener(t *testing.T) {
 		seed := rapid.Uint64().Draw(rt, "seed")
 
 		rapid.SyncTest(rt, func(rt *rapid.T) {
-			ln := wrap.WrapListener(wiretest.NewPipeListener(), wrap.StreamFault{
+			ln := wiretest.WrapListener(wiretest.NewPipeListener(), wiretest.StreamFault{
 				DisconnectAfterBytes: budget,
 				Direction:            wiretest.DirOutbound,
 				Seed:                 seed,
@@ -2399,7 +2398,7 @@ func TestRapidPipeConnReset(t *testing.T) {
 			peer, local := wiretest.NewPipePair()
 			defer peer.Close()
 
-			fc := wrap.WrapConn(local, wrap.StreamFault{
+			fc := wiretest.WrapConn(local, wiretest.StreamFault{
 				Delay:                time.Duration(delayMs) * time.Millisecond,
 				MaxSegment:           maxSeg,
 				DisconnectAfterBytes: budget,

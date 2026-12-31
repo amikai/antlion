@@ -12,7 +12,7 @@ import (
 	svmodbus "github.com/simonvetter/modbus"
 
 	"github.com/amikai/antlion/modbustest"
-	"github.com/amikai/antlion/wiretest/wrap"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func listenLoopbackSegmented(t *testing.T, maxSeg int) net.Listener {
@@ -21,7 +21,7 @@ func listenLoopbackSegmented(t *testing.T, maxSeg int) net.Listener {
 	if err != nil {
 		t.Fatalf("net.Listen: %v", err)
 	}
-	return wrap.WrapListener(rawLn, wrap.StreamFault{
+	return wiretest.WrapListener(rawLn, wiretest.StreamFault{
 		MaxSegment: maxSeg,
 	})
 }

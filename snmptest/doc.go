@@ -47,12 +47,11 @@
 //
 // # testing/synctest
 //
-// Inside a [testing/synctest] bubble, use the in-memory transports from
-// [github.com/amikai/antlion/wiretest] and fault-injection wrappers from
-// [github.com/amikai/antlion/wiretest/wrap]. Construct an [Agent] or [TrapReceiver]
-// with [NewUnstartedAgent] or [NewUnstartedTrapReceiver] and assign a UDP
-// endpoint from wiretest.NewNet (via MustListenPacket) or
-// wiretest.NewPacketPair (optionally wrapped with wrap.WrapPacketConn) to
-// [Agent.PacketConn] or [TrapReceiver.PacketConn] before calling [Agent.Start] or
-// [TrapReceiver.Start].
+// Inside a [testing/synctest] bubble, use the in-memory transports and
+// fault-injection wrappers from [github.com/amikai/antlion/wiretest].
+// Construct an [Agent] or [TrapReceiver] with [NewUnstartedAgent] or
+// [NewUnstartedTrapReceiver] and assign a UDP endpoint from wiretest.NewNet
+// (via MustListenPacket) or wiretest.NewPacketPair (optionally wrapped with
+// wiretest.WrapPacketConn) to [Agent.PacketConn] or [TrapReceiver.PacketConn]
+// before calling [Agent.Start] or [TrapReceiver.Start].
 package snmptest

@@ -52,9 +52,9 @@ var coveredFiles = []coveredFile{
 	{path: "wiretest/packet.go", sha256: "4ed2a971ce777c3b0439f39af7dd836326294e3be638f3b98035f940b276afe3"},
 	{path: "wiretest/pipe.go", sha256: "b3706b7525dfde1ade66e4088c12b9e95d5a6334ae34e2041b08b7bf5efe408d"},
 	// Layer 2: OS socket wrapper teardown (S11).
-	{path: "wiretest/wrap/conn.go", sha256: "9099e9a7d3c3ef7b41569e4fb33c76f6f4419aa6ccb53902757be3687d02f139"},
-	{path: "wiretest/wrap/fault.go", sha256: "33ed794b9fddfb8170ab2ab0b065c9ed14471d3d7d8556eca0499c5c037c3d1e"},
-	{path: "wiretest/wrap/packet.go", sha256: "416a3f679f0a0ef751128913d0d4cacf4b68a42ddaafa0963f7097257ba9a43d"},
+	{path: "wiretest/fault_conn.go", sha256: "bcca26758eeabdc57baf4b78c7a00ce70dd26b3b3ca6db02e33d7e4d5d47179e"},
+	{path: "wiretest/fault.go", sha256: "48a20070fc09741ede74a882bf55b28704e343add16773af23dba37b1a50622f"},
+	{path: "wiretest/fault_packet.go", sha256: "6e4189d9ea7e846ecf491156f5ffd034f5ed4c9d21d6b3b288783544857422a0"},
 }
 
 type extractedFacts struct {
@@ -101,7 +101,7 @@ type extractedFacts struct {
 	PacketReadFromSnapshotsUnderMuAndFlushesDue bool
 	OnPacketHookCalledOutsideNetMu              bool
 
-	// Wrapper teardown (WiretestFaultTeardown.tla, wiretest/wrap)
+	// Wrapper teardown (WiretestFaultTeardown.tla, wiretest/fault*.go)
 	CloseOnceClosesDoneAndCachesErr           bool
 	TeardownSerializesInFlightAndCachesResult bool
 	RunTeardownDefersClearAndCloseInFlight    bool
@@ -706,15 +706,15 @@ func extractCodeFacts(repoRoot string) (extractedFacts, error) {
 	if err != nil {
 		return extractedFacts{}, err
 	}
-	wrapConn, err := parseGo(fset, repoRoot, "wiretest", "wrap", "conn.go")
+	wrapConn, err := parseGo(fset, repoRoot, "wiretest", "fault_conn.go")
 	if err != nil {
 		return extractedFacts{}, err
 	}
-	wrapFault, err := parseGo(fset, repoRoot, "wiretest", "wrap", "fault.go")
+	wrapFault, err := parseGo(fset, repoRoot, "wiretest", "fault.go")
 	if err != nil {
 		return extractedFacts{}, err
 	}
-	wrapPacket, err := parseGo(fset, repoRoot, "wiretest", "wrap", "packet.go")
+	wrapPacket, err := parseGo(fset, repoRoot, "wiretest", "fault_packet.go")
 	if err != nil {
 		return extractedFacts{}, err
 	}
@@ -755,8 +755,7 @@ func extractCodeFacts(repoRoot string) (extractedFacts, error) {
 
 	return extractedFacts{
 		NotifyChanClosesBeforeReplace: checkNotifyChan(coreNotify, "NotifyChan") &&
-			checkNotifyChan(gateFile, "notifyChan") &&
-			checkNotifyChan(wrapFault, "notifyChan"),
+			checkNotifyChan(gateFile, "notifyChan"),
 		LockHalvesOrdersByHalfOrder:          checkLockHalvesOrder(corePipe),
 		CloseTrackerFiresOutsideHalfMu:       checkCloseTrackerOutsideHalfMu(corePipe, netFile),
 		PipeHalfNeverLocksNetMu:              checkPipeHalfNeverLocksNetMu(corePipe, pipeFile),
@@ -2682,10 +2681,10 @@ func checkPacketPolicyOutsideNetMu(netFile *ast.File) (bool, error) {
 	return preUnlocked && postUnlocked, nil
 }
 
-// ---------- Layer 2 Wrapper checks (wiretest/wrap) ----------
+// ---------- Layer 2 Wrapper checks (wiretest/fault*.go) ----------
 
 func checkWrapLiveControls(wrapConn, wrapPacket *ast.File) error {
-	if !methodHasText(wrapConn, "Conn", "waitStallUnlock",
+	if !methodHasText(wrapConn, "FaultConn", "waitStallUnlock",
 		"dl, localWake := f.deadlineLocked(isRead)",
 		"closedCh := snap.ClosedCh",
 		"dirClosedCh := ds.ClosedCh",
@@ -2693,22 +2692,22 @@ func checkWrapLiveControls(wrapConn, wrapPacket *ast.File) error {
 		"f.mu.Unlock()",
 		"waitDeadline(dl, closedCh, dirClosedCh, localWake, gateWake)",
 	) {
-		return fmt.Errorf("wrap.Conn.waitStallUnlock must snapshot deadline and close channels under f.mu before waitDeadline")
+		return fmt.Errorf("wiretest.FaultConn.waitStallUnlock must snapshot deadline and close channels under f.mu before waitDeadline")
 	}
-	if !methodHasText(wrapConn, "Conn", "Fail", "f.gate.Fail(true, err)", "f.gate.Fail(false, err)") ||
-		!methodHasText(wrapConn, "Conn", "Stall", "f.gate.Stall(true, on)", "f.gate.Stall(false, on)") ||
-		!methodHasText(wrapConn, "Conn", "DropNext", "f.gate.ArmDrop(true, uint8(action))", "f.gate.ArmDrop(false, uint8(action))") {
-		return fmt.Errorf("wrap.Conn Fail/Stall/DropNext must delegate to streamctl.Gate")
+	if !methodHasText(wrapConn, "FaultConn", "Fail", "f.gate.Fail(true, err)", "f.gate.Fail(false, err)") ||
+		!methodHasText(wrapConn, "FaultConn", "Stall", "f.gate.Stall(true, on)", "f.gate.Stall(false, on)") ||
+		!methodHasText(wrapConn, "FaultConn", "DropNext", "f.gate.ArmDrop(true, uint8(action))", "f.gate.ArmDrop(false, uint8(action))") {
+		return fmt.Errorf("wiretest.FaultConn Fail/Stall/DropNext must delegate to streamctl.Gate")
 	}
-	if !methodHasText(wrapConn, "Conn", "disconnectDropLocked",
+	if !methodHasText(wrapConn, "FaultConn", "disconnectDropLocked",
 		"needClose = f.gate.MarkDisconnected()",
 		"f.disconnectReset = true",
 		"useReset = true",
 	) {
-		return fmt.Errorf("wrap.Conn.disconnectDropLocked must call gate.MarkDisconnected and set disconnectReset/useReset for DropReset")
+		return fmt.Errorf("wiretest.FaultConn.disconnectDropLocked must call gate.MarkDisconnected and set disconnectReset/useReset for DropReset")
 	}
-	if !methodHasText(wrapPacket, "PacketConn", "Close", "f.gate.MarkClosed()", "f.closeUnderlying()") {
-		return fmt.Errorf("wrap.PacketConn.Close must mark gate closed before closeUnderlying")
+	if !methodHasText(wrapPacket, "FaultPacketConn", "Close", "f.gate.MarkClosed()", "f.closeUnderlying()") {
+		return fmt.Errorf("wiretest.FaultPacketConn.Close must mark gate closed before closeUnderlying")
 	}
 	return nil
 }
@@ -2731,7 +2730,7 @@ func checkCloseOnce(wrapFault *ast.File) bool {
 }
 
 func checkTeardownSerializesInFlight(wrapConn *ast.File) bool {
-	loop := findFirstForLoop(findMethod(wrapConn, "Conn", "teardownUnderlying"))
+	loop := findFirstForLoop(findMethod(wrapConn, "FaultConn", "teardownUnderlying"))
 	if loop == nil || loop.Body == nil || blockHasDeferUnlock(loop.Body) {
 		return false
 	}
@@ -2746,15 +2745,15 @@ func checkTeardownSerializesInFlight(wrapConn *ast.File) bool {
 	) {
 		return false
 	}
-	return methodHasText(wrapConn, "Conn", "Close", "f.gate.MarkClosed()", "f.teardownUnderlying(useReset, true)") &&
-		methodHasText(wrapConn, "Conn", "recordTransferred", "f.gate.MarkDisconnected()", "f.teardownUnderlying(useReset, true)") &&
-		methodHasText(wrapConn, "Conn", "teardownDropUnlock", "needClose, useReset := f.disconnectDropLocked(action)", "f.mu.Unlock()", "f.teardownUnderlying(useReset, true)") &&
-		methodHasText(wrapConn, "Conn", "finishDropUnlock", "f.teardownDropUnlock(action)") &&
-		methodHasText(wrapConn, "Conn", "Write", "f.gate.TakeDrop(false)", "f.teardownDropUnlock(act)")
+	return methodHasText(wrapConn, "FaultConn", "Close", "f.gate.MarkClosed()", "f.teardownUnderlying(useReset, true)") &&
+		methodHasText(wrapConn, "FaultConn", "recordTransferred", "f.gate.MarkDisconnected()", "f.teardownUnderlying(useReset, true)") &&
+		methodHasText(wrapConn, "FaultConn", "teardownDropUnlock", "needClose, useReset := f.disconnectDropLocked(action)", "f.mu.Unlock()", "f.teardownUnderlying(useReset, true)") &&
+		methodHasText(wrapConn, "FaultConn", "finishDropUnlock", "f.teardownDropUnlock(action)") &&
+		methodHasText(wrapConn, "FaultConn", "Write", "f.gate.TakeDrop(false)", "f.teardownDropUnlock(act)")
 }
 
 func checkRunTeardownDefer(wrapConn *ast.File) bool {
-	fn := findMethod(wrapConn, "Conn", "runTeardown")
+	fn := findMethod(wrapConn, "FaultConn", "runTeardown")
 	if fn == nil || fn.Body == nil {
 		return false
 	}
@@ -2801,9 +2800,9 @@ func checkResetUnsupportedLeavesOpen(wrapConn *ast.File) bool {
 		!strings.Contains(rs, "return false, c.Close()") {
 		return false
 	}
-	return methodHasText(wrapConn, "Conn", "teardownUnderlying", "if useReset && !hasReset && !allowFallback {") &&
-		methodHasText(wrapConn, "Conn", "runTeardown", "if !allowFallback {", "return false, err") &&
-		methodHasText(wrapConn, "Conn", "Reset", "closed, err := f.teardownUnderlying(true, false)", "if !closed {", "f.gate.MarkClosed()")
+	return methodHasText(wrapConn, "FaultConn", "teardownUnderlying", "if useReset && !hasReset && !allowFallback {") &&
+		methodHasText(wrapConn, "FaultConn", "runTeardown", "if !allowFallback {", "return false, err") &&
+		methodHasText(wrapConn, "FaultConn", "Reset", "closed, err := f.teardownUnderlying(true, false)", "if !closed {", "f.gate.MarkClosed()")
 }
 
 // ---------- Dial queue, D14, D15 checks ----------
@@ -3200,8 +3199,8 @@ func checkGatePreTransferOutsideMu(gateFile, pipeFile, wrapConn *ast.File) bool 
 		"return fn",
 	) && methodHasText(pipeFile, "StreamConn", "Read", "c.gate.PreTransferHook()", "pre(true, b, snap)") &&
 		methodHasText(pipeFile, "StreamConn", "Write", "c.gate.PreTransferHook()", "pre(false, rem, snap)") &&
-		methodHasText(wrapConn, "Conn", "Read", "f.gate.PreTransferHook()", "pre(true, b, dirSnap)") &&
-		methodHasText(wrapConn, "Conn", "Write", "f.gate.PreTransferHook()", "pre(false, p, dirSnap)")
+		methodHasText(wrapConn, "FaultConn", "Read", "f.gate.PreTransferHook()", "pre(true, b, dirSnap)") &&
+		methodHasText(wrapConn, "FaultConn", "Write", "f.gate.PreTransferHook()", "pre(false, p, dirSnap)")
 }
 
 func checkGateLifecycleHooksOutsideMu(gateFile, pipeFile, wrapConn *ast.File) bool {
@@ -3227,7 +3226,7 @@ func checkGateLifecycleHooksOutsideMu(gateFile, pipeFile, wrapConn *ast.File) bo
 		return false
 	}
 	return strings.Contains(nodeString(findFunc(pipeFile, "newAddressedPipePair").Body), "SetDisconnectResetHook(") &&
-		strings.Contains(nodeString(findFunc(wrapConn, "wrapConn").Body), "SetDisconnectResetHook(")
+		strings.Contains(nodeString(findFunc(wrapConn, "newFaultConn").Body), "SetDisconnectResetHook(")
 }
 
 func checkGateAbortedReturnsWithoutSpin(gateFile, pipeFile *ast.File) bool {

@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/amikai/antlion/dnstest"
-	"github.com/amikai/antlion/wiretest/wrap"
+	"github.com/amikai/antlion/wiretest"
 )
 
 func TestAdguardDNSProxyUpstreamInterop(t *testing.T) {
@@ -66,7 +66,7 @@ func TestAdguardDNSProxyUpstreamInterop(t *testing.T) {
 	t.Run("dot_pool_over_segmented_stream", func(t *testing.T) {
 		rawLn, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
-		segLn := wrap.WrapListener(rawLn, wrap.StreamFault{
+		segLn := wiretest.WrapListener(rawLn, wiretest.StreamFault{
 			MaxSegment: 5,
 			Delay:      time.Millisecond,
 		})
