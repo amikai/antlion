@@ -76,6 +76,7 @@ type iterState struct {
 	connDrops        map[FaultControl]*connDropState
 	connHooks        map[*streamctl.Gate]*gateHooks
 	closedFaultConns map[FaultControl]bool
+	captures         []*pcapngCapture
 }
 
 func newIterState(runIdx int, plan Plan, isReplay bool, cfg *config) *iterState {
@@ -311,6 +312,8 @@ type iterResult struct {
 	injected        []TraceEvent
 	trace           []TraceEvent
 	logs            []string
+	pcapngPath      string
+	pcapngTemp      bool
 }
 
 func executeIteration(
@@ -452,12 +455,14 @@ func executeIteration(
 			}
 			graceTimer.Stop()
 			if !doneClosed {
-				return iterResult{
+				res := iterResult{
 					failures: []Failure{stallFail},
 					injected: stallFail.Injected,
 					trace:    stallFail.Trace,
 					logs:     stallFail.Logs,
 				}
+				applyPCAPNGCapture(outerT, iter, cfg, hostGuard, &res, isReplay)
+				return res
 			}
 		}
 	}
@@ -473,7 +478,9 @@ func executeIteration(
 		iter.recordFailure(kind, msg, "", 0, stack)
 	}
 
-	return collectIterResult(iter)
+	res := collectIterResult(iter)
+	applyPCAPNGCapture(outerT, iter, cfg, hostGuard, &res, isReplay)
+	return res
 }
 
 func runScenario(fn func(x *T), x *T) {

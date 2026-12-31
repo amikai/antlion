@@ -59,6 +59,7 @@ type config struct {
 	assertSometimes bool
 	keepGoing       bool
 	maxFailures     int
+	pcapngPath      string
 }
 
 func defaultConfig() config {
@@ -321,6 +322,8 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 					Trace:        res.trace,
 					Logs:         res.logs,
 					UnfiredSteps: res.unfired,
+					PCAPNG:       res.pcapngPath,
+					pcapngTemp:   res.pcapngTemp,
 				})
 			} else {
 				st.commit(res.stagedTrue)
@@ -523,6 +526,7 @@ type hostStateGuard struct {
 	outerT       *testing.T
 	checkedOnce  bool
 	artifactBase string
+	pcapngWrites int
 }
 
 func (g *hostStateGuard) ensureParallelAllowedLocked() {

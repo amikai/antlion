@@ -16,6 +16,8 @@
 //     connections ([T.HookPackets], [T.HookAccept], [T.HookListenerAccept],
 //     [T.WrapDialContext], [T.WrapListener], [T.WrapConn]) to discover and
 //     inject UDP datagram, TCP accept, client dial, and stream transfer faults.
+//     Bound [wiretest.Net] traces are flushed automatically to failure.pcapng
+//     on failing iterations, or to an explicit path with [WithPCAPNG].
 //   - Operation and reply-loss hooks. Inside a protocol server or state
 //     machine, evaluate pre-commit and post-commit fault branches with [T.Op],
 //     [T.RunOp], [T.BeginOp], [T.Fault], or [T.Choose], and pair [OpFailAfter]

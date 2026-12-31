@@ -113,6 +113,10 @@ type Failure struct {
 	UnreachedSometimes []SometimesStat
 	// UnfiredSteps lists scheduled replay steps that did not fire for FailureReplay.
 	UnfiredSteps []Step
+	// PCAPNG is the path to the flushed PCAPNG capture for a failing iteration
+	// that bound a *wiretest.Net, when available.
+	PCAPNG     string
+	pcapngTemp bool
 }
 
 // Error is the concrete error returned by [Check] when exploration or replay fails.
@@ -227,6 +231,14 @@ func formatFailure(b *strings.Builder, testName string, f Failure) {
 		b.WriteString("  goroutine stacks:\n")
 		for line := range strings.SplitSeq(strings.TrimRight(f.Stack, "\n"), "\n") {
 			fmt.Fprintf(b, "    %s\n", line)
+		}
+	}
+
+	if f.PCAPNG != "" {
+		if f.pcapngTemp {
+			fmt.Fprintf(b, "  pcapng: %s (pass -artifacts to keep)\n", f.PCAPNG)
+		} else {
+			fmt.Fprintf(b, "  pcapng: %s\n", f.PCAPNG)
 		}
 	}
 
