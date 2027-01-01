@@ -245,9 +245,9 @@ func TestSometimesAndGoalSemantics(t *testing.T) {
 	_, errReplayAssert := explore.Check(t, func(x *explore.T) {
 		_ = x.Fault("step")
 		x.Sometimes("fault-recovery-branch", false)
-	}, explore.WithReplay("none"), explore.WithAssertSometimesOnReplay())
+	}, explore.WithReplay("none"), explore.WithAssertSometimes())
 	if !errors.As(errReplayAssert, &expErr) || expErr.Failures[0].Kind != explore.FailureSometimes {
-		t.Fatalf("WithAssertSometimesOnReplay err = %v, want FailureSometimes", errReplayAssert)
+		t.Fatalf("WithAssertSometimes err = %v, want FailureSometimes", errReplayAssert)
 	}
 }
 

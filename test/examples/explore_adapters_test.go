@@ -57,11 +57,7 @@ func deepConcurrentQuorumScenario(x *explore.T) {
 	}
 }
 
-// Adapter 1: pgregory.net/rapid Choice-Tape Chooser (pre-draws decisions on
-// the main goroutine so rapid's overrun panic during shrinking cannot fire on
-// worker goroutines).
-func rapidChooser(rt *rapid.T) explore.Chooser {
-	choices := rapid.SliceOfN(rapid.IntRange(0, 4), 0, 12).Draw(rt, "faults")
+func sliceChooser(choices []int) explore.Chooser {
 	i := 0
 	return func(cp explore.ChoicePoint) string {
 		if i >= len(choices) || choices[i] == 0 {
@@ -72,41 +68,45 @@ func rapidChooser(rt *rapid.T) explore.Chooser {
 		i++
 		return pick
 	}
+}
+
+// Adapter 1: pgregory.net/rapid Choice-Tape Chooser (pre-draws decisions on
+// the main goroutine so rapid's overrun panic during shrinking cannot fire on
+// worker goroutines).
+func rapidChooser(rt *rapid.T) explore.Chooser {
+	choices := rapid.SliceOfN(rapid.IntRange(0, 4), 0, 12).Draw(rt, "faults")
+	return sliceChooser(choices)
 }
 
 // Adapter 2: github.com/ironpark/homun Choice-Tape adapter (pre-draws decisions on
 // the main goroutine so homun's tape.OverrunSignal never fires on worker goroutines).
 func homunChooser(ht *homun.T) explore.Chooser {
 	choices := ht.Draw("faults", gen.SliceOf(gen.IntRange(0, 4), 0, 12))
-	i := 0
-	return func(cp explore.ChoicePoint) string {
-		if i >= len(choices) || choices[i] == 0 {
-			i++
-			return ""
-		}
-		pick := cp.Actions[(choices[i]-1)%len(cp.Actions)]
-		i++
-		return pick
-	}
+	return sliceChooser(choices)
 }
 
 // Adapter 3: github.com/c-bata/goptuna Ask-Tell Strategy.
 type goptunaStrategy struct {
-	study    *goptuna.Study
-	primed   bool
-	hasTrial bool
-	trialID  int
-	known    map[string][]string
+	study     *goptuna.Study
+	maxFaults int
+	primed    bool
+	hasTrial  bool
+	trialID   int
+	known     map[string][]string
 }
 
-func newGoptunaStrategy(seed int64) (*goptunaStrategy, error) {
+func newGoptunaStrategy(seed int64, cfg explore.SearchConfig) (*goptunaStrategy, error) {
 	sampler := tpe.NewSampler(tpe.SamplerOptionSeed(seed), tpe.SamplerOptionNumberOfStartupTrials(8))
 	logger := &goptuna.StdLogger{Logger: log.New(io.Discard, "", 0)}
 	study, err := goptuna.CreateStudy("explore", goptuna.StudyOptionDirection(goptuna.StudyDirectionMaximize), goptuna.StudyOptionSampler(sampler), goptuna.StudyOptionLogger(logger))
 	if err != nil {
 		return nil, err
 	}
-	return &goptunaStrategy{study: study, known: make(map[string][]string)}, nil
+	return &goptunaStrategy{
+		study:     study,
+		maxFaults: cfg.MaxFaults,
+		known:     make(map[string][]string),
+	}, nil
 }
 
 func (s *goptunaStrategy) Next() (explore.Attempt, bool) {
@@ -129,10 +129,10 @@ func (s *goptunaStrategy) Next() (explore.Attempt, bool) {
 		decisions[key] = suggestAction(trial, key, s.known[key])
 	}
 	return explore.Attempt{Chooser: func(cp explore.ChoicePoint) string {
-		key := fmt.Sprintf("%s@%d", cp.Site, cp.At)
-		if _, ok := s.known[key]; !ok {
-			s.known[key] = slices.Clone(cp.Actions)
+		if cp.Injected >= s.maxFaults {
+			return ""
 		}
+		key := fmt.Sprintf("%s@%d", cp.Site, cp.At)
 		if pick, ok := decisions[key]; ok {
 			return pick
 		}
@@ -186,6 +186,13 @@ type banditStrategy struct {
 	seenSig          map[string]bool
 }
 
+func newBanditStrategy(cfg explore.SearchConfig) explore.Strategy {
+	return &banditStrategy{
+		maxFaults: cfg.MaxFaults,
+		seenSig:   make(map[string]bool),
+	}
+}
+
 func (s *banditStrategy) Next() (explore.Attempt, bool) {
 	s.lastArms = nil
 	if len(s.steps) == 0 || s.maxFaults == 0 {
@@ -195,13 +202,18 @@ func (s *banditStrategy) Next() (explore.Attempt, bool) {
 		s.primed = true
 		return explore.Attempt{}, true
 	}
-	c, r, chosen := slices.Clone(s.counts), slices.Clone(s.rewards), make([]explore.Step, 0, s.maxFaults)
+	c := slices.Clone(s.counts)
+	r := slices.Clone(s.rewards)
+	chosen := make([]explore.Step, 0, s.maxFaults)
 	for i := 0; i < len(s.steps) && len(chosen) < s.maxFaults; i++ {
 		ucb, _ := bandit.NewUCB(c, r)
 		arm := ucb.SelectArm(0)
-		c[arm], r[arm] = 1<<30, -1e9
-		if st := s.steps[arm]; !slices.ContainsFunc(chosen, func(x explore.Step) bool { return x.Site == st.Site && x.At == st.At }) {
-			s.lastArms, chosen = append(s.lastArms, arm), append(chosen, st)
+		c[arm] = 1 << 30
+		r[arm] = -1e9
+		st := s.steps[arm]
+		if !slices.ContainsFunc(chosen, func(x explore.Step) bool { return x.Site == st.Site && x.At == st.At }) {
+			s.lastArms = append(s.lastArms, arm)
+			chosen = append(chosen, st)
 		}
 	}
 	return explore.Attempt{Plan: explore.MustPlan(chosen...)}, true
@@ -213,8 +225,11 @@ func (s *banditStrategy) Observe(out explore.Outcome) {
 	for _, pt := range out.Observed {
 		toks = append(toks, fmt.Sprintf("%s@%d=%s", pt.Site, pt.At, pt.Action))
 		for _, act := range pt.Actions {
-			if st := (explore.Step{Site: pt.Site, At: pt.At, Action: act}); !slices.Contains(s.steps, st) {
-				s.steps, s.counts, s.rewards = append(s.steps, st), append(s.counts, 0), append(s.rewards, 0)
+			st := explore.Step{Site: pt.Site, At: pt.At, Action: act}
+			if !slices.Contains(s.steps, st) {
+				s.steps = append(s.steps, st)
+				s.counts = append(s.counts, 0)
+				s.rewards = append(s.rewards, 0)
 			}
 		}
 	}
@@ -223,7 +238,8 @@ func (s *banditStrategy) Observe(out explore.Outcome) {
 	if out.Failed {
 		reward = 10
 	} else if !s.seenSig[sig] {
-		s.seenSig[sig], reward = true, reward+1
+		s.seenSig[sig] = true
+		reward++
 	}
 	ucb, _ := bandit.NewUCB(s.counts, s.rewards)
 	for _, arm := range s.lastArms {
@@ -310,16 +326,7 @@ func TestExploreAdapterRapid(t *testing.T) {
 			// Pre-draw choices on the main goroutine so rapid's overrun panic during
 			// shrinking cannot be swallowed by gosnmp's internal recover().
 			choices := rapid.SliceOfN(rapid.IntRange(0, 4), 0, 8).Draw(rt, "faults")
-			i := 0
-			chooser := func(cp explore.ChoicePoint) string {
-				if i >= len(choices) || choices[i] == 0 {
-					i++
-					return ""
-				}
-				pick := cp.Actions[(choices[i]-1)%len(cp.Actions)]
-				i++
-				return pick
-			}
+			chooser := sliceChooser(choices)
 			// Nil testing.TB exercises headless Check inside rapid.MakeFuzz.
 			_, err := explore.Check(nil, scenario,
 				explore.WithChooser(chooser),
@@ -404,11 +411,12 @@ func TestExploreAdapterGoptuna(t *testing.T) {
 	base := snapshotGoroutines()
 	t.Cleanup(func() { checkNoLeakedGoroutines(t, base) })
 
-	strat, err := newGoptunaStrategy(42)
-	require.NoError(t, err)
-
-	_, err = explore.Check(t, deepConcurrentQuorumScenario,
-		explore.WithStrategy(strat),
+	_, err := explore.Check(t, deepConcurrentQuorumScenario,
+		explore.WithStrategy(func(cfg explore.SearchConfig) explore.Strategy {
+			strat, stratErr := newGoptunaStrategy(42, cfg)
+			require.NoError(t, stratErr)
+			return strat
+		}),
 		explore.WithMaxFaults(6),
 		explore.WithMaxPlans(80),
 		explore.WithShrink(),
@@ -421,9 +429,8 @@ func TestExploreAdapterBandit(t *testing.T) {
 	base := snapshotGoroutines()
 	t.Cleanup(func() { checkNoLeakedGoroutines(t, base) })
 
-	strat := &banditStrategy{maxFaults: 4, seenSig: make(map[string]bool)}
 	_, err := explore.Check(t, deepConcurrentQuorumScenario,
-		explore.WithStrategy(strat),
+		explore.WithStrategy(newBanditStrategy),
 		explore.WithMaxFaults(4),
 		explore.WithMaxPlans(80),
 		explore.WithShrink(),

@@ -121,7 +121,7 @@ func (x *T) OnStall(fn func()) {
 // Sometimes asserts that cond is true in at least one passing, non-skipped run
 // across a full exploration. During single-plan replay or single-run
 // [WithChooser] mode, unsatisfied checks stay non-fatal unless
-// [WithAssertSometimesOnReplay] is passed. Call [T.Goal] at run setup or pass
+// [WithAssertSometimes] is passed. Call [T.Goal] at run setup or pass
 // [WithSometimes] for conditional branches that might never be reached on any
 // run. It panics if name is empty.
 func (x *T) Sometimes(name string, cond bool) {
@@ -140,7 +140,7 @@ func (x *T) Sometimes(name string, cond bool) {
 // whose [Goal.Reach] and [Goal.ReachIf] methods may be called from conditional
 // branches or concurrent callbacks. During single-plan replay or single-run
 // [WithChooser] mode, unsatisfied goals stay non-fatal unless
-// [WithAssertSometimesOnReplay] is passed. It panics if name is empty.
+// [WithAssertSometimes] is passed. It panics if name is empty.
 func (x *T) Goal(name string) *Goal {
 	if name == "" {
 		panic("explore: empty Goal name")

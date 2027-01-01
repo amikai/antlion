@@ -54,7 +54,6 @@ const (
 
 type config struct {
 	maxFaults       int
-	hasMaxFaults    bool
 	maxPerSite      uint64
 	maxPlans        int
 	replayMode      replayKind
@@ -62,8 +61,9 @@ type config struct {
 	replayPlan      Plan
 	exploreMode     exploreMode
 	chooser         Chooser
-	strategy        Strategy
+	newStrategy     func(SearchConfig) Strategy
 	shrink          bool
+	shrinkMatch     func(orig, cand Failure) bool
 	stallTimeout    time.Duration
 	hasStallTimeout bool
 	onStall         []func()
@@ -96,7 +96,6 @@ func WithMaxFaults(n int) Option {
 	}
 	return Option{apply: func(c *config) {
 		c.maxFaults = n
-		c.hasMaxFaults = true
 	}}
 }
 
@@ -181,10 +180,10 @@ func WithSometimes(names ...string) Option {
 	}}
 }
 
-// WithAssertSometimesOnReplay enforces registered [T.Sometimes] and [T.Goal]
-// checks during single-plan replay and single-run [WithChooser] mode in
-// addition to full exploration.
-func WithAssertSometimesOnReplay() Option {
+// WithAssertSometimes enforces registered [T.Sometimes] and [T.Goal] checks
+// during single-plan replay and single-run [WithChooser] mode in addition to
+// full exploration.
+func WithAssertSometimes() Option {
 	return Option{apply: func(c *config) { c.assertSometimes = true }}
 }
 
@@ -448,11 +447,17 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 		return rep, nil
 	}
 
-	strat := cfg.strategy
+	newStrat := cfg.newStrategy
+	if newStrat == nil {
+		newStrat = NewBFSStrategy
+	}
+	strat := newStrat(SearchConfig{
+		MaxFaults:  cfg.maxFaults,
+		MaxPerSite: cfg.maxPerSite,
+		MaxPlans:   cfg.maxPlans,
+	})
 	if strat == nil {
-		strat = NewBFSStrategy(cfg.maxFaults)
-	} else if bfs, ok := strat.(*bfsStrategy); ok && !cfg.hasMaxFaults {
-		cfg.maxFaults = bfs.pl.maxFaults
+		panic("explore: WithStrategy factory returned nil Strategy")
 	}
 	var sawBaseline bool
 	var baselineFaultPoints uint64

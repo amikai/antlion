@@ -33,14 +33,23 @@ func (s *sliceStrategy) Observe(out explore.Outcome) {
 	s.outcomes = append(s.outcomes, out)
 }
 
+func fixedStrategy(s explore.Strategy) func(explore.SearchConfig) explore.Strategy {
+	return func(explore.SearchConfig) explore.Strategy { return s }
+}
+
 func TestStrategyGuardsAndPrecedence(t *testing.T) {
 	mustPanic(t, "WithStrategy(nil)", func() {
 		explore.WithStrategy(nil)
 	})
-	mustPanic(t, "NewBFSStrategy(-1)", func() {
-		explore.NewBFSStrategy(-1)
+	mustPanic(t, "WithStrategy factory returning nil", func() {
+		_, _ = explore.Check(t, func(*explore.T) {}, explore.WithStrategy(func(explore.SearchConfig) explore.Strategy {
+			return nil
+		}))
 	})
-	dummyStrat := &sliceStrategy{}
+	mustPanic(t, "NewBFSStrategy(negative MaxFaults)", func() {
+		explore.NewBFSStrategy(explore.SearchConfig{MaxFaults: -1})
+	})
+	dummyStrat := fixedStrategy(&sliceStrategy{})
 	dummyChooser := func(explore.ChoicePoint) string { return "" }
 
 	mustPanic(t, "WithChooser then WithStrategy", func() {
@@ -64,7 +73,7 @@ func TestStrategyGuardsAndPrecedence(t *testing.T) {
 
 	t.Run("WithReplay_overrides_WithStrategy", func(t *testing.T) {
 		st := &sliceStrategy{attempts: []explore.Attempt{{Plan: explore.MustParsePlan("op:a@1=fault")}}}
-		_, err := explore.Check(t, scenario, explore.WithStrategy(st), explore.WithReplay("none"))
+		_, err := explore.Check(t, scenario, explore.WithStrategy(fixedStrategy(st)), explore.WithReplay("none"))
 		if err != nil {
 			t.Fatalf("Check: %v", err)
 		}
@@ -75,7 +84,7 @@ func TestStrategyGuardsAndPrecedence(t *testing.T) {
 
 	t.Run("WithReplayPlan_overrides_WithStrategy", func(t *testing.T) {
 		st := &sliceStrategy{attempts: []explore.Attempt{{Plan: explore.MustParsePlan("op:a@1=fault")}}}
-		_, err := explore.Check(t, scenario, explore.WithStrategy(st), explore.WithReplayPlan(explore.Plan{}))
+		_, err := explore.Check(t, scenario, explore.WithStrategy(fixedStrategy(st)), explore.WithReplayPlan(explore.Plan{}))
 		if err != nil {
 			t.Fatalf("Check: %v", err)
 		}
@@ -87,12 +96,41 @@ func TestStrategyGuardsAndPrecedence(t *testing.T) {
 	t.Run("ReplayEnvVar_overrides_WithStrategy", func(t *testing.T) {
 		t.Setenv(explore.ReplayEnvVar, "none")
 		st := &sliceStrategy{attempts: []explore.Attempt{{Plan: explore.MustParsePlan("op:a@1=fault")}}}
-		_, err := explore.Check(t, scenario, explore.WithStrategy(st))
+		_, err := explore.Check(t, scenario, explore.WithStrategy(fixedStrategy(st)))
 		if err != nil {
 			t.Fatalf("Check: %v", err)
 		}
 		if st.idx != 0 {
 			t.Fatalf("strategy invoked despite ReplayEnvVar")
+		}
+	})
+
+	t.Run("factory_receives_SearchConfig_and_creates_fresh_instances", func(t *testing.T) {
+		var configs []explore.SearchConfig
+		var instances []*sliceStrategy
+		opt := explore.WithStrategy(func(cfg explore.SearchConfig) explore.Strategy {
+			configs = append(configs, cfg)
+			st := &sliceStrategy{attempts: []explore.Attempt{{Plan: explore.Plan{}}}}
+			instances = append(instances, st)
+			return st
+		})
+		for range 2 {
+			_, err := explore.Check(t, func(x *explore.T) {
+				_ = x.Fault("op:a")
+			}, opt, explore.WithMaxFaults(4), explore.WithMaxPerSite(7), explore.WithMaxPlans(9))
+			if err != nil {
+				t.Fatalf("Check: %v", err)
+			}
+		}
+		wantCfg := explore.SearchConfig{MaxFaults: 4, MaxPerSite: 7, MaxPlans: 9}
+		if len(configs) != 2 || configs[0] != wantCfg || configs[1] != wantCfg {
+			t.Fatalf("configs = %+v, want two copies of %+v", configs, wantCfg)
+		}
+		if instances[0] == instances[1] {
+			t.Fatal("reused WithStrategy option returned the same strategy instance across Check calls")
+		}
+		if instances[0].idx != 1 || instances[1].idx != 1 {
+			t.Fatalf("instance indices = [%d %d], want [1 1]", instances[0].idx, instances[1].idx)
 		}
 	})
 }
@@ -129,7 +167,7 @@ func TestCustomStrategyContractAndMaxPlans(t *testing.T) {
 			case "fail":
 				x.Fatal("failed by strategy")
 			}
-		}, explore.WithStrategy(st), explore.WithKeepGoing(1))
+		}, explore.WithStrategy(fixedStrategy(st)), explore.WithKeepGoing(1))
 
 		var expErr *explore.Error
 		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 || expErr.Failures[0].Kind != explore.FailureAssertion {
@@ -178,7 +216,7 @@ func TestCustomStrategyContractAndMaxPlans(t *testing.T) {
 		}
 		rep, err := explore.Check(t, func(x *explore.T) {
 			_ = x.Point("op:a", "f1", "f2")
-		}, explore.WithStrategy(st), explore.WithMaxPlans(2))
+		}, explore.WithStrategy(fixedStrategy(st)), explore.WithMaxPlans(2))
 		if err != nil {
 			t.Fatalf("Check: %v", err)
 		}
@@ -199,7 +237,7 @@ func TestCustomStrategyContractAndMaxPlans(t *testing.T) {
 		}
 		rep, err := explore.Check(t, func(x *explore.T) {
 			_ = x.Fault("op:a")
-		}, explore.WithStrategy(st), explore.WithMaxPlans(2))
+		}, explore.WithStrategy(fixedStrategy(st)), explore.WithMaxPlans(2))
 		if err != nil {
 			t.Fatalf("Check: %v", err)
 		}
@@ -214,7 +252,7 @@ func TestCustomStrategyContractAndMaxPlans(t *testing.T) {
 				{Chooser: func(explore.ChoicePoint) string { return "" }},
 			},
 		}
-		_, err := explore.Check(t, func(*explore.T) {}, explore.WithStrategy(st))
+		_, err := explore.Check(t, func(*explore.T) {}, explore.WithStrategy(fixedStrategy(st)))
 		var expErr *explore.Error
 		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 || expErr.Failures[0].Kind != explore.FailureNoFaults {
 			t.Fatalf("err = %v, want FailureNoFaults", err)
@@ -224,7 +262,10 @@ func TestCustomStrategyContractAndMaxPlans(t *testing.T) {
 
 func TestBFSStrategySyncsMaxFaults(t *testing.T) {
 	t.Run("k0_does_not_fail_with_no_faults", func(t *testing.T) {
-		rep, err := explore.Check(t, func(*explore.T) {}, explore.WithStrategy(explore.NewBFSStrategy(0)))
+		rep, err := explore.Check(t, func(*explore.T) {},
+			explore.WithStrategy(explore.NewBFSStrategy),
+			explore.WithMaxFaults(0),
+		)
 		if err != nil {
 			t.Fatalf("Check: %v", err)
 		}
@@ -241,12 +282,12 @@ func TestBFSStrategySyncsMaxFaults(t *testing.T) {
 					_ = x.Fault("op:a")
 				}
 			}
-		}, explore.WithStrategy(explore.NewBFSStrategy(1)), explore.WithMaxPerSite(2))
+		}, explore.WithStrategy(explore.NewBFSStrategy), explore.WithMaxFaults(1), explore.WithMaxPerSite(2))
 		if err != nil {
 			t.Fatalf("Check: %v", err)
 		}
 		if rep.PerSiteCapped {
-			t.Fatalf("PerSiteCapped = true, want false for NewBFSStrategy(1)")
+			t.Fatalf("PerSiteCapped = true, want false for MaxFaults=1")
 		}
 	})
 
@@ -260,12 +301,12 @@ func TestBFSStrategySyncsMaxFaults(t *testing.T) {
 					_ = x.Fault("op:a")
 				}
 			}
-		}, explore.WithStrategy(explore.NewBFSStrategy(3)), explore.WithMaxPerSite(2))
+		}, explore.WithStrategy(explore.NewBFSStrategy), explore.WithMaxFaults(3), explore.WithMaxPerSite(2))
 		if err != nil {
 			t.Fatalf("Check: %v", err)
 		}
 		if !rep.PerSiteCapped {
-			t.Fatalf("PerSiteCapped = false, want true for NewBFSStrategy(3)")
+			t.Fatalf("PerSiteCapped = false, want true for MaxFaults=3")
 		}
 	})
 }
@@ -412,7 +453,7 @@ func TestWithShrinkMinimizesPlanAndRespectsGuards(t *testing.T) {
 					<-stopAll
 				}
 			},
-				explore.WithStrategy(st),
+				explore.WithStrategy(fixedStrategy(st)),
 				explore.WithShrink(),
 				explore.WithKeepGoing(5),
 				explore.WithStallTimeout(25*time.Millisecond),
@@ -494,6 +535,79 @@ func TestWithShrinkMinimizesPlanAndRespectsGuards(t *testing.T) {
 			if got := f.Plan.String(); got != "none" {
 				t.Fatalf("failure[%d].Plan = %q, want none", i, got)
 			}
+		}
+	})
+
+	t.Run("shrink_match_preserves_target_failure_among_same_kind", func(t *testing.T) {
+		mustPanic(t, "WithShrinkMatch(nil)", func() {
+			explore.WithShrinkMatch(nil)
+		})
+
+		scenario := func(x *explore.T) {
+			a1 := x.Fault("op:a1")
+			a2 := x.Fault("op:a2")
+			_ = x.Fault("op:noise1")
+			_ = x.Fault("op:noise2")
+			b := x.Fault("op:b")
+			if a1 && a2 {
+				x.Fatal("bug A: target pair")
+			}
+			if b {
+				x.Fatal("bug B: unrelated single")
+			}
+		}
+
+		// Default WithShrink matches only FailureKind and shrinks into 1-fault bug B.
+		_, errDefault := explore.Check(t, scenario,
+			explore.WithMaxFaults(5),
+			explore.WithChooser(func(cp explore.ChoicePoint) string { return cp.Actions[0] }),
+			explore.WithShrink(),
+		)
+		var expDefault *explore.Error
+		if !errors.As(errDefault, &expDefault) || len(expDefault.Failures) != 1 {
+			t.Fatalf("default err = %v, want 1 Failure", errDefault)
+		}
+		if got := expDefault.Failures[0].Plan.String(); got != "op:b@1=fault" {
+			t.Fatalf("default shrunk plan = %q, want op:b@1=fault", got)
+		}
+		if got := expDefault.Failures[0].Message; got != "bug B: unrelated single" {
+			t.Fatalf("default shrunk message = %q, want bug B", got)
+		}
+
+		// WithShrinkMatch preserves bug A and drops noise + bug B faults.
+		_, errMatch := explore.Check(t, scenario,
+			explore.WithMaxFaults(5),
+			explore.WithChooser(func(cp explore.ChoicePoint) string { return cp.Actions[0] }),
+			explore.WithShrinkMatch(func(orig, cand explore.Failure) bool {
+				return cand.Kind == orig.Kind && cand.Message == orig.Message
+			}),
+		)
+		var expMatch *explore.Error
+		if !errors.As(errMatch, &expMatch) || len(expMatch.Failures) != 1 {
+			t.Fatalf("match err = %v, want 1 Failure", errMatch)
+		}
+		if got := expMatch.Failures[0].Plan.String(); got != "op:a1@1=fault,op:a2@1=fault" {
+			t.Fatalf("matched shrunk plan = %q, want op:a1@1=fault,op:a2@1=fault", got)
+		}
+		if got := expMatch.Failures[0].Message; got != "bug A: target pair" {
+			t.Fatalf("matched shrunk message = %q, want bug A", got)
+		}
+
+		// Passing WithShrink after WithShrinkMatch resets to default kind matching.
+		_, errReset := explore.Check(t, scenario,
+			explore.WithMaxFaults(5),
+			explore.WithChooser(func(cp explore.ChoicePoint) string { return cp.Actions[0] }),
+			explore.WithShrinkMatch(func(orig, cand explore.Failure) bool {
+				return cand.Kind == orig.Kind && cand.Message == orig.Message
+			}),
+			explore.WithShrink(),
+		)
+		var expReset *explore.Error
+		if !errors.As(errReset, &expReset) || len(expReset.Failures) != 1 {
+			t.Fatalf("reset err = %v, want 1 Failure", errReset)
+		}
+		if got := expReset.Failures[0].Plan.String(); got != "op:b@1=fault" {
+			t.Fatalf("reset shrunk plan = %q, want op:b@1=fault", got)
 		}
 	})
 

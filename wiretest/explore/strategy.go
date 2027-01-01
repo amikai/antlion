@@ -52,18 +52,31 @@ type Strategy interface {
 	Observe(Outcome)
 }
 
+// SearchConfig supplies exploration bounds to a [Strategy] factory passed to
+// [WithStrategy].
+type SearchConfig struct {
+	// MaxFaults is the maximum number of faults injected per plan.
+	MaxFaults int
+	// MaxPerSite is the maximum discovered occurrences per site key (0 removes the limit).
+	MaxPerSite uint64
+	// MaxPlans is the maximum number of non-baseline plans executed (0 means unbounded).
+	MaxPlans int
+}
+
 // WithStrategy replaces the default breadth-first strategy in [Run] and
-// [Check]. It panics if s is nil or combined with [WithChooser].
-func WithStrategy(s Strategy) Option {
-	if s == nil {
-		panic("explore: nil Strategy")
+// [Check]. The factory receives the resolved [SearchConfig] once per call and
+// must return a non-nil [Strategy]. It panics if newStrategy is nil, returns
+// nil, or is combined with [WithChooser].
+func WithStrategy(newStrategy func(SearchConfig) Strategy) Option {
+	if newStrategy == nil {
+		panic("explore: nil Strategy factory")
 	}
 	return Option{apply: func(cfg *config) {
 		if cfg.exploreMode == exploreChooser {
 			panic("explore: WithChooser and WithStrategy are mutually exclusive")
 		}
 		cfg.exploreMode = exploreStrategy
-		cfg.strategy = s
+		cfg.newStrategy = newStrategy
 	}}
 }
 
@@ -73,16 +86,31 @@ func WithStrategy(s Strategy) Option {
 func WithShrink() Option {
 	return Option{apply: func(cfg *config) {
 		cfg.shrink = true
+		cfg.shrinkMatch = nil
+	}}
+}
+
+// WithShrinkMatch enables delta-debugging plan minimization like [WithShrink],
+// accepting a candidate failure only when match(orig, cand) returns true for
+// the original failure and the candidate's first failure. It panics if match
+// is nil.
+func WithShrinkMatch(match func(orig, cand Failure) bool) Option {
+	if match == nil {
+		panic("explore: nil shrink matcher")
+	}
+	return Option{apply: func(cfg *config) {
+		cfg.shrink = true
+		cfg.shrinkMatch = match
 	}}
 }
 
 // NewBFSStrategy returns the default shortest-first breadth-first strategy
-// bounded to maxFaults faults per plan. It panics if maxFaults < 0.
-func NewBFSStrategy(maxFaults int) Strategy {
-	if maxFaults < 0 {
-		panic("explore: negative maxFaults")
+// bounded to cfg.MaxFaults faults per plan. It panics if cfg.MaxFaults < 0.
+func NewBFSStrategy(cfg SearchConfig) Strategy {
+	if cfg.MaxFaults < 0 {
+		panic("explore: negative MaxFaults")
 	}
-	return &bfsStrategy{pl: newPlanner(maxFaults)}
+	return &bfsStrategy{pl: newPlanner(cfg.MaxFaults)}
 }
 
 type bfsStrategy struct {
@@ -196,6 +224,13 @@ func shrinkFailure(
 		candStall
 	)
 
+	match := cfg.shrinkMatch
+	if match == nil {
+		match = func(orig, cand Failure) bool {
+			return cand.Kind == orig.Kind
+		}
+	}
+
 	tryCandidate := func(candSteps []Step) ([]Failure, int) {
 		if runs >= maxRuns {
 			return nil, candBudget
@@ -206,7 +241,7 @@ func shrinkFailure(
 		if res.unrecoveredStall {
 			return nil, candStall
 		}
-		if len(res.failures) > 0 && res.failures[0].Kind == orig.Kind {
+		if len(res.failures) > 0 && match(orig, res.failures[0]) {
 			return res.failures, candAccept
 		}
 		return nil, candReject

@@ -157,7 +157,7 @@ func TestExploreMQTTQoS2Reconnect(t *testing.T) {
 
 		// Reset on the first PUBREL write after PUBREC must resume with PUBREL
 		// on the persistent session without delivering a duplicate message.
-		repPubrel := explore.Replay(t, pinnedMQTTPubrelResetPlan, runScenario(true), explore.WithAssertSometimesOnReplay())
+		repPubrel := explore.Replay(t, pinnedMQTTPubrelResetPlan, runScenario(true), explore.WithAssertSometimes())
 		assert.True(t, repPubrel.Replay)
 		assert.Equal(t, 1, repPubrel.Runs)
 		assert.Greater(t, repPubrel.Sometimes["resumed-pubrel"].TrueCount, 0)
