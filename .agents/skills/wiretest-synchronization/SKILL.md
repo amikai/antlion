@@ -1,6 +1,6 @@
 ---
 name: wiretest-synchronization
-description: Formally verifies wiretest's three-layer architecture (wiretest/internal/core, wiretest/internal/streamctl, wiretest Layer 1A switch, and wiretest fault-wrapper teardown) with TLA+ and TLC across lock ordering, lazy scheduling, timer preemption, partition isolation, bounded TCP accept backlog, host crash/pause semantics, shared endpoint gate synchronization, wrapper teardown, and testing/synctest progress. Run whenever editing or reviewing covered files under wiretest/internal/core/, wiretest/internal/streamctl/gate.go, or wiretest/{fault,fault_conn,fault_packet,host,net,packet,pipe}.go.
+description: Formally verifies wiretest's three-layer architecture (wiretest/internal/core, wiretest/internal/streamctl, wiretest Layer 1A switch, and wiretest fault-wrapper teardown) with TLA+ and TLC across lock ordering, lazy scheduling, timer preemption, partition isolation, bounded TCP accept backlog, host crash/pause semantics, shared endpoint gate synchronization, wrapper teardown, and testing/synctest progress. Run whenever editing or reviewing covered files under wiretest/internal/core/, wiretest/internal/streamctl/gate.go, or wiretest/{fault,fault_conn,fault_packet,host,net,net_dial,net_listener,net_packet,net_topology,packet,pipe}.go.
 ---
 
 # Wiretest three-layer synchronization, scheduler, teardown, dial queue, and gate verification
@@ -25,7 +25,11 @@ Pinned LF-normalized SHA-256 digests live solely in `scripts/check.go` (`covered
   - `host.go`: `(*Host).Crash`, `(*Host).Pause`, `(*Host).Resume`, `(*Host).Isolate`, `(*Host).Rejoin`.
   - `packet.go`: point-to-point `PacketConn` backed by `core.PacketQueue` and `core.NotifyChan`/`core.WaitDeadline`.
   - `pipe.go`: `StreamConn` (`Close`, `Read`, `Write` two-phase reserved writes outside core locks, `PreTransferHook` invocation outside `Gate.mu`, `BaseWake` stall waits, `LifeAborted` -> `GateAborted` mapping, `SetDisconnectResetHook`, no `*Net` field).
-  - `net.go`: `listenOnHost`, `dialTCP`, `waitHandshakeDelayLocked`, `recordTCPBlockedTimeoutLocked`, `(*pendingTCPDial).ended`, `syncPendingDialsLocked`, `refusePendingDialsLocked`, `syncActiveStreamsLocked`, `syncOneStreamLocked`, `applyHealResets`, `SetPartition`, `Isolate`, `Rejoin`, `Hold`, `Release`, `ReleaseAll`, `Heal`, `HealAll`, `RefuseDials`, `scheduleReleasedLocked`, `flushDueLocked`, `deliverLocked`, `resolveDialTargets`, `removeStream`, `releaseClientPortLocked`, `Close`, `setHostPaused`, `crashHost`, `(*PacketEndpoint).TryReadFrom`, `ReadFrom`, `writeTo`, `sendToOneTarget`, `Close`, `closeLocked`, `SetDeadline`, `SetReadDeadline`, `(*StreamListener).Accept`, `Close`, `snapshotConnHooksLocked`.
+  - `net.go`: `Net`, `Close`, `snapshotConnHooksLocked`, `runHandshakeHooks`, `runAcceptHooks`.
+  - `net_dial.go`: `(*pendingTCPDial).ended`, `(tcpDialQueue).refuseLocked`, `resolveDialTargets`, `dialTCP`, `waitHandshakeDelayLocked`, `dialFailure`, `recordTCPBlockedTimeoutLocked`, `releaseClientPortLocked`.
+  - `net_listener.go`: `listenOnHost`, `removeStream`, `(*StreamListener).Accept`, `(*StreamListener).Close`.
+  - `net_packet.go`: `scheduleReleasedLocked`, `flushDueLocked`, `deliverLocked`, `(*PacketEndpoint).TryReadFrom`, `ReadFrom`, `writeTo`, `sendToOneTarget`, `Close`, `closeLocked`, `SetDeadline`, `SetReadDeadline`.
+  - `net_topology.go`: `setHostPaused`, `crashHost`, `SetPartition`, `Isolate`, `Rejoin`, `Hold`, `Release`, `ReleaseAll`, `Heal`, `HealAll`, `RefuseDials`, `syncActiveStreamsLocked`, `syncOneStreamLocked`, `applyHealResets`, `syncPendingDialsLocked`, `refusePendingDialsLocked`.
 - **Layer 2 Wrapper teardown (`S11`):**
   - `wiretest/fault_conn.go`: `(*FaultConn).waitStallUnlock`, `disconnectDropLocked`, `teardownDropUnlock`, `finishDropUnlock`, `Fail`, `Stall`, `DropNext`, `teardownUnderlying`, `runTeardown`, `recordTransferred`, `Read`, `Write`, `Close`, `resetUnderlyingConn`, `Reset`.
   - `wiretest/fault.go`: `waitDeadline`, `(*closeOnce).do` (reuses `core.NotifyChan`).
@@ -51,7 +55,7 @@ Before you commit edits to covered files, run the thorough sweep for all five mo
 go run ./.agents/skills/wiretest-synchronization/scripts/check.go --thorough --strict-drift
 ```
 
-`scripts/check.go` is self-contained so `go run ./.agents/skills/wiretest-synchronization/scripts/check.go` works directly. It parses the thirteen covered Go files with `go/parser` and `go/ast`, writes `CodeFacts.tla` into a temporary directory outside the repository, verifies `tla2tools.jar` `v1.7.4` against SHA-256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`, and runs TLC with deadlock detection enabled.
+`scripts/check.go` is self-contained so `go run ./.agents/skills/wiretest-synchronization/scripts/check.go` works directly. It parses the seventeen covered Go files with `go/parser` and `go/ast`, writes `CodeFacts.tla` into a temporary directory outside the repository, verifies `tla2tools.jar` `v1.7.4` against SHA-256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`, and runs TLC with deadlock detection enabled.
 
 To inspect a counterexample or render a lifecycle diagram, stage the model files and `CodeFacts.tla` in a scratch directory outside the repository:
 
@@ -63,7 +67,7 @@ go run ./.agents/skills/wiretest-synchronization/scripts/check.go --export-dir /
 
 `WiretestSync.tla` verifies Layer 0 `core.PipeEnd` and Layer 1A `Net` stream synchronization:
 
-1. **NoLockOrderCycle.** `core.PipeEnd.lockHalves` acquires `order 0 -> 1`. `pipeHalf`, `PipeEnd`, and `StreamConn` hold no `*Net` field and never call `tracker.fire` or `Net.mu` under `pipeHalf.mu`. `pairCloseTracker.fire` and `(*Net).Close` stream teardown run after releasing locks. No non-`Net` struct stores `context.Context`, and `net.go` never reads caller contexts under `Net.mu`.
+1. **NoLockOrderCycle.** `core.PipeEnd.lockHalves` acquires `order 0 -> 1`. `pipeHalf`, `PipeEnd`, and `StreamConn` hold no `*Net` field and never call `tracker.fire` or `Net.mu` under `pipeHalf.mu`. `pairCloseTracker.fire` and `(*Net).Close` stream teardown run after releasing locks. No non-`Net` struct stores `context.Context`, and `wiretest/net*.go` never reads caller contexts under `Net.mu`.
 2. **NoSynctestBusySpin.** `(*core.PipeEnd).Read` nils `writeClosedCh` and `readable` when `blocked`, and nils `writeClosedCh` when `writeClosed && len(inflight) > 0`. `AcquireWriter` and `WaitWritable` nil `readClosedCh` when `revBlocked || readClosed`.
 3. **PartitionBlackholeIsolation.** Active partitions and host pauses gate peer bytes, `io.EOF`, `ECONNRESET`, and `EPIPE` (`writeStateErrLocked` requires `!revBlocked` for `readReset` and `!blocked && !revBlocked` for `EPIPE`).
 4. **NoStrandedWaiterAfterHealOrClose.** `SetWriteBlocked` notifies `readWake`/`writeWake` when unblocking either direction and clears `deadBytes` plus wakes `writable` when both open; `resetReadLocked`/`resetWriteLocked` and `noteReadReset`/`noteWriteReset` notify peer wakes; all `Net` unblock/pause methods call `syncActiveStreamsLocked` and `core.NotifyChan(&n.partWake)`.

@@ -1,0 +1,786 @@
+package explore
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/amikai/antlion/wiretest/internal/streamctl"
+)
+
+// T is the per-iteration handle passed to [Run], [Replay], and [Check]
+// callbacks. T implements [testing.TB] inside the active iteration with an
+// isolated [T.Context], [T.Cleanup], [T.TempDir], [T.Setenv], [T.Chdir], and
+// buffered logs ([T.Log], [T.Logf], [T.Attr]) emitted only when a run fails.
+//
+// Attach transport hooks ([T.HookPackets] with [WithPacketServers],
+// [T.HookAccept], [T.HookListenerAccept], [T.WrapDialContext] with
+// [WithDialStreamOptions], [T.WrapListener], [T.WrapConn]) or operation and
+// reply-loss hooks ([T.Op], [T.RunOp], [T.BeginOp], [T.DropReplyConn],
+// [T.DropReplyAddr], [T.DropReplyPacket], [T.Fault], [T.Choose]) on T to
+// discover and inject faults during the iteration.
+type T struct {
+	embeddedTB
+	outerT    *testing.T
+	outerName string
+	runIdx    int
+	isReplay  bool
+	ctx       context.Context
+	cancel    context.CancelFunc
+	iter      *iterState
+	sometimes *sometimesTable
+	hostGuard *hostStateGuard
+}
+
+var _ testing.TB = (*T)(nil)
+
+// Goal represents a named reachability obligation registered during run setup
+// via [T.Goal] and satisfied from any branch or callback via [Goal.Reach] or
+// [Goal.ReachIf].
+type Goal struct {
+	x    *T
+	name string
+	file string
+	line int
+}
+
+// Reach marks g satisfied in the current iteration. It is safe for concurrent calls.
+func (g *Goal) Reach() {
+	g.ReachIf(true)
+}
+
+// ReachIf evaluates cond against g, satisfying g when cond is true. It is safe
+// for concurrent calls.
+func (g *Goal) ReachIf(cond bool) {
+	g.x.bumpProgress()
+	g.x.sometimes.recordEval(g.name, g.file, g.line)
+	if cond {
+		g.x.iter.stageSometimesHit(g.name)
+	}
+}
+
+func (x *T) bumpProgress() {
+	x.iter.progressSeq.Add(1)
+}
+
+// Plan returns the fault [Plan] scheduled for the current iteration.
+func (x *T) Plan() Plan {
+	return x.iter.plan
+}
+
+// RunIndex returns the 0-based index of the current iteration.
+func (x *T) RunIndex() int {
+	return x.runIdx
+}
+
+// IsReplay reports whether the current iteration is executing in single-plan
+// replay mode.
+func (x *T) IsReplay() bool {
+	return x.isReplay
+}
+
+// InjectedFaults returns the number of scheduled faults fired so far in the
+// current iteration.
+func (x *T) InjectedFaults() int {
+	x.iter.mu.Lock()
+	x.iter.resolvePendingDropsLocked()
+	n := len(x.iter.fired)
+	x.iter.mu.Unlock()
+	return n
+}
+
+// Heartbeat records progress with the out-of-bubble wall-clock stall watchdog.
+func (x *T) Heartbeat() {
+	x.bumpProgress()
+}
+
+// OnStall registers a per-iteration recovery callback invoked outside the
+// synctest bubble if the wall-clock watchdog detects a stall.
+func (x *T) OnStall(fn func()) {
+	if fn == nil {
+		return
+	}
+	x.iter.mu.Lock()
+	x.iter.onStall = append(x.iter.onStall, fn)
+	x.iter.mu.Unlock()
+}
+
+// Sometimes asserts that cond is true in at least one passing, non-skipped run
+// across a full exploration. During single-plan replay, unsatisfied checks stay
+// non-fatal unless [WithAssertSometimesOnReplay] is passed. It panics if name
+// is empty.
+func (x *T) Sometimes(name string, cond bool) {
+	if name == "" {
+		panic("explore: empty Sometimes name")
+	}
+	x.bumpProgress()
+	frame := x.caller(false)
+	x.sometimes.recordEval(name, frame.File, frame.Line)
+	if cond {
+		x.iter.stageSometimesHit(name)
+	}
+}
+
+// Goal registers name unconditionally during run setup and returns a [*Goal]
+// whose [Goal.Reach] and [Goal.ReachIf] methods may be called from conditional
+// branches or concurrent callbacks. During single-plan replay, unsatisfied
+// goals stay non-fatal unless [WithAssertSometimesOnReplay] is passed. It
+// panics if name is empty.
+func (x *T) Goal(name string) *Goal {
+	if name == "" {
+		panic("explore: empty Goal name")
+	}
+	x.bumpProgress()
+	frame := x.caller(false)
+	x.sometimes.register(name, frame.File, frame.Line)
+	return &Goal{
+		x:    x,
+		name: name,
+		file: frame.File,
+		line: frame.Line,
+	}
+}
+
+// Fault evaluates a boolean fault point on site ("<site>@<at>=fault").
+func (x *T) Fault(site string) bool {
+	x.Helper()
+	return x.Point(site, "fault") == "fault"
+}
+
+// Choose evaluates a multi-action fault point on site, returning "" on the
+// healthy pass path or one of actions when faulting.
+func (x *T) Choose(site string, actions ...string) string {
+	x.Helper()
+	return x.Point(site, actions...)
+}
+
+// Point increments site's 1-based occurrence counter, discovers candidate fault
+// steps when all prefix faults have fired, and returns "" when passing or the
+// scheduled action string when faulting. It panics if site is empty or actions
+// is empty or invalid.
+func (x *T) Point(site string, actions ...string) string {
+	if site == "" {
+		panic("explore: empty fault site")
+	}
+	validated := validateCandidateActions(actions)
+	x.bumpProgress()
+	frame := x.caller(true)
+
+	x.iter.mu.Lock()
+	x.iter.resolvePendingDropsLocked()
+	at, schedAct, isScheduled := x.iter.allocOccurrenceLocked(site)
+	target := stepTarget{site: site, at: at}
+	elapsed := time.Since(x.iter.startTime)
+
+	if isScheduled {
+		if !slices.Contains(validated, schedAct) {
+			x.iter.mu.Unlock()
+			x.recordReplayInvalidAction(site, at, schedAct, validated, frame)
+			return ""
+		}
+		x.iter.recordInjectedLocked(target, schedAct, frame, elapsed)
+		x.iter.mu.Unlock()
+		return schedAct
+	}
+
+	x.iter.proposeLocked(target, validated)
+	x.iter.recordPassLocked(target, frame, elapsed)
+	x.iter.mu.Unlock()
+	return ""
+}
+
+func (x *T) prepareTransferPoint(
+	site string,
+	allNames []string,
+	eligibleNames []string,
+	shouldDefer func(action string) bool,
+) (string, *pendingPoint) {
+	x.bumpProgress()
+	frame := x.caller(true)
+
+	x.iter.mu.Lock()
+	x.iter.resolvePendingDropsLocked()
+	at := x.iter.siteCounts[site] + 1
+	x.iter.siteCounts[site] = at
+	target := stepTarget{site: site, at: at}
+	schedAct, isScheduled := x.iter.targets[target]
+	if isScheduled || len(eligibleNames) > 0 {
+		x.iter.faultPoints++
+	}
+	elapsed := time.Since(x.iter.startTime)
+
+	if isScheduled {
+		if !slices.Contains(allNames, schedAct) {
+			x.iter.mu.Unlock()
+			x.recordReplayInvalidAction(site, at, schedAct, allNames, frame)
+			return "", nil
+		}
+		if !slices.Contains(eligibleNames, schedAct) {
+			x.iter.recordPassLocked(target, frame, elapsed)
+			x.iter.mu.Unlock()
+			return "", nil
+		}
+		if shouldDefer != nil && shouldDefer(schedAct) {
+			x.iter.mu.Unlock()
+			return schedAct, &pendingPoint{
+				target:  target,
+				action:  schedAct,
+				frame:   frame,
+				elapsed: elapsed,
+			}
+		}
+		x.iter.recordInjectedLocked(target, schedAct, frame, elapsed)
+		x.iter.mu.Unlock()
+		return schedAct, nil
+	}
+
+	if len(eligibleNames) > 0 {
+		x.iter.proposeLocked(target, eligibleNames)
+	}
+	x.iter.recordPassLocked(target, frame, elapsed)
+	x.iter.mu.Unlock()
+	return "", nil
+}
+
+func (x *T) finishPendingDrop(p *pendingPoint, g *streamctl.Gate, isRead bool, token uint64) {
+	g.ClearDropIfToken(isRead, token)
+	if p == nil {
+		return
+	}
+	x.iter.mu.Lock()
+	if !p.resolved {
+		p.resolved = true
+		if idx := slices.Index(x.iter.pendingDrops, p); idx >= 0 {
+			x.iter.pendingDrops = slices.Delete(x.iter.pendingDrops, idx, idx+1)
+		}
+		if p.consumed != nil && p.consumed.Load() {
+			x.iter.recordInjectedLocked(p.target, p.action, p.frame, p.elapsed)
+		} else {
+			x.iter.recordPassLocked(p.target, p.frame, p.elapsed)
+		}
+	}
+	x.iter.mu.Unlock()
+}
+
+func (x *T) recordReplayInvalidAction(site string, at uint64, got string, valid []string, frame runtime.Frame) {
+	msg := fmt.Sprintf("unknown action %q for site %s@%d (valid actions: %s)",
+		got, site, at, strings.Join(valid, ", "))
+	x.iter.recordFailure(FailureReplay, msg, frame.File, frame.Line, "")
+	runtime.Goexit()
+}
+
+func validateCandidateActions(actions []string) []string {
+	if len(actions) == 0 {
+		panic("explore: fault site requires at least one candidate action")
+	}
+	out := make([]string, 0, len(actions))
+	seen := make(map[string]struct{}, len(actions))
+	for _, a := range actions {
+		if a == "" {
+			panic("explore: empty fault action name")
+		}
+		if a == "pass" {
+			panic("explore: fault action name \"pass\" is reserved")
+		}
+		if _, dup := seen[a]; dup {
+			panic(fmt.Sprintf("explore: duplicate fault action %q", a))
+		}
+		seen[a] = struct{}{}
+		out = append(out, a)
+	}
+	return out
+}
+
+// Name returns the current iteration name.
+func (x *T) Name() string {
+	return fmt.Sprintf("%s/run#%d[%s]", x.outerName, x.runIdx, x.iter.plan.String())
+}
+
+// Context returns a per-iteration context canceled immediately before iteration
+// cleanups run.
+func (x *T) Context() context.Context {
+	return x.ctx
+}
+
+// Cleanup registers fn to run in LIFO order inside the iteration bubble when
+// the iteration completes.
+func (x *T) Cleanup(fn func()) {
+	if fn == nil {
+		panic("explore: nil Cleanup function")
+	}
+	x.iter.mu.Lock()
+	x.iter.cleanups = append(x.iter.cleanups, fn)
+	x.iter.mu.Unlock()
+}
+
+// Helper marks the calling function as a test helper function when resolving
+// caller file:line traces on [*T].
+func (x *T) Helper() {
+	var pc [1]uintptr
+	if runtime.Callers(2, pc[:]) == 0 {
+		return
+	}
+	x.iter.mu.Lock()
+	if _, ok := x.iter.helperPCs[pc[0]]; !ok {
+		x.iter.helperPCs[pc[0]] = struct{}{}
+		x.iter.helperNames = nil
+	}
+	x.iter.mu.Unlock()
+}
+
+// Log formats args like [fmt.Sprintln] into the iteration's buffered log.
+func (x *T) Log(args ...any) {
+	x.bumpProgress()
+	frame := x.caller(false)
+	msg := strings.TrimSuffix(fmt.Sprintln(args...), "\n")
+	x.appendLog(frame, msg)
+}
+
+// Logf formats args like [fmt.Sprintf] into the iteration's buffered log.
+func (x *T) Logf(format string, args ...any) {
+	x.bumpProgress()
+	frame := x.caller(false)
+	msg := strings.TrimSuffix(fmt.Sprintf(format, args...), "\n")
+	x.appendLog(frame, msg)
+}
+
+// Attr records a key-value attribute in the iteration's buffered log.
+func (x *T) Attr(key, value string) {
+	x.bumpProgress()
+	frame := x.caller(false)
+	x.appendLog(frame, fmt.Sprintf("attr %s=%s", key, value))
+}
+
+func (x *T) appendLog(frame runtime.Frame, msg string) {
+	loc := formatShortLoc(frame.File, frame.Line)
+	line := msg
+	if loc != "" {
+		line = loc + ": " + msg
+	}
+	x.iter.mu.Lock()
+	x.iter.logs = append(x.iter.logs, line)
+	x.iter.mu.Unlock()
+}
+
+type iterLogWriter struct {
+	iter *iterState
+}
+
+func (w iterLogWriter) Write(p []byte) (int, error) {
+	text := strings.TrimRight(string(p), "\r\n")
+	if text != "" {
+		w.iter.mu.Lock()
+		for line := range strings.SplitSeq(text, "\n") {
+			w.iter.logs = append(w.iter.logs, line)
+		}
+		w.iter.mu.Unlock()
+	}
+	return len(p), nil
+}
+
+// Output returns an [io.Writer] backed by the iteration's buffered log.
+func (x *T) Output() io.Writer {
+	return iterLogWriter{iter: x.iter}
+}
+
+// Error records a non-fatal assertion failure on the current iteration.
+func (x *T) Error(args ...any) {
+	x.bumpProgress()
+	frame := x.caller(false)
+	msg := strings.TrimSuffix(fmt.Sprintln(args...), "\n")
+	x.iter.recordFailure(FailureAssertion, msg, frame.File, frame.Line, "")
+}
+
+// Errorf records a formatted non-fatal assertion failure on the current iteration.
+func (x *T) Errorf(format string, args ...any) {
+	x.bumpProgress()
+	frame := x.caller(false)
+	msg := strings.TrimSuffix(fmt.Sprintf(format, args...), "\n")
+	x.iter.recordFailure(FailureAssertion, msg, frame.File, frame.Line, "")
+}
+
+// Fail marks the current iteration as failed without stopping execution.
+func (x *T) Fail() {
+	x.bumpProgress()
+	frame := x.caller(false)
+	x.iter.ensureFailureRecorded(frame.File, frame.Line)
+}
+
+// Failed reports whether the current iteration has failed.
+func (x *T) Failed() bool {
+	return x.iter.failed.Load()
+}
+
+// Fatal records an assertion failure and stops execution of the calling
+// goroutine in the current iteration.
+func (x *T) Fatal(args ...any) {
+	x.bumpProgress()
+	frame := x.caller(false)
+	msg := strings.TrimSuffix(fmt.Sprintln(args...), "\n")
+	x.iter.recordFailure(FailureAssertion, msg, frame.File, frame.Line, "")
+	runtime.Goexit()
+}
+
+// Fatalf records a formatted assertion failure and stops execution of the
+// calling goroutine in the current iteration.
+func (x *T) Fatalf(format string, args ...any) {
+	x.bumpProgress()
+	frame := x.caller(false)
+	msg := strings.TrimSuffix(fmt.Sprintf(format, args...), "\n")
+	x.iter.recordFailure(FailureAssertion, msg, frame.File, frame.Line, "")
+	runtime.Goexit()
+}
+
+// FailNow marks the current iteration as failed and stops execution of the
+// calling goroutine in the current iteration.
+func (x *T) FailNow() {
+	x.bumpProgress()
+	frame := x.caller(false)
+	x.iter.ensureFailureRecorded(frame.File, frame.Line)
+	runtime.Goexit()
+}
+
+// Skip logs args and skips the current iteration via [T.SkipNow].
+func (x *T) Skip(args ...any) {
+	x.bumpProgress()
+	if len(args) > 0 {
+		frame := x.caller(false)
+		msg := strings.TrimSuffix(fmt.Sprintln(args...), "\n")
+		x.appendLog(frame, msg)
+	}
+	x.SkipNow()
+}
+
+// Skipf logs a formatted message and skips the current iteration via [T.SkipNow].
+func (x *T) Skipf(format string, args ...any) {
+	x.bumpProgress()
+	frame := x.caller(false)
+	msg := strings.TrimSuffix(fmt.Sprintf(format, args...), "\n")
+	x.appendLog(frame, msg)
+	x.SkipNow()
+}
+
+// SkipNow marks the current iteration as skipped and stops execution of the
+// calling goroutine in the current iteration.
+func (x *T) SkipNow() {
+	x.bumpProgress()
+	x.iter.skipped.Store(true)
+	runtime.Goexit()
+}
+
+// Skipped reports whether the current iteration was skipped.
+func (x *T) Skipped() bool {
+	return x.iter.skipped.Load()
+}
+
+// TempDir creates a per-iteration temporary directory removed automatically
+// after the iteration completes.
+func (x *T) TempDir() string {
+	x.bumpProgress()
+	frame := x.caller(false)
+
+	x.hostGuard.mu.Lock()
+	defer x.hostGuard.mu.Unlock()
+
+	x.iter.mu.Lock()
+	retired := x.iter.hostRetired
+	x.iter.mu.Unlock()
+	if retired {
+		runtime.Goexit()
+	}
+
+	dir, err := os.MkdirTemp("", "wiretest-explore-*")
+	if err != nil {
+		x.iter.recordFailure(FailureAssertion, fmt.Sprintf("TempDir: %v", err), frame.File, frame.Line, "")
+		runtime.Goexit()
+	}
+	x.iter.mu.Lock()
+	x.iter.tempDirs = append(x.iter.tempDirs, dir)
+	x.iter.mu.Unlock()
+	return dir
+}
+
+func testingArtifactsEnabled() bool {
+	fl := flag.Lookup("test.artifacts")
+	return fl != nil && fl.Value.String() == "true"
+}
+
+// ArtifactDir returns a per-iteration directory in which the test can store
+// output files. Repeated calls within the same iteration return the same
+// directory.
+func (x *T) ArtifactDir() string {
+	x.bumpProgress()
+	frame := x.caller(false)
+
+	x.hostGuard.mu.Lock()
+	defer x.hostGuard.mu.Unlock()
+
+	x.iter.mu.Lock()
+	cached := x.iter.artifactDir
+	retired := x.iter.hostRetired
+	x.iter.mu.Unlock()
+	if retired {
+		runtime.Goexit()
+	}
+	if cached != "" {
+		return cached
+	}
+
+	base := x.hostGuard.artifactBase
+	if base == "" {
+		if testingArtifactsEnabled() {
+			var outerBase string
+			returned := false
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						panic(r)
+					}
+					if !returned {
+						x.iter.recordFailure(
+							FailureAssertion,
+							"ArtifactDir: outer *testing.T failed to create artifact directory",
+							frame.File,
+							frame.Line,
+							"",
+						)
+					}
+				}()
+				outerBase = x.outerT.ArtifactDir()
+				returned = true
+			}()
+
+			checkBase, err := os.MkdirTemp(outerBase, "explore-*")
+			if err != nil {
+				x.iter.recordFailure(FailureAssertion, fmt.Sprintf("ArtifactDir: %v", err), frame.File, frame.Line, "")
+				runtime.Goexit()
+			}
+			x.hostGuard.artifactBase = checkBase
+			base = checkBase
+		} else {
+			checkBase, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "wiretest-explore-artifact-*")
+			if err != nil {
+				x.iter.recordFailure(FailureAssertion, fmt.Sprintf("ArtifactDir: %v", err), frame.File, frame.Line, "")
+				runtime.Goexit()
+			}
+			x.outerT.Cleanup(func() { _ = os.RemoveAll(checkBase) })
+			x.hostGuard.artifactBase = checkBase
+			base = checkBase
+		}
+	}
+
+	sub := filepath.Join(base, fmt.Sprintf("run-%d", x.runIdx))
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		x.iter.recordFailure(FailureAssertion, fmt.Sprintf("ArtifactDir: %v", err), frame.File, frame.Line, "")
+		runtime.Goexit()
+	}
+	x.iter.mu.Lock()
+	x.iter.artifactDir = sub
+	x.iter.mu.Unlock()
+	return sub
+}
+
+// Setenv sets an environment variable for the remainder of the current
+// iteration and restores its previous value when the iteration finishes.
+func (x *T) Setenv(key, value string) {
+	unlocked := false
+	x.hostGuard.mu.Lock()
+	defer func() {
+		if !unlocked {
+			x.hostGuard.mu.Unlock()
+		}
+	}()
+
+	x.iter.mu.Lock()
+	retired := x.iter.hostRetired
+	x.iter.mu.Unlock()
+	if retired {
+		return
+	}
+
+	x.hostGuard.ensureParallelAllowedLocked()
+	prev, had := os.LookupEnv(key)
+	if err := os.Setenv(key, value); err != nil {
+		unlocked = true
+		x.hostGuard.mu.Unlock()
+		x.Fatalf("Setenv(%q): %v", key, err)
+	}
+	x.iter.mu.Lock()
+	x.iter.envRestores = append(x.iter.envRestores, envRestore{
+		key:   key,
+		val:   prev,
+		unset: !had,
+	})
+	x.iter.mu.Unlock()
+}
+
+// Chdir changes the working directory for the remainder of the current
+// iteration and restores the original directory when the iteration finishes.
+func (x *T) Chdir(dir string) {
+	unlocked := false
+	x.hostGuard.mu.Lock()
+	defer func() {
+		if !unlocked {
+			x.hostGuard.mu.Unlock()
+		}
+	}()
+
+	x.iter.mu.Lock()
+	retired := x.iter.hostRetired
+	x.iter.mu.Unlock()
+	if retired {
+		return
+	}
+
+	x.hostGuard.ensureParallelAllowedLocked()
+	oldWD, wdErr := os.Getwd()
+	if wdErr != nil {
+		unlocked = true
+		x.hostGuard.mu.Unlock()
+		x.Fatalf("Chdir: %v", wdErr)
+	}
+	if err := os.Chdir(dir); err != nil {
+		unlocked = true
+		x.hostGuard.mu.Unlock()
+		x.Fatalf("Chdir(%q): %v", dir, err)
+	}
+
+	newWD := dir
+	if !filepath.IsAbs(newWD) {
+		if resolved, err := os.Getwd(); err == nil {
+			newWD = resolved
+		}
+	}
+	prevPWD, hadPWD := os.LookupEnv("PWD")
+	setPWD := hadPWD || (runtime.GOOS != "windows" && runtime.GOOS != "plan9")
+	if setPWD {
+		_ = os.Setenv("PWD", newWD)
+	}
+
+	x.iter.mu.Lock()
+	if x.iter.origWD == "" {
+		x.iter.origWD = oldWD
+	}
+	if setPWD {
+		x.iter.envRestores = append(x.iter.envRestores, envRestore{
+			key:   "PWD",
+			val:   prevPWD,
+			unset: !hadPWD,
+		})
+	}
+	x.iter.mu.Unlock()
+}
+
+func (x *T) caller(forFaultPoint bool) runtime.Frame {
+	x.iter.mu.Lock()
+	if x.iter.helperNames == nil && len(x.iter.helperPCs) > 0 {
+		names := make(map[string]struct{}, len(x.iter.helperPCs))
+		for pc := range x.iter.helperPCs {
+			if fn := pcToFuncName(pc); fn != "" {
+				names[fn] = struct{}{}
+			}
+		}
+		x.iter.helperNames = names
+	}
+	helpers := maps.Clone(x.iter.helperNames)
+	x.iter.mu.Unlock()
+
+	return externalCallerFrame(helpers, forFaultPoint)
+}
+
+func pcToFuncName(pc uintptr) string {
+	frames := runtime.CallersFrames([]uintptr{pc})
+	frame, _ := frames.Next()
+	return stripRangeSuffix(frame.Function)
+}
+
+func stripRangeSuffix(fn string) string {
+	const rangeSuffix = "-range"
+	if idx := strings.LastIndex(fn, rangeSuffix); idx > 0 {
+		digits := true
+		for i := idx + len(rangeSuffix); i < len(fn); i++ {
+			if fn[i] < '0' || fn[i] > '9' {
+				digits = false
+				break
+			}
+		}
+		if digits {
+			return fn[:idx]
+		}
+	}
+	return fn
+}
+
+const (
+	explorePkgPrefix     = "github.com/amikai/antlion/wiretest/explore."
+	wiretestPkgPrefix    = "github.com/amikai/antlion/wiretest."
+	wiretestSubPkgPrefix = "github.com/amikai/antlion/wiretest/"
+	scenarioEntryFunc    = "github.com/amikai/antlion/wiretest/explore.runScenario"
+)
+
+func externalCallerFrame(helpers map[string]struct{}, forFaultPoint bool) runtime.Frame {
+	var pcs [64]uintptr
+	n := runtime.Callers(2, pcs[:])
+	if n == 0 {
+		return runtime.Frame{}
+	}
+	frames := runtime.CallersFrames(pcs[:n])
+	var firstExternal, prevCandidate runtime.Frame
+	for {
+		frame, more := frames.Next()
+		fn := stripRangeSuffix(frame.Function)
+
+		if fn == scenarioEntryFunc {
+			if prevCandidate.PC != 0 {
+				return prevCandidate
+			}
+			return firstExternal
+		}
+
+		if isInternalFrame(frame, fn, forFaultPoint) {
+			if !more {
+				break
+			}
+			continue
+		}
+
+		if firstExternal.PC == 0 {
+			firstExternal = frame
+		}
+		prevCandidate = frame
+
+		if _, isHelper := helpers[fn]; !isHelper {
+			return frame
+		}
+		if !more {
+			break
+		}
+	}
+	if prevCandidate.PC != 0 {
+		return prevCandidate
+	}
+	return firstExternal
+}
+
+func isInternalFrame(frame runtime.Frame, fn string, forFaultPoint bool) bool {
+	if strings.HasPrefix(fn, "runtime.") || strings.HasPrefix(fn, "testing.") {
+		return true
+	}
+	isTestFile := strings.HasSuffix(frame.File, "_test.go")
+	if strings.HasPrefix(fn, explorePkgPrefix) && !isTestFile {
+		return true
+	}
+	if forFaultPoint && !isTestFile && (strings.HasPrefix(fn, wiretestPkgPrefix) || strings.HasPrefix(fn, wiretestSubPkgPrefix)) {
+		return true
+	}
+	return false
+}
