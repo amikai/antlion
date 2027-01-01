@@ -1,9 +1,16 @@
 package verification
 
 import (
+	"bytes"
+	"go/ast"
+	"go/format"
+	"go/parser"
+	"go/scanner"
+	"go/token"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -14,6 +21,7 @@ type mutation struct {
 	name, dir      string
 	edits          []edit
 	fact, property string
+	extraFacts     []string
 }
 
 type astReject struct {
@@ -35,94 +43,94 @@ type fizzbeeMutation struct {
 }
 
 var wire = []mutation{
-	{"notify-close", "internal/core", []edit{{"close(*ch)", ""}}, "NotifyChanClosesBeforeReplace", "NoStrandedPacketOrReader"},
-	{"notify-order", "internal/core", []edit{{"close(*ch)\n\t*ch = make(chan struct{})", "*ch = make(chan struct{})\n\tclose(*ch)"}}, "NotifyChanClosesBeforeReplace", "NoStrandedPacketOrReader"},
-	{"half-lock-order", "internal/core", []edit{{"first.order > second.order", "false"}}, "LockHalvesOrdersByHalfOrder", "NoLockOrderCycle"},
-	{"pipehalf-locks-net-mu", "internal/core", []edit{{"\t\th.inflightBytes = 0\n\t\tclose(h.readClosedCh)", "\t\th.inflightBytes = 0\n\t\th.tracker.fire()\n\t\tclose(h.readClosedCh)"}}, "PipeHalfNeverLocksNetMu", "NoLockOrderCycle"},
-	{"pipehalf-direct-net-mu-lock", "internal/core", []edit{{"\t\th.inflightBytes = 0\n\t\tclose(h.readClosedCh)", "\t\th.inflightBytes = 0\n\t\tvar n struct{ mu struct{ Lock func() } }\n\t\tn.mu.Lock()\n\t\tclose(h.readClosedCh)"}}, "PipeHalfNeverLocksNetMu", "NoLockOrderCycle"},
-	{"busy-reader", "internal/core", []edit{{"if blocked {\n\t\t\treadable = nil", "if blocked {"}}, "BlockedWaitOmitsPeerCloseAndReadable", "NoSynctestBusySpin"},
-	{"busy-writer", "internal/core", []edit{{"wake := h.writeWake\n\tpeerResetAt := h.peerResetAt\n\treadClosedCh := h.readClosedCh\n\tif h.revBlocked || h.readClosed {", "wake := h.writeWake\n\tpeerResetAt := h.peerResetAt\n\treadClosedCh := h.readClosedCh\n\tif h.blocked {"}}, "BlockedWaitOmitsPeerCloseAndReadable", "NoSynctestBusySpin"},
-	{"inflight-close-spin", "internal/core", []edit{{`} else if len(h.inflight) == 0 {`, `} else if len(h.inflight) >= 0 {`}}, "InflightCloseOmitsPeerClose", "NoSynctestBusySpin"},
-	{"partition-leak", "internal/core", []edit{{"!h.blocked && !h.revBlocked && h.readClosed", "!h.blocked && h.readClosed"}}, "PartitionGatesPeerObservations", "PartitionBlackholeIsolation"},
-	{"reset-direction", "internal/core", []edit{{"!h.revBlocked && h.readReset", "!h.blocked && h.readReset"}}, "PartitionGatesPeerObservations", "PartitionBlackholeIsolation"},
-	{"refusal-leak", "", []edit{{"if pd.closeErr != nil || pd.blocked || !match(pd) {", "if pd.closeErr != nil || !match(pd) {"}}, "PartitionGatesPeerObservations", "PartitionBlackholeIsolation"},
-	{"pending-dial-wake", "", []edit{{"\t\tif wasBlocked != pd.blocked {\n\t\t\tcore.NotifyChan(&pd.blockWake)\n\t\t}", "\t\tif wasBlocked != pd.blocked {\n\t\t}"}}, "BlockWakesPendingDial", "NoStrandedWaiterAfterHealOrClose"},
-	{"accept-wake", "", []edit{{"core.NotifyChan(&ln.acceptWake)", ""}}, "QueuedDialWakesAccept", "NoStrandedWaiterAfterHealOrClose"},
-	{"ended-dial", "", []edit{{"func (n *Net) syncPendingDialsLocked() {\n\tfor _, pd := range n.blockedDials {\n\t\tif pd.ended() {\n\t\t\tcontinue\n\t\t}", "func (n *Net) syncPendingDialsLocked() {\n\tfor _, pd := range n.blockedDials {"}}, "AcceptSkipsEndedDials", "AcceptClaimsLiveDial"},
-	{"orphaned-dial", "", []edit{{"n.syncPendingDialsLocked()", ""}}, "RulesReachOrphanedDials", "NoStrandedWaiterAfterHealOrClose"},
-	{"context-under-lock", "", []edit{{"pd.blocked = false\n\t\t\tif chanClosed(ctxDone) {\n\t\t\t\treturn failDial(parentCtx, nil)\n\t\t\t}", "pd.blocked = false\n\t\t\tif parentCtx.Err() != nil {\n\t\t\t\treturn failDial(parentCtx, nil)\n\t\t\t}"}}, "ContextsCalledOutsideNetMu", "NoLockOrderCycle"},
-	{"forgotten-eof", "internal/core", []edit{{"h.readErr = io.EOF", ""}}, "ObservedPeerSignalsStick", "ObservedSignalPersists"},
-	{"one-sided-reset", "internal/core", []edit{{"\tif err := h.writeStateErrLocked(cancel, true); err != nil {\n\t\t\tisReset := h.writeErrIsReset\n\t\t\th.mu.Unlock()\n\t\t\tif isReset {\n\t\t\t\te.r.noteReadReset(err)\n\t\t\t}\n\t\t\treturn err", "\tif err := h.writeStateErrLocked(cancel, true); err != nil {\n\t\t\tisReset := h.writeErrIsReset\n\t\t\th.mu.Unlock()\n\t\t\tif isReset {\n\t\t\t}\n\t\t\treturn err"}}, "ResetCarriedToOtherHalf", "ObservedSignalPersists"},
-	{"heal-reverse", "", []edit{{"\tsrvHadInflight := st.srvConn.setWriteBlocked(s2c, c2s)\n", "\tsrvHadInflight := false\n"}}, "PartitionGatesPeerObservations", "PartitionBlackholeIsolation"},
-	{"rejoin-wake", "", []edit{{"Reason: \"rejoin\",\n\t}, nil)\n\thealResets := n.syncActiveStreamsLocked()\n\tcore.NotifyChan(&n.partWake)", "Reason: \"rejoin\",\n\t}, nil)\n\thealResets := n.syncActiveStreamsLocked()"}}, "UnblockNotifiesReadAndWriteWake", "NoStrandedWaiterAfterHealOrClose"},
-	{"heal-wake", "internal/core", []edit{{"if !fwd || !rev {\n\t\tNotifyChan(&w.readWake)", "if !fwd || !rev {"}}, "UnblockNotifiesReadAndWriteWake", "NoStrandedWaiterAfterHealOrClose"},
-	{"late-reset-wake", "internal/core", []edit{{"\t} else {\n\t\tNotifyChan(&h.writeWake)\n\t}", "\t} else {\n\t}"}}, "UnblockNotifiesReadAndWriteWake", "NoStrandedWaiterAfterHealOrClose"},
-	{"late-reset-write-wake", "internal/core", []edit{{"NotifyChan(&h.readWake)\n\treturn false", "return false"}}, "UnblockNotifiesReadAndWriteWake", "NoStrandedWaiterAfterHealOrClose"},
-	{"reset-buffer", "internal/core", []edit{{"h.writeReset = true\n\th.readerResetErr = err\n\th.buf = bytes.Buffer{}", "h.writeReset = true\n\th.readerResetErr = err"}}, "HalfClosePreservesAndResetDiscards", "HalfCloseAndResetSemantics"},
-	{"inflight-early-eof", "internal/core", []edit{{"if len(h.inflight) > 0 {\n\t\t\t\tif !h.inflight[0].pendingBlock {\n\t\t\t\t\tnextDeliver = h.inflight[0].deliverAt\n\t\t\t\t}", "if false && len(h.inflight) > 0 {\n\t\t\t\tif !h.inflight[0].pendingBlock {\n\t\t\t\t\tnextDeliver = h.inflight[0].deliverAt\n\t\t\t\t}"}}, "InflightPreservedBeforeEOF", "HalfCloseAndResetSemantics"},
-	{"inflight-close-read-leak", "internal/core", []edit{{"func (h *pipeHalf) closeReadLocked() bool {\n\tfire := false\n\tif !h.readClosed {\n\t\th.readClosed = true\n\t\tif h.blocked || h.revBlocked {\n\t\t\th.deadBytes += h.buf.Len() + h.inflightBytes\n\t\t}", "func (h *pipeHalf) closeReadLocked() bool {\n\tfire := false\n\tif !h.readClosed {\n\t\th.readClosed = true\n\t\tif h.blocked || h.revBlocked {\n\t\t\th.deadBytes += h.buf.Len()\n\t\t}"}}, "InflightDeadBytesAccountedOnClose", "HalfCloseAndResetSemantics"},
-	{"reset-after-close", "internal/core", []edit{{"e.closeLocalChannelsLocked()\n\n\tif !e.r.readClosed || !e.w.writeClosed {\n\t\tif afterInflight && len(e.w.inflight) > 0 {", "e.closeLocalChannelsLocked()\n\n\tif true {\n\t\tif afterInflight && len(e.w.inflight) > 0 {"}}, "ResetAfterCloseIsNoOp", "HalfCloseAndResetSemantics"},
-	{"linger-reset-after-close", "", []edit{{"if !snap.Read.Closed || !snap.Write.Closed {", "_ = snap\n\t\tif true {"}}, "ResetAfterCloseIsNoOp", "HalfCloseAndResetSemantics"},
-	{"core-write-no-reserve", "internal/core", []edit{{"h.reservedBytes += reserved", ""}}, "CoreWriteTwoPhaseReserved", "HalfCloseAndResetSemantics"},
-	{"core-blocking-no-freeze", "internal/core", []edit{{"w.freezeInflightLocked(time.Now())", ""}}, "CoreBlockingFreezeAndRebase", "HalfCloseAndResetSemantics"},
-	{"core-abort-local-no-discard", "internal/core", []edit{{"e.w.inflight = nil", ""}}, "CoreAbortLocalKeepsPeerOpen", "HalfCloseAndResetSemantics"},
-	{"core-read-cancel-after-ready", "internal/core", []edit{{"if chanClosed(cancel) {\n\t\treturn ErrCanceled\n\t}\n\tif !h.readDeadline.IsZero()", "if false && chanClosed(cancel) {\n\t\treturn ErrCanceled\n\t}\n\tif !h.readDeadline.IsZero()"}}, "CoreReadChecksCancelBeforeReady", "GateCancelPriorityOverReady"},
-	{"port-leak", "", []edit{{"delete(n.streams, srvConn)\n\tn.releaseClientPortLocked(hostAddrPort{host: cliHost, ap: cliAP}, seq)", "delete(n.streams, srvConn)"}}, "StreamTeardownUnregistersFromNet", "StreamRegistryCleanOnTeardown"},
-	{"close-under-lock", "", []edit{{"clear(n.maxDeliv)\n\tn.sched.CloseLocked()\n\tn.mu.Unlock()\n\n\tfor _, st := range streams {\n\t\t_ = st.srvConn.Close()\n\t\t_ = st.cliConn.Close()\n\t}\n\tn.sched.Wait()", "clear(n.maxDeliv)\n\tn.sched.CloseLocked()\n\tn.sched.Wait()\n\tn.mu.Unlock()\n\n\tfor _, st := range streams {\n\t\t_ = st.srvConn.Close()\n\t\t_ = st.cliConn.Close()\n\t}"}}, "NetCloseAndSchedulerExitCleanly", "NoSchedulerCloseDeadlock"},
-	{"scheduler-spin", "internal/core", []edit{{"case <-wake:\n\t\t\t\tcontinue", "default:\n\t\t\t\tcontinue\n\t\t\tcase <-wake:\n\t\t\t\tcontinue"}}, "SchedulerSelectsWithoutDefaultSpin", "NoSchedulerBusySpin"},
-	{"lazy-start", "", []edit{{"flushed, flAborts := n.flushDueLocked(now)\n\t*post = append(*post, flushed...)\n\t*aborts = append(*aborts, flAborts...)\n\tn.sched.EnsureStartedLocked(n.events.Len() > 0, preempted)", "n.sched.EnsureStartedLocked(n.events.Len() > 0, preempted)"}}, "SchedulerFlushesBeforeLazyStart", "LazySchedulerOnlyForDelayedPackets"},
-	{"timer-wake", "internal/core", []edit{{"if preempted {\n\t\tNotifyChan(&s.wake)\n\t}", "if preempted {\n\t}"}}, "SchedulerWakesOnEmptyOrEarlierHead", "NoMissedTimerPreemption"},
-	{"reader-wake", "", []edit{{"core.NotifyChan(&ep.readable)", ""}}, "DeliverNotifiesReadable", "NoStrandedPacketOrReader"},
-	{"queue-cap", "internal/core", []edit{{"q.count >= capLimit", "q.count > capLimit"}}, "DeliverEnforcesQueueCap", "QueueBoundAndDeliveryAccounting"},
-	{"release-lazy-start", "", []edit{{"flushed, aborts := n.flushDueLocked(now)\n\t*post = append(*post, flushed...)\n\tn.sched.EnsureStartedLocked(n.events.Len() > 0, preemptedAny)", "var aborts []*StreamConn\n\tn.sched.EnsureStartedLocked(n.events.Len() > 0, preemptedAny)"}}, "ReleaseFlushesBeforeLazyStart", "LazySchedulerOnlyForDelayedPackets"},
-	{"release-timer-wake", "", []edit{{"if preempted {\n\t\t\tpreemptedAny = true\n\t\t}", "_ = preempted"}}, "ReleaseWakesOnEmptyOrEarlierHead", "NoMissedTimerPreemption"},
-	{"release-all-retained", "", []edit{{"toRelease := n.held\n\tn.held = nil", "toRelease := n.held"}}, "ReleaseDrainsHeldPackets", "QueueBoundAndDeliveryAccounting"},
-	{"release-retained", "", []edit{{"n.held = kept", ""}}, "ReleaseDrainsHeldPackets", "QueueBoundAndDeliveryAccounting"},
-	{"release-all-empty", "", []edit{{"toRelease := n.held\n", "toRelease := n.held[:0]\n"}}, "ReleaseForwardsHeldPackets", "QueueBoundAndDeliveryAccounting"},
-	{"release-empty", "", []edit{{"toRelease = append(toRelease, hp)", "toRelease = append(toRelease, hp)[:0]"}}, "ReleaseForwardsHeldPackets", "QueueBoundAndDeliveryAccounting"},
-	{"release-partition-drop", "", []edit{{"n.pktStats.Partitioned++\n\t\t\tn.recordTraceLocked(post, TraceEvent{\n\t\t\t\tAt:     now,\n\t\t\t\tKind:   TracePacketPartitioned,\n\t\t\t\tFrom:   hp.link.from,\n\t\t\t\tTo:     hp.link.to,\n\t\t\t\tReason: \"partition\",\n\t\t\t}, hp.data)\n\t\t\tcontinue", "continue"}}, "HoldReleaseConservesAccounting", "QueueBoundAndDeliveryAccounting"},
-	{"close-once-no-close", "", []edit{{"\tdefer close(done)\n\tc.err = fn()", "\tc.err = fn()"}}, "CloseOnceClosesDoneAndCachesErr", "NoStrandedTeardownWaiter"},
-	{"close-once-no-cache", "", []edit{{"c.err = fn()\n\treturn c.err", "return fn()"}}, "CloseOnceClosesDoneAndCachesErr", "NoStrandedTeardownWaiter"},
-	{"teardown-no-inflight-wait", "", []edit{{"if wait := f.closeInFlight; wait != nil {\n\t\t\tf.closeMu.Unlock()\n\t\t\t<-wait\n\t\t\tcontinue\n\t\t}", ""}}, "TeardownSerializesInFlightAndCachesResult", "NoDoubleUnderlyingTeardown"},
-	{"teardown-no-cache", "", []edit{{"if f.closedUnderlying {\n\t\t\terr := f.closeErr\n\t\t\tf.closeMu.Unlock()\n\t\t\treturn true, err\n\t\t}", ""}}, "TeardownSerializesInFlightAndCachesResult", "NoDoubleUnderlyingTeardown"},
-	{"run-teardown-no-close-inflight", "", []edit{{"f.closeInFlight = nil\n\t\tclose(inFlight)", "f.closeInFlight = nil"}}, "RunTeardownDefersClearAndCloseInFlight", "NoStrandedTeardownWaiter"},
-	{"run-teardown-cache-unconditional", "", []edit{{"if closed {\n\t\t\tf.closedUnderlying = true\n\t\t\tf.closeErr = err\n\t\t}", "f.closedUnderlying = true\n\t\tf.closeErr = err"}}, "RunTeardownDefersClearAndCloseInFlight", "NoStrandedTeardownWaiter"},
-	{"reset-unsupported-closes-gate", "", []edit{{"closed, err := f.teardownUnderlying(true, false)\n\tif !closed {\n\t\treturn err\n\t}", "_, err := f.teardownUnderlying(true, false)"}}, "ResetUnsupportedLeavesFaultConnOpen", "TeardownResultMonotonicAndExact"},
-	{"reset-unsupported-fallback-close", "", []edit{{"if !allowFallback {\n\t\t\treturn false, err\n\t\t}", ""}}, "ResetUnsupportedLeavesFaultConnOpen", "TeardownResultMonotonicAndExact"},
-	{"reset-linger-unsupported-closes", "", []edit{{"if errors.Is(err, errors.ErrUnsupported) {\n\t\t\t\t\treturn true, err\n\t\t\t\t}", ""}}, "ResetUnsupportedLeavesFaultConnOpen", "TeardownResultMonotonicAndExact"},
-	{"reset-close-unsupported-conflated", "", []edit{{"return false, c.Close()", "return true, c.Close()"}}, "ResetUnsupportedLeavesFaultConnOpen", "TeardownResultMonotonicAndExact"},
-	{"accept-reverse-order", "", []edit{{"claimed = l.pending[0]\n\t\t\tl.pending = slices.Delete(l.pending, 0, 1)", "claimed = l.pending[len(l.pending)-1]\n\t\t\tl.pending = l.pending[:len(l.pending)-1]"}}, "AcceptIteratesPendingInFIFOOrder", "PendingFIFOAndNoHOLBlocking"},
-	{"d14-backlog-no-cap", "", []edit{{"if len(ln.pending)+ln.handshaking >= ln.backlog {", "if false && len(ln.pending)+ln.handshaking >= ln.backlog {"}}, "D14BoundedBacklogAndHandshakeOrder", "PendingFIFOAndNoHOLBlocking"},
-	{"unregister-keeps-blocked-ln", "", []edit{{"if !pd.blocked && pd.closeErr == nil {\n\t\t\t\tpd.closeErr = syscall.ECONNREFUSED\n\t\t\t\tcore.NotifyChan(&pd.blockWake)\n\t\t\t}\n\t\t\tpd.ln = nil", "if !pd.blocked && pd.closeErr == nil {\n\t\t\t\tpd.closeErr = syscall.ECONNREFUSED\n\t\t\t\tcore.NotifyChan(&pd.blockWake)\n\t\t\t}"}}, "UnregisterClearsBlockedDialListenerAndRetainsRefused", "MultiDialBlockedTimeoutAccounting"},
+	{"notify-close", "internal/core", []edit{{"close(*ch)", ""}}, "NotifyChanClosesBeforeReplace", "NoStrandedPacketOrReader", nil},
+	{"notify-order", "internal/core", []edit{{"close(*ch)\n\t*ch = make(chan struct{})", "*ch = make(chan struct{})\n\tclose(*ch)"}}, "NotifyChanClosesBeforeReplace", "NoStrandedPacketOrReader", nil},
+	{"half-lock-order", "internal/core", []edit{{"first.order > second.order", "false"}}, "LockHalvesOrdersByHalfOrder", "NoLockOrderCycle", nil},
+	{"pipehalf-locks-net-mu", "internal/core", []edit{{"\t\th.inflightBytes = 0\n\t\tclose(h.readClosedCh)", "\t\th.inflightBytes = 0\n\t\th.tracker.fire()\n\t\tclose(h.readClosedCh)"}}, "PipeHalfNeverLocksNetMu", "NoLockOrderCycle", []string{"CloseTrackerFiresOutsideHalfMu"}},
+	{"pipehalf-direct-net-mu-lock", "internal/core", []edit{{"\t\th.inflightBytes = 0\n\t\tclose(h.readClosedCh)", "\t\th.inflightBytes = 0\n\t\tvar n struct{ mu struct{ Lock func() } }\n\t\tn.mu.Lock()\n\t\tclose(h.readClosedCh)"}}, "PipeHalfNeverLocksNetMu", "NoLockOrderCycle", nil},
+	{"busy-reader", "internal/core", []edit{{"if blocked {\n\t\t\treadable = nil", "if blocked {"}}, "BlockedWaitOmitsPeerCloseAndReadable", "NoSynctestBusySpin", nil},
+	{"busy-writer", "internal/core", []edit{{"wake := h.writeWake\n\tpeerResetAt := h.peerResetAt\n\treadClosedCh := h.readClosedCh\n\tif h.revBlocked || h.readClosed {", "wake := h.writeWake\n\tpeerResetAt := h.peerResetAt\n\treadClosedCh := h.readClosedCh\n\tif h.blocked {"}}, "BlockedWaitOmitsPeerCloseAndReadable", "NoSynctestBusySpin", nil},
+	{"inflight-close-spin", "internal/core", []edit{{`} else if len(h.inflight) == 0 {`, `} else if len(h.inflight) >= 0 {`}}, "InflightCloseOmitsPeerClose", "NoSynctestBusySpin", nil},
+	{"partition-leak", "internal/core", []edit{{"!h.blocked && !h.revBlocked && h.readClosed", "!h.blocked && h.readClosed"}}, "PartitionGatesPeerObservations", "PartitionBlackholeIsolation", nil},
+	{"reset-direction", "internal/core", []edit{{"!h.revBlocked && h.readReset", "!h.blocked && h.readReset"}}, "PartitionGatesPeerObservations", "PartitionBlackholeIsolation", nil},
+	{"refusal-leak", "", []edit{{"if pd.closeErr != nil || pd.blocked || !match(pd) {", "if pd.closeErr != nil || !match(pd) {"}}, "PartitionGatesPeerObservations", "PartitionBlackholeIsolation", nil},
+	{"pending-dial-wake", "", []edit{{"\t\tif wasBlocked != pd.blocked {\n\t\t\tcore.NotifyChan(&pd.blockWake)\n\t\t}", "\t\tif wasBlocked != pd.blocked {\n\t\t}"}}, "BlockWakesPendingDial", "NoStrandedWaiterAfterHealOrClose", nil},
+	{"accept-wake", "", []edit{{"core.NotifyChan(&ln.acceptWake)", ""}}, "QueuedDialWakesAccept", "NoStrandedWaiterAfterHealOrClose", nil},
+	{"ended-dial", "", []edit{{"func (n *Net) syncPendingDialsLocked() {\n\tfor _, pd := range n.blockedDials {\n\t\tif pd.ended() {\n\t\t\tcontinue\n\t\t}", "func (n *Net) syncPendingDialsLocked() {\n\tfor _, pd := range n.blockedDials {"}}, "AcceptSkipsEndedDials", "AcceptClaimsLiveDial", nil},
+	{"orphaned-dial", "", []edit{{"n.syncPendingDialsLocked()", ""}}, "RulesReachOrphanedDials", "NoStrandedWaiterAfterHealOrClose", nil},
+	{"context-under-lock", "", []edit{{"pd.blocked = false\n\t\t\tif chanClosed(ctxDone) {\n\t\t\t\treturn failDial(parentCtx, nil)\n\t\t\t}", "pd.blocked = false\n\t\t\tif parentCtx.Err() != nil {\n\t\t\t\treturn failDial(parentCtx, nil)\n\t\t\t}"}}, "ContextsCalledOutsideNetMu", "NoLockOrderCycle", nil},
+	{"forgotten-eof", "internal/core", []edit{{"h.readErr = io.EOF", ""}}, "ObservedPeerSignalsStick", "ObservedSignalPersists", nil},
+	{"one-sided-reset", "internal/core", []edit{{"\tif err := h.writeStateErrLocked(cancel, true); err != nil {\n\t\t\tisReset := h.writeErrIsReset\n\t\t\th.mu.Unlock()\n\t\t\tif isReset {\n\t\t\t\te.r.noteReadReset(err)\n\t\t\t}\n\t\t\treturn err", "\tif err := h.writeStateErrLocked(cancel, true); err != nil {\n\t\t\tisReset := h.writeErrIsReset\n\t\t\th.mu.Unlock()\n\t\t\tif isReset {\n\t\t\t}\n\t\t\treturn err"}}, "ResetCarriedToOtherHalf", "ObservedSignalPersists", nil},
+	{"heal-reverse", "", []edit{{"\tsrvHadInflight := st.srvConn.setWriteBlocked(s2c, c2s)\n", "\tsrvHadInflight := false\n"}}, "PartitionGatesPeerObservations", "PartitionBlackholeIsolation", nil},
+	{"rejoin-wake", "", []edit{{"Reason: \"rejoin\",\n\t}, nil)\n\thealResets := n.syncActiveStreamsLocked()\n\tcore.NotifyChan(&n.partWake)", "Reason: \"rejoin\",\n\t}, nil)\n\thealResets := n.syncActiveStreamsLocked()"}}, "UnblockNotifiesReadAndWriteWake", "NoStrandedWaiterAfterHealOrClose", nil},
+	{"heal-wake", "internal/core", []edit{{"if !fwd || !rev {\n\t\tNotifyChan(&w.readWake)", "if !fwd || !rev {"}}, "UnblockNotifiesReadAndWriteWake", "NoStrandedWaiterAfterHealOrClose", nil},
+	{"late-reset-wake", "internal/core", []edit{{"\t} else {\n\t\tNotifyChan(&h.writeWake)\n\t}", "\t} else {\n\t}"}}, "UnblockNotifiesReadAndWriteWake", "NoStrandedWaiterAfterHealOrClose", nil},
+	{"late-reset-write-wake", "internal/core", []edit{{"NotifyChan(&h.readWake)\n\treturn false", "return false"}}, "UnblockNotifiesReadAndWriteWake", "NoStrandedWaiterAfterHealOrClose", nil},
+	{"reset-buffer", "internal/core", []edit{{"h.writeReset = true\n\th.readerResetErr = err\n\th.buf = bytes.Buffer{}", "h.writeReset = true\n\th.readerResetErr = err"}}, "HalfClosePreservesAndResetDiscards", "HalfCloseAndResetSemantics", nil},
+	{"inflight-early-eof", "internal/core", []edit{{"if len(h.inflight) > 0 {\n\t\t\t\tif !h.inflight[0].pendingBlock {\n\t\t\t\t\tnextDeliver = h.inflight[0].deliverAt\n\t\t\t\t}", "if false && len(h.inflight) > 0 {\n\t\t\t\tif !h.inflight[0].pendingBlock {\n\t\t\t\t\tnextDeliver = h.inflight[0].deliverAt\n\t\t\t\t}"}}, "InflightPreservedBeforeEOF", "HalfCloseAndResetSemantics", nil},
+	{"inflight-close-read-leak", "internal/core", []edit{{"func (h *pipeHalf) closeReadLocked() bool {\n\tfire := false\n\tif !h.readClosed {\n\t\th.readClosed = true\n\t\tif h.blocked || h.revBlocked {\n\t\t\th.deadBytes += h.buf.Len() + h.inflightBytes\n\t\t}", "func (h *pipeHalf) closeReadLocked() bool {\n\tfire := false\n\tif !h.readClosed {\n\t\th.readClosed = true\n\t\tif h.blocked || h.revBlocked {\n\t\t\th.deadBytes += h.buf.Len()\n\t\t}"}}, "InflightDeadBytesAccountedOnClose", "HalfCloseAndResetSemantics", nil},
+	{"reset-after-close", "internal/core", []edit{{"e.closeLocalChannelsLocked()\n\n\tif !e.r.readClosed || !e.w.writeClosed {\n\t\tif afterInflight && len(e.w.inflight) > 0 {", "e.closeLocalChannelsLocked()\n\n\tif true {\n\t\tif afterInflight && len(e.w.inflight) > 0 {"}}, "ResetAfterCloseIsNoOp", "HalfCloseAndResetSemantics", nil},
+	{"linger-reset-after-close", "", []edit{{"if !snap.Read.Closed || !snap.Write.Closed {", "_ = snap\n\t\tif true {"}}, "ResetAfterCloseIsNoOp", "HalfCloseAndResetSemantics", nil},
+	{"core-write-no-reserve", "internal/core", []edit{{"h.reservedBytes += reserved", ""}}, "CoreWriteTwoPhaseReserved", "HalfCloseAndResetSemantics", nil},
+	{"core-blocking-no-freeze", "internal/core", []edit{{"w.freezeInflightLocked(time.Now())", ""}}, "CoreBlockingFreezeAndRebase", "HalfCloseAndResetSemantics", nil},
+	{"core-abort-local-no-discard", "internal/core", []edit{{"e.w.inflight = nil", ""}}, "CoreAbortLocalKeepsPeerOpen", "HalfCloseAndResetSemantics", nil},
+	{"core-read-cancel-after-ready", "internal/core", []edit{{"if chanClosed(cancel) {\n\t\treturn ErrCanceled\n\t}\n\tif !h.readDeadline.IsZero()", "if false && chanClosed(cancel) {\n\t\treturn ErrCanceled\n\t}\n\tif !h.readDeadline.IsZero()"}}, "CoreReadChecksCancelBeforeReady", "GateCancelPriorityOverReady", nil},
+	{"port-leak", "", []edit{{"delete(n.streams, srvConn)\n\tn.releaseClientPortLocked(hostAddrPort{host: cliHost, ap: cliAP}, seq)", "delete(n.streams, srvConn)"}}, "StreamTeardownUnregistersFromNet", "StreamRegistryCleanOnTeardown", nil},
+	{"close-under-lock", "", []edit{{"clear(n.maxDeliv)\n\tn.sched.CloseLocked()\n\tn.mu.Unlock()\n\n\tfor _, st := range streams {\n\t\t_ = st.srvConn.Close()\n\t\t_ = st.cliConn.Close()\n\t}\n\tn.sched.Wait()", "clear(n.maxDeliv)\n\tn.sched.CloseLocked()\n\tn.sched.Wait()\n\tn.mu.Unlock()\n\n\tfor _, st := range streams {\n\t\t_ = st.srvConn.Close()\n\t\t_ = st.cliConn.Close()\n\t}"}}, "NetCloseAndSchedulerExitCleanly", "NoSchedulerCloseDeadlock", nil},
+	{"scheduler-spin", "internal/core", []edit{{"case <-wake:\n\t\t\t\tcontinue", "default:\n\t\t\t\tcontinue\n\t\t\tcase <-wake:\n\t\t\t\tcontinue"}}, "SchedulerSelectsWithoutDefaultSpin", "NoSchedulerBusySpin", nil},
+	{"lazy-start", "", []edit{{"flushed, flAborts := n.flushDueLocked(now)\n\t*post = append(*post, flushed...)\n\t*aborts = append(*aborts, flAborts...)\n\tn.sched.EnsureStartedLocked(n.events.Len() > 0, preempted)", "n.sched.EnsureStartedLocked(n.events.Len() > 0, preempted)"}}, "SchedulerFlushesBeforeLazyStart", "LazySchedulerOnlyForDelayedPackets", nil},
+	{"timer-wake", "internal/core", []edit{{"if preempted {\n\t\tNotifyChan(&s.wake)\n\t}", "if preempted {\n\t}"}}, "SchedulerWakesOnEmptyOrEarlierHead", "NoMissedTimerPreemption", nil},
+	{"reader-wake", "", []edit{{"core.NotifyChan(&ep.readable)", ""}}, "DeliverNotifiesReadable", "NoStrandedPacketOrReader", nil},
+	{"queue-cap", "internal/core", []edit{{"q.count >= capLimit", "q.count > capLimit"}}, "DeliverEnforcesQueueCap", "QueueBoundAndDeliveryAccounting", nil},
+	{"release-lazy-start", "", []edit{{"flushed, aborts := n.flushDueLocked(now)\n\t*post = append(*post, flushed...)\n\tn.sched.EnsureStartedLocked(n.events.Len() > 0, preemptedAny)", "var aborts []*StreamConn\n\tn.sched.EnsureStartedLocked(n.events.Len() > 0, preemptedAny)"}}, "ReleaseFlushesBeforeLazyStart", "LazySchedulerOnlyForDelayedPackets", nil},
+	{"release-timer-wake", "", []edit{{"if preempted {\n\t\t\tpreemptedAny = true\n\t\t}", "_ = preempted"}}, "ReleaseWakesOnEmptyOrEarlierHead", "NoMissedTimerPreemption", nil},
+	{"release-all-retained", "", []edit{{"toRelease := n.held\n\tn.held = nil", "toRelease := n.held"}}, "ReleaseDrainsHeldPackets", "QueueBoundAndDeliveryAccounting", nil},
+	{"release-retained", "", []edit{{"n.held = kept", ""}}, "ReleaseDrainsHeldPackets", "QueueBoundAndDeliveryAccounting", nil},
+	{"release-all-empty", "", []edit{{"toRelease := n.held\n", "toRelease := n.held[:0]\n"}}, "ReleaseForwardsHeldPackets", "QueueBoundAndDeliveryAccounting", nil},
+	{"release-empty", "", []edit{{"toRelease = append(toRelease, hp)", "toRelease = append(toRelease, hp)[:0]"}}, "ReleaseForwardsHeldPackets", "QueueBoundAndDeliveryAccounting", nil},
+	{"release-partition-drop", "", []edit{{"n.pktStats.Partitioned++\n\t\t\tn.recordTraceLocked(post, TraceEvent{\n\t\t\t\tAt:     now,\n\t\t\t\tKind:   TracePacketPartitioned,\n\t\t\t\tFrom:   hp.link.from,\n\t\t\t\tTo:     hp.link.to,\n\t\t\t\tReason: \"partition\",\n\t\t\t}, hp.data)\n\t\t\tcontinue", "continue"}}, "HoldReleaseConservesAccounting", "QueueBoundAndDeliveryAccounting", nil},
+	{"close-once-no-close", "", []edit{{"\tdefer close(done)\n\tc.err = fn()", "\tc.err = fn()"}}, "CloseOnceClosesDoneAndCachesErr", "NoStrandedTeardownWaiter", nil},
+	{"close-once-no-cache", "", []edit{{"c.err = fn()\n\treturn c.err", "return fn()"}}, "CloseOnceClosesDoneAndCachesErr", "NoStrandedTeardownWaiter", nil},
+	{"teardown-no-inflight-wait", "", []edit{{"if wait := f.closeInFlight; wait != nil {\n\t\t\tf.closeMu.Unlock()\n\t\t\t<-wait\n\t\t\tcontinue\n\t\t}", ""}}, "TeardownSerializesInFlightAndCachesResult", "NoDoubleUnderlyingTeardown", nil},
+	{"teardown-no-cache", "", []edit{{"if f.closedUnderlying {\n\t\t\terr := f.closeErr\n\t\t\tf.closeMu.Unlock()\n\t\t\treturn true, err\n\t\t}", ""}}, "TeardownSerializesInFlightAndCachesResult", "NoDoubleUnderlyingTeardown", nil},
+	{"run-teardown-no-close-inflight", "", []edit{{"f.closeInFlight = nil\n\t\tclose(inFlight)", "f.closeInFlight = nil"}}, "RunTeardownDefersClearAndCloseInFlight", "NoStrandedTeardownWaiter", nil},
+	{"run-teardown-cache-unconditional", "", []edit{{"if closed {\n\t\t\tf.closedUnderlying = true\n\t\t\tf.closeErr = err\n\t\t}", "f.closedUnderlying = true\n\t\tf.closeErr = err"}}, "RunTeardownDefersClearAndCloseInFlight", "NoStrandedTeardownWaiter", nil},
+	{"reset-unsupported-closes-gate", "", []edit{{"closed, err := f.teardownUnderlying(true, false)\n\tif !closed {\n\t\treturn err\n\t}", "_, err := f.teardownUnderlying(true, false)"}}, "ResetUnsupportedLeavesFaultConnOpen", "TeardownResultMonotonicAndExact", nil},
+	{"reset-unsupported-fallback-close", "", []edit{{"if !allowFallback {\n\t\t\treturn false, err\n\t\t}", ""}}, "ResetUnsupportedLeavesFaultConnOpen", "TeardownResultMonotonicAndExact", nil},
+	{"reset-linger-unsupported-closes", "", []edit{{"if errors.Is(err, errors.ErrUnsupported) {\n\t\t\t\t\treturn true, err\n\t\t\t\t}", ""}}, "ResetUnsupportedLeavesFaultConnOpen", "TeardownResultMonotonicAndExact", nil},
+	{"reset-close-unsupported-conflated", "", []edit{{"return false, c.Close()", "return true, c.Close()"}}, "ResetUnsupportedLeavesFaultConnOpen", "TeardownResultMonotonicAndExact", nil},
+	{"accept-reverse-order", "", []edit{{"claimed = l.pending[0]\n\t\t\tl.pending = slices.Delete(l.pending, 0, 1)", "claimed = l.pending[len(l.pending)-1]\n\t\t\tl.pending = l.pending[:len(l.pending)-1]"}}, "AcceptIteratesPendingInFIFOOrder", "PendingFIFOAndNoHOLBlocking", nil},
+	{"d14-backlog-no-cap", "", []edit{{"if len(ln.pending)+ln.handshaking >= ln.backlog {", "if false && len(ln.pending)+ln.handshaking >= ln.backlog {"}}, "D14BoundedBacklogAndHandshakeOrder", "PendingFIFOAndNoHOLBlocking", nil},
+	{"unregister-keeps-blocked-ln", "", []edit{{"if !pd.blocked && pd.closeErr == nil {\n\t\t\t\tpd.closeErr = syscall.ECONNREFUSED\n\t\t\t\tcore.NotifyChan(&pd.blockWake)\n\t\t\t}\n\t\t\tpd.ln = nil", "if !pd.blocked && pd.closeErr == nil {\n\t\t\t\tpd.closeErr = syscall.ECONNREFUSED\n\t\t\t\tcore.NotifyChan(&pd.blockWake)\n\t\t\t}"}}, "UnregisterClearsBlockedDialListenerAndRetainsRefused", "MultiDialBlockedTimeoutAccounting", nil},
 	{"blocked-timeout-no-record", "", []edit{
 		{"\t\tif pd.blocked && chanClosed(blockedDone) {\n\t\t\tn.releaseClientPortLocked(cliKey, portTag)\n\t\t\tn.mu.Unlock()\n\t\t\tif errors.Is(ctx.Err(), context.DeadlineExceeded) && !errors.Is(parentCtx.Err(), context.Canceled) {\n\t\t\t\tn.mu.Lock()\n\t\t\t\tn.recordTCPBlockedTimeoutLocked(pd)\n\t\t\t\tn.mu.Unlock()\n\t\t\t}", "\t\tif pd.blocked && chanClosed(blockedDone) {\n\t\t\tn.releaseClientPortLocked(cliKey, portTag)\n\t\t\tn.mu.Unlock()\n\t\t\tif errors.Is(ctx.Err(), context.DeadlineExceeded) && !errors.Is(parentCtx.Err(), context.Canceled) {\n\t\t\t\tn.mu.Lock()\n\t\t\t\tn.mu.Unlock()\n\t\t\t}"},
 		{"\t\tpd.blockedByPart = part\n\t\tif chanClosed(blockedDone) {\n\t\t\tn.releaseClientPortLocked(cliKey, portTag)\n\t\t\tn.mu.Unlock()\n\t\t\tif errors.Is(ctx.Err(), context.DeadlineExceeded) && !errors.Is(parentCtx.Err(), context.Canceled) {\n\t\t\t\tn.mu.Lock()\n\t\t\t\tn.recordTCPBlockedTimeoutLocked(pd)\n\t\t\t\tn.mu.Unlock()\n\t\t\t}", "\t\tpd.blockedByPart = part\n\t\tif chanClosed(blockedDone) {\n\t\t\tn.releaseClientPortLocked(cliKey, portTag)\n\t\t\tn.mu.Unlock()\n\t\t\tif errors.Is(ctx.Err(), context.DeadlineExceeded) && !errors.Is(parentCtx.Err(), context.Canceled) {\n\t\t\t\tn.mu.Lock()\n\t\t\t\tn.mu.Unlock()\n\t\t\t}"},
 		{"\t\t\tif blockedTimeout {\n\t\t\t\tn.releaseClientPortLocked(cliKey, portTag)\n\t\t\t\tn.mu.Unlock()\n\t\t\t\tif errors.Is(ctx.Err(), context.DeadlineExceeded) && !errors.Is(parentCtx.Err(), context.Canceled) {\n\t\t\t\t\tn.mu.Lock()\n\t\t\t\t\tn.recordTCPBlockedTimeoutLocked(pd)\n\t\t\t\t\tn.mu.Unlock()\n\t\t\t\t}", "\t\t\tif blockedTimeout {\n\t\t\t\tn.releaseClientPortLocked(cliKey, portTag)\n\t\t\t\tn.mu.Unlock()\n\t\t\t\tif errors.Is(ctx.Err(), context.DeadlineExceeded) && !errors.Is(parentCtx.Err(), context.Canceled) {\n\t\t\t\t\tn.mu.Lock()\n\t\t\t\t\tn.mu.Unlock()\n\t\t\t\t}"},
-	}, "BlockedTimeoutAttributesNetAndListener", "MultiDialBlockedTimeoutAccounting"},
-	{"blocked-timeout-swap-held", "", []edit{{"n.streamStats.Held++", "n.streamStats.Partitioned++"}}, "BlockedTimeoutAttributesNetAndListener", "MultiDialBlockedTimeoutAccounting"},
-	{"blocked-timeout-no-listener-stats", "", []edit{{"pd.ln.stats.Held++", ""}}, "BlockedTimeoutAttributesNetAndListener", "MultiDialBlockedTimeoutAccounting"},
-	{"resolve-no-drain-done", "", []edit{{"defer func() {\n\t\tif !stop() {\n\t\t\t<-done\n\t\t}\n\t}()", "defer stop()"}}, "ResolveCancelsOnNetCloseAndDrainsAfterFunc", "ResolveCancellationAndNoLeak"},
-	{"resolve-no-post-close-check", "", []edit{{"if closed {\n\t\treturn nil, net.ErrClosed\n\t}\n\treturn filterTargets(ips), nil", "_ = closed\n\treturn filterTargets(ips), nil"}}, "ResolveCancelsOnNetCloseAndDrainsAfterFunc", "ResolveCancellationAndNoLeak"},
-	{"net-close-no-cancel", "", []edit{{"close(n.closedCh)\n\tn.closeCancel()", "close(n.closedCh)"}}, "ResolveCancelsOnNetCloseAndDrainsAfterFunc", "ResolveCancellationAndNoLeak"},
-	{"refuse-skips-blocked-dials", "", []edit{{"n.blockedDials.refuseLocked(match)", "_ = match"}}, "RefuseClearsUnblockedDialsUnderLock", "RefusedUnblockedDialNeverSucceeds"},
-	{"refuse-split-lock", "", []edit{{"for _, sel := range sels {\n\t\tn.refused[sel] = true\n\t}\n\tn.refusePendingDialsLocked()", "for _, sel := range sels {\n\t\tn.refused[sel] = true\n\t}\n\tn.mu.Unlock()\n\tn.mu.Lock()\n\tn.refusePendingDialsLocked()"}}, "RefuseClearsUnblockedDialsUnderLock", "RefusedUnblockedDialNeverSucceeds"},
-	{"d15-crash-no-refuse", "", []edit{{"n.blockedDials.refuseLocked(func(pd *pendingTCPDial) bool {\n\t\treturn pd.srvHost == hid\n\t})", ""}}, "D15HostCrashAndPauseSemantics", "RefusedUnblockedDialNeverSucceeds"},
-	{"handshake-skip-delay", "", []edit{{"delay := max(c2sCfg.HandshakeDelay, s2cCfg.HandshakeDelay)\n\tif delay > 0 {", "delay := max(c2sCfg.HandshakeDelay, s2cCfg.HandshakeDelay)\n\tif false && delay > 0 {"}}, "HandshakeWaitsOutsideNetMuAndRespectsBlockers", "HandshakeRespectsTimerAndBlockers"},
-	{"handshake-watch-closed-ln-while-blocked", "", []edit{{"if !pd.blocked && pd.ln != nil {\n\t\t\tlnClosed = pd.ln.closedCh\n\t\t}", "if pd.ln != nil {\n\t\t\tlnClosed = pd.ln.closedCh\n\t\t}"}}, "HandshakeBlockedIgnoresClosedListener", "HandshakeRespectsTimerAndBlockers"},
-	{"on-packet-under-lock", "", []edit{{"n.pktSeq[lk]++\n\tlinkSeq := n.pktSeq[lk]\n\tn.mu.Unlock()", "n.pktSeq[lk]++\n\tlinkSeq := n.pktSeq[lk]"}}, "OnPacketHookCalledOutsideNetMu", "OnPacketHookOutsideNetMu"},
-	{"on-accept-under-lock", "", []edit{{"hooks := l.net.snapshotConnHooksLocked(l)\n\t\t\tl.net.mu.Unlock()", "hooks := l.net.snapshotConnHooksLocked(l)"}}, "OnAcceptHookCalledOutsideNetMu", "OnAcceptHookOutsideNetMu"},
-	{"on-accept-close-skips-srv-conn", "", []edit{{"\tfor _, st := range streams {\n\t\t_ = st.srvConn.Close()\n\t\t_ = st.cliConn.Close()\n\t}", "\tfor _, st := range streams {\n\t\t_ = st.cliConn.Close()\n\t}"}}, "NetCloseClosesAcceptedStream", "OnAcceptHookOutsideNetMu"},
-	{"gate-locks-net-mu", "internal/streamctl", []edit{{"func (g *Gate) ReleaseDir(isRead bool) {\n\tg.mu.Lock()", "func (g *Gate) ReleaseDir(isRead bool) {\n\tvar net struct{ mu struct{ Lock func() } }\n\tnet.mu.Lock()\n\tg.mu.Lock()"}}, "GateNeverLocksNetMu", "GateNoLockInversion"},
-	{"gate-pre-transfer-under-mu", "internal/streamctl", []edit{{"fn := g.preTransfer\n\tg.mu.Unlock()\n\treturn fn", "fn := g.preTransfer\n\tdefer g.mu.Unlock()\n\treturn fn"}}, "GatePreTransferOutsideMu", "GateNoLockInversion"},
-	{"gate-lifecycle-under-mu", "internal/streamctl", []edit{{"\t\tonClosed = g.onClosed\n\t}\n\tg.mu.Unlock()\n\tif onClosed != nil {\n\t\tonClosed()\n\t}", "\t\tonClosed = g.onClosed\n\t}\n\tif onClosed != nil {\n\t\tonClosed()\n\t}\n\tg.mu.Unlock()"}}, "GateLifecycleHooksOutsideMu", "GateNoLockInversion"},
-	{"gate-ctrl-no-notify", "internal/streamctl", []edit{{"\tif d.dropToken == token {\n\t\td.clearDropLocked()\n\t\tnotifyChan(&d.cancelCh)", "\tif d.dropToken == token {\n\t\td.clearDropLocked()"}}, "GateCtrlNotifiesCancelAndWake", "GateNoStrandedWaiter"},
-	{"gate-acquire-no-busy", "internal/streamctl", []edit{{"\t\tif !d.busy {\n\t\t\td.busy = true", "\t\tif !d.busy {"}}, "GateAcquireSerializesAndReleases", "GateNoStrandedWaiter"},
-	{"gate-aborted-spin", "internal/streamctl", []edit{{"if base.Gate == GateAborted {", "if false && base.Gate == GateAborted {"}}, "GateAbortedReturnsWithoutSpin", "GateClosedMonotonic"},
-	{"gate-base-wake-drop", "internal/streamctl", []edit{{"BaseWake:    base.Wake,", "BaseWake:    nil,"}}, "GateBaseWakeOnStall", "GateNoStrandedWaiter"},
+	}, "BlockedTimeoutAttributesNetAndListener", "MultiDialBlockedTimeoutAccounting", nil},
+	{"blocked-timeout-swap-held", "", []edit{{"n.streamStats.Held++", "n.streamStats.Partitioned++"}}, "BlockedTimeoutAttributesNetAndListener", "MultiDialBlockedTimeoutAccounting", nil},
+	{"blocked-timeout-no-listener-stats", "", []edit{{"pd.ln.stats.Held++", ""}}, "BlockedTimeoutAttributesNetAndListener", "MultiDialBlockedTimeoutAccounting", nil},
+	{"resolve-no-drain-done", "", []edit{{"defer func() {\n\t\tif !stop() {\n\t\t\t<-done\n\t\t}\n\t}()", "defer stop()"}}, "ResolveCancelsOnNetCloseAndDrainsAfterFunc", "ResolveCancellationAndNoLeak", nil},
+	{"resolve-no-post-close-check", "", []edit{{"if closed {\n\t\treturn nil, net.ErrClosed\n\t}\n\treturn filterTargets(ips), nil", "_ = closed\n\treturn filterTargets(ips), nil"}}, "ResolveCancelsOnNetCloseAndDrainsAfterFunc", "ResolveCancellationAndNoLeak", nil},
+	{"net-close-no-cancel", "", []edit{{"close(n.closedCh)\n\tn.closeCancel()", "close(n.closedCh)"}}, "ResolveCancelsOnNetCloseAndDrainsAfterFunc", "ResolveCancellationAndNoLeak", nil},
+	{"refuse-skips-blocked-dials", "", []edit{{"n.blockedDials.refuseLocked(match)", "_ = match"}}, "RefuseClearsUnblockedDialsUnderLock", "RefusedUnblockedDialNeverSucceeds", nil},
+	{"refuse-split-lock", "", []edit{{"for _, sel := range sels {\n\t\tn.refused[sel] = true\n\t}\n\tn.refusePendingDialsLocked()", "for _, sel := range sels {\n\t\tn.refused[sel] = true\n\t}\n\tn.mu.Unlock()\n\tn.mu.Lock()\n\tn.refusePendingDialsLocked()"}}, "RefuseClearsUnblockedDialsUnderLock", "RefusedUnblockedDialNeverSucceeds", nil},
+	{"d15-crash-no-refuse", "", []edit{{"n.blockedDials.refuseLocked(func(pd *pendingTCPDial) bool {\n\t\treturn pd.srvHost == hid\n\t})", ""}}, "D15HostCrashAndPauseSemantics", "RefusedUnblockedDialNeverSucceeds", nil},
+	{"handshake-skip-delay", "", []edit{{"delay := max(c2sCfg.HandshakeDelay, s2cCfg.HandshakeDelay)\n\tif delay > 0 {", "delay := max(c2sCfg.HandshakeDelay, s2cCfg.HandshakeDelay)\n\tif false && delay > 0 {"}}, "HandshakeWaitsOutsideNetMuAndRespectsBlockers", "HandshakeRespectsTimerAndBlockers", nil},
+	{"handshake-watch-closed-ln-while-blocked", "", []edit{{"if !pd.blocked && pd.ln != nil {\n\t\t\tlnClosed = pd.ln.closedCh\n\t\t}", "if pd.ln != nil {\n\t\t\tlnClosed = pd.ln.closedCh\n\t\t}"}}, "HandshakeBlockedIgnoresClosedListener", "HandshakeRespectsTimerAndBlockers", nil},
+	{"on-packet-under-lock", "", []edit{{"n.pktSeq[lk]++\n\tlinkSeq := n.pktSeq[lk]\n\tn.mu.Unlock()", "n.pktSeq[lk]++\n\tlinkSeq := n.pktSeq[lk]"}}, "OnPacketHookCalledOutsideNetMu", "OnPacketHookOutsideNetMu", nil},
+	{"on-accept-under-lock", "", []edit{{"hooks := l.net.snapshotConnHooksLocked(l)\n\t\t\tl.net.mu.Unlock()", "hooks := l.net.snapshotConnHooksLocked(l)"}}, "OnAcceptHookCalledOutsideNetMu", "OnAcceptHookOutsideNetMu", nil},
+	{"on-accept-close-skips-srv-conn", "", []edit{{"\tfor _, st := range streams {\n\t\t_ = st.srvConn.Close()\n\t\t_ = st.cliConn.Close()\n\t}", "\tfor _, st := range streams {\n\t\t_ = st.cliConn.Close()\n\t}"}}, "NetCloseClosesAcceptedStream", "OnAcceptHookOutsideNetMu", nil},
+	{"gate-locks-net-mu", "internal/streamctl", []edit{{"func (g *Gate) ReleaseDir(isRead bool) {\n\tg.mu.Lock()", "func (g *Gate) ReleaseDir(isRead bool) {\n\tvar net struct{ mu struct{ Lock func() } }\n\tnet.mu.Lock()\n\tg.mu.Lock()"}}, "GateNeverLocksNetMu", "GateNoLockInversion", nil},
+	{"gate-pre-transfer-under-mu", "internal/streamctl", []edit{{"fn := g.preTransfer\n\tg.mu.Unlock()\n\treturn fn", "fn := g.preTransfer\n\tdefer g.mu.Unlock()\n\treturn fn"}}, "GatePreTransferOutsideMu", "GateNoLockInversion", nil},
+	{"gate-lifecycle-under-mu", "internal/streamctl", []edit{{"\t\tonClosed = g.onClosed\n\t}\n\tg.mu.Unlock()\n\tif onClosed != nil {\n\t\tonClosed()\n\t}", "\t\tonClosed = g.onClosed\n\t}\n\tif onClosed != nil {\n\t\tonClosed()\n\t}\n\tg.mu.Unlock()"}}, "GateLifecycleHooksOutsideMu", "GateNoLockInversion", nil},
+	{"gate-ctrl-no-notify", "internal/streamctl", []edit{{"\tif d.dropToken == token {\n\t\td.clearDropLocked()\n\t\tnotifyChan(&d.cancelCh)", "\tif d.dropToken == token {\n\t\td.clearDropLocked()"}}, "GateCtrlNotifiesCancelAndWake", "GateNoStrandedWaiter", nil},
+	{"gate-acquire-no-busy", "internal/streamctl", []edit{{"\t\tif !d.busy {\n\t\t\td.busy = true", "\t\tif !d.busy {"}}, "GateAcquireSerializesAndReleases", "GateNoStrandedWaiter", nil},
+	{"gate-aborted-spin", "internal/streamctl", []edit{{"if base.Gate == GateAborted {", "if false && base.Gate == GateAborted {"}}, "GateAbortedReturnsWithoutSpin", "GateClosedMonotonic", nil},
+	{"gate-base-wake-drop", "internal/streamctl", []edit{{"BaseWake:    base.Wake,", "BaseWake:    nil,"}}, "GateBaseWakeOnStall", "GateNoStrandedWaiter", nil},
 	{"gate-clear-drop-after-unlock", "internal/streamctl", []edit{{
 		"\t\tif tok := d.releaseDropToken; tok != 0 {\n\t\t\td.releaseDropToken = 0\n\t\t\tif d.dropToken == tok {\n\t\t\t\td.clearDropLocked()\n\t\t\t\tnotifyChan(&d.cancelCh)\n\t\t\t\tnotifyChan(&d.wake)\n\t\t\t}\n\t\t}\n\t\td.busy = false\n\t\tnotifyChan(&d.free)\n\t}\n\tg.mu.Unlock()",
 		"\t\ttok := d.releaseDropToken\n\t\td.releaseDropToken = 0\n\t\td.busy = false\n\t\tnotifyChan(&d.free)\n\t\tg.mu.Unlock()\n\t\tg.ClearDropIfToken(isRead, tok)\n\t\treturn\n\t}\n\tg.mu.Unlock()",
-	}}, "GateClearDropOnReleaseAtomic", "GateDirExclusive"},
+	}}, "GateClearDropOnReleaseAtomic", "GateDirExclusive", nil},
 }
 
 var wireRejects = []astReject{
@@ -147,31 +155,31 @@ const ctxGuard = "if se.ctx.Err() != nil {\n\t\ts.mu.Unlock()\n\t\treturn sessio
 const lockPair = "se.wmu.Lock()\n\tdefer se.wmu.Unlock()\n\ts.mu.Lock()\n\t" + ctxGuard
 
 var netconf = []mutation{
-	{"timer-no-rollback", "", []edit{{"if s.confirmed == cc && !s.closed {\n\t\t\t\ts.rollbackConfirmedLocked()\n\t\t\t}", "if s.confirmed == cc && !s.closed {\n\t\t\t}"}}, "ConfirmTimerCallsRollback", "ConfirmedCommitEventuallyResolves"},
-	{"timer-stale", "", []edit{{"s.confirmed == cc && !s.closed", "s.confirmed != nil && !s.closed"}}, "ConfirmTimerChecksIdentity", "TimeoutEffects"},
-	{"inverted-locks", "", []edit{{lockPair, "s.mu.Lock()\n\tse.wmu.Lock()\n\tdefer se.wmu.Unlock()\n\t" + ctxGuard}}, "RespondLockOrder", "NoLockOrderCycle"},
-	{"stale-lock", "", []edit{{"se.srv.releaseLocksLocked(se.id)", ""}}, "TeardownReleasesLocks", "NoDeadSessionHoldsLock"},
-	{"dirty-lock", "", []edit{{"if ds == Candidate && s.candidate != nil {", "if false {"}}, "LockRejectsDirtyCandidate", "CandidateLockAndRollbackSafety"},
-	{"foreign-confirm-lock", "", []edit{{"cc != nil && cc.sessionID != se.id", "cc != nil && cc.sessionID == se.id"}}, "LockRejectsForeignConfirmedCommit", "RunningLockExcludesForeignConfirmedCommit"},
-	{"foreign-lock", "", []edit{{"held && owner != se.id", "held && owner == se.id"}}, "CommitChecksRunningAndCandidateLocks", "ForeignLockProtectsDatastore"},
-	{"copy-config-readable", "", []edit{{"\t\ttarget, rerr := se.writableLocked(targetRef, Running, Candidate, Startup)", "\t\ttarget, rerr := s.readableLocked(targetRef, \"target\")"}}, "CommitChecksRunningAndCandidateLocks", "ForeignLockProtectsDatastore"},
-	{"edit-config-unchecked-err", "", []edit{{"target, rerr := se.writableLocked(targetRef, Running, Candidate)\n\tif rerr != nil {\n\t\treturn errorReply(*rerr)\n\t}", "target, _ := se.writableLocked(targetRef, Running, Candidate)"}}, "CommitChecksRunningAndCandidateLocks", "ForeignLockProtectsDatastore"},
-	{"discard-changes-unlocked", "", []edit{{"\tcase \"discard-changes\":\n\t\tif rerr := se.notLockedByOtherLocked(Candidate); rerr != nil {\n\t\t\treturn errorReply(*rerr), effectNone\n\t\t}", "\tcase \"discard-changes\":"}}, "CommitChecksRunningAndCandidateLocks", "ForeignLockProtectsDatastore"},
-	{"cancelled-rpc", "", []edit{{ctxGuard, "rep, effect"}}, "RespondChecksCtxUnderSrvMu", "RPCEffectAtomicity"},
-	{"missing-record", "", []edit{{"s.rpcs = append(s.rpcs, rec)", ""}}, "RespondRecordsUnderSrvMu", "RPCEffectAtomicity"},
+	{"timer-no-rollback", "", []edit{{"if s.confirmed == cc && !s.closed {\n\t\t\t\ts.rollbackConfirmedLocked()\n\t\t\t}", "if s.confirmed == cc && !s.closed {\n\t\t\t}"}}, "ConfirmTimerCallsRollback", "ConfirmedCommitEventuallyResolves", nil},
+	{"timer-stale", "", []edit{{"s.confirmed == cc && !s.closed", "s.confirmed != nil && !s.closed"}}, "ConfirmTimerChecksIdentity", "TimeoutEffects", nil},
+	{"inverted-locks", "", []edit{{lockPair, "s.mu.Lock()\n\tse.wmu.Lock()\n\tdefer se.wmu.Unlock()\n\t" + ctxGuard}}, "RespondLockOrder", "NoLockOrderCycle", nil},
+	{"stale-lock", "", []edit{{"se.srv.releaseLocksLocked(se.id)", ""}}, "TeardownReleasesLocks", "NoDeadSessionHoldsLock", nil},
+	{"dirty-lock", "", []edit{{"if ds == Candidate && s.candidate != nil {", "if false {"}}, "LockRejectsDirtyCandidate", "CandidateLockAndRollbackSafety", nil},
+	{"foreign-confirm-lock", "", []edit{{"cc != nil && cc.sessionID != se.id", "cc != nil && cc.sessionID == se.id"}}, "LockRejectsForeignConfirmedCommit", "RunningLockExcludesForeignConfirmedCommit", nil},
+	{"foreign-lock", "", []edit{{"held && owner != se.id", "held && owner == se.id"}}, "CommitChecksRunningAndCandidateLocks", "ForeignLockProtectsDatastore", []string{"CancelCommitChecksLocks"}},
+	{"cancel-commit-unlocked", "", []edit{{"\tcase \"cancel-commit\":\n\t\tpersistID, hasPersistID, rerr := parseCancelCommitParams(p.params)\n\t\tif rerr != nil {\n\t\t\treturn errorReply(*rerr), effectNone\n\t\t}\n\t\tif rerr := se.notLockedByOtherLocked(Running); rerr != nil {\n\t\t\treturn errorReply(*rerr), effectNone\n\t\t}", "\tcase \"cancel-commit\":\n\t\tpersistID, hasPersistID, rerr := parseCancelCommitParams(p.params)\n\t\tif rerr != nil {\n\t\t\treturn errorReply(*rerr), effectNone\n\t\t}"}}, "CancelCommitChecksLocks", "ForeignLockProtectsDatastore", nil},
+	{"copy-config-readable", "", []edit{{"\t\ttarget, rerr := se.writableLocked(targetRef, Running, Candidate, Startup)", "\t\ttarget, rerr := s.readableLocked(targetRef, \"target\")"}}, "CommitChecksRunningAndCandidateLocks", "ForeignLockProtectsDatastore", []string{"CancelCommitChecksLocks"}},
+	{"edit-config-unchecked-err", "", []edit{{"target, rerr := se.writableLocked(targetRef, Running, Candidate)\n\tif rerr != nil {\n\t\treturn errorReply(*rerr)\n\t}", "target, _ := se.writableLocked(targetRef, Running, Candidate)"}}, "CommitChecksRunningAndCandidateLocks", "ForeignLockProtectsDatastore", []string{"CancelCommitChecksLocks"}},
+	{"discard-changes-unlocked", "", []edit{{"\tcase \"discard-changes\":\n\t\tif rerr := se.notLockedByOtherLocked(Candidate); rerr != nil {\n\t\t\treturn errorReply(*rerr), effectNone\n\t\t}", "\tcase \"discard-changes\":"}}, "CommitChecksRunningAndCandidateLocks", "ForeignLockProtectsDatastore", []string{"CancelCommitChecksLocks"}},
+	{"cancelled-rpc", "", []edit{{ctxGuard, "rep, effect"}}, "RespondChecksCtxUnderSrvMu", "RPCEffectAtomicity", nil},
+	{"missing-record", "", []edit{{"s.rpcs = append(s.rpcs, rec)", ""}}, "RespondRecordsUnderSrvMu", "RPCEffectAtomicity", nil},
 	{"notification-order", "", []edit{
 		{lockPair, "s.mu.Lock()\n\t" + ctxGuard},
 		{"se.writeLocked(rep.render(p.env))", "se.write(rep.render(p.env))"},
-	}, "RespondLockOrder", "NotificationFramingOrder"},
+	}, "RespondLockOrder", "NotificationFramingOrder", nil},
 	{"sync-mutex", "", []edit{
-		{"\t\"strings\"\n\t\"time\"\n\n\t\"github.com/amikai/antlion/internal/lock\"", "\t\"strings\"\n\t\"sync\"\n\t\"time\""},
 		{"wmu lock.ChanMutex", "wmu sync.Mutex"},
 		{"wmu:       lock.NewChanMutex(),", ""},
-	}, "WmuIsChannelMutex", "SynctestWmuDurableBlocking"},
-	{"release-helper", "", []edit{{"if owner == id {", "if owner != id {"}}, "TeardownReleasesLocks", "NoDeadSessionHoldsLock"},
-	{"no-rollback", "", []edit{{"se.srv.rollbackConfirmedLocked()", ""}}, "TeardownRollsBackConfirmed", "ConfirmedCommitSafety"},
-	{"rollback-helper", "", []edit{{"s.confirmed = nil\n\ts.running = cc.rollbackRunning", "s.running = cc.rollbackRunning"}}, "TeardownRollsBackConfirmed", "ConfirmedCommitSafety"},
-	{"rollback-candidate", "", []edit{{"s.running = cc.rollbackRunning", "s.running = cc.rollbackRunning\n\ts.candidate = nil"}}, "RollbackPreservesCandidate", "TimeoutEffects"},
+	}, "WmuIsChannelMutex", "SynctestWmuDurableBlocking", nil},
+	{"release-helper", "", []edit{{"if owner == id {", "if owner != id {"}}, "TeardownReleasesLocks", "NoDeadSessionHoldsLock", nil},
+	{"no-rollback", "", []edit{{"se.srv.rollbackConfirmedLocked()", ""}}, "TeardownRollsBackConfirmed", "ConfirmedCommitSafety", nil},
+	{"rollback-helper", "", []edit{{"s.confirmed = nil\n\ts.running = cc.rollbackRunning", "s.running = cc.rollbackRunning"}}, "TeardownRollsBackConfirmed", "ConfirmedCommitSafety", []string{"ConfirmTimerCallsRollback", "RollbackPreservesCandidate"}},
+	{"rollback-candidate", "", []edit{{"s.running = cc.rollbackRunning", "s.running = cc.rollbackRunning\n\ts.candidate = nil"}}, "RollbackPreservesCandidate", "TimeoutEffects", nil},
 }
 
 var schedulerControls = []fairnessControl{
@@ -235,27 +243,27 @@ var waitforPackages = []string{
 }
 
 var waitfor = []mutation{
-	{"broadcast-no-close", "dnstest", []edit{{"\tif s.notify != nil {\n\t\tclose(s.notify)\n\t\ts.notify = make(chan struct{})\n\t}", "\tif s.notify != nil {\n\t\ts.notify = make(chan struct{})\n\t}"}}, "BroadcastClosesBeforeReplace", "NoLostWakeup"},
-	{"broadcast-replace-before-close", "netconftest", []edit{{"\tif s.notify != nil {\n\t\tclose(s.notify)\n\t}\n\ts.notify = make(chan struct{})", "\ts.notify = make(chan struct{})\n\tif s.notify != nil {\n\t\tclose(s.notify)\n\t}"}}, "BroadcastClosesBeforeReplace", "NoLostWakeup"},
-	{"record-no-broadcast-restconf", "restconftest", []edit{{"\t\t\tStatusCode:    ex.StatusCode,\n\t\t})\n\t\ts.broadcastLocked()", "\t\t\tStatusCode:    ex.StatusCode,\n\t\t})"}}, "RecordBroadcastsUnderMu", "NoLostWakeup"},
-	{"record-no-broadcast-modbus", "modbustest", []edit{{"\t\tres := s.core.commit(prep)\n\t\ts.broadcastLocked()\n\t\ts.mu.Unlock()", "\t\tres := s.core.commit(prep)\n\t\ts.mu.Unlock()"}}, "RecordBroadcastsUnderMu", "NoLostWakeup"},
-	{"record-no-broadcast-netconf", "netconftest", []edit{{"func (s *Server) recordLocked(rec RPC) {\n\ts.rpcs = append(s.rpcs, rec)\n\ts.broadcastLocked()\n}", "func (s *Server) recordLocked(rec RPC) {\n\ts.rpcs = append(s.rpcs, rec)\n}"}}, "RecordBroadcastsUnderMu", "NoLostWakeup"},
-	{"reset-no-gen-smtp", "smtptest", []edit{{"\ts.msgs = nil\n\ts.gen++\n\ts.broadcastLocked()", "\ts.msgs = nil\n\ts.broadcastLocked()"}}, "ResetIncrementsGenAndBroadcasts", "ResetAllowsPostResetMatch"},
-	{"reset-no-broadcast-syslog", "syslogtest", []edit{{"\ts.core.reset()\n\ts.broadcastLocked()\n\ts.mu.Unlock()", "\ts.core.reset()\n\ts.mu.Unlock()"}}, "ResetIncrementsGenAndBroadcasts", "ResetAllowsPostResetMatch"},
-	{"close-no-broadcast-ntp", "ntptest", []edit{{"\tcancel, conn := s.cancel, s.PacketConn\n\ts.broadcastLocked()\n\ts.mu.Unlock()", "\tcancel, conn := s.cancel, s.PacketConn\n\ts.mu.Unlock()"}}, "CloseAndFailServeBroadcast", "NoLostWakeup"},
-	{"failserve-no-broadcast-radius", "radiustest", []edit{{"\tif !s.closed && s.serveErr == nil {\n\t\ts.serveErr = err\n\t\ts.broadcastLocked()\n\t}", "\tif !s.closed && s.serveErr == nil {\n\t\ts.serveErr = err\n\t}"}}, "CloseAndFailServeBroadcast", "NoLostWakeup"},
-	{"serve-inline-no-broadcast-ssh", "sshtest", []edit{{"\t\t\t\tif !closed && s.serveErr == nil {\n\t\t\t\t\ts.serveErr = err\n\t\t\t\t\ts.broadcastLocked()\n\t\t\t\t}", "\t\t\t\tif !closed && s.serveErr == nil {\n\t\t\t\t\ts.serveErr = err\n\t\t\t\t}"}}, "CloseAndFailServeBroadcast", "NoLostWakeup"},
-	{"chan-snapshot-outside-mu-syslog", "syslogtest", []edit{{"\t\tclosed := s.closed\n\t\tserveErr := s.serveErr\n\t\tch := s.waitChanLocked()\n\t\ts.mu.Unlock()", "\t\tclosed := s.closed\n\t\tserveErr := s.serveErr\n\t\ts.mu.Unlock()\n\t\tch := s.waitChanLocked()"}}, "WaitForSnapshotsChanUnderMu", "NoLostWakeup"},
-	{"gen-no-cursor-reset-netconf", "netconftest", []edit{{"\t\t} else if s.rpcGen != gen {\n\t\t\tgen = s.rpcGen\n\t\t\tnext = 0\n\t\t}", "\t\t} else if s.rpcGen != gen {\n\t\t\tgen = s.rpcGen\n\t\t}"}}, "WaitForResetsCursorOnGenChange", "ResetAllowsPostResetMatch"},
-	{"gen-no-cursor-reset-ssh", "sshtest", []edit{{"\t\tif s.commandGen != gen {\n\t\t\tgen = s.commandGen\n\t\t\tnext = 0\n\t\t}", "\t\tif s.commandGen != gen {\n\t\t\tgen = s.commandGen\n\t\t}"}}, "WaitForResetsCursorOnGenChange", "ResetAllowsPostResetMatch"},
-	{"ctx-direct-return-tacacs", "tacacstest", []edit{{"\t\tcase <-ctx.Done():\n\t\t\t// Scan once more: a request recorded by now must win over ctx.\n\t\t\tctxErr = ctx.Err()", "\t\tcase <-ctx.Done():\n\t\t\treturn RecordedRequest{}, fmt.Errorf(\"tacacstest: WaitForRequest failed: %w\", ctx.Err())"}}, "WaitForRescansAfterCtxDone", "RecordWinsOverCancellation"},
+	{"broadcast-no-close", "dnstest", []edit{{"\tif s.notify != nil {\n\t\tclose(s.notify)\n\t\ts.notify = make(chan struct{})\n\t}", "\tif s.notify != nil {\n\t\ts.notify = make(chan struct{})\n\t}"}}, "BroadcastClosesBeforeReplace", "NoLostWakeup", nil},
+	{"broadcast-replace-before-close", "netconftest", []edit{{"\tif s.notify != nil {\n\t\tclose(s.notify)\n\t}\n\ts.notify = make(chan struct{})", "\ts.notify = make(chan struct{})\n\tif s.notify != nil {\n\t\tclose(s.notify)\n\t}"}}, "BroadcastClosesBeforeReplace", "NoLostWakeup", nil},
+	{"record-no-broadcast-restconf", "restconftest", []edit{{"\t\t\tStatusCode:    ex.StatusCode,\n\t\t})\n\t\ts.broadcastLocked()", "\t\t\tStatusCode:    ex.StatusCode,\n\t\t})"}}, "RecordBroadcastsUnderMu", "NoLostWakeup", nil},
+	{"record-no-broadcast-modbus", "modbustest", []edit{{"\t\tres := s.core.commit(prep)\n\t\ts.broadcastLocked()\n\t\ts.mu.Unlock()", "\t\tres := s.core.commit(prep)\n\t\ts.mu.Unlock()"}}, "RecordBroadcastsUnderMu", "NoLostWakeup", nil},
+	{"record-no-broadcast-netconf", "netconftest", []edit{{"func (s *Server) recordLocked(rec RPC) {\n\ts.rpcs = append(s.rpcs, rec)\n\ts.broadcastLocked()\n}", "func (s *Server) recordLocked(rec RPC) {\n\ts.rpcs = append(s.rpcs, rec)\n}"}}, "RecordBroadcastsUnderMu", "NoLostWakeup", nil},
+	{"reset-no-gen-smtp", "smtptest", []edit{{"\ts.msgs = nil\n\ts.gen++\n\ts.broadcastLocked()", "\ts.msgs = nil\n\ts.broadcastLocked()"}}, "ResetIncrementsGenAndBroadcasts", "ResetAllowsPostResetMatch", nil},
+	{"reset-no-broadcast-syslog", "syslogtest", []edit{{"\ts.core.reset()\n\ts.broadcastLocked()\n\ts.mu.Unlock()", "\ts.core.reset()\n\ts.mu.Unlock()"}}, "ResetIncrementsGenAndBroadcasts", "ResetAllowsPostResetMatch", nil},
+	{"close-no-broadcast-ntp", "ntptest", []edit{{"\tcancel, conn := s.cancel, s.PacketConn\n\ts.broadcastLocked()\n\ts.mu.Unlock()", "\tcancel, conn := s.cancel, s.PacketConn\n\ts.mu.Unlock()"}}, "CloseAndFailServeBroadcast", "NoLostWakeup", nil},
+	{"failserve-no-broadcast-radius", "radiustest", []edit{{"\tif !s.closed && s.serveErr == nil {\n\t\ts.serveErr = err\n\t\ts.broadcastLocked()\n\t}", "\tif !s.closed && s.serveErr == nil {\n\t\ts.serveErr = err\n\t}"}}, "CloseAndFailServeBroadcast", "NoLostWakeup", nil},
+	{"serve-inline-no-broadcast-ssh", "sshtest", []edit{{"\t\t\t\tif !closed && s.serveErr == nil {\n\t\t\t\t\ts.serveErr = err\n\t\t\t\t\ts.broadcastLocked()\n\t\t\t\t}", "\t\t\t\tif !closed && s.serveErr == nil {\n\t\t\t\t\ts.serveErr = err\n\t\t\t\t}"}}, "CloseAndFailServeBroadcast", "NoLostWakeup", nil},
+	{"chan-snapshot-outside-mu-syslog", "syslogtest", []edit{{"\t\tclosed := s.closed\n\t\tserveErr := s.serveErr\n\t\tch := s.waitChanLocked()\n\t\ts.mu.Unlock()", "\t\tclosed := s.closed\n\t\tserveErr := s.serveErr\n\t\ts.mu.Unlock()\n\t\tch := s.waitChanLocked()"}}, "WaitForSnapshotsChanUnderMu", "NoLostWakeup", nil},
+	{"gen-no-cursor-reset-netconf", "netconftest", []edit{{"\t\t} else if s.rpcGen != gen {\n\t\t\tgen = s.rpcGen\n\t\t\tnext = 0\n\t\t}", "\t\t} else if s.rpcGen != gen {\n\t\t\tgen = s.rpcGen\n\t\t}"}}, "WaitForResetsCursorOnGenChange", "ResetAllowsPostResetMatch", nil},
+	{"gen-no-cursor-reset-ssh", "sshtest", []edit{{"\t\tif s.commandGen != gen {\n\t\t\tgen = s.commandGen\n\t\t\tnext = 0\n\t\t}", "\t\tif s.commandGen != gen {\n\t\t\tgen = s.commandGen\n\t\t}"}}, "WaitForResetsCursorOnGenChange", "ResetAllowsPostResetMatch", nil},
+	{"ctx-direct-return-tacacs", "tacacstest", []edit{{"case <-ctx.Done():\n\t\t\tctxErr = ctx.Err()", "case <-ctx.Done():\n\t\t\treturn RecordedRequest{}, fmt.Errorf(\"tacacstest: WaitForRequest failed: %w\", ctx.Err())"}}, "WaitForRescansAfterCtxDone", "RecordWinsOverCancellation", nil},
 	{"ctx-read-after-unlock-snmp-agent", "snmptest", []edit{
-		{"\t\t// Read before the scan, so a record stored before ctx ended still wins.\n\t\tctxErr := ctx.Err()\n\t\ta.mu.Lock()", "\t\ta.mu.Lock()"},
-		{"\t\tch := a.waitChanLocked()\n\t\ta.mu.Unlock()", "\t\tch := a.waitChanLocked()\n\t\ta.mu.Unlock()\n\t\tctxErr := ctx.Err()"},
-	}, "WaitForRescansAfterCtxDone", "RecordWinsOverCancellation"},
-	{"ctx-direct-return-snmp-trap", "snmptest", []edit{{"\t\t\treturn Trap{}, fmt.Errorf(\"snmptest: WaitFor failed: %w\", ctxErr)\n\t\t}\n\n\t\tselect {\n\t\tcase <-ch:\n\t\tcase <-ctx.Done():\n\t\t}", "\t\t\treturn Trap{}, fmt.Errorf(\"snmptest: WaitFor failed: %w\", ctxErr)\n\t\t}\n\n\t\tselect {\n\t\tcase <-ch:\n\t\tcase <-ctx.Done():\n\t\t\treturn Trap{}, fmt.Errorf(\"snmptest: WaitFor failed: %w\", ctx.Err())\n\t\t}"}}, "WaitForRescansAfterCtxDone", "RecordWinsOverCancellation"},
-	{"ooo-slice-cursor-dns", "dnstest", []edit{{"\t\tfor _, q := range s.core.queries {\n\t\t\tif _, ok := seen[q.Seq]; ok {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tif seen == nil {\n\t\t\t\tseen = make(map[int]struct{})\n\t\t\t}\n\t\t\tseen[q.Seq] = struct{}{}\n\t\t\tbatch = append(batch, cloneRecordedQuery(q))\n\t\t}", "\t\tfor _, q := range s.core.queries[len(seen):] {\n\t\t\tif seen == nil {\n\t\t\t\tseen = make(map[int]struct{})\n\t\t\t}\n\t\t\tseen[q.Seq] = struct{}{}\n\t\t\tbatch = append(batch, cloneRecordedQuery(q))\n\t\t}"}}, "OutOfOrderServersTrackSeenSeq", "OutOfOrderRecordNotSkipped"},
-	{"append-only-uses-insert-restconf", "restconftest", []edit{{"\t\ts.requests = append(s.requests, RecordedRequest{\n\t\t\tSeq:           ex.Seq,", "\t\ts.requests = slices.Insert(s.requests, 0, RecordedRequest{\n\t\t\tSeq:           ex.Seq,"}}, "OutOfOrderServersTrackSeenSeq", "OutOfOrderRecordNotSkipped"},
+		{"ctxErr := ctx.Err()\n\t\ta.mu.Lock()", "a.mu.Lock()"},
+		{"ch := a.waitChanLocked()\n\t\ta.mu.Unlock()", "ch := a.waitChanLocked()\n\t\ta.mu.Unlock()\n\t\tctxErr := ctx.Err()"},
+	}, "WaitForRescansAfterCtxDone", "RecordWinsOverCancellation", nil},
+	{"ctx-direct-return-snmp-trap", "snmptest", []edit{{"\t\t\treturn Trap{}, fmt.Errorf(\"snmptest: WaitFor failed: %w\", ctxErr)\n\t\t}\n\n\t\tselect {\n\t\tcase <-ch:\n\t\tcase <-ctx.Done():\n\t\t}", "\t\t\treturn Trap{}, fmt.Errorf(\"snmptest: WaitFor failed: %w\", ctxErr)\n\t\t}\n\n\t\tselect {\n\t\tcase <-ch:\n\t\tcase <-ctx.Done():\n\t\t\treturn Trap{}, fmt.Errorf(\"snmptest: WaitFor failed: %w\", ctx.Err())\n\t\t}"}}, "WaitForRescansAfterCtxDone", "RecordWinsOverCancellation", nil},
+	{"ooo-slice-cursor-dns", "dnstest", []edit{{"\t\tfor _, q := range s.core.queries {\n\t\t\tif _, ok := seen[q.Seq]; ok {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tif seen == nil {\n\t\t\t\tseen = make(map[int]struct{})\n\t\t\t}\n\t\t\tseen[q.Seq] = struct{}{}\n\t\t\tbatch = append(batch, cloneRecordedQuery(q))\n\t\t}", "\t\tfor _, q := range s.core.queries[len(seen):] {\n\t\t\tif seen == nil {\n\t\t\t\tseen = make(map[int]struct{})\n\t\t\t}\n\t\t\tseen[q.Seq] = struct{}{}\n\t\t\tbatch = append(batch, cloneRecordedQuery(q))\n\t\t}"}}, "OutOfOrderServersTrackSeenSeq", "OutOfOrderRecordNotSkipped", nil},
+	{"append-only-uses-insert-restconf", "restconftest", []edit{{"\t\ts.requests = append(s.requests, RecordedRequest{\n\t\t\tSeq:           ex.Seq,", "\t\ts.requests = slices.Insert(s.requests, 0, RecordedRequest{\n\t\t\tSeq:           ex.Seq,"}}, "OutOfOrderServersTrackSeenSeq", "OutOfOrderRecordNotSkipped", nil},
 }
 
 const (
@@ -301,7 +309,461 @@ var fizzbeeGoMutations = []fizzbeeMutation{
 	},
 }
 
-func locateAndMutateInDir(t *testing.T, pkgDir string, edits []edit) (string, string) {
+type scannedTok struct {
+	tok       token.Token
+	lit       string
+	start     int
+	end       int
+	synthetic bool
+}
+
+func tokenizeGo(filename string, src []byte, stripTrailingAutoSemi bool) []scannedTok {
+	fset := token.NewFileSet()
+	file := fset.AddFile(filename, fset.Base(), len(src))
+	var s scanner.Scanner
+	s.Init(file, src, nil, 0)
+	var toks []scannedTok
+	for {
+		pos, tok, lit := s.Scan()
+		if tok == token.EOF {
+			break
+		}
+		start := file.Offset(pos)
+		synthetic := tok == token.SEMICOLON && lit == "\n"
+		end := start
+		switch {
+		case synthetic:
+			lit = ";"
+		case lit != "":
+			end = start + len(lit)
+		default:
+			lit = tok.String()
+			end = start + len(lit)
+		}
+		toks = append(toks, scannedTok{
+			tok:       tok,
+			lit:       lit,
+			start:     start,
+			end:       end,
+			synthetic: synthetic,
+		})
+	}
+	if stripTrailingAutoSemi && len(toks) > 0 && toks[len(toks)-1].synthetic {
+		toks = toks[:len(toks)-1]
+	}
+	return toks
+}
+
+func findTokenMatches(srcToks, patToks []scannedTok) [][2]int {
+	if len(patToks) == 0 || len(patToks) > len(srcToks) {
+		return nil
+	}
+	var spans [][2]int
+	for i := 0; i <= len(srcToks)-len(patToks); i++ {
+		matched := true
+		for j, pt := range patToks {
+			st := srcToks[i+j]
+			if st.tok != pt.tok || st.lit != pt.lit {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			last := srcToks[i+len(patToks)-1]
+			end := last.end
+			if last.synthetic && len(patToks) > 1 {
+				end = srcToks[i+len(patToks)-2].end
+			}
+			spans = append(spans, [2]int{srcToks[i].start, end})
+		}
+	}
+	return spans
+}
+
+func importLocalName(spec *ast.ImportSpec) string {
+	if spec.Name != nil {
+		return spec.Name.Name
+	}
+	path, err := strconv.Unquote(spec.Path.Value)
+	if err != nil {
+		return ""
+	}
+	base := path
+	if i := strings.LastIndex(base, "/"); i >= 0 {
+		base = base[i+1:]
+	}
+	if len(base) >= 2 && base[0] == 'v' {
+		allDigits := true
+		for _, r := range base[1:] {
+			if r < '0' || r > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			if i := strings.LastIndex(path, "/"); i > 0 {
+				parent := path[:i]
+				if j := strings.LastIndex(parent, "/"); j >= 0 {
+					base = parent[j+1:]
+				} else {
+					base = parent
+				}
+			}
+		}
+	}
+	return base
+}
+
+func collectPkgImportsAndDecls(files []struct {
+	path string
+	src  string
+}) (map[string]string, map[string]bool) {
+	knownImports := map[string]string{
+		"context": "context",
+		"errors":  "errors",
+		"fmt":     "fmt",
+		"sync":    "sync",
+		"syscall": "syscall",
+	}
+	pkgDecls := map[string]bool{}
+	fset := token.NewFileSet()
+	for _, f := range files {
+		af, err := parser.ParseFile(fset, f.path, f.src, 0)
+		if err != nil {
+			continue
+		}
+		for _, imp := range af.Imports {
+			name := importLocalName(imp)
+			if name == "" || name == "_" || name == "." {
+				continue
+			}
+			path, err := strconv.Unquote(imp.Path.Value)
+			if err == nil {
+				knownImports[name] = path
+			}
+		}
+		for _, d := range af.Decls {
+			switch decl := d.(type) {
+			case *ast.FuncDecl:
+				if decl.Recv == nil && decl.Name != nil && decl.Name.Name != "_" {
+					pkgDecls[decl.Name.Name] = true
+				}
+			case *ast.GenDecl:
+				for _, spec := range decl.Specs {
+					switch sp := spec.(type) {
+					case *ast.TypeSpec:
+						if sp.Name != nil && sp.Name.Name != "_" {
+							pkgDecls[sp.Name.Name] = true
+						}
+					case *ast.ValueSpec:
+						for _, id := range sp.Names {
+							if id.Name != "_" {
+								pkgDecls[id.Name] = true
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return knownImports, pkgDecls
+}
+
+func usedPackageRefs(af *ast.File, pkgDecls map[string]bool) map[string]bool {
+	used := map[string]bool{}
+	scopes := []map[string]bool{}
+	push := func() { scopes = append(scopes, map[string]bool{}) }
+	pop := func() { scopes = scopes[:len(scopes)-1] }
+	declare := func(name string) {
+		if name != "" && name != "_" && len(scopes) > 0 {
+			scopes[len(scopes)-1][name] = true
+		}
+	}
+	declareFields := func(fl *ast.FieldList) {
+		if fl == nil {
+			return
+		}
+		for _, field := range fl.List {
+			for _, id := range field.Names {
+				declare(id.Name)
+			}
+		}
+	}
+	isShadowed := func(name string) bool {
+		if pkgDecls[name] {
+			return true
+		}
+		for i := len(scopes) - 1; i >= 0; i-- {
+			if scopes[i][name] {
+				return true
+			}
+		}
+		return false
+	}
+
+	var visitNode func(ast.Node)
+	var visitStmt func(ast.Stmt)
+	visitExpr := func(e ast.Expr) {
+		if e != nil {
+			visitNode(e)
+		}
+	}
+	visitBlock := func(b *ast.BlockStmt) {
+		if b == nil {
+			return
+		}
+		push()
+		for _, st := range b.List {
+			visitStmt(st)
+		}
+		pop()
+	}
+	visitStmt = func(st ast.Stmt) {
+		if st == nil {
+			return
+		}
+		switch s := st.(type) {
+		case *ast.BlockStmt:
+			visitBlock(s)
+		case *ast.AssignStmt:
+			for _, rhs := range s.Rhs {
+				visitExpr(rhs)
+			}
+			for _, lhs := range s.Lhs {
+				if s.Tok == token.DEFINE {
+					if id, ok := lhs.(*ast.Ident); ok {
+						declare(id.Name)
+						continue
+					}
+				}
+				visitExpr(lhs)
+			}
+		case *ast.DeclStmt:
+			if gd, ok := s.Decl.(*ast.GenDecl); ok {
+				for _, spec := range gd.Specs {
+					switch sp := spec.(type) {
+					case *ast.ValueSpec:
+						for _, val := range sp.Values {
+							visitExpr(val)
+						}
+						visitExpr(sp.Type)
+						for _, id := range sp.Names {
+							declare(id.Name)
+						}
+					case *ast.TypeSpec:
+						visitExpr(sp.Type)
+						declare(sp.Name.Name)
+					}
+				}
+			}
+		case *ast.IfStmt:
+			push()
+			visitStmt(s.Init)
+			visitExpr(s.Cond)
+			visitBlock(s.Body)
+			visitStmt(s.Else)
+			pop()
+		case *ast.ForStmt:
+			push()
+			visitStmt(s.Init)
+			visitExpr(s.Cond)
+			visitStmt(s.Post)
+			visitBlock(s.Body)
+			pop()
+		case *ast.RangeStmt:
+			push()
+			visitExpr(s.X)
+			if s.Tok == token.DEFINE {
+				if id, ok := s.Key.(*ast.Ident); ok {
+					declare(id.Name)
+				}
+				if id, ok := s.Value.(*ast.Ident); ok {
+					declare(id.Name)
+				}
+			} else {
+				visitExpr(s.Key)
+				visitExpr(s.Value)
+			}
+			visitBlock(s.Body)
+			pop()
+		case *ast.SwitchStmt:
+			push()
+			visitStmt(s.Init)
+			visitExpr(s.Tag)
+			visitBlock(s.Body)
+			pop()
+		case *ast.TypeSwitchStmt:
+			push()
+			visitStmt(s.Init)
+			visitStmt(s.Assign)
+			visitBlock(s.Body)
+			pop()
+		case *ast.CaseClause:
+			for _, e := range s.List {
+				visitExpr(e)
+			}
+			push()
+			for _, st := range s.Body {
+				visitStmt(st)
+			}
+			pop()
+		case *ast.SelectStmt:
+			visitBlock(s.Body)
+		case *ast.CommClause:
+			push()
+			visitStmt(s.Comm)
+			for _, st := range s.Body {
+				visitStmt(st)
+			}
+			pop()
+		default:
+			visitNode(s)
+		}
+	}
+	visitNode = func(n ast.Node) {
+		if n == nil {
+			return
+		}
+		ast.Inspect(n, func(node ast.Node) bool {
+			switch x := node.(type) {
+			case *ast.SelectorExpr:
+				if id, ok := x.X.(*ast.Ident); ok && !isShadowed(id.Name) {
+					used[id.Name] = true
+				}
+				return true
+			case *ast.FuncLit:
+				push()
+				declareFields(x.Type.Params)
+				declareFields(x.Type.Results)
+				visitBlock(x.Body)
+				pop()
+				return false
+			case *ast.BlockStmt:
+				visitBlock(x)
+				return false
+			case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.CaseClause, *ast.SelectStmt, *ast.CommClause, *ast.AssignStmt, *ast.DeclStmt:
+				visitStmt(node.(ast.Stmt))
+				return false
+			}
+			return true
+		})
+	}
+
+	for _, d := range af.Decls {
+		switch decl := d.(type) {
+		case *ast.FuncDecl:
+			push()
+			declareFields(decl.Recv)
+			declareFields(decl.Type.Params)
+			declareFields(decl.Type.Results)
+			visitExpr(decl.Type)
+			visitBlock(decl.Body)
+			pop()
+		case *ast.GenDecl:
+			if decl.Tok == token.IMPORT {
+				continue
+			}
+			visitNode(decl)
+		}
+	}
+	return used
+}
+
+func adjustImports(path, src string, knownImports map[string]string, pkgDecls map[string]bool) string {
+	fset := token.NewFileSet()
+	af, err := parser.ParseFile(fset, path, src, parser.ParseComments)
+	if err != nil {
+		return src
+	}
+	used := usedPackageRefs(af, pkgDecls)
+	existingByName := map[string]string{}
+	existingByPath := map[string]bool{}
+	for _, imp := range af.Imports {
+		name := importLocalName(imp)
+		p, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			continue
+		}
+		existingByPath[p] = true
+		if name != "" && name != "_" && name != "." {
+			existingByName[name] = p
+		}
+	}
+
+	var toAdd []string
+	for name := range used {
+		if _, exists := existingByName[name]; exists {
+			continue
+		}
+		if p := knownImports[name]; p != "" && !existingByPath[p] {
+			toAdd = append(toAdd, p)
+		}
+	}
+	slices.Sort(toAdd)
+
+	toRemove := map[string]bool{}
+	for name, p := range existingByName {
+		if !used[name] {
+			toRemove[p] = true
+		}
+	}
+
+	if len(toAdd) == 0 && len(toRemove) == 0 {
+		return src
+	}
+
+	var newDecls []ast.Decl
+	var importDecl *ast.GenDecl
+	for _, d := range af.Decls {
+		gd, ok := d.(*ast.GenDecl)
+		if !ok || gd.Tok != token.IMPORT {
+			newDecls = append(newDecls, d)
+			continue
+		}
+		var kept []ast.Spec
+		for _, spec := range gd.Specs {
+			is := spec.(*ast.ImportSpec)
+			p, err := strconv.Unquote(is.Path.Value)
+			if err == nil && toRemove[p] && (is.Name == nil || (is.Name.Name != "_" && is.Name.Name != ".")) {
+				continue
+			}
+			kept = append(kept, is)
+		}
+		gd.Specs = kept
+		if len(kept) > 0 {
+			if importDecl == nil {
+				importDecl = gd
+			}
+			newDecls = append(newDecls, gd)
+		}
+	}
+
+	if len(toAdd) > 0 {
+		if importDecl == nil {
+			importDecl = &ast.GenDecl{Tok: token.IMPORT, Lparen: 1}
+			newDecls = append([]ast.Decl{importDecl}, newDecls...)
+		} else if len(importDecl.Specs) > 0 && !importDecl.Lparen.IsValid() {
+			importDecl.Lparen = 1
+		}
+		for _, p := range toAdd {
+			importDecl.Specs = append(importDecl.Specs, &ast.ImportSpec{
+				Path: &ast.BasicLit{Kind: token.STRING, Value: strconv.Quote(p)},
+			})
+		}
+	}
+	if importDecl != nil && len(importDecl.Specs) > 1 {
+		importDecl.Lparen = 1
+	}
+	af.Decls = newDecls
+
+	var buf bytes.Buffer
+	if err := format.Node(&buf, fset, af); err != nil {
+		return src
+	}
+	return buf.String()
+}
+
+func applyEditsInDir(t *testing.T, pkgDir string, edits []edit) map[string]string {
 	t.Helper()
 	if len(edits) == 0 {
 		t.Fatal("mutation has no edits")
@@ -313,8 +775,13 @@ func locateAndMutateInDir(t *testing.T, pkgDir string, edits []edit) (string, st
 	type fileContent struct {
 		path string
 		src  string
+		toks []scannedTok
 	}
 	var files []fileContent
+	var rawFiles []struct {
+		path string
+		src  string
+	}
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
@@ -328,38 +795,66 @@ func locateAndMutateInDir(t *testing.T, pkgDir string, edits []edit) (string, st
 		if err != nil {
 			t.Fatal(err)
 		}
-		files = append(files, fileContent{path: p, src: strings.ReplaceAll(string(b), "\r\n", "\n")})
+		src := strings.ReplaceAll(string(b), "\r\n", "\n")
+		files = append(files, fileContent{
+			path: p,
+			src:  src,
+			toks: tokenizeGo(p, []byte(src), false),
+		})
+		rawFiles = append(rawFiles, struct {
+			path string
+			src  string
+		}{path: p, src: src})
 	}
+	knownImports, pkgDecls := collectPkgImportsAndDecls(rawFiles)
 
-	matchedIdx := -1
-	var matchedFiles []string
-	for i, f := range files {
-		if strings.Count(f.src, edits[0].before) > 0 {
-			matchedIdx = i
-			matchedFiles = append(matchedFiles, f.path)
+	type spanEdit struct {
+		start int
+		end   int
+		after string
+	}
+	editsByFile := map[int][]spanEdit{}
+	for _, change := range edits {
+		patToks := tokenizeGo("pattern", []byte(change.before), true)
+		if len(patToks) == 0 {
+			t.Fatalf("empty token pattern for edit %q", change.before)
 		}
-	}
-	if len(matchedFiles) != 1 {
-		t.Fatalf("mutation %q in %s: matched %d files (%v), want 1", edits[0].before, pkgDir, len(matchedFiles), matchedFiles)
-	}
-
-	src := files[matchedIdx].src
-	for i, f := range files {
-		for _, change := range edits {
-			n := strings.Count(f.src, change.before)
-			if i == matchedIdx {
-				if n != 1 {
-					t.Fatalf("stale mutation %q in %s: found %d edit sites, want 1", change.before, f.path, n)
-				}
-			} else if n != 0 {
-				t.Fatalf("ambiguous mutation %q: found %d occurrences in non-target file %s", change.before, n, f.path)
+		total := 0
+		var hitFiles []string
+		for fi, f := range files {
+			matches := findTokenMatches(f.toks, patToks)
+			for _, sp := range matches {
+				total++
+				editsByFile[fi] = append(editsByFile[fi], spanEdit{start: sp[0], end: sp[1], after: change.after})
+				hitFiles = append(hitFiles, f.path)
 			}
 		}
+		if total != 1 {
+			t.Fatalf("mutation %q in %s: matched %d sites (%v), want 1", change.before, pkgDir, total, hitFiles)
+		}
 	}
-	for _, change := range edits {
-		src = strings.Replace(src, change.before, change.after, 1)
+
+	mutated := make(map[string]string, len(editsByFile))
+	for fi, spans := range editsByFile {
+		slices.SortFunc(spans, func(a, b spanEdit) int {
+			if a.start != b.start {
+				return b.start - a.start
+			}
+			return b.end - a.end
+		})
+		for i := 1; i < len(spans); i++ {
+			if spans[i].end > spans[i-1].start {
+				t.Fatalf("overlapping mutation spans in %s", files[fi].path)
+			}
+		}
+		src := files[fi].src
+		for _, sp := range spans {
+			src = src[:sp.start] + sp.after + src[sp.end:]
+		}
+		src = adjustImports(files[fi].path, src, knownImports, pkgDecls)
+		mutated[files[fi].path] = src
 	}
-	return files[matchedIdx].path, src
+	return mutated
 }
 
 func TestMutationCatalogTargets(t *testing.T) {
@@ -369,7 +864,7 @@ func TestMutationCatalogTargets(t *testing.T) {
 			if _, ok := wireModelByProperty[m.property]; !ok {
 				t.Fatalf("no TLA+ model mapping for wiretest property %q", m.property)
 			}
-			locateAndMutateInDir(t, filepath.Join(root, "wiretest", filepath.FromSlash(m.dir)), m.edits)
+			applyEditsInDir(t, filepath.Join(root, "wiretest", filepath.FromSlash(m.dir)), m.edits)
 		})
 	}
 	for _, r := range wireRejects {
@@ -377,12 +872,12 @@ func TestMutationCatalogTargets(t *testing.T) {
 			if r.want == "" {
 				t.Fatal("AST reject missing expected error text")
 			}
-			locateAndMutateInDir(t, filepath.Join(root, "wiretest", filepath.FromSlash(r.dir)), r.edits)
+			applyEditsInDir(t, filepath.Join(root, "wiretest", filepath.FromSlash(r.dir)), r.edits)
 		})
 	}
 	for _, m := range netconf {
 		t.Run("netconftest/"+m.name, func(t *testing.T) {
-			locateAndMutateInDir(t, filepath.Join(root, "netconftest", filepath.FromSlash(m.dir)), m.edits)
+			applyEditsInDir(t, filepath.Join(root, "netconftest", filepath.FromSlash(m.dir)), m.edits)
 		})
 	}
 	for _, m := range waitfor {
@@ -390,7 +885,7 @@ func TestMutationCatalogTargets(t *testing.T) {
 			if !slices.Contains(waitforPackages, m.dir) {
 				t.Fatalf("waitfor mutant %s targets unlisted package %q", m.name, m.dir)
 			}
-			locateAndMutateInDir(t, filepath.Join(root, filepath.FromSlash(m.dir)), m.edits)
+			applyEditsInDir(t, filepath.Join(root, filepath.FromSlash(m.dir)), m.edits)
 		})
 	}
 	for _, m := range fizzbeeGoMutations {
@@ -398,11 +893,11 @@ func TestMutationCatalogTargets(t *testing.T) {
 			if len(m.wantAny) == 0 {
 				t.Fatal("FizzBee mutant missing wantAny tokens")
 			}
-			locateAndMutateInDir(t, filepath.Join(root, filepath.FromSlash(m.dir)), m.edits)
+			applyEditsInDir(t, filepath.Join(root, filepath.FromSlash(m.dir)), m.edits)
 		})
 	}
 	t.Run("replay/missing-rollback", func(t *testing.T) {
-		locateAndMutateInDir(t, filepath.Join(root, "netconftest"), []edit{{replayMissingRollbackTarget, ""}})
+		applyEditsInDir(t, filepath.Join(root, "netconftest"), []edit{{replayMissingRollbackTarget, ""}})
 	})
 	for _, group := range []struct {
 		skill    string

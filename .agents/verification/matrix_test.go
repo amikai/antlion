@@ -191,7 +191,15 @@ func TestVerificationMatrix(t *testing.T) {
 				for _, id := range strings.Split(cells[3], ", ") {
 					documented[pkg+"/"+id] = true
 					found := slices.ContainsFunc(model.cases, func(m mutation) bool {
-						return m.name == id && m.property == name && slices.Contains(rowFacts, m.fact)
+						if m.name != id || m.property != name || !slices.Contains(rowFacts, m.fact) {
+							return false
+						}
+						for _, ef := range m.extraFacts {
+							if !declaredFacts[model.skill][ef] {
+								t.Errorf("%s.%s mutant %q refers to unknown extraFact %s", model.name, name, m.name, ef)
+							}
+						}
+						return true
 					})
 					if !found {
 						t.Errorf("%s.%s has no matching mutant and fact for %q", model.name, name, id)
@@ -333,8 +341,8 @@ func TestSkillWiringAndDrift(t *testing.T) {
 			t.Errorf("formal verification skill %s is missing from .agents/verification/matrix_test.go", name)
 		}
 		relCheck := "./.agents/skills/" + name + "/scripts/check.go"
-		if !strings.Contains(mainWorkflow, relCheck) {
-			t.Errorf("formal verification skill %s is not invoked in .github/workflows/main.yml (want %s)", name, relCheck)
+		if !workflowHasActiveSkillCheck(mainWorkflow, relCheck) {
+			t.Errorf("formal verification skill %s is not actively invoked with --thorough and --strict-drift in .github/workflows/main.yml (want %s)", name, relCheck)
 		}
 	}
 	if len(formalSkills) < 4 {
@@ -483,11 +491,500 @@ func TestASTDigestInvarianceAndSensitivity(t *testing.T) {
 		t.Fatalf("intra-package file split triggered drift: %v\n%s", err, out)
 	}
 
-	codeChange := splitBuf.String() + "\nvar unexpectedDriftSentinel = 1\n"
-	if err := os.WriteFile(splitPath, []byte(codeChange), 0o600); err != nil {
+	renamedPath := filepath.Join(pkgDir, "zz_split_renamed.go")
+	if err := os.Rename(splitPath, renamedPath); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runDrift(); err != nil {
+		t.Fatalf("ordinary file rename triggered drift: %v\n%s", err, out)
+	}
+
+	windowsPath := filepath.Join(pkgDir, "zz_split_windows.go")
+	if err := os.Rename(renamedPath, windowsPath); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := runDrift(); err == nil {
+		t.Fatalf("expected _windows.go rename to fail --drift-only, got pass:\n%s", out)
+	}
+
+	codeChange := splitBuf.String() + "\nvar unexpectedDriftSentinel = 1\n"
+	if err := os.WriteFile(renamedPath, []byte(codeChange), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(windowsPath)
+	if out, err := runDrift(); err == nil {
 		t.Fatalf("expected code change to fail --drift-only, got pass:\n%s", out)
+	}
+}
+
+func workflowHasActiveSkillCheck(yaml, relCheck string) bool {
+	lines := strings.Split(strings.ReplaceAll(yaml, "\r\n", "\n"), "\n")
+	indentOf := func(s string) int {
+		return len(s) - len(strings.TrimLeft(s, " "))
+	}
+	for i := 0; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed != "steps:" {
+			continue
+		}
+		stepsInd := indentOf(lines[i])
+		j := i + 1
+		for j < len(lines) {
+			cur := lines[j]
+			ct := strings.TrimSpace(cur)
+			if ct == "" || strings.HasPrefix(ct, "#") {
+				j++
+				continue
+			}
+			ind := indentOf(cur)
+			if ind <= stepsInd && !strings.HasPrefix(ct, "- ") {
+				break
+			}
+			if !strings.HasPrefix(ct, "- ") {
+				j++
+				continue
+			}
+			stepInd := ind
+			var stepLines []string
+			stepLines = append(stepLines, strings.Repeat(" ", stepInd+2)+strings.TrimPrefix(ct, "- "))
+			j++
+			for j < len(lines) {
+				nc := lines[j]
+				nt := strings.TrimSpace(nc)
+				if nt == "" || strings.HasPrefix(nt, "#") {
+					stepLines = append(stepLines, nc)
+					j++
+					continue
+				}
+				nInd := indentOf(nc)
+				if nInd < stepInd || (nInd == stepInd && strings.HasPrefix(nt, "- ")) || (nInd <= stepsInd && !strings.HasPrefix(nt, "- ")) {
+					break
+				}
+				stepLines = append(stepLines, nc)
+				j++
+			}
+			if stepRunsSkillCheck(stepLines, relCheck) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func stepRunsSkillCheck(stepLines []string, relCheck string) bool {
+	indentOf := func(s string) int {
+		return len(s) - len(strings.TrimLeft(s, " "))
+	}
+	var runCmds []string
+	for i := 0; i < len(stepLines); i++ {
+		t := strings.TrimSpace(stepLines[i])
+		if strings.HasPrefix(t, "if:") {
+			val := strings.TrimSpace(stripShellComment(strings.TrimPrefix(t, "if:")))
+			if strings.EqualFold(val, "false") || strings.EqualFold(strings.ReplaceAll(val, " ", ""), "${{false}}") {
+				return false
+			}
+			continue
+		}
+		if !strings.HasPrefix(t, "run:") {
+			continue
+		}
+		runInd := indentOf(stepLines[i])
+		rest := strings.TrimSpace(strings.TrimPrefix(t, "run:"))
+		switch rest {
+		case "|", "|-", "|+", ">", ">-", ">+":
+			folded := strings.HasPrefix(rest, ">")
+			var block []string
+			for i+1 < len(stepLines) {
+				next := stepLines[i+1]
+				nt := strings.TrimSpace(next)
+				if nt == "" {
+					if folded {
+						block = append(block, "")
+					}
+					i++
+					continue
+				}
+				if indentOf(next) <= runInd {
+					break
+				}
+				block = append(block, nt)
+				i++
+			}
+			if folded {
+				var cur []string
+				for _, b := range block {
+					if b == "" {
+						if len(cur) > 0 {
+							runCmds = append(runCmds, strings.Join(cur, " "))
+							cur = nil
+						}
+						continue
+					}
+					cur = append(cur, b)
+				}
+				if len(cur) > 0 {
+					runCmds = append(runCmds, strings.Join(cur, " "))
+				}
+			} else {
+				runCmds = append(runCmds, block...)
+			}
+		default:
+			if rest != "" {
+				runCmds = append(runCmds, stripShellComment(rest))
+			}
+		}
+	}
+	return shellInvokesSkillCheck(runCmds, relCheck)
+}
+
+func stripShellComment(line string) string {
+	var quote byte
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' && quote != '\'' {
+			escaped = true
+			continue
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '\'' || c == '"' {
+			quote = c
+			continue
+		}
+		if c == '#' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {
+			return strings.TrimSpace(line[:i])
+		}
+	}
+	return strings.TrimSpace(line)
+}
+
+func splitShellCommands(lines []string) []string {
+	var joined []string
+	var cur strings.Builder
+	for _, raw := range lines {
+		line := stripShellComment(raw)
+		if line == "" {
+			continue
+		}
+		if trimmed, ok := strings.CutSuffix(line, "\\"); ok {
+			cur.WriteString(trimmed)
+			cur.WriteByte(' ')
+			continue
+		}
+		cur.WriteString(line)
+		joined = append(joined, cur.String())
+		cur.Reset()
+	}
+	if cur.Len() > 0 {
+		joined = append(joined, cur.String())
+	}
+	var cmds []string
+	for _, line := range joined {
+		var quote byte
+		escaped := false
+		start := 0
+		flush := func(end int) {
+			if part := strings.TrimSpace(line[start:end]); part != "" {
+				cmds = append(cmds, part)
+			}
+		}
+		for i := 0; i < len(line); i++ {
+			c := line[i]
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' && quote != '\'' {
+				escaped = true
+				continue
+			}
+			if quote != 0 {
+				if c == quote {
+					quote = 0
+				}
+				continue
+			}
+			if c == '\'' || c == '"' {
+				quote = c
+				continue
+			}
+			switch c {
+			case ';', '(', ')':
+				flush(i)
+				start = i + 1
+			case '&', '|':
+				flush(i)
+				if i+1 < len(line) && line[i+1] == c {
+					i++
+				}
+				start = i + 1
+			}
+		}
+		flush(len(line))
+	}
+	return cmds
+}
+
+func shellFields(cmd string) []string {
+	var out []string
+	var cur strings.Builder
+	var quote byte
+	escaped := false
+	inTok := false
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		if escaped {
+			cur.WriteByte(c)
+			escaped = false
+			inTok = true
+			continue
+		}
+		if c == '\\' && quote != '\'' {
+			escaped = true
+			inTok = true
+			continue
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			} else {
+				cur.WriteByte(c)
+			}
+			inTok = true
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			quote = c
+			inTok = true
+		case ' ', '\t':
+			if inTok {
+				out = append(out, cur.String())
+				cur.Reset()
+				inTok = false
+			}
+		default:
+			cur.WriteByte(c)
+			inTok = true
+		}
+	}
+	if inTok {
+		out = append(out, cur.String())
+	}
+	return out
+}
+
+func shellInvokesSkillCheck(lines []string, relCheck string) bool {
+	for _, cmd := range splitShellCommands(lines) {
+		toks := shellFields(cmd)
+		for len(toks) > 0 && strings.Contains(toks[0], "=") && !strings.HasPrefix(toks[0], "-") {
+			toks = toks[1:]
+		}
+		if len(toks) < 3 || toks[0] != "go" || toks[1] != "run" {
+			continue
+		}
+		var hasTarget, hasThorough, hasStrict bool
+		for _, tok := range toks[2:] {
+			switch tok {
+			case relCheck:
+				hasTarget = true
+			case "--thorough", "-thorough":
+				hasThorough = true
+			case "--strict-drift", "-strict-drift":
+				hasStrict = true
+			}
+		}
+		if hasTarget && hasThorough && hasStrict {
+			return true
+		}
+	}
+	return false
+}
+
+func TestWorkflowHasActiveSkillCheck(t *testing.T) {
+	mainBytes, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "main.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "./.agents/skills/wiretest-synchronization/scripts/check.go"
+	if !workflowHasActiveSkillCheck(string(mainBytes), want) {
+		t.Fatalf("expected main.yml to actively invoke %s", want)
+	}
+	const foo = "./.agents/skills/foo/scripts/check.go"
+	cases := []struct {
+		name string
+		yaml string
+		want bool
+	}{
+		{"active_block", "jobs:\n  m:\n    steps:\n      - name: Check\n        run: |\n          go run " + foo + " --thorough --strict-drift\n", true},
+		{"active_folded", "jobs:\n  m:\n    steps:\n      - name: Check\n        run: >-\n          go run " + foo + "\n          --thorough --strict-drift\n", true},
+		{"commented_out", "jobs:\n  m:\n    steps:\n      - name: Check\n        run: |\n          # go run " + foo + " --thorough --strict-drift\n", false},
+		{"echo_only", "jobs:\n  m:\n    steps:\n      - name: Check\n        run: echo go run " + foo + " --thorough --strict-drift\n", false},
+		{"if_false", "jobs:\n  m:\n    steps:\n      - name: Check\n        if: false\n        run: go run " + foo + " --thorough --strict-drift\n", false},
+		{"if_expr_false", "jobs:\n  m:\n    steps:\n      - name: Check\n        if: ${{ false }}\n        run: go run " + foo + " --thorough --strict-drift\n", false},
+		{"missing_strict_drift", "jobs:\n  m:\n    steps:\n      - name: Check\n        run: go run " + foo + " --thorough\n", false},
+		{"missing_thorough", "jobs:\n  m:\n    steps:\n      - name: Check\n        run: go run " + foo + " --strict-drift\n", false},
+		{"trailing_comment_hides_flag", "jobs:\n  m:\n    steps:\n      - name: Check\n        run: go run " + foo + " --thorough # --strict-drift\n", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := workflowHasActiveSkillCheck(tc.yaml, foo); got != tc.want {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestApplyEditsCommentResilience(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "tacacstest")
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(dst, os.DirFS(filepath.Join(repoRoot, "tacacstest"))); err != nil {
+		t.Fatal(err)
+	}
+	srvPath := filepath.Join(dst, "server.go")
+	raw, err := os.ReadFile(srvPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := strings.ReplaceAll(string(raw),
+		"// Scan once more: a request recorded by now must win over ctx.",
+		"// Re-scan after context cancellation.\n\t\t\t// Extra inline comment.")
+	if src == string(raw) {
+		t.Fatal("failed to locate target comment in tacacstest/server.go")
+	}
+	if err := os.WriteFile(srvPath, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	idx := slices.IndexFunc(waitfor, func(m mutation) bool { return m.name == "ctx-direct-return-tacacs" })
+	if idx < 0 {
+		t.Fatal("missing ctx-direct-return-tacacs mutant")
+	}
+	if got := applyEditsInDir(t, dst, waitfor[idx].edits); len(got) != 1 {
+		t.Fatalf("expected 1 modified file, got %d", len(got))
+	}
+}
+
+func TestApplyEditsMultiFileSplitAndImportAdjust(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sandbox := t.TempDir()
+	for _, rel := range []string{"internal", "netconftest"} {
+		dst := filepath.Join(sandbox, rel)
+		if err := os.MkdirAll(dst, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.CopyFS(dst, os.DirFS(filepath.Join(repoRoot, rel))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"go.mod", "go.sum"} {
+		data, err := os.ReadFile(filepath.Join(repoRoot, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sandbox, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sessPath := filepath.Join(sandbox, "netconftest", "session.go")
+	fset := token.NewFileSet()
+	af, err := parser.ParseFile(fset, sessPath, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var movedSpec *ast.TypeSpec
+	var keptDecls []ast.Decl
+	for _, d := range af.Decls {
+		gd, ok := d.(*ast.GenDecl)
+		if !ok || gd.Tok != token.TYPE {
+			keptDecls = append(keptDecls, d)
+			continue
+		}
+		var keptSpecs []ast.Spec
+		for _, sp := range gd.Specs {
+			ts := sp.(*ast.TypeSpec)
+			if ts.Name.Name == "session" {
+				movedSpec = ts
+				continue
+			}
+			keptSpecs = append(keptSpecs, sp)
+		}
+		if len(keptSpecs) > 0 {
+			gd.Specs = keptSpecs
+			keptDecls = append(keptDecls, gd)
+		}
+	}
+	if movedSpec == nil {
+		t.Fatal("type session not found in netconftest/session.go")
+	}
+	af.Decls = keptDecls
+	var trimmed bytes.Buffer
+	if err := format.Node(&trimmed, fset, af); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sessPath, trimmed.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	splitAST := &ast.File{
+		Name: ast.NewIdent("netconftest"),
+		Decls: []ast.Decl{
+			&ast.GenDecl{
+				Tok: token.IMPORT,
+				Specs: []ast.Spec{
+					&ast.ImportSpec{Path: &ast.BasicLit{Kind: token.STRING, Value: `"context"`}},
+					&ast.ImportSpec{Path: &ast.BasicLit{Kind: token.STRING, Value: `"github.com/amikai/antlion/internal/lock"`}},
+				},
+			},
+			&ast.GenDecl{
+				Tok:   token.TYPE,
+				Specs: []ast.Spec{movedSpec},
+			},
+		},
+	}
+	var splitBuf bytes.Buffer
+	if err := format.Node(&splitBuf, fset, splitAST); err != nil {
+		t.Fatal(err)
+	}
+	splitPath := filepath.Join(sandbox, "netconftest", "session_type.go")
+	if err := os.WriteFile(splitPath, splitBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	idx := slices.IndexFunc(netconf, func(m mutation) bool { return m.name == "sync-mutex" })
+	if idx < 0 {
+		t.Fatal("missing sync-mutex mutant")
+	}
+	mutated := applyEditsInDir(t, filepath.Join(sandbox, "netconftest"), netconf[idx].edits)
+	if len(mutated) != 2 {
+		t.Fatalf("expected 2 modified files after splitting type session, got %d (%v)", len(mutated), mutated)
+	}
+	for p, content := range mutated {
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	buildCmd := exec.CommandContext(t.Context(), "go", "build", "./netconftest")
+	buildCmd.Dir = sandbox
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("mutated split netconftest failed to build: %v\n%s", err, out)
 	}
 }

@@ -9,9 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
-	"go/build/constraint"
 	"go/format"
-	"go/parser"
 	"go/token"
 	"io"
 	"net/http"
@@ -19,10 +17,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/amikai/antlion/internal/checkscope"
 )
 
 const (
@@ -31,23 +30,18 @@ const (
 	tlaSHA256  = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 )
 
-type coveredScope struct {
-	dir    string
-	sha256 string
-}
-
-var coveredScopes = []coveredScope{
-	{dir: "dnstest", sha256: "cea79b364d38d7b9f68cc3536df9cf3a113335371542d35d95ce3e36918f0919"},
-	{dir: "modbustest", sha256: "fbfe60c44582b9d3f15585fd94adec5bbd688e47bbbb867006b824173c8247af"},
-	{dir: "netconftest", sha256: "007789ece273b1d7e40e7f00928e815f14c940f42116c9f268599bd6dc6cf1e2"},
-	{dir: "ntptest", sha256: "7c6aba9b7578ee4a0944f9af06c36815b6e0334d7ebb39073765d2673f6eddbb"},
-	{dir: "radiustest", sha256: "323a4112f45f8e8b16cb0af8a11b9aa7456b80cf4b61d951e94f85549cf02a18"},
-	{dir: "restconftest", sha256: "4118b18a5fd5b868c59935e5de93f9280a268a71c462bb06354d8ebe04da93cf"},
-	{dir: "smtptest", sha256: "b4e2bb71dcfa8653e399f064d5cf76fd2b10528bd5b2f5e02750a18ddf8b2afd"},
-	{dir: "snmptest", sha256: "c4fba002129edde312bb631585caa26d3598cff2a26371cd386c4c526cc5bbf8"},
-	{dir: "sshtest", sha256: "9c22e98949b90b3121baa5a507449f970eeb49f87af46ccc17d699968a1d7402"},
-	{dir: "syslogtest", sha256: "954454b8d3867c92cff393c5ee9ccd894a484fa971a5c684b001bf001d8c95f3"},
-	{dir: "tacacstest", sha256: "3cfb188c690638d2fab25343a0349124844361e3d3f4f3be2e5721762d6d6327"},
+var coveredScopes = []checkscope.Scope{
+	{Dir: "dnstest", SHA256: "cea79b364d38d7b9f68cc3536df9cf3a113335371542d35d95ce3e36918f0919"},
+	{Dir: "modbustest", SHA256: "fbfe60c44582b9d3f15585fd94adec5bbd688e47bbbb867006b824173c8247af"},
+	{Dir: "netconftest", SHA256: "007789ece273b1d7e40e7f00928e815f14c940f42116c9f268599bd6dc6cf1e2"},
+	{Dir: "ntptest", SHA256: "7c6aba9b7578ee4a0944f9af06c36815b6e0334d7ebb39073765d2673f6eddbb"},
+	{Dir: "radiustest", SHA256: "323a4112f45f8e8b16cb0af8a11b9aa7456b80cf4b61d951e94f85549cf02a18"},
+	{Dir: "restconftest", SHA256: "4118b18a5fd5b868c59935e5de93f9280a268a71c462bb06354d8ebe04da93cf"},
+	{Dir: "smtptest", SHA256: "b4e2bb71dcfa8653e399f064d5cf76fd2b10528bd5b2f5e02750a18ddf8b2afd"},
+	{Dir: "snmptest", SHA256: "c4fba002129edde312bb631585caa26d3598cff2a26371cd386c4c526cc5bbf8"},
+	{Dir: "sshtest", SHA256: "9c22e98949b90b3121baa5a507449f970eeb49f87af46ccc17d699968a1d7402"},
+	{Dir: "syslogtest", SHA256: "954454b8d3867c92cff393c5ee9ccd894a484fa971a5c684b001bf001d8c95f3"},
+	{Dir: "tacacstest", SHA256: "3cfb188c690638d2fab25343a0349124844361e3d3f4f3be2e5721762d6d6327"},
 }
 
 type waitStyle int
@@ -359,12 +353,16 @@ func run() int {
 	workers := flag.Int("workers", min(max(runtime.NumCPU()/2, 1), 4), "number of TLC worker threads")
 	flag.Parse()
 
-	repoRoot, skillDir, err := resolvePaths()
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		return failf("resolve paths: runtime.Caller unavailable")
+	}
+	repoRoot, skillDir, err := checkscope.ResolvePaths(thisFile)
 	if err != nil {
 		return failf("resolve paths: %v", err)
 	}
 
-	driftReport, err := checkCoveredDigests(repoRoot, *strictDrift || *driftOnly)
+	driftReport, err := checkscope.CheckDigests(repoRoot, "Confirm WaitForNotification.tla describes every modified path, rerun --thorough,", coveredScopes, coveredRecvFilters(), *strictDrift || *driftOnly)
 	if err != nil {
 		return failf("check covered digests: %v", err)
 	}
@@ -532,231 +530,23 @@ func failedFacts(f extractedFacts) []string {
 	return out
 }
 
-func resolvePaths() (repoRoot, skillDir string, err error) {
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		return "", "", fmt.Errorf("runtime.Caller unavailable")
-	}
-	scriptsDir := filepath.Dir(thisFile)
-	skillDir = filepath.Dir(scriptsDir)
-	skillName := filepath.Base(skillDir)
-	if cwd, cwdErr := os.Getwd(); cwdErr == nil {
-		candSkill := filepath.Join(cwd, ".agents", "skills", skillName)
-		if _, err1 := os.Stat(filepath.Join(cwd, "go.mod")); err1 == nil {
-			if _, err2 := os.Stat(candSkill); err2 == nil {
-				return cwd, candSkill, nil
-			}
-		}
-	}
-	repoRoot = filepath.Clean(filepath.Join(skillDir, "..", "..", ".."))
-	if _, err := os.Stat(filepath.Join(repoRoot, "go.mod")); err != nil {
-		return "", "", fmt.Errorf("expected go.mod under %s: %w", repoRoot, err)
-	}
-	return repoRoot, skillDir, nil
-}
-
-func pkgNonTestGoFiles(repoRoot, pkg string) ([]string, error) {
-	dirPath := filepath.Join(repoRoot, filepath.FromSlash(pkg))
-	entries, err := os.ReadDir(dirPath)
-	if err != nil {
-		return nil, fmt.Errorf("read dir %s: %w", pkg, err)
-	}
-	var files []string
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") {
-			files = append(files, name)
-		}
-	}
-	return files, nil
-}
-
-func extractBuildConstraint(src []byte) (string, error) {
-	fset := token.NewFileSet()
-	af, err := parser.ParseFile(fset, "", src, parser.PackageClauseOnly|parser.ParseComments)
-	if err != nil {
-		return "", err
-	}
-	var lines []string
-	for _, cg := range af.Comments {
-		if cg.Pos() >= af.Package {
-			continue
-		}
-		for _, c := range cg.List {
-			if constraint.IsGoBuild(c.Text) {
-				lines = append(lines, c.Text)
-			}
-		}
-	}
-	if len(lines) == 0 {
-		return "", nil
-	}
-	if len(lines) > 1 {
-		return "", fmt.Errorf("multiple //go:build lines found")
-	}
-	expr, err := constraint.Parse(lines[0])
-	if err != nil {
-		return "", err
-	}
-	return expr.String(), nil
-}
-
-func coveredRecvSet(pkg string) map[string]struct{} {
-	set := make(map[string]struct{})
+func coveredRecvFilters() map[string]map[string]bool {
+	filters := make(map[string]map[string]bool)
 	for _, sp := range servers {
-		if sp.pkg != pkg {
-			continue
+		set := filters[sp.pkg]
+		if set == nil {
+			set = make(map[string]bool)
+			filters[sp.pkg] = set
 		}
-		set[sp.recv] = struct{}{}
+		set[sp.recv] = true
 		if sp.coreRecv != "" {
-			set[sp.coreRecv] = struct{}{}
+			set[sp.coreRecv] = true
 		}
 		for _, rs := range sp.recordSites {
-			set[rs.recv] = struct{}{}
+			set[rs.recv] = true
 		}
 	}
-	return set
-}
-
-func recvBaseType(fl *ast.FieldList) string {
-	if fl == nil || len(fl.List) == 0 {
-		return ""
-	}
-	t := fl.List[0].Type
-	if star, ok := t.(*ast.StarExpr); ok {
-		t = star.X
-	}
-	switch x := t.(type) {
-	case *ast.Ident:
-		return x.Name
-	case *ast.IndexExpr:
-		if id, ok := x.X.(*ast.Ident); ok {
-			return id.Name
-		}
-	case *ast.IndexListExpr:
-		if id, ok := x.X.(*ast.Ident); ok {
-			return id.Name
-		}
-	}
-	return ""
-}
-
-func scopeDigest(repoRoot string, sc coveredScope) (string, error) {
-	recvSet := coveredRecvSet(sc.dir)
-	if len(recvSet) == 0 {
-		return "", fmt.Errorf("scope %s: no covered receivers derived from servers", sc.dir)
-	}
-	files, err := pkgNonTestGoFiles(repoRoot, sc.dir)
-	if err != nil {
-		return "", err
-	}
-	if len(files) == 0 {
-		return "", fmt.Errorf("scope %s: matched 0 non-test Go files", sc.dir)
-	}
-	dirPath := filepath.Join(repoRoot, filepath.FromSlash(sc.dir))
-	var pkgName string
-	var decls []string
-
-	for _, name := range files {
-		fullPath := filepath.Join(dirPath, name)
-		raw, err := os.ReadFile(fullPath)
-		if err != nil {
-			return "", fmt.Errorf("read %s/%s: %w", sc.dir, name, err)
-		}
-		src := bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
-		buildExpr, err := extractBuildConstraint(src)
-		if err != nil {
-			return "", fmt.Errorf("build constraint %s/%s: %w", sc.dir, name, err)
-		}
-		af, err := parser.ParseFile(token.NewFileSet(), fullPath, src, 0)
-		if err != nil {
-			return "", fmt.Errorf("parse %s/%s: %w", sc.dir, name, err)
-		}
-		if pkgName == "" {
-			pkgName = af.Name.Name
-		} else if pkgName != af.Name.Name {
-			return "", fmt.Errorf("scope %s: mismatched package names %q and %q", sc.dir, pkgName, af.Name.Name)
-		}
-		for _, d := range af.Decls {
-			switch decl := d.(type) {
-			case *ast.GenDecl:
-				if decl.Tok != token.TYPE {
-					continue
-				}
-				for _, spec := range decl.Specs {
-					ts, ok := spec.(*ast.TypeSpec)
-					if !ok {
-						continue
-					}
-					if _, keep := recvSet[ts.Name.Name]; !keep {
-						continue
-					}
-					standalone := &ast.GenDecl{
-						Tok:   token.TYPE,
-						Specs: []ast.Spec{ts},
-					}
-					var buf bytes.Buffer
-					if err := format.Node(&buf, token.NewFileSet(), standalone); err != nil {
-						return "", fmt.Errorf("format type %s in %s/%s: %w", ts.Name.Name, sc.dir, name, err)
-					}
-					decls = append(decls, fmt.Sprintf("decl[%s]\n%s", buildExpr, buf.String()))
-				}
-			case *ast.FuncDecl:
-				if _, keep := recvSet[recvBaseType(decl.Recv)]; !keep {
-					continue
-				}
-				var buf bytes.Buffer
-				if err := format.Node(&buf, token.NewFileSet(), decl); err != nil {
-					return "", fmt.Errorf("format func %s in %s/%s: %w", decl.Name.Name, sc.dir, name, err)
-				}
-				decls = append(decls, fmt.Sprintf("decl[%s]\n%s", buildExpr, buf.String()))
-			}
-		}
-	}
-	if len(decls) == 0 {
-		return "", fmt.Errorf("scope %s: matched 0 declarations for covered receivers", sc.dir)
-	}
-	slices.Sort(decls)
-	canonical := "pkg " + pkgName + "\n---\n" + strings.Join(decls, "\n---\n")
-	sum := sha256.Sum256([]byte(canonical))
-	return hex.EncodeToString(sum[:]), nil
-}
-
-func checkCoveredDigests(repoRoot string, strict bool) (string, error) {
-	var changed []string
-	current := make([]coveredScope, 0, len(coveredScopes))
-
-	for _, sc := range coveredScopes {
-		got, err := scopeDigest(repoRoot, sc)
-		if err != nil {
-			return "", err
-		}
-		current = append(current, coveredScope{dir: sc.dir, sha256: got})
-		if got != sc.sha256 {
-			changed = append(changed, fmt.Sprintf("%s (pinned %s, current %s)", sc.dir, sc.sha256[:min(12, len(sc.sha256))], got[:12]))
-		}
-	}
-
-	if len(changed) == 0 {
-		fmt.Printf("Drift check: all %d covered package scopes match pinned SHA-256 digests.\n", len(coveredScopes))
-		return "", nil
-	}
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "  Covered Go scopes changed: %s\n", strings.Join(changed, ", "))
-	fmt.Fprintf(&b, "  Confirm WaitForNotification.tla describes every modified path, rerun --thorough,\n")
-	fmt.Fprintf(&b, "  and update the pinned digests in scripts/check.go:\n")
-	for _, sc := range current {
-		fmt.Fprintf(&b, "    %s: %s\n", sc.dir, sc.sha256)
-	}
-	msg := b.String()
-	if !strict {
-		fmt.Printf("Drift notice:\n%s", msg)
-	}
-	return msg, nil
+	return filters
 }
 
 func resolveTLA2Tools() (string, error) {
@@ -897,47 +687,15 @@ func failf(format string, args ...any) int {
 // Go AST Fact Extraction across all 12 servers
 // ---------------------------------------------------------------------------
 
-func parseMergedPkg(fset *token.FileSet, repoRoot, pkg string) (*ast.File, error) {
-	files, err := pkgNonTestGoFiles(repoRoot, pkg)
-	if err != nil {
-		return nil, err
-	}
-	if len(files) == 0 {
-		return nil, fmt.Errorf("package %s: matched 0 non-test Go files", pkg)
-	}
-	dirPath := filepath.Join(repoRoot, filepath.FromSlash(pkg))
-	var pkgName *ast.Ident
-	var imports []*ast.ImportSpec
-	var decls []ast.Decl
-	for _, name := range files {
-		af, err := parser.ParseFile(fset, filepath.Join(dirPath, name), nil, 0)
-		if err != nil {
-			return nil, fmt.Errorf("parse %s/%s: %w", pkg, name, err)
-		}
-		if pkgName == nil {
-			pkgName = af.Name
-		} else if pkgName.Name != af.Name.Name {
-			return nil, fmt.Errorf("package %s: mismatched package names %q and %q", pkg, pkgName.Name, af.Name.Name)
-		}
-		imports = append(imports, af.Imports...)
-		decls = append(decls, af.Decls...)
-	}
-	return &ast.File{
-		Name:    pkgName,
-		Imports: imports,
-		Decls:   decls,
-	}, nil
-}
-
 func extractCodeFacts(repoRoot string) (extractedFacts, []string, error) {
 	fset := token.NewFileSet()
 	parsedPkg := make(map[string]*ast.File, len(coveredScopes))
 	for _, sc := range coveredScopes {
-		af, err := parseMergedPkg(fset, repoRoot, sc.dir)
+		af, err := checkscope.ParseMergedPackage(fset, repoRoot, sc.Dir)
 		if err != nil {
 			return extractedFacts{}, nil, err
 		}
-		parsedPkg[sc.dir] = af
+		parsedPkg[sc.Dir] = af
 	}
 
 	facts := extractedFacts{

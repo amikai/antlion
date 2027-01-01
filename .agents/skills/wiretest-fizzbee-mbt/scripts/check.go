@@ -12,11 +12,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"go/ast"
-	"go/build/constraint"
 	"go/format"
-	"go/parser"
-	"go/token"
 	"io"
 	"net"
 	"net/http"
@@ -25,11 +21,12 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/amikai/antlion/internal/checkscope"
 )
 
 const (
@@ -39,15 +36,8 @@ const (
 	mbtServerPort     = 50051
 )
 
-type coveredScope struct {
-	dir     string
-	include []string
-	exclude []string
-	sha256  string
-}
-
-var coveredScopes = []coveredScope{
-	{dir: "wiretest", include: []string{"net*.go"}, exclude: []string{"net_packet.go"}, sha256: "67290829d9a082c9966809fdf0127c2589bc9e37a4785138a7bdce1f4d78510b"},
+var coveredScopes = []checkscope.Scope{
+	{Dir: "wiretest", Include: []string{"net*.go"}, Exclude: []string{"net_packet.go"}, SHA256: "67290829d9a082c9966809fdf0127c2589bc9e37a4785138a7bdce1f4d78510b"},
 }
 
 type archiveSpec struct {
@@ -99,12 +89,16 @@ func run() int {
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 
-	repoRoot, skillDir, err := resolvePaths()
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		return failf("resolve paths: runtime.Caller unavailable")
+	}
+	repoRoot, skillDir, err := checkscope.ResolvePaths(thisFile)
 	if err != nil {
 		return failf("resolve paths: %v", err)
 	}
 
-	driftReport, err := checkCoveredDigests(repoRoot, *strictDrift || *driftOnly)
+	driftReport, err := checkscope.CheckDigests(repoRoot, "Confirm model/WiretestNetDial.fizz and mbt/ describe every modified path, rerun --thorough,", coveredScopes, nil, *strictDrift || *driftOnly)
 	if err != nil {
 		return failf("check covered digests: %v", err)
 	}
@@ -221,29 +215,6 @@ func run() int {
 	return 0
 }
 
-func resolvePaths() (repoRoot, skillDir string, err error) {
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		return "", "", errors.New("runtime.Caller unavailable")
-	}
-	scriptsDir := filepath.Dir(thisFile)
-	skillDir = filepath.Dir(scriptsDir)
-	skillName := filepath.Base(skillDir)
-	if cwd, cwdErr := os.Getwd(); cwdErr == nil {
-		candSkill := filepath.Join(cwd, ".agents", "skills", skillName)
-		if _, err1 := os.Stat(filepath.Join(cwd, "go.mod")); err1 == nil {
-			if _, err2 := os.Stat(candSkill); err2 == nil {
-				return cwd, candSkill, nil
-			}
-		}
-	}
-	repoRoot = filepath.Clean(filepath.Join(skillDir, "..", "..", ".."))
-	if _, err := os.Stat(filepath.Join(repoRoot, "go.mod")); err != nil {
-		return "", "", fmt.Errorf("expected go.mod under %s: %w", repoRoot, err)
-	}
-	return repoRoot, skillDir, nil
-}
-
 func prepareStageDir(repoRoot, exportDir string) (string, func(), error) {
 	if exportDir == "" {
 		tmp, err := os.MkdirTemp("", "antlion-wiretest-fizzbee-*")
@@ -264,208 +235,6 @@ func prepareStageDir(repoRoot, exportDir string) (string, func(), error) {
 		return "", nil, err
 	}
 	return absExport, func() {}, nil
-}
-
-func resolveScopeFiles(repoRoot string, sc coveredScope) ([]string, error) {
-	for _, pat := range sc.include {
-		if _, err := filepath.Match(pat, ""); err != nil {
-			return nil, fmt.Errorf("scope %s: invalid include glob %q: %w", sc.dir, pat, err)
-		}
-	}
-	for _, pat := range sc.exclude {
-		if _, err := filepath.Match(pat, ""); err != nil {
-			return nil, fmt.Errorf("scope %s: invalid exclude glob %q: %w", sc.dir, pat, err)
-		}
-	}
-	dirPath := filepath.Join(repoRoot, filepath.FromSlash(sc.dir))
-	entries, err := os.ReadDir(dirPath)
-	if err != nil {
-		return nil, fmt.Errorf("read dir %s: %w", sc.dir, err)
-	}
-	present := make(map[string]bool, len(entries))
-	for _, e := range entries {
-		if !e.IsDir() {
-			present[e.Name()] = true
-		}
-	}
-	for _, ex := range sc.exclude {
-		if !strings.ContainsAny(ex, "*?[") && !present[ex] {
-			return nil, fmt.Errorf("scope %s: stale exclude %q does not exist", sc.dir, ex)
-		}
-	}
-	var files []string
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		if len(sc.include) > 0 {
-			matched := false
-			for _, pat := range sc.include {
-				if ok, _ := filepath.Match(pat, name); ok {
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				continue
-			}
-		}
-		excluded := false
-		for _, pat := range sc.exclude {
-			if ok, _ := filepath.Match(pat, name); ok {
-				excluded = true
-				break
-			}
-		}
-		if excluded {
-			continue
-		}
-		files = append(files, name)
-	}
-	return files, nil
-}
-
-func extractBuildConstraint(src []byte) (string, error) {
-	fset := token.NewFileSet()
-	af, err := parser.ParseFile(fset, "", src, parser.PackageClauseOnly|parser.ParseComments)
-	if err != nil {
-		return "", err
-	}
-	var lines []string
-	for _, cg := range af.Comments {
-		if cg.Pos() >= af.Package {
-			continue
-		}
-		for _, c := range cg.List {
-			if constraint.IsGoBuild(c.Text) {
-				lines = append(lines, c.Text)
-			}
-		}
-	}
-	if len(lines) == 0 {
-		return "", nil
-	}
-	if len(lines) > 1 {
-		return "", fmt.Errorf("multiple //go:build lines found")
-	}
-	expr, err := constraint.Parse(lines[0])
-	if err != nil {
-		return "", err
-	}
-	return expr.String(), nil
-}
-
-func scopeDigest(repoRoot string, sc coveredScope) (string, error) {
-	files, err := resolveScopeFiles(repoRoot, sc)
-	if err != nil {
-		return "", err
-	}
-	dirPath := filepath.Join(repoRoot, filepath.FromSlash(sc.dir))
-	var pkgName string
-	importSet := make(map[string]struct{})
-	var decls []string
-	nonDoc := 0
-
-	for _, name := range files {
-		fullPath := filepath.Join(dirPath, name)
-		raw, err := os.ReadFile(fullPath)
-		if err != nil {
-			return "", fmt.Errorf("read %s/%s: %w", sc.dir, name, err)
-		}
-		src := bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
-		buildExpr, err := extractBuildConstraint(src)
-		if err != nil {
-			return "", fmt.Errorf("build constraint %s/%s: %w", sc.dir, name, err)
-		}
-		af, err := parser.ParseFile(token.NewFileSet(), fullPath, src, 0)
-		if err != nil {
-			return "", fmt.Errorf("parse %s/%s: %w", sc.dir, name, err)
-		}
-		var nonImport []ast.Decl
-		for _, d := range af.Decls {
-			if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.IMPORT {
-				continue
-			}
-			nonImport = append(nonImport, d)
-		}
-		if len(nonImport) == 0 && len(af.Imports) == 0 && buildExpr == "" {
-			continue
-		}
-		nonDoc++
-		if pkgName == "" {
-			pkgName = af.Name.Name
-		} else if pkgName != af.Name.Name {
-			return "", fmt.Errorf("scope %s: mismatched package names %q and %q", sc.dir, pkgName, af.Name.Name)
-		}
-		for _, imp := range af.Imports {
-			unquoted, err := strconv.Unquote(imp.Path.Value)
-			if err != nil {
-				return "", fmt.Errorf("unquote import in %s/%s: %w", sc.dir, name, err)
-			}
-			alias := ""
-			if imp.Name != nil {
-				alias = imp.Name.Name
-			}
-			importSet[fmt.Sprintf("import[%s] %s %s", buildExpr, alias, unquoted)] = struct{}{}
-		}
-		for _, d := range nonImport {
-			var buf bytes.Buffer
-			if err := format.Node(&buf, token.NewFileSet(), d); err != nil {
-				return "", fmt.Errorf("format decl in %s/%s: %w", sc.dir, name, err)
-			}
-			decls = append(decls, fmt.Sprintf("decl[%s]\n%s", buildExpr, buf.String()))
-		}
-	}
-	if nonDoc == 0 {
-		return "", fmt.Errorf("scope %s: matched 0 non-doc Go files", sc.dir)
-	}
-	imports := make([]string, 0, len(importSet))
-	for imp := range importSet {
-		imports = append(imports, imp)
-	}
-	slices.Sort(imports)
-	slices.Sort(decls)
-	canonical := "pkg " + pkgName + "\n" + strings.Join(imports, "\n") + "\n---\n" + strings.Join(decls, "\n---\n")
-	sum := sha256.Sum256([]byte(canonical))
-	return hex.EncodeToString(sum[:]), nil
-}
-
-func checkCoveredDigests(repoRoot string, strict bool) (string, error) {
-	var changed []string
-	current := make([]coveredScope, 0, len(coveredScopes))
-
-	for _, sc := range coveredScopes {
-		got, err := scopeDigest(repoRoot, sc)
-		if err != nil {
-			return "", err
-		}
-		current = append(current, coveredScope{dir: sc.dir, sha256: got})
-		if got != sc.sha256 {
-			changed = append(changed, fmt.Sprintf("%s (pinned %s, current %s)", sc.dir, sc.sha256[:min(12, len(sc.sha256))], got[:12]))
-		}
-	}
-
-	if len(changed) == 0 {
-		fmt.Printf("Drift check: covered scopes match pinned SHA-256 digests.\n")
-		return "", nil
-	}
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "  Covered Go scopes changed: %s\n", strings.Join(changed, ", "))
-	fmt.Fprintf(&b, "  Confirm model/WiretestNetDial.fizz and mbt/ describe every modified path, rerun --thorough,\n")
-	fmt.Fprintf(&b, "  and update the pinned digests in scripts/check.go:\n")
-	for _, sc := range current {
-		fmt.Fprintf(&b, "    %s: %s\n", sc.dir, sc.sha256)
-	}
-	msg := b.String()
-	if !strict {
-		fmt.Printf("Drift notice:\n%s", msg)
-	}
-	return msg, nil
 }
 
 func cacheDir() string {

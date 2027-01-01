@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -59,13 +60,17 @@ func TestFizzBeeMBTDetectsMutations(t *testing.T) {
 
 	for _, m := range fizzbeeGoMutations {
 		t.Run(m.name, func(t *testing.T) {
-			absSource, src := locateAndMutateInDir(t, filepath.Join(absRoot, filepath.FromSlash(m.dir)), m.edits)
-
-			mutant := filepath.Join(t.TempDir(), filepath.Base(absSource))
-			if err := os.WriteFile(mutant, []byte(src), 0600); err != nil {
-				t.Fatal(err)
+			mutatedFiles := applyEditsInDir(t, filepath.Join(absRoot, filepath.FromSlash(m.dir)), m.edits)
+			replacements := make(map[string]string, len(mutatedFiles))
+			tmpDir := t.TempDir()
+			for absSource, src := range mutatedFiles {
+				mutant := filepath.Join(tmpDir, filepath.Base(absSource))
+				if err := os.WriteFile(mutant, []byte(src), 0600); err != nil {
+					t.Fatal(err)
+				}
+				replacements[absSource] = mutant
 			}
-			overlayPath := writeOverlay(t, map[string]string{absSource: mutant})
+			overlayPath := writeOverlay(t, replacements)
 
 			out, err := command(t, root,
 				checker,
@@ -123,13 +128,17 @@ func TestReplayDetectsMissingRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	absSource, src := locateAndMutateInDir(t, filepath.Join(absRoot, "netconftest"), []edit{{replayMissingRollbackTarget, ""}})
-
-	mutant := filepath.Join(t.TempDir(), filepath.Base(absSource))
-	if err := os.WriteFile(mutant, []byte(src), 0600); err != nil {
-		t.Fatal(err)
+	mutatedFiles := applyEditsInDir(t, filepath.Join(absRoot, "netconftest"), []edit{{replayMissingRollbackTarget, ""}})
+	replacements := make(map[string]string, len(mutatedFiles))
+	tmpDir := t.TempDir()
+	for absSource, src := range mutatedFiles {
+		mutant := filepath.Join(tmpDir, filepath.Base(absSource))
+		if err := os.WriteFile(mutant, []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+		replacements[absSource] = mutant
 	}
-	path := writeOverlay(t, map[string]string{absSource: mutant})
+	path := writeOverlay(t, replacements)
 
 	out, err := command(t, root, "go", "test", "-overlay", path, "-tags=tlareplay", "-count=1", "-run", "^TestTLAReplay$", "./netconftest")
 	if err == nil || !strings.Contains(out, ":copy_inline_cand,") ||
@@ -270,8 +279,9 @@ func sweep(t *testing.T, pkg, skill string, cases []mutation) {
 				t.Parallel()
 				subTmp := cloneSandbox(t, tmp)
 				targetDir := filepath.Join(subTmp, pkg, filepath.FromSlash(reject.dir))
-				path, mutated := locateAndMutateInDir(t, targetDir, reject.edits)
-				writeWithRestore(t, path, mutated)
+				for path, mutated := range applyEditsInDir(t, targetDir, reject.edits) {
+					writeWithRestore(t, path, mutated)
+				}
 				if out, err := command(t, subTmp, "go", "build", "./"+pkg+"/..."); err != nil {
 					t.Fatalf("invalid mutant: %v\n%s", err, out)
 				}
@@ -296,8 +306,9 @@ func sweep(t *testing.T, pkg, skill string, cases []mutation) {
 				targetPkg = m.dir
 				targetDir = filepath.Join(subTmp, filepath.FromSlash(m.dir))
 			}
-			path, mutated := locateAndMutateInDir(t, targetDir, m.edits)
-			writeWithRestore(t, path, mutated)
+			for path, mutated := range applyEditsInDir(t, targetDir, m.edits) {
+				writeWithRestore(t, path, mutated)
+			}
 			buildTarget := "./" + targetPkg
 			if pkg == "wiretest" {
 				buildTarget = "./wiretest/..."
@@ -313,12 +324,34 @@ func sweep(t *testing.T, pkg, skill string, cases []mutation) {
 				}
 				checkFlags = append(checkFlags, "--model="+model)
 			}
+			if pkg == "netconftest" && m.name == "cancel-commit-unlocked" {
+				// MaxRPCs=2 cannot fit commit_confirmed, a foreign lock, and cancel_commit.
+				checkFlags = append(checkFlags, "--thorough")
+			}
 			out, err := runChecker(t, subTmp, checkFlags...)
-			fact := regexp.MustCompile("(?m)^  " + m.fact + " += (.+)$")
-			before, after := fact.FindString(baseline), fact.FindString(out)
+			factLine := regexp.MustCompile(`(?m)^  (\w+) += (.+)$`)
+			parseFacts := func(s string) map[string]string {
+				res := map[string]string{}
+				for _, match := range factLine.FindAllStringSubmatch(s, -1) {
+					res[match[1]] = match[2]
+				}
+				return res
+			}
+			beforeFacts := parseFacts(baseline)
+			afterFacts := parseFacts(out)
+			var gotChanged []string
+			for name, bv := range beforeFacts {
+				if av, ok := afterFacts[name]; !ok || av != bv {
+					gotChanged = append(gotChanged, name)
+				}
+			}
+			slices.Sort(gotChanged)
+			wantChanged := append([]string{m.fact}, m.extraFacts...)
+			slices.Sort(wantChanged)
+			before, after := beforeFacts[m.fact], afterFacts[m.fact]
 			violations := regexp.MustCompile("(?m)^Error: .+$").FindAllString(out, -1)
 			if err == nil {
-				t.Fatalf("SURVIVED %s: %s -> %s", m.name, before, after)
+				t.Fatalf("SURVIVED %s: %s=%s -> %s", m.name, m.fact, before, after)
 			}
 			kind := "Invariant "
 			if m.property == "TimeoutEffects" {
@@ -331,10 +364,11 @@ func sweep(t *testing.T, pkg, skill string, cases []mutation) {
 					strings.Contains(out, "Error: Temporal properties were violated.") &&
 					strings.Contains(out, "<DispatchReady ") && strings.Contains(out, "Stuttering")
 			}
-			if before == "" || after == "" || before == after || !matched {
-				t.Fatalf("unexpected result: %v, %q -> %q, want %s, errors %v\n%.1100s", err, before, after, m.property, violations, out)
+			if before == "" || after == "" || !slices.Equal(gotChanged, wantChanged) || !matched {
+				t.Fatalf("unexpected result: %v, changed facts %v (want %v), %s=%q -> %q, want %s, errors %v\n%.1100s",
+					err, gotChanged, wantChanged, m.fact, before, after, m.property, violations, out)
 			}
-			t.Logf("DETECTED %s/%s: %s -> %s", pkg, m.name, strings.TrimSpace(after), m.property)
+			t.Logf("DETECTED %s/%s: %s=%s -> %s", pkg, m.name, m.fact, after, m.property)
 		})
 	}
 }
