@@ -268,10 +268,10 @@ func (r *packetFaultRNG) drawDrop(cfg PacketConfig) bool {
 	return cfg.DropRate > 0 && rollProb(r.drop, cfg.DropRate)
 }
 
-func (n *Net) applyPacketConfigLocked(now time.Time, rng *packetFaultRNG, cfg PacketConfig, srcAP, dstAP netip.AddrPort, outData []byte, post *[]traceDispatch) (data []byte, delay time.Duration, dup bool, dupDelay time.Duration, dropped bool) {
+func (n *Net) applyPacketConfigLocked(now time.Time, rng *packetFaultRNG, cfg PacketConfig, srcAP, dstAP netip.AddrPort, outData []byte) (data []byte, delay time.Duration, dup bool, dupDelay time.Duration, dropped bool) {
 	if rng.drawDrop(cfg) {
 		n.pktStats.Dropped++
-		n.recordTraceLocked(post, TraceEvent{
+		n.recordTraceLocked(TraceEvent{
 			At:     now,
 			Kind:   TracePacketDropped,
 			From:   srcAP,
@@ -305,7 +305,7 @@ func (n *Net) applyPacketConfigLocked(now time.Time, rng *packetFaultRNG, cfg Pa
 		modified = true
 	}
 	if modified {
-		n.recordTraceLocked(post, TraceEvent{
+		n.recordTraceLocked(TraceEvent{
 			At:     now,
 			Kind:   TracePacketModified,
 			From:   srcAP,
@@ -696,7 +696,7 @@ func (n *Net) armBlackholeCheckLocked(st *activeStream, fromCli bool) {
 	n.sched.EnsureStartedLocked(n.events.Len() > 0, preempted)
 }
 
-func (n *Net) handleBlackholeCheckLocked(ev scheduledEvent, post *[]traceDispatch) (abortConn *StreamConn) {
+func (n *Net) handleBlackholeCheckLocked(now time.Time, ev scheduledEvent) (abortConn *StreamConn) {
 	st := ev.stream
 	if st == nil || ev.writeSeq == 0 {
 		return nil
@@ -715,12 +715,13 @@ func (n *Net) handleBlackholeCheckLocked(ev scheduledEvent, post *[]traceDispatc
 		st.cliUnackedSince = time.Time{}
 		st.cliBlackholeSeq = 0
 		abortConn = st.cliConn
-		n.recordTraceLocked(post, TraceEvent{
-			At:     time.Now(),
-			Kind:   TraceConnTimedOut,
-			From:   st.cliAP,
-			To:     st.srvAP,
-			Reason: "blackhole",
+		n.recordTraceLocked(TraceEvent{
+			ConnSeq: st.seq,
+			At:      now,
+			Kind:    TraceConnTimedOut,
+			From:    st.cliAP,
+			To:      st.srvAP,
+			Reason:  "blackhole",
 		}, nil)
 	} else {
 		if st.srvUnackedSeq != ev.writeSeq {
@@ -730,12 +731,13 @@ func (n *Net) handleBlackholeCheckLocked(ev scheduledEvent, post *[]traceDispatc
 		st.srvUnackedSince = time.Time{}
 		st.srvBlackholeSeq = 0
 		abortConn = st.srvConn
-		n.recordTraceLocked(post, TraceEvent{
-			At:     time.Now(),
-			Kind:   TraceConnTimedOut,
-			From:   st.srvAP,
-			To:     st.cliAP,
-			Reason: "blackhole",
+		n.recordTraceLocked(TraceEvent{
+			ConnSeq: st.seq,
+			At:      now,
+			Kind:    TraceConnTimedOut,
+			From:    st.srvAP,
+			To:      st.cliAP,
+			Reason:  "blackhole",
 		}, nil)
 	}
 	return abortConn
@@ -820,7 +822,7 @@ func (n *Net) scheduleKeepAliveLocked(st *activeStream, fromCli bool, on bool, c
 	n.armKeepAliveLocked(st, fromCli)
 }
 
-func (n *Net) handleKeepAliveCheckLocked(ev scheduledEvent, post *[]traceDispatch) (abortConn *StreamConn) {
+func (n *Net) handleKeepAliveCheckLocked(now time.Time, ev scheduledEvent) (abortConn *StreamConn) {
 	st := ev.stream
 	if st == nil {
 		return nil
@@ -853,12 +855,13 @@ func (n *Net) handleKeepAliveCheckLocked(ev scheduledEvent, post *[]traceDispatc
 	if abortConn.end.Snapshot().State != core.LifeOpen {
 		return nil
 	}
-	n.recordTraceLocked(post, TraceEvent{
-		At:     time.Now(),
-		Kind:   TraceConnTimedOut,
-		From:   from,
-		To:     to,
-		Reason: "keepalive",
+	n.recordTraceLocked(TraceEvent{
+		ConnSeq: st.seq,
+		At:      now,
+		Kind:    TraceConnTimedOut,
+		From:    from,
+		To:      to,
+		Reason:  "keepalive",
 	}, nil)
 	return abortConn
 }

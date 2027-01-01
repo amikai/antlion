@@ -127,7 +127,6 @@ func majoritiesRingLinks(sels []netip.AddrPort) []linkKey {
 }
 
 func (n *Net) applyPartitions(links []linkKey) {
-	var post []traceDispatch
 	n.mu.Lock()
 	if n.closed {
 		n.mu.Unlock()
@@ -135,7 +134,7 @@ func (n *Net) applyPartitions(links []linkKey) {
 	}
 	for _, lk := range links {
 		n.partitions[lk] = true
-		n.recordTraceLocked(&post, TraceEvent{
+		n.recordTraceLocked(TraceEvent{
 			At:     time.Now(),
 			Kind:   TracePartitionChanged,
 			From:   lk.from,
@@ -147,5 +146,5 @@ func (n *Net) applyPartitions(links []linkKey) {
 	core.NotifyChan(&n.partWake)
 	n.mu.Unlock()
 	n.applyHealResets(healResets)
-	n.dispatchTrace(post)
+	n.dispatchTrace()
 }

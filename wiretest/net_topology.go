@@ -77,7 +77,6 @@ func (n *Net) isRefusedLocked(cliAP, srvAP netip.AddrPort) bool {
 }
 
 func (n *Net) setHostPaused(hid hostID, paused bool) {
-	var post []traceDispatch
 	n.mu.Lock()
 	if n.closed {
 		n.mu.Unlock()
@@ -97,7 +96,7 @@ func (n *Net) setHostPaused(hid hostID, paused bool) {
 	if len(hs.ips) > 0 {
 		hostFrom = netip.AddrPortFrom(hs.ips[0], 0)
 	}
-	n.recordTraceLocked(&post, TraceEvent{
+	n.recordTraceLocked(TraceEvent{
 		At:     time.Now(),
 		Kind:   TraceHostPaused,
 		From:   hostFrom,
@@ -107,21 +106,20 @@ func (n *Net) setHostPaused(hid hostID, paused bool) {
 	core.NotifyChan(&n.partWake)
 	n.mu.Unlock()
 	n.applyHealResets(healResets)
-	n.dispatchTrace(post)
+	n.dispatchTrace()
 }
 
 func (n *Net) crashHost(hid hostID) {
 	var (
 		crashConns []*StreamConn
 		backlog    []*StreamConn
-		post       []traceDispatch
 	)
-	now := time.Now()
 	n.mu.Lock()
 	if n.closed {
 		n.mu.Unlock()
 		return
 	}
+	now := time.Now()
 	var crashFrom netip.AddrPort
 	if hs := n.hosts[hid]; hs != nil {
 		hs.paused = false
@@ -144,12 +142,13 @@ func (n *Net) crashHost(hid hostID) {
 							st.cliCrashed = true
 							backlog = append(backlog, st.cliConn)
 						}
-						n.recordTraceLocked(&post, TraceEvent{
-							At:     now,
-							Kind:   TraceConnReset,
-							From:   st.cliAP,
-							To:     st.srvAP,
-							Reason: "crash",
+						n.recordTraceLocked(TraceEvent{
+							ConnSeq: st.seq,
+							At:      now,
+							Kind:    TraceConnReset,
+							From:    st.cliAP,
+							To:      st.srvAP,
+							Reason:  "crash",
 						}, nil)
 					}
 				}
@@ -184,12 +183,13 @@ func (n *Net) crashHost(hid hostID) {
 			hit = true
 		}
 		if hit {
-			n.recordTraceLocked(&post, TraceEvent{
-				At:     now,
-				Kind:   TraceConnReset,
-				From:   st.cliAP,
-				To:     st.srvAP,
-				Reason: "crash",
+			n.recordTraceLocked(TraceEvent{
+				ConnSeq: st.seq,
+				At:      now,
+				Kind:    TraceConnReset,
+				From:    st.cliAP,
+				To:      st.srvAP,
+				Reason:  "crash",
 			}, nil)
 		}
 	}
@@ -229,7 +229,7 @@ func (n *Net) crashHost(hid hostID) {
 	for _, ev := range keep {
 		n.events.Push(ev.At, ev.Item)
 	}
-	n.recordTraceLocked(&post, TraceEvent{
+	n.recordTraceLocked(TraceEvent{
 		At:     now,
 		Kind:   TraceHostCrashed,
 		From:   crashFrom,
@@ -246,7 +246,7 @@ func (n *Net) crashHost(hid hostID) {
 		_ = sc.abortPeer(syscall.ECONNRESET, false)
 		sc.gate.MarkClosed()
 	}
-	n.dispatchTrace(post)
+	n.dispatchTrace()
 }
 
 // SetPartition toggles a directed blackhole partition between from and to.
@@ -255,7 +255,6 @@ func (n *Net) SetPartition(from, to net.Addr, blocked bool) {
 		from: mustAddrSelector("SetPartition", from),
 		to:   mustAddrSelector("SetPartition", to),
 	}
-	var post []traceDispatch
 	n.mu.Lock()
 	if n.closed {
 		n.mu.Unlock()
@@ -270,7 +269,7 @@ func (n *Net) SetPartition(from, to net.Addr, blocked bool) {
 	if blocked {
 		reason = "partition"
 	}
-	n.recordTraceLocked(&post, TraceEvent{
+	n.recordTraceLocked(TraceEvent{
 		At:     time.Now(),
 		Kind:   TracePartitionChanged,
 		From:   lk.from,
@@ -281,20 +280,19 @@ func (n *Net) SetPartition(from, to net.Addr, blocked bool) {
 	core.NotifyChan(&n.partWake)
 	n.mu.Unlock()
 	n.applyHealResets(healResets)
-	n.dispatchTrace(post)
+	n.dispatchTrace()
 }
 
 // Isolate blackholes all traffic to and from addr.
 func (n *Net) Isolate(addr net.Addr) {
 	sel := mustAddrSelector("Isolate", addr)
-	var post []traceDispatch
 	n.mu.Lock()
 	if n.closed {
 		n.mu.Unlock()
 		return
 	}
 	n.isolated[sel] = true
-	n.recordTraceLocked(&post, TraceEvent{
+	n.recordTraceLocked(TraceEvent{
 		At:     time.Now(),
 		Kind:   TracePartitionChanged,
 		From:   sel,
@@ -303,13 +301,12 @@ func (n *Net) Isolate(addr net.Addr) {
 	n.syncActiveStreamsLocked()
 	core.NotifyChan(&n.partWake)
 	n.mu.Unlock()
-	n.dispatchTrace(post)
+	n.dispatchTrace()
 }
 
 // Rejoin removes the exact isolation rule on addr.
 func (n *Net) Rejoin(addr net.Addr) {
 	sel := mustAddrSelector("Rejoin", addr)
-	var post []traceDispatch
 	n.mu.Lock()
 	if n.closed {
 		n.mu.Unlock()
@@ -317,7 +314,7 @@ func (n *Net) Rejoin(addr net.Addr) {
 	}
 	delete(n.isolated, sel)
 	n.clearHostIsolationForSelectorLocked(sel)
-	n.recordTraceLocked(&post, TraceEvent{
+	n.recordTraceLocked(TraceEvent{
 		At:     time.Now(),
 		Kind:   TracePartitionChanged,
 		From:   sel,
@@ -327,7 +324,7 @@ func (n *Net) Rejoin(addr net.Addr) {
 	core.NotifyChan(&n.partWake)
 	n.mu.Unlock()
 	n.applyHealResets(healResets)
-	n.dispatchTrace(post)
+	n.dispatchTrace()
 }
 
 // Hold stalls outbound datagrams and TCP writes along the directed link
@@ -337,14 +334,13 @@ func (n *Net) Hold(from, to net.Addr) {
 		from: mustAddrSelector("Hold", from),
 		to:   mustAddrSelector("Hold", to),
 	}
-	var post []traceDispatch
 	n.mu.Lock()
 	if n.closed {
 		n.mu.Unlock()
 		return
 	}
 	n.holds[lk] = true
-	n.recordTraceLocked(&post, TraceEvent{
+	n.recordTraceLocked(TraceEvent{
 		At:     time.Now(),
 		Kind:   TraceHoldChanged,
 		From:   lk.from,
@@ -354,7 +350,7 @@ func (n *Net) Hold(from, to net.Addr) {
 	n.syncActiveStreamsLocked()
 	core.NotifyChan(&n.partWake)
 	n.mu.Unlock()
-	n.dispatchTrace(post)
+	n.dispatchTrace()
 }
 
 // Release lifts Hold rules covered by (from -> to) and schedules held UDP
@@ -364,7 +360,6 @@ func (n *Net) Release(from, to net.Addr) int {
 		from: mustAddrSelector("Release", from),
 		to:   mustAddrSelector("Release", to),
 	}
-	var post []traceDispatch
 	n.mu.Lock()
 	if n.closed {
 		n.mu.Unlock()
@@ -385,8 +380,8 @@ func (n *Net) Release(from, to net.Addr) int {
 		}
 	}
 	n.held = kept
-	released, aborts := n.scheduleReleasedLocked(time.Now(), toRelease, &post)
-	n.recordTraceLocked(&post, TraceEvent{
+	released, aborts := n.scheduleReleasedLocked(time.Now(), toRelease)
+	n.recordTraceLocked(TraceEvent{
 		At:     time.Now(),
 		Kind:   TraceHoldChanged,
 		From:   sel.from,
@@ -400,13 +395,12 @@ func (n *Net) Release(from, to net.Addr) int {
 		n.abortStreamLocalAfterUnlock(aborts)
 	}
 	n.applyHealResets(healResets)
-	n.dispatchTrace(post)
+	n.dispatchTrace()
 	return released
 }
 
 // ReleaseAll lifts all Hold rules and schedules all held UDP datagrams.
 func (n *Net) ReleaseAll() int {
-	var post []traceDispatch
 	n.mu.Lock()
 	if n.closed {
 		n.mu.Unlock()
@@ -415,8 +409,8 @@ func (n *Net) ReleaseAll() int {
 	clear(n.holds)
 	toRelease := n.held
 	n.held = nil
-	released, aborts := n.scheduleReleasedLocked(time.Now(), toRelease, &post)
-	n.recordTraceLocked(&post, TraceEvent{
+	released, aborts := n.scheduleReleasedLocked(time.Now(), toRelease)
+	n.recordTraceLocked(TraceEvent{
 		At:     time.Now(),
 		Kind:   TraceHoldChanged,
 		Reason: "release-all",
@@ -424,7 +418,7 @@ func (n *Net) ReleaseAll() int {
 	healResets := n.syncActiveStreamsLocked()
 	core.NotifyChan(&n.partWake)
 	n.mu.Unlock()
-	n.finishPostUnlock(post, aborts)
+	n.finishPostUnlock(aborts)
 	n.applyHealResets(healResets)
 	return released
 }
@@ -435,7 +429,6 @@ func (n *Net) Heal(addrs ...net.Addr) {
 		return
 	}
 	sels := mustAddrSelectors("Heal", addrs)
-	var post []traceDispatch
 	n.mu.Lock()
 	if n.closed {
 		n.mu.Unlock()
@@ -459,7 +452,7 @@ func (n *Net) Heal(addrs ...net.Addr) {
 	}
 	for _, sel := range sels {
 		n.clearHostIsolationForSelectorLocked(sel)
-		n.recordTraceLocked(&post, TraceEvent{
+		n.recordTraceLocked(TraceEvent{
 			At:     time.Now(),
 			Kind:   TracePartitionChanged,
 			From:   sel,
@@ -470,12 +463,11 @@ func (n *Net) Heal(addrs ...net.Addr) {
 	core.NotifyChan(&n.partWake)
 	n.mu.Unlock()
 	n.applyHealResets(healResets)
-	n.dispatchTrace(post)
+	n.dispatchTrace()
 }
 
 // HealAll removes all partition and isolation rules.
 func (n *Net) HealAll() {
-	var post []traceDispatch
 	n.mu.Lock()
 	if n.closed {
 		n.mu.Unlock()
@@ -486,7 +478,7 @@ func (n *Net) HealAll() {
 	for _, hs := range n.hosts {
 		hs.isolated = false
 	}
-	n.recordTraceLocked(&post, TraceEvent{
+	n.recordTraceLocked(TraceEvent{
 		At:     time.Now(),
 		Kind:   TracePartitionChanged,
 		Reason: "heal-all",
@@ -495,7 +487,7 @@ func (n *Net) HealAll() {
 	core.NotifyChan(&n.partWake)
 	n.mu.Unlock()
 	n.applyHealResets(healResets)
-	n.dispatchTrace(post)
+	n.dispatchTrace()
 }
 
 // RefuseDials refuses subsequent and unblocked pending TCP dials touching any
@@ -678,16 +670,16 @@ func (n *Net) applyHealResets(streams []*activeStream) {
 	if len(streams) == 0 {
 		return
 	}
-	var post []traceDispatch
-	now := time.Now()
 	n.mu.Lock()
+	now := time.Now()
 	for _, st := range streams {
-		n.recordTraceLocked(&post, TraceEvent{
-			At:     now,
-			Kind:   TraceConnReset,
-			From:   st.cliAP,
-			To:     st.srvAP,
-			Reason: "heal-reset",
+		n.recordTraceLocked(TraceEvent{
+			ConnSeq: st.seq,
+			At:      now,
+			Kind:    TraceConnReset,
+			From:    st.cliAP,
+			To:      st.srvAP,
+			Reason:  "heal-reset",
 		}, nil)
 	}
 	n.mu.Unlock()
@@ -699,7 +691,7 @@ func (n *Net) applyHealResets(streams []*activeStream) {
 		st.srvConn.gate.NotifyDeadline(true)
 		st.srvConn.gate.NotifyDeadline(false)
 	}
-	n.dispatchTrace(post)
+	n.dispatchTrace()
 }
 
 func (n *Net) syncPendingDialsLocked() {
