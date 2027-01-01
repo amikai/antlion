@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"go/ast"
 	"go/format"
-	"go/parser"
 	"go/token"
 	"io"
 	"net/http"
@@ -22,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/amikai/antlion/internal/checkscope"
 )
 
 const (
@@ -30,35 +31,10 @@ const (
 	tlaSHA256  = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 )
 
-type coveredFile struct {
-	path   string
-	sha256 string
-}
-
-// Layer 1B files (wiretest/policy.go, wiretest/trace.go) are intentionally
-// excluded from coveredFiles per D5.
-var coveredFiles = []coveredFile{
-	// Layer 0: Core physics and virtual clock.
-	{path: "wiretest/internal/core/notify.go", sha256: "ee10a7e80763637a24281d16dc1aa83abb87f0af168c21cc8968b04e1ff0d98e"},
-	{path: "wiretest/internal/core/heap.go", sha256: "1efd9b930aaa8eae295fef2b77abeb95b6af6c60a51994ce44cfe49e30f83652"},
-	{path: "wiretest/internal/core/packet_queue.go", sha256: "e89ac40e54ab14096852ddd3df490fd6d9d1b9f69df1d0a8a31a747ffe81f705"},
-	{path: "wiretest/internal/core/pipe.go", sha256: "9444240a9f15047dd082db51bea7321b1b36a30dfa9e21afea490cb10399b250"},
-	{path: "wiretest/internal/core/pipe_lifecycle.go", sha256: "1d1df178327b064ca556ac8d467c20408840bf2377be8ba7ed45042edff13c89"},
-	// Shared endpoint control gate (D13).
-	{path: "wiretest/internal/streamctl/gate.go", sha256: "00564fc73cc088f3fc0e337da671bade5780b34b99dedfaad8144a0a9294e25d"},
-	// Layer 1A: Switch skeleton.
-	{path: "wiretest/host.go", sha256: "d7aa43a3282a9966f0f1a57a7d2f296cc340658b6885677403fe9c9c76803c72"},
-	{path: "wiretest/net.go", sha256: "d8be3abae70ef6fca5d63e0db843757b4e83d21b584ef1f8b820225f4463cef3"},
-	{path: "wiretest/net_dial.go", sha256: "9c0111ed904e22c5d8ac9a0284470eb18edda792350ef8442bd940bf9bbea286"},
-	{path: "wiretest/net_listener.go", sha256: "88d7de7dbbb45fdea94a0bf449be4751772c0a8b495b7e2b451a1ef6bc364d35"},
-	{path: "wiretest/net_packet.go", sha256: "c05f4e3c7dedcffa0dbc09a58876bd0cb40dd4cd3f190231d7ef08444f078e18"},
-	{path: "wiretest/net_topology.go", sha256: "7c3e3270be3f1c0781d9eab01a89b6d0141eb0a43cb1def7540b03a028e4f5e7"},
-	{path: "wiretest/packet.go", sha256: "7a240ec70affe3ac55a189ea0ada8dacb89b4df44d013736e3716ff4d1013a7f"},
-	{path: "wiretest/pipe.go", sha256: "0fa5b1d2858bcb02bd0c334460a03dbd78b978469ee956a048afac8c0a5659ea"},
-	// Layer 2: OS socket wrapper teardown (S11).
-	{path: "wiretest/fault_conn.go", sha256: "e0c5b0f9220c4e7b83e84a30af38f2ca8b244c83606afcb24a83d7f5d057bc73"},
-	{path: "wiretest/fault.go", sha256: "316215146f9835068ce6c6067f8dbc8a3142a4237f1d4896052635ef27c7f9e7"},
-	{path: "wiretest/fault_packet.go", sha256: "9cbd8a9df1eb96db6b11b4bd5353377c3f5c0b498f705ac6150f06b473cf1047"},
+var coveredScopes = []checkscope.Scope{
+	{Dir: "wiretest/internal/core", SHA256: "72cdf745076c46c4278110edd78864a4e0861f0f8d02dc9b26773af02b679f9e"},
+	{Dir: "wiretest/internal/streamctl", Exclude: []string{"registry.go", "streamctl.go"}, SHA256: "60f253934b91ab25ee40b22b9ab0947682791f70cc367a0556c97c9280c70615"},
+	{Dir: "wiretest", Exclude: []string{"fault_listener.go", "policy.go", "trace.go", "types.go"}, SHA256: "95047306361ab1a1a69a5170ae9c6122a7da4cfba573ca6b5d247f496085d50c"},
 }
 
 type extractedFacts struct {
@@ -275,7 +251,8 @@ func main() {
 
 func run() int {
 	thorough := flag.Bool("thorough", false, "run full-duplex bidirectional multi-actor TLC sweep instead of fast default check")
-	strictDrift := flag.Bool("strict-drift", false, "exit non-zero if covered Go files drift from pinned SHA-256 digests")
+	strictDrift := flag.Bool("strict-drift", false, "exit non-zero if covered Go scopes drift from pinned SHA-256 digests")
+	driftOnly := flag.Bool("drift-only", false, "check covered scope SHA-256 digests and Go AST facts without running TLC")
 	exportDir := flag.String("export-dir", "", "optional scratch directory outside the repo to stage TLA+ files")
 	workers := flag.Int("workers", min(max(runtime.NumCPU()/2, 1), 4), "number of TLC worker threads")
 	modelFilter := flag.String("model", "all", "TLC model to run: all, WiretestSync, WiretestScheduler, WiretestFaultTeardown, WiretestDialQueue, or StreamctlGate")
@@ -289,12 +266,16 @@ func run() int {
 		}
 	}
 
-	repoRoot, skillDir, err := resolvePaths()
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		return failf("resolve paths: runtime.Caller unavailable")
+	}
+	repoRoot, skillDir, err := checkscope.ResolvePaths(thisFile)
 	if err != nil {
 		return failf("resolve paths: %v", err)
 	}
 
-	driftReport, err := checkCoveredDigests(repoRoot, *strictDrift)
+	driftReport, err := checkscope.CheckDigests(repoRoot, "Confirm WiretestSync.tla, WiretestScheduler.tla, WiretestFaultTeardown.tla, WiretestDialQueue.tla, and StreamctlGate.tla describe every modified path, rerun --thorough,", coveredScopes, nil, *strictDrift || *driftOnly)
 	if err != nil {
 		return failf("check covered digests: %v", err)
 	}
@@ -304,6 +285,22 @@ func run() int {
 		return failf("extract Go AST facts: %v", err)
 	}
 	printFacts(facts)
+
+	if *driftOnly {
+		ok := true
+		if driftReport != "" {
+			fmt.Fprintf(os.Stderr, "FAIL (--drift-only):\n%s", driftReport)
+			ok = false
+		}
+		if failed := failedFacts(facts); len(failed) > 0 {
+			fmt.Fprintf(os.Stderr, "FAIL (--drift-only): AST facts false: %s\n", strings.Join(failed, ", "))
+			ok = false
+		}
+		if !ok {
+			return 1
+		}
+		return 0
+	}
 
 	stageDir := *exportDir
 	cleanup := func() {}
@@ -484,55 +481,80 @@ func printFacts(facts extractedFacts) {
 	fmt.Printf("  GateClearDropOnReleaseAtomic                         = %v\n", facts.GateClearDropOnReleaseAtomic)
 }
 
-func resolvePaths() (repoRoot, skillDir string, err error) {
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		return "", "", fmt.Errorf("runtime.Caller unavailable")
+func failedFacts(f extractedFacts) []string {
+	checks := []struct {
+		name string
+		ok   bool
+	}{
+		{"NotifyChanClosesBeforeReplace", f.NotifyChanClosesBeforeReplace},
+		{"LockHalvesOrdersByHalfOrder", f.LockHalvesOrdersByHalfOrder},
+		{"CloseTrackerFiresOutsideHalfMu", f.CloseTrackerFiresOutsideHalfMu},
+		{"PipeHalfNeverLocksNetMu", f.PipeHalfNeverLocksNetMu},
+		{"BlockedWaitOmitsPeerCloseAndReadable", f.BlockedWaitOmitsPeerCloseAndReadable},
+		{"InflightCloseOmitsPeerClose", f.InflightCloseOmitsPeerClose},
+		{"UnblockNotifiesReadAndWriteWake", f.UnblockNotifiesReadAndWriteWake},
+		{"HalfClosePreservesAndResetDiscards", f.HalfClosePreservesAndResetDiscards},
+		{"InflightPreservedBeforeEOF", f.InflightPreservedBeforeEOF},
+		{"InflightDeadBytesAccountedOnClose", f.InflightDeadBytesAccountedOnClose},
+		{"ResetAfterCloseIsNoOp", f.ResetAfterCloseIsNoOp},
+		{"PartitionGatesPeerObservations", f.PartitionGatesPeerObservations},
+		{"ObservedPeerSignalsStick", f.ObservedPeerSignalsStick},
+		{"ResetCarriedToOtherHalf", f.ResetCarriedToOtherHalf},
+		{"BlockWakesPendingDial", f.BlockWakesPendingDial},
+		{"QueuedDialWakesAccept", f.QueuedDialWakesAccept},
+		{"AcceptSkipsEndedDials", f.AcceptSkipsEndedDials},
+		{"RulesReachOrphanedDials", f.RulesReachOrphanedDials},
+		{"ContextsCalledOutsideNetMu", f.ContextsCalledOutsideNetMu},
+		{"StreamTeardownUnregistersFromNet", f.StreamTeardownUnregistersFromNet},
+		{"OnAcceptHookCalledOutsideNetMu", f.OnAcceptHookCalledOutsideNetMu},
+		{"NetCloseClosesAcceptedStream", f.NetCloseClosesAcceptedStream},
+		{"CoreWriteTwoPhaseReserved", f.CoreWriteTwoPhaseReserved},
+		{"CoreBlockingFreezeAndRebase", f.CoreBlockingFreezeAndRebase},
+		{"CoreAbortLocalKeepsPeerOpen", f.CoreAbortLocalKeepsPeerOpen},
+		{"CoreReadChecksCancelBeforeReady", f.CoreReadChecksCancelBeforeReady},
+		{"DeliverNotifiesReadable", f.DeliverNotifiesReadable},
+		{"SchedulerFlushesBeforeLazyStart", f.SchedulerFlushesBeforeLazyStart},
+		{"SchedulerWakesOnEmptyOrEarlierHead", f.SchedulerWakesOnEmptyOrEarlierHead},
+		{"DeliverEnforcesQueueCap", f.DeliverEnforcesQueueCap},
+		{"HoldReleaseConservesAccounting", f.HoldReleaseConservesAccounting},
+		{"ReleaseForwardsHeldPackets", f.ReleaseForwardsHeldPackets},
+		{"ReleaseDrainsHeldPackets", f.ReleaseDrainsHeldPackets},
+		{"ReleaseFlushesBeforeLazyStart", f.ReleaseFlushesBeforeLazyStart},
+		{"ReleaseWakesOnEmptyOrEarlierHead", f.ReleaseWakesOnEmptyOrEarlierHead},
+		{"SchedulerSelectsWithoutDefaultSpin", f.SchedulerSelectsWithoutDefaultSpin},
+		{"NetCloseAndSchedulerExitCleanly", f.NetCloseAndSchedulerExitCleanly},
+		{"PacketReadFromSnapshotsUnderMuAndFlushesDue", f.PacketReadFromSnapshotsUnderMuAndFlushesDue},
+		{"OnPacketHookCalledOutsideNetMu", f.OnPacketHookCalledOutsideNetMu},
+		{"CloseOnceClosesDoneAndCachesErr", f.CloseOnceClosesDoneAndCachesErr},
+		{"TeardownSerializesInFlightAndCachesResult", f.TeardownSerializesInFlightAndCachesResult},
+		{"RunTeardownDefersClearAndCloseInFlight", f.RunTeardownDefersClearAndCloseInFlight},
+		{"ResetUnsupportedLeavesFaultConnOpen", f.ResetUnsupportedLeavesFaultConnOpen},
+		{"AcceptIteratesPendingInFIFOOrder", f.AcceptIteratesPendingInFIFOOrder},
+		{"UnregisterClearsBlockedDialListenerAndRetainsRefused", f.UnregisterClearsBlockedDialListenerAndRetainsRefused},
+		{"BlockedTimeoutAttributesNetAndListener", f.BlockedTimeoutAttributesNetAndListener},
+		{"ResolveCancelsOnNetCloseAndDrainsAfterFunc", f.ResolveCancelsOnNetCloseAndDrainsAfterFunc},
+		{"RefuseClearsUnblockedDialsUnderLock", f.RefuseClearsUnblockedDialsUnderLock},
+		{"HandshakeWaitsOutsideNetMuAndRespectsBlockers", f.HandshakeWaitsOutsideNetMuAndRespectsBlockers},
+		{"HandshakeBlockedIgnoresClosedListener", f.HandshakeBlockedIgnoresClosedListener},
+		{"D14BoundedBacklogAndHandshakeOrder", f.D14BoundedBacklogAndHandshakeOrder},
+		{"D15HostCrashAndPauseSemantics", f.D15HostCrashAndPauseSemantics},
+		{"GateNeverLocksNetMu", f.GateNeverLocksNetMu},
+		{"GateCtrlNotifiesCancelAndWake", f.GateCtrlNotifiesCancelAndWake},
+		{"GateAcquireSerializesAndReleases", f.GateAcquireSerializesAndRelease},
+		{"GatePreTransferOutsideMu", f.GatePreTransferOutsideMu},
+		{"GateLifecycleHooksOutsideMu", f.GateLifecycleHooksOutsideMu},
+		{"GateNotifyChanClosesBeforeReplace", f.GateNotifyChanClosesBeforeRepl},
+		{"GateAbortedReturnsWithoutSpin", f.GateAbortedReturnsWithoutSpin},
+		{"GateBaseWakeOnStall", f.GateBaseWakeOnStall},
+		{"GateClearDropOnReleaseAtomic", f.GateClearDropOnReleaseAtomic},
 	}
-	scriptsDir := filepath.Dir(thisFile)
-	skillDir = filepath.Dir(scriptsDir)
-	repoRoot = filepath.Clean(filepath.Join(skillDir, "..", "..", ".."))
-	if _, err := os.Stat(filepath.Join(repoRoot, "wiretest", "internal", "core", "pipe.go")); err != nil {
-		return "", "", fmt.Errorf("expected wiretest/internal/core/pipe.go under %s: %w", repoRoot, err)
-	}
-	return repoRoot, skillDir, nil
-}
-
-func checkCoveredDigests(repoRoot string, strict bool) (string, error) {
-	var changed []string
-	current := make([]coveredFile, 0, len(coveredFiles))
-
-	for _, cf := range coveredFiles {
-		raw, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(cf.path)))
-		if err != nil {
-			return "", fmt.Errorf("read %s: %w", cf.path, err)
+	var out []string
+	for _, c := range checks {
+		if !c.ok {
+			out = append(out, c.name)
 		}
-		normalized := bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
-		sum := sha256.Sum256(normalized)
-		got := hex.EncodeToString(sum[:])
-		current = append(current, coveredFile{path: cf.path, sha256: got})
-		if got != cf.sha256 {
-			changed = append(changed, fmt.Sprintf("%s (pinned %s, current %s)", cf.path, cf.sha256[:min(12, len(cf.sha256))], got[:12]))
-		}
 	}
-
-	if len(changed) == 0 {
-		fmt.Printf("Drift check: covered files match pinned SHA-256 digests.\n")
-		return "", nil
-	}
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "  Covered Go files changed: %s\n", strings.Join(changed, ", "))
-	fmt.Fprintf(&b, "  Confirm WiretestSync.tla, WiretestScheduler.tla, WiretestFaultTeardown.tla, WiretestDialQueue.tla, and StreamctlGate.tla describe every modified path, rerun --thorough,\n")
-	fmt.Fprintf(&b, "  and update the pinned digests in scripts/check.go:\n")
-	for _, cf := range current {
-		fmt.Fprintf(&b, "    %s: %s\n", cf.path, cf.sha256)
-	}
-	msg := b.String()
-	if !strict {
-		fmt.Printf("Drift notice:\n%s", msg)
-	}
-	return msg, nil
+	return out
 }
 
 func resolveTLA2Tools() (string, error) {
@@ -688,183 +710,120 @@ func failf(format string, args ...any) int {
 	return 2
 }
 
-func parseGo(fset *token.FileSet, repoRoot string, rel ...string) (*ast.File, error) {
-	parts := append([]string{repoRoot}, rel...)
-	return parser.ParseFile(fset, filepath.Join(parts...), nil, 0)
-}
-
 func extractCodeFacts(repoRoot string) (extractedFacts, error) {
 	fset := token.NewFileSet()
-	coreNotify, err := parseGo(fset, repoRoot, "wiretest", "internal", "core", "notify.go")
+	corePkg, err := checkscope.ParseMergedScope(fset, repoRoot, coveredScopes[0])
 	if err != nil {
 		return extractedFacts{}, err
 	}
-	coreHeap, err := parseGo(fset, repoRoot, "wiretest", "internal", "core", "heap.go")
+	streamctlPkg, err := checkscope.ParseMergedScope(fset, repoRoot, coveredScopes[1])
 	if err != nil {
 		return extractedFacts{}, err
 	}
-	coreQueue, err := parseGo(fset, repoRoot, "wiretest", "internal", "core", "packet_queue.go")
-	if err != nil {
-		return extractedFacts{}, err
-	}
-	corePipeMain, err := parseGo(fset, repoRoot, "wiretest", "internal", "core", "pipe.go")
-	if err != nil {
-		return extractedFacts{}, err
-	}
-	corePipeLifecycle, err := parseGo(fset, repoRoot, "wiretest", "internal", "core", "pipe_lifecycle.go")
-	if err != nil {
-		return extractedFacts{}, err
-	}
-	corePipe := &ast.File{
-		Name:  corePipeMain.Name,
-		Decls: slices.Concat(corePipeMain.Decls, corePipeLifecycle.Decls),
-	}
-	gateFile, err := parseGo(fset, repoRoot, "wiretest", "internal", "streamctl", "gate.go")
-	if err != nil {
-		return extractedFacts{}, err
-	}
-	hostFile, err := parseGo(fset, repoRoot, "wiretest", "host.go")
-	if err != nil {
-		return extractedFacts{}, err
-	}
-	pipeFile, err := parseGo(fset, repoRoot, "wiretest", "pipe.go")
-	if err != nil {
-		return extractedFacts{}, err
-	}
-	packetFile, err := parseGo(fset, repoRoot, "wiretest", "packet.go")
-	if err != nil {
-		return extractedFacts{}, err
-	}
-	var netDecls []ast.Decl
-	var netPkgName *ast.Ident
-	for _, name := range []string{"net.go", "net_dial.go", "net_listener.go", "net_packet.go", "net_topology.go"} {
-		f, err := parseGo(fset, repoRoot, "wiretest", name)
-		if err != nil {
-			return extractedFacts{}, err
-		}
-		if netPkgName == nil {
-			netPkgName = f.Name
-		}
-		netDecls = append(netDecls, f.Decls...)
-	}
-	netFile := &ast.File{
-		Name:  netPkgName,
-		Decls: netDecls,
-	}
-	wrapConn, err := parseGo(fset, repoRoot, "wiretest", "fault_conn.go")
-	if err != nil {
-		return extractedFacts{}, err
-	}
-	wrapFault, err := parseGo(fset, repoRoot, "wiretest", "fault.go")
-	if err != nil {
-		return extractedFacts{}, err
-	}
-	wrapPacket, err := parseGo(fset, repoRoot, "wiretest", "fault_packet.go")
+	wiretestPkg, err := checkscope.ParseMergedScope(fset, repoRoot, coveredScopes[2])
 	if err != nil {
 		return extractedFacts{}, err
 	}
 
-	if !checkWaitDeadline(coreNotify, "WaitDeadline", []string{"stop", "ch1", "ch2", "ch3", "timerC"}) ||
-		!checkWaitDeadline(coreNotify, "WaitDeadline7", []string{"ch1", "ch2", "ch3", "ch4", "ch5", "ch6", "ch7", "timerC"}) ||
-		!checkWaitDeadline(gateFile, "waitDeadline7", []string{"ch1", "ch2", "ch3", "ch4", "ch5", "ch6", "ch7", "timerC"}) ||
-		!checkWaitDeadline(wrapFault, "waitDeadline", []string{"ch1", "ch2", "ch3", "ch4", "timerC"}) {
+	if !checkWaitDeadline(corePkg, "WaitDeadline", []string{"stop", "ch1", "ch2", "ch3", "timerC"}) ||
+		!checkWaitDeadline(corePkg, "WaitDeadline7", []string{"ch1", "ch2", "ch3", "ch4", "ch5", "ch6", "ch7", "timerC"}) ||
+		!checkWaitDeadline(streamctlPkg, "waitDeadline7", []string{"ch1", "ch2", "ch3", "ch4", "ch5", "ch6", "ch7", "timerC"}) ||
+		!checkWaitDeadline(wiretestPkg, "waitDeadline", []string{"ch1", "ch2", "ch3", "ch4", "timerC"}) {
 		return extractedFacts{}, fmt.Errorf("waitDeadline helpers must block on all wake channels and timerC")
 	}
 
-	queueCap, readable, skipsClosed := checkDelivery(coreQueue, netFile)
+	queueCap, readable, skipsClosed := checkDelivery(corePkg, wiretestPkg)
 	if !skipsClosed {
 		return extractedFacts{}, fmt.Errorf("deliverLocked must reject missing or closed endpoints before enqueue")
 	}
 
-	release := checkReleaseForwarding(findMethod(netFile, "Net", "Release"))
-	releaseAll := checkReleaseForwarding(findMethod(netFile, "Net", "ReleaseAll"))
+	release := checkReleaseForwarding(findMethod(wiretestPkg, "Net", "Release"))
+	releaseAll := checkReleaseForwarding(findMethod(wiretestPkg, "Net", "ReleaseAll"))
 	if !release.clearsRules || !releaseAll.clearsRules {
 		return extractedFacts{}, fmt.Errorf("Release and ReleaseAll must remove covered hold rules before collecting packets")
 	}
 
-	if err := checkWrapLiveControls(wrapConn, wrapPacket); err != nil {
+	if err := checkWrapLiveControls(wiretestPkg, wiretestPkg); err != nil {
 		return extractedFacts{}, err
 	}
-	onPacketOutsideNetMu, err := checkPacketPolicyOutsideNetMu(netFile)
+	onPacketOutsideNetMu, err := checkPacketPolicyOutsideNetMu(wiretestPkg)
 	if err != nil {
 		return extractedFacts{}, err
 	}
-	onAcceptOutsideNetMu, err := checkConnHooksOutsideNetMu(netFile)
+	onAcceptOutsideNetMu, err := checkConnHooksOutsideNetMu(wiretestPkg)
 	if err != nil {
 		return extractedFacts{}, err
 	}
 
-	_ = hostFile
-	_ = packetFile
-	schedule := findMethod(netFile, "Net", "scheduleReleasedLocked")
+	schedule := findMethod(wiretestPkg, "Net", "scheduleReleasedLocked")
 
 	return extractedFacts{
-		NotifyChanClosesBeforeReplace: checkNotifyChan(coreNotify, "NotifyChan") &&
-			checkNotifyChan(gateFile, "notifyChan"),
-		LockHalvesOrdersByHalfOrder:          checkLockHalvesOrder(corePipe),
-		CloseTrackerFiresOutsideHalfMu:       checkCloseTrackerOutsideHalfMu(corePipe, netFile),
-		PipeHalfNeverLocksNetMu:              checkPipeHalfNeverLocksNetMu(corePipe, pipeFile),
-		BlockedWaitOmitsPeerCloseAndReadable: checkBlockedWaitOmitsPeerChans(corePipe),
-		InflightCloseOmitsPeerClose:          checkInflightCloseOmitsPeerClose(corePipe),
-		UnblockNotifiesReadAndWriteWake:      checkUnblockNotifiesWakes(corePipe, hostFile, netFile),
-		HalfClosePreservesAndResetDiscards:   checkHalfCloseAndReset(corePipe),
-		InflightPreservedBeforeEOF:           checkInflightPreservedBeforeEOF(corePipe),
-		InflightDeadBytesAccountedOnClose:    checkInflightDeadBytesAccountedOnClose(corePipe),
-		ResetAfterCloseIsNoOp:                checkResetAfterCloseIsNoOp(corePipe, pipeFile),
-		PartitionGatesPeerObservations:       checkPartitionGatesPeerObs(corePipe, netFile),
-		ObservedPeerSignalsStick:             checkObservedSignalsStick(corePipe),
-		ResetCarriedToOtherHalf:              checkResetCarriedToOtherHalf(corePipe),
-		BlockWakesPendingDial:                checkBlockWakesPendingDial(netFile),
-		QueuedDialWakesAccept:                checkQueuedDialWakesAccept(netFile),
-		AcceptSkipsEndedDials:                checkAcceptSkipsEndedDials(netFile),
-		RulesReachOrphanedDials:              checkRulesReachOrphanedDials(netFile),
-		ContextsCalledOutsideNetMu:           checkContextsOutsideNetMu(netFile),
-		StreamTeardownUnregistersFromNet:     checkStreamTeardownRegistry(corePipe, pipeFile, netFile),
+		NotifyChanClosesBeforeReplace: checkNotifyChan(corePkg, "NotifyChan") &&
+			checkNotifyChan(streamctlPkg, "notifyChan"),
+		LockHalvesOrdersByHalfOrder:          checkLockHalvesOrder(corePkg),
+		CloseTrackerFiresOutsideHalfMu:       checkCloseTrackerOutsideHalfMu(corePkg, wiretestPkg),
+		PipeHalfNeverLocksNetMu:              checkPipeHalfNeverLocksNetMu(corePkg, wiretestPkg),
+		BlockedWaitOmitsPeerCloseAndReadable: checkBlockedWaitOmitsPeerChans(corePkg),
+		InflightCloseOmitsPeerClose:          checkInflightCloseOmitsPeerClose(corePkg),
+		UnblockNotifiesReadAndWriteWake:      checkUnblockNotifiesWakes(corePkg, wiretestPkg, wiretestPkg),
+		HalfClosePreservesAndResetDiscards:   checkHalfCloseAndReset(corePkg),
+		InflightPreservedBeforeEOF:           checkInflightPreservedBeforeEOF(corePkg),
+		InflightDeadBytesAccountedOnClose:    checkInflightDeadBytesAccountedOnClose(corePkg),
+		ResetAfterCloseIsNoOp:                checkResetAfterCloseIsNoOp(corePkg, wiretestPkg),
+		PartitionGatesPeerObservations:       checkPartitionGatesPeerObs(corePkg, wiretestPkg),
+		ObservedPeerSignalsStick:             checkObservedSignalsStick(corePkg),
+		ResetCarriedToOtherHalf:              checkResetCarriedToOtherHalf(corePkg),
+		BlockWakesPendingDial:                checkBlockWakesPendingDial(wiretestPkg),
+		QueuedDialWakesAccept:                checkQueuedDialWakesAccept(wiretestPkg),
+		AcceptSkipsEndedDials:                checkAcceptSkipsEndedDials(wiretestPkg),
+		RulesReachOrphanedDials:              checkRulesReachOrphanedDials(wiretestPkg),
+		ContextsCalledOutsideNetMu:           checkContextsOutsideNetMu(wiretestPkg),
+		StreamTeardownUnregistersFromNet:     checkStreamTeardownRegistry(corePkg, wiretestPkg, wiretestPkg),
 		OnAcceptHookCalledOutsideNetMu:       onAcceptOutsideNetMu,
-		NetCloseClosesAcceptedStream:         checkNetCloseClosesAcceptedStream(netFile),
-		CoreWriteTwoPhaseReserved:            checkCoreWriteTwoPhaseReserved(corePipe, pipeFile),
-		CoreBlockingFreezeAndRebase:          checkCoreBlockingFreezeAndRebase(corePipe),
-		CoreAbortLocalKeepsPeerOpen:          checkCoreAbortLocalKeepsPeerOpen(corePipe),
-		CoreReadChecksCancelBeforeReady:      checkCoreReadChecksCancelBeforeReady(corePipe),
+		NetCloseClosesAcceptedStream:         checkNetCloseClosesAcceptedStream(wiretestPkg),
+		CoreWriteTwoPhaseReserved:            checkCoreWriteTwoPhaseReserved(corePkg, wiretestPkg),
+		CoreBlockingFreezeAndRebase:          checkCoreBlockingFreezeAndRebase(corePkg),
+		CoreAbortLocalKeepsPeerOpen:          checkCoreAbortLocalKeepsPeerOpen(corePkg),
+		CoreReadChecksCancelBeforeReady:      checkCoreReadChecksCancelBeforeReady(corePkg),
 
 		DeliverNotifiesReadable:                     readable,
-		SchedulerFlushesBeforeLazyStart:             checkSchedulerFlushesBeforeLazyStart(coreHeap, netFile),
-		SchedulerWakesOnEmptyOrEarlierHead:          checkSchedulerWakesOnEmptyOrEarlierHead(coreHeap, netFile),
+		SchedulerFlushesBeforeLazyStart:             checkSchedulerFlushesBeforeLazyStart(corePkg, wiretestPkg),
+		SchedulerWakesOnEmptyOrEarlierHead:          checkSchedulerWakesOnEmptyOrEarlierHead(corePkg, wiretestPkg),
 		DeliverEnforcesQueueCap:                     queueCap,
-		HoldReleaseConservesAccounting:              checkHoldReleaseAccounting(netFile),
+		HoldReleaseConservesAccounting:              checkHoldReleaseAccounting(wiretestPkg),
 		ReleaseForwardsHeldPackets:                  release.forwards && releaseAll.forwards,
 		ReleaseDrainsHeldPackets:                    release.drains && releaseAll.drains,
 		ReleaseFlushesBeforeLazyStart:               checkReleasedFlushBeforeLazyStart(schedule),
 		ReleaseWakesOnEmptyOrEarlierHead:            checkReleasedWakesOnEmptyOrEarlierHead(schedule),
-		SchedulerSelectsWithoutDefaultSpin:          checkSchedulerLoopShape(coreHeap, false),
-		NetCloseAndSchedulerExitCleanly:             checkNetCloseAndSchedulerExitCleanly(coreHeap, netFile),
-		PacketReadFromSnapshotsUnderMuAndFlushesDue: checkPacketReadFromSnapshotsAndFlushes(coreQueue, netFile),
+		SchedulerSelectsWithoutDefaultSpin:          checkSchedulerLoopShape(corePkg, false),
+		NetCloseAndSchedulerExitCleanly:             checkNetCloseAndSchedulerExitCleanly(corePkg, wiretestPkg),
+		PacketReadFromSnapshotsUnderMuAndFlushesDue: checkPacketReadFromSnapshotsAndFlushes(corePkg, wiretestPkg),
 		OnPacketHookCalledOutsideNetMu:              onPacketOutsideNetMu,
 
-		CloseOnceClosesDoneAndCachesErr:           checkCloseOnce(wrapFault),
-		TeardownSerializesInFlightAndCachesResult: checkTeardownSerializesInFlight(wrapConn),
-		RunTeardownDefersClearAndCloseInFlight:    checkRunTeardownDefer(wrapConn),
-		ResetUnsupportedLeavesFaultConnOpen:       checkResetUnsupportedLeavesOpen(wrapConn),
+		CloseOnceClosesDoneAndCachesErr:           checkCloseOnce(wiretestPkg),
+		TeardownSerializesInFlightAndCachesResult: checkTeardownSerializesInFlight(wiretestPkg),
+		RunTeardownDefersClearAndCloseInFlight:    checkRunTeardownDefer(wiretestPkg),
+		ResetUnsupportedLeavesFaultConnOpen:       checkResetUnsupportedLeavesOpen(wiretestPkg),
 
-		AcceptIteratesPendingInFIFOOrder:                     checkAcceptIteratesPendingFIFO(netFile),
-		UnregisterClearsBlockedDialListenerAndRetainsRefused: checkUnregisterClearsBlockedDialListener(netFile),
-		BlockedTimeoutAttributesNetAndListener:               checkBlockedTimeoutAttribution(netFile),
-		ResolveCancelsOnNetCloseAndDrainsAfterFunc:           checkResolveCancelsOnNetClose(netFile),
-		RefuseClearsUnblockedDialsUnderLock:                  checkRefuseClearsUnblockedDialsUnderLock(netFile),
-		HandshakeWaitsOutsideNetMuAndRespectsBlockers:        checkHandshakeWaitsOutsideNetMuAndRespectsBlockers(netFile),
-		HandshakeBlockedIgnoresClosedListener:                checkHandshakeBlockedIgnoresClosedListener(netFile),
-		D14BoundedBacklogAndHandshakeOrder:                   checkD14BoundedBacklogAndHandshakeOrder(netFile),
-		D15HostCrashAndPauseSemantics:                        checkD15HostCrashAndPauseSemantics(hostFile, netFile),
+		AcceptIteratesPendingInFIFOOrder:                     checkAcceptIteratesPendingFIFO(wiretestPkg),
+		UnregisterClearsBlockedDialListenerAndRetainsRefused: checkUnregisterClearsBlockedDialListener(wiretestPkg),
+		BlockedTimeoutAttributesNetAndListener:               checkBlockedTimeoutAttribution(wiretestPkg),
+		ResolveCancelsOnNetCloseAndDrainsAfterFunc:           checkResolveCancelsOnNetClose(wiretestPkg),
+		RefuseClearsUnblockedDialsUnderLock:                  checkRefuseClearsUnblockedDialsUnderLock(wiretestPkg),
+		HandshakeWaitsOutsideNetMuAndRespectsBlockers:        checkHandshakeWaitsOutsideNetMuAndRespectsBlockers(wiretestPkg),
+		HandshakeBlockedIgnoresClosedListener:                checkHandshakeBlockedIgnoresClosedListener(wiretestPkg),
+		D14BoundedBacklogAndHandshakeOrder:                   checkD14BoundedBacklogAndHandshakeOrder(wiretestPkg),
+		D15HostCrashAndPauseSemantics:                        checkD15HostCrashAndPauseSemantics(wiretestPkg, wiretestPkg),
 
-		GateNeverLocksNetMu:             checkGateNeverLocksNetMu(gateFile),
-		GateCtrlNotifiesCancelAndWake:   checkGateCtrlNotifiesCancelAndWake(gateFile),
-		GateAcquireSerializesAndRelease: checkGateAcquireSerializesAndRelease(gateFile),
-		GatePreTransferOutsideMu:        checkGatePreTransferOutsideMu(gateFile, pipeFile, wrapConn),
-		GateLifecycleHooksOutsideMu:     checkGateLifecycleHooksOutsideMu(gateFile, pipeFile, wrapConn),
-		GateNotifyChanClosesBeforeRepl:  checkNotifyChan(gateFile, "notifyChan"),
-		GateAbortedReturnsWithoutSpin:   checkGateAbortedReturnsWithoutSpin(gateFile, pipeFile),
-		GateBaseWakeOnStall:             checkGateBaseWakeOnStall(gateFile, pipeFile),
-		GateClearDropOnReleaseAtomic:    checkGateClearDropOnReleaseAtomic(gateFile),
+		GateNeverLocksNetMu:             checkGateNeverLocksNetMu(streamctlPkg),
+		GateCtrlNotifiesCancelAndWake:   checkGateCtrlNotifiesCancelAndWake(streamctlPkg),
+		GateAcquireSerializesAndRelease: checkGateAcquireSerializesAndRelease(streamctlPkg),
+		GatePreTransferOutsideMu:        checkGatePreTransferOutsideMu(streamctlPkg, wiretestPkg, wiretestPkg),
+		GateLifecycleHooksOutsideMu:     checkGateLifecycleHooksOutsideMu(streamctlPkg, wiretestPkg, wiretestPkg),
+		GateNotifyChanClosesBeforeRepl:  checkNotifyChan(streamctlPkg, "notifyChan"),
+		GateAbortedReturnsWithoutSpin:   checkGateAbortedReturnsWithoutSpin(streamctlPkg, wiretestPkg),
+		GateBaseWakeOnStall:             checkGateBaseWakeOnStall(streamctlPkg, wiretestPkg),
+		GateClearDropOnReleaseAtomic:    checkGateClearDropOnReleaseAtomic(streamctlPkg),
 	}, nil
 }
 

@@ -9,7 +9,7 @@ Checks the concurrent notification, generation-reset, out-of-order scanning, and
 
 ## Coverage and Sync Record
 
-Pinned LF-normalized SHA-256 digests for all 21 covered files live solely in `scripts/check.go` (`coveredFiles`), enforced in CI via `--strict-drift`. Advance them only after `model/WaitForNotification.tla` matches the updated Go critical sections and passes `--thorough`.
+Pinned comment-stripped, receiver-scoped package AST SHA-256 digests for all 11 protocol packages live solely in `scripts/check.go` (`coveredScopes`), enforced in `go test ./.agents/verification` via `--drift-only` and in CI via `--strict-drift`. Comment edits, sans-IO codec edits, and intra-package file splits do not alter digests. Advance them only after `model/WaitForNotification.tla` matches the updated Go critical sections and passes `--thorough`.
 
 - **Covered servers (12 servers across 11 protocol packages):**
   - Out-of-order `Seq` insertion (`seen[seq]` map, `after_select` `ctxErr` rescan):

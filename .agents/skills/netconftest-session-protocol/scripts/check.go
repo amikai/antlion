@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"go/ast"
 	"go/format"
-	"go/parser"
 	"go/token"
 	"io"
 	"net/http"
@@ -21,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/amikai/antlion/internal/checkscope"
 )
 
 const (
@@ -29,15 +30,8 @@ const (
 	tlaSHA256  = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 )
 
-type coveredFile struct {
-	path   string
-	sha256 string
-}
-
-var coveredFiles = []coveredFile{
-	{path: "netconftest/server.go", sha256: "e6d0e5976c89a8ef441ff1976bdbee200fb708886986485d57fdf90856264bf8"},
-	{path: "netconftest/session.go", sha256: "85c077f77ffd24dae739ce38ae8470899e288ca74e15ce7a536bdb4be65b13a3"},
-	{path: "netconftest/ops.go", sha256: "62fe9c95da45d97149152a27e98776687068d01f575a871ca985390beca0a9de"},
+var coveredScopes = []checkscope.Scope{
+	{Dir: "netconftest", Exclude: []string{"framing.go", "message.go"}, SHA256: "fe8de1d1abc2d16210efb81fb2a64cd49abd4a614418a0050455360a75f9f759"},
 }
 
 type extractedFacts struct {
@@ -108,7 +102,8 @@ func main() {
 func run() int {
 	thorough := flag.Bool("thorough", false, "run MaxRPCs=3 6.92M-state sweep instead of fast MaxRPCs=2 check")
 	replay := flag.Bool("replay", false, "emit sequential RPC expectations instead of the concurrent safety sweep")
-	strictDrift := flag.Bool("strict-drift", false, "exit non-zero if covered Go files drift from pinned SHA-256 digests")
+	strictDrift := flag.Bool("strict-drift", false, "exit non-zero if covered Go scopes drift from pinned SHA-256 digests")
+	driftOnly := flag.Bool("drift-only", false, "check covered scope SHA-256 digests and Go AST facts without running TLC")
 	exportDir := flag.String("export-dir", "", "optional scratch directory outside the repo to stage TLA+ files")
 	workers := flag.Int("workers", min(max(runtime.NumCPU()/2, 1), 4), "number of TLC worker threads")
 	flag.Parse()
@@ -116,12 +111,16 @@ func run() int {
 		return failf("--replay and --thorough select different models")
 	}
 
-	repoRoot, skillDir, err := resolvePaths()
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		return failf("resolve paths: runtime.Caller unavailable")
+	}
+	repoRoot, skillDir, err := checkscope.ResolvePaths(thisFile)
 	if err != nil {
 		return failf("resolve paths: %v", err)
 	}
 
-	driftReport, err := checkCoveredDigests(repoRoot, *strictDrift)
+	driftReport, err := checkscope.CheckDigests(repoRoot, "Confirm NetconfSessionProtocol.tla describes every modified path, rerun --thorough,", coveredScopes, nil, *strictDrift || *driftOnly)
 	if err != nil {
 		return failf("check covered digests: %v", err)
 	}
@@ -146,6 +145,22 @@ func run() int {
 	fmt.Printf("  ConfirmTimerCallsRollback            = %v\n", facts.ConfirmTimerCallsRollback)
 	fmt.Printf("  ConfirmTimerChecksIdentity           = %v\n", facts.ConfirmTimerChecksIdentity)
 	fmt.Printf("  RollbackPreservesCandidate           = %v\n", facts.RollbackPreservesCandidate)
+
+	if *driftOnly {
+		ok := true
+		if driftReport != "" {
+			fmt.Fprintf(os.Stderr, "FAIL (--drift-only):\n%s", driftReport)
+			ok = false
+		}
+		if failed := failedFacts(facts); len(failed) > 0 {
+			fmt.Fprintf(os.Stderr, "FAIL (--drift-only): AST facts failed: %s\n", strings.Join(failed, ", "))
+			ok = false
+		}
+		if !ok {
+			return 1
+		}
+		return 0
+	}
 
 	stageDir := *exportDir
 	cleanup := func() {}
@@ -276,55 +291,37 @@ func runModel(stageDir, jarPath, modelName, cfgName string, workers int) (string
 	return raw, reportTLCResult(cfgName, elapsed, raw, runErr)
 }
 
-func resolvePaths() (repoRoot, skillDir string, err error) {
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		return "", "", fmt.Errorf("runtime.Caller unavailable")
+func failedFacts(f extractedFacts) []string {
+	var out []string
+	if !f.WmuIsChannelMutex {
+		out = append(out, "WmuIsChannelMutex")
 	}
-	scriptsDir := filepath.Dir(thisFile)
-	skillDir = filepath.Dir(scriptsDir)
-	repoRoot = filepath.Clean(filepath.Join(skillDir, "..", "..", ".."))
-	if _, err := os.Stat(filepath.Join(repoRoot, "netconftest", "session.go")); err != nil {
-		return "", "", fmt.Errorf("expected netconftest/session.go under %s: %w", repoRoot, err)
+	if f.RespondLockOrder != "outer" {
+		out = append(out, fmt.Sprintf("RespondLockOrder=%q (want \"outer\")", f.RespondLockOrder))
 	}
-	return repoRoot, skillDir, nil
-}
-
-func checkCoveredDigests(repoRoot string, strict bool) (string, error) {
-	var changed []string
-	current := make([]coveredFile, 0, len(coveredFiles))
-
-	for _, cf := range coveredFiles {
-		raw, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(cf.path)))
-		if err != nil {
-			return "", fmt.Errorf("read %s: %w", cf.path, err)
+	for _, c := range []struct {
+		name string
+		ok   bool
+	}{
+		{"RespondChecksCtxUnderSrvMu", f.RespondChecksCtxUnderSrvMu},
+		{"ParseErrLocksWmuAndChecksCtx", f.ParseErrLocksWmuAndChecksCtx},
+		{"UnlockCandidateClearsDirty", f.UnlockCandidateClearsDirty},
+		{"LockRejectsDirtyCandidate", f.LockRejectsDirtyCandidate},
+		{"LockRejectsForeignConfirmedCommit", f.LockRejectsForeignConfirmedCommit},
+		{"CommitChecksRunningAndCandidateLocks", f.CommitChecksRunningAndCandidateLocks},
+		{"CancelCommitChecksLocks", f.CancelCommitChecksLocks},
+		{"TeardownRollsBackConfirmed", f.TeardownRollsBackConfirmed},
+		{"RespondRecordsUnderSrvMu", f.RespondRecordsUnderSrvMu},
+		{"TeardownReleasesLocks", f.TeardownReleasesLocks},
+		{"ConfirmTimerCallsRollback", f.ConfirmTimerCallsRollback},
+		{"ConfirmTimerChecksIdentity", f.ConfirmTimerChecksIdentity},
+		{"RollbackPreservesCandidate", f.RollbackPreservesCandidate},
+	} {
+		if !c.ok {
+			out = append(out, c.name)
 		}
-		normalized := bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
-		sum := sha256.Sum256(normalized)
-		got := hex.EncodeToString(sum[:])
-		current = append(current, coveredFile{path: cf.path, sha256: got})
-		if got != cf.sha256 {
-			changed = append(changed, fmt.Sprintf("%s (pinned %s, current %s)", cf.path, cf.sha256[:12], got[:12]))
-		}
 	}
-
-	if len(changed) == 0 {
-		fmt.Printf("Drift check: covered files match pinned SHA-256 digests.\n")
-		return "", nil
-	}
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "  Covered Go files changed: %s\n", strings.Join(changed, ", "))
-	fmt.Fprintf(&b, "  Confirm NetconfSessionProtocol.tla describes every modified path, rerun --thorough,\n")
-	fmt.Fprintf(&b, "  and update the pinned digests in scripts/check.go:\n")
-	for _, cf := range current {
-		fmt.Fprintf(&b, "    %s: %s\n", cf.path, cf.sha256)
-	}
-	msg := b.String()
-	if !strict {
-		fmt.Printf("Drift notice:\n%s", msg)
-	}
-	return msg, nil
+	return out
 }
 
 func resolveTLA2Tools() (string, error) {
@@ -458,34 +455,25 @@ func reportTLCResult(cfgName string, elapsed time.Duration, raw string, runErr e
 
 func extractCodeFacts(repoRoot string) (extractedFacts, error) {
 	fset := token.NewFileSet()
-	sessFile, err := parser.ParseFile(fset, filepath.Join(repoRoot, "netconftest", "session.go"), nil, 0)
-	if err != nil {
-		return extractedFacts{}, err
-	}
-	opsFile, err := parser.ParseFile(fset, filepath.Join(repoRoot, "netconftest", "ops.go"), nil, 0)
-	if err != nil {
-		return extractedFacts{}, err
-	}
-
-	serverFile, err := parser.ParseFile(fset, filepath.Join(repoRoot, "netconftest", "server.go"), nil, 0)
+	pkgFile, err := checkscope.ParseMergedScope(fset, repoRoot, coveredScopes[0])
 	if err != nil {
 		return extractedFacts{}, err
 	}
 
 	var facts extractedFacts
-	facts.WmuIsChannelMutex = checkWmuChannelMutex(sessFile)
-	facts.RespondLockOrder, facts.RespondChecksCtxUnderSrvMu, facts.RespondRecordsUnderSrvMu = checkRespondMethod(sessFile)
-	facts.ParseErrLocksWmuAndChecksCtx = checkHandleParseError(sessFile)
-	facts.UnlockCandidateClearsDirty = checkUnlockLocked(sessFile)
-	rollback, preservesCandidate := checkRollbackHelper(serverFile)
-	facts.TeardownRollsBackConfirmed = rollback && checkTeardownConfirmed(sessFile)
-	callsRollback, checksIdentity := checkConfirmTimer(serverFile)
+	facts.WmuIsChannelMutex = checkWmuChannelMutex(pkgFile)
+	facts.RespondLockOrder, facts.RespondChecksCtxUnderSrvMu, facts.RespondRecordsUnderSrvMu = checkRespondMethod(pkgFile)
+	facts.ParseErrLocksWmuAndChecksCtx = checkHandleParseError(pkgFile)
+	facts.UnlockCandidateClearsDirty = checkUnlockLocked(pkgFile)
+	rollback, preservesCandidate := checkRollbackHelper(pkgFile)
+	facts.TeardownRollsBackConfirmed = rollback && checkTeardownConfirmed(pkgFile)
+	callsRollback, checksIdentity := checkConfirmTimer(pkgFile)
 	facts.ConfirmTimerCallsRollback = rollback && callsRollback
 	facts.ConfirmTimerChecksIdentity = checksIdentity
 	facts.RollbackPreservesCandidate = preservesCandidate
-	facts.TeardownReleasesLocks = checkTeardownLocks(sessFile)
-	facts.LockRejectsDirtyCandidate, facts.LockRejectsForeignConfirmedCommit, facts.CommitChecksRunningAndCandidateLocks, facts.CancelCommitChecksLocks = checkBuiltinOps(opsFile)
-	if !checkForeignLockGuard(opsFile) || !checkWritableGuards(opsFile) {
+	facts.TeardownReleasesLocks = checkTeardownLocks(pkgFile)
+	facts.LockRejectsDirtyCandidate, facts.LockRejectsForeignConfirmedCommit, facts.CommitChecksRunningAndCandidateLocks, facts.CancelCommitChecksLocks = checkBuiltinOps(pkgFile)
+	if !checkForeignLockGuard(pkgFile) || !checkWritableGuards(pkgFile) {
 		facts.CommitChecksRunningAndCandidateLocks = false
 		facts.CancelCommitChecksLocks = false
 	}

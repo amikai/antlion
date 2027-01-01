@@ -33,7 +33,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          go test -v -count=1 -timeout=55m ./.agents/verification 2>&1 | tee mutations.log
+          go test -tags=mutation -v -count=1 -timeout=55m ./.agents/verification 2>&1 | tee mutations.log
 
       - name: Summarize detections and failures
         if: always() && hashFiles('mutations.log') != ''
@@ -47,12 +47,12 @@ jobs:
                  /: REPLAY MISMATCH / { replay++; next }
                  /: MBT MISMATCH / { mbt++; next }
                  /: MODEL VIOLATION / { model++; next }
-                 /^[[:space:]]+(mutations|matrix)_test\.go:[0-9]+: / { errors++ }
+                 /^[[:space:]]+[A-Za-z0-9_]+_test\.go:[0-9]+: / { errors++ }
                  END {
                    printf "Detected %d · Survived %d · AST rejections %d · Errors %d\n\n", detected, survived, rejected, errors
                    printf "Expected counterexamples · Fairness %d · Replay %d · MBT %d · Model %d\n", fairness, replay, mbt, model
                  }' mutations.log
             echo '```text'
-            awk '/: (DETECTED|SURVIVED|AST REJECTED|TEMPORAL COUNTEREXAMPLE|REPLAY MISMATCH|MBT MISMATCH|MODEL VIOLATION) |^[[:space:]]*--- FAIL: |^FAIL|^ok[[:space:]]/ || /^[[:space:]]+(mutations|matrix)_test\.go:[0-9]+: /' mutations.log
+            awk '/: (DETECTED|SURVIVED|AST REJECTED|TEMPORAL COUNTEREXAMPLE|REPLAY MISMATCH|MBT MISMATCH|MODEL VIOLATION) |^[[:space:]]*--- FAIL: |^FAIL|^ok[[:space:]]/ || /^[[:space:]]+[A-Za-z0-9_]+_test\.go:[0-9]+: /' mutations.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"go/ast"
 	"go/format"
-	"go/parser"
 	"go/token"
 	"io"
 	"net/http"
@@ -21,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/amikai/antlion/internal/checkscope"
 )
 
 const (
@@ -29,33 +30,18 @@ const (
 	tlaSHA256  = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 )
 
-type coveredFile struct {
-	path   string
-	sha256 string
-}
-
-var coveredFiles = []coveredFile{
-	{path: "dnstest/core.go", sha256: "d770ede892885755c85155db95b4202b4b2d0300128e4dce84491d461b601adf"},
-	{path: "dnstest/server.go", sha256: "137ed2cf9fb1d22924c33e6ae0817806f5bb1a1096c25573156f578816d433d1"},
-	{path: "modbustest/server.go", sha256: "e708929c35d0a64828365c497cbd7d88701cf2a9158294d0f486df0539225fd6"},
-	{path: "modbustest/server_core.go", sha256: "13cd0f98a009fe98b049938b3f4a7aeec6668d792f7d7e60fd7536740bf924a0"},
-	{path: "netconftest/server.go", sha256: "e6d0e5976c89a8ef441ff1976bdbee200fb708886986485d57fdf90856264bf8"},
-	{path: "netconftest/session.go", sha256: "85c077f77ffd24dae739ce38ae8470899e288ca74e15ce7a536bdb4be65b13a3"},
-	{path: "ntptest/server.go", sha256: "a4ed678d0595e7d337382ae1bf0ab4a4e008d66873f6342e74655a5e421f5f76"},
-	{path: "ntptest/server_core.go", sha256: "00f8879c6f43444e0df9dfb2145566ccdf9cbc356b5860d0a285174177c520fb"},
-	{path: "radiustest/server.go", sha256: "2d3ada7b1c6824ab91cf234a0cef0a69eefdc742d4d96eeefc14208c6aaecfeb"},
-	{path: "radiustest/server_core.go", sha256: "efd0e3800a847d13cd5ffbaa9029fecc48cdb07bc85314d21880209e5c14a0db"},
-	{path: "restconftest/server.go", sha256: "f992e60110773d110d71fac0cff81e5dc6369b2974f3f446309462c623310a4c"},
-	{path: "smtptest/server.go", sha256: "106677e228035f77ee262607f07c2e25d63e89dbd61627edb9b7970a36dd88dc"},
-	{path: "snmptest/agent.go", sha256: "97adb1b575fffc5a1efdafd2c9a2a2eb72503a79cf0db83370c50318eedf01bc"},
-	{path: "snmptest/agent_core.go", sha256: "7b73f53bc83131f63e12ec69adf3d431d8f9cd0ca942444d868bee8aaf6baf0f"},
-	{path: "snmptest/trap.go", sha256: "a4ae5127d4b2e01e15644148a89042072516c1717018b9ca8a5e0db84facb57d"},
-	{path: "snmptest/trap_core.go", sha256: "9ad25f5251eba21fdb67b03aaa7a77d83190f358aa603b2f9f5cde20adb378df"},
-	{path: "sshtest/server.go", sha256: "d2423be64d367faeaba9f470fe84b2326be795e8c17e18beba1fa81efd633cb7"},
-	{path: "sshtest/session.go", sha256: "559269eb46dd871ad946a495518a2818680f5ddebf0770fcdff5539c2bca8e8e"},
-	{path: "syslogtest/server.go", sha256: "cad28804478b953de30fe70b26e2c07fdfcfb537c1525612dc7c1b96008657a1"},
-	{path: "syslogtest/server_core.go", sha256: "8c94e05c7344e96d110191b76321397a3255aa9fd083f57f3d6aab9f8256c072"},
-	{path: "tacacstest/server.go", sha256: "6bce2fb508b1225cea1933964629b9669374f97add65eca32b26b773532fde78"},
+var coveredScopes = []checkscope.Scope{
+	{Dir: "dnstest", SHA256: "a4ece9730cd86b1c8a38ae2685ce183215d4ff66baf291ba95bb008353233e74"},
+	{Dir: "modbustest", SHA256: "0745ae0ef8ebeae9206f93611235d2b2b37d0bab37189118c4277fff8c1e0a9c"},
+	{Dir: "netconftest", SHA256: "0f163a37f506ac42b5656cabb1ad014f2ac9091e62cbdb46dbe0b3ddfbd0432b"},
+	{Dir: "ntptest", SHA256: "b38fda977506a6c7aa5d1d9b87b833e7b217fbc4a3d35198937977063c63a241"},
+	{Dir: "radiustest", SHA256: "d006e05507b74b8974107bc38004e7ceb18d4e3ea882560042bc1c16e072dd0c"},
+	{Dir: "restconftest", SHA256: "852b0021f61b612cde1ab78ab08737c4939e4b1e171f46a7dcee0480cd411ee1"},
+	{Dir: "smtptest", SHA256: "38cc1f0e2c55f7a465576881cb7b483cca3d08a40f376b3ae019641b839d2b3c"},
+	{Dir: "snmptest", SHA256: "60c2aa3d6f230f152bdb85607e87cdeb8ae759340b7e8f743084295f0ce88445"},
+	{Dir: "sshtest", SHA256: "033a4ca3fafe427b5f15c39a04f35f29dd818d60cd04285f3ac93772f086e33e"},
+	{Dir: "syslogtest", SHA256: "7074c7b28af09b3b66a7e095d278d91785bf81a7659b1fb4aaa2680533986f9e"},
+	{Dir: "tacacstest", SHA256: "65239f3b025920c608538d11df0c36660f44a615f9efd95cdb25063495dcf549"},
 }
 
 type waitStyle int
@@ -66,7 +52,6 @@ const (
 )
 
 type recordSite struct {
-	file             string // path relative to repo root
 	recv             string // receiver type ("Server", "Agent", "TrapReceiver")
 	method           string // method on server that locks mu and broadcasts
 	coreCall         string // optional method name called on receiver.core (e.g. "recordQuery", "commit")
@@ -77,8 +62,7 @@ type recordSite struct {
 
 type serverSpec struct {
 	name        string
-	serverFile  string
-	coreFile    string
+	pkg         string
 	recv        string
 	waitMethod  string
 	predParam   string // "pred" or "match"
@@ -87,7 +71,7 @@ type serverSpec struct {
 	coreReset   string
 	genField    string // field path relative to receiver (e.g. "core.reqGen", "rpcGen")
 	sliceField  string // field path relative to receiver (e.g. "core.queries", "rpcs")
-	coreSlice   string // slice field name on coreRecv (when coreFile != "" and coreRecv != "")
+	coreSlice   string
 	coreGen     string // gen field name on coreRecv (when coreReset != "")
 	recordSites []recordSite
 	inlineServe bool
@@ -98,8 +82,7 @@ type serverSpec struct {
 var servers = []serverSpec{
 	{
 		name:        "dnstest.Server",
-		serverFile:  "dnstest/server.go",
-		coreFile:    "dnstest/core.go",
+		pkg:         "dnstest",
 		recv:        "Server",
 		waitMethod:  "WaitForQuery",
 		predParam:   "pred",
@@ -111,15 +94,14 @@ var servers = []serverSpec{
 		coreSlice:   "queries",
 		coreGen:     "reqGen",
 		recordSites: []recordSite{
-			{file: "dnstest/server.go", recv: "Server", method: "finishQuery", coreCall: "recordQuery"},
+			{recv: "Server", method: "finishQuery", coreCall: "recordQuery"},
 		},
 		outOfOrder: true,
 		waitStyle:  styleAfterSelect,
 	},
 	{
 		name:        "modbustest.Server",
-		serverFile:  "modbustest/server.go",
-		coreFile:    "modbustest/server_core.go",
+		pkg:         "modbustest",
 		recv:        "Server",
 		waitMethod:  "WaitForRequest",
 		predParam:   "pred",
@@ -131,15 +113,14 @@ var servers = []serverSpec{
 		coreSlice:   "requests",
 		coreGen:     "reqGen",
 		recordSites: []recordSite{
-			{file: "modbustest/server.go", recv: "Server", method: "handleConn", coreCall: "commit", coreMutateMethod: "recordCommitted"},
+			{recv: "Server", method: "handleConn", coreCall: "commit", coreMutateMethod: "recordCommitted"},
 		},
 		outOfOrder: true,
 		waitStyle:  styleAfterSelect,
 	},
 	{
 		name:        "netconftest.Server",
-		serverFile:  "netconftest/server.go",
-		coreFile:    "netconftest/session.go",
+		pkg:         "netconftest",
 		recv:        "Server",
 		waitMethod:  "WaitForRPC",
 		predParam:   "match",
@@ -148,7 +129,6 @@ var servers = []serverSpec{
 		sliceField:  "rpcs",
 		recordSites: []recordSite{
 			{
-				file:          "netconftest/session.go",
 				recv:          "Server",
 				method:        "recordLocked",
 				alreadyLocked: true,
@@ -164,8 +144,7 @@ var servers = []serverSpec{
 	},
 	{
 		name:        "ntptest.Server",
-		serverFile:  "ntptest/server.go",
-		coreFile:    "ntptest/server_core.go",
+		pkg:         "ntptest",
 		recv:        "Server",
 		waitMethod:  "WaitForRequest",
 		predParam:   "pred",
@@ -177,15 +156,14 @@ var servers = []serverSpec{
 		coreSlice:   "requests",
 		coreGen:     "reqGen",
 		recordSites: []recordSite{
-			{file: "ntptest/server.go", recv: "Server", method: "recordRequest", coreCall: "recordRequest"},
+			{recv: "Server", method: "recordRequest", coreCall: "recordRequest"},
 		},
 		outOfOrder: true,
 		waitStyle:  styleAfterSelect,
 	},
 	{
 		name:        "radiustest.Server",
-		serverFile:  "radiustest/server.go",
-		coreFile:    "radiustest/server_core.go",
+		pkg:         "radiustest",
 		recv:        "Server",
 		waitMethod:  "WaitForRequest",
 		predParam:   "pred",
@@ -197,14 +175,14 @@ var servers = []serverSpec{
 		coreSlice:   "requests",
 		coreGen:     "reqGen",
 		recordSites: []recordSite{
-			{file: "radiustest/server.go", recv: "Server", method: "recordRequest", coreCall: "recordRequest"},
+			{recv: "Server", method: "recordRequest", coreCall: "recordRequest"},
 		},
 		outOfOrder: true,
 		waitStyle:  styleAfterSelect,
 	},
 	{
 		name:        "restconftest.Server",
-		serverFile:  "restconftest/server.go",
+		pkg:         "restconftest",
 		recv:        "Server",
 		waitMethod:  "WaitForRequest",
 		predParam:   "pred",
@@ -212,15 +190,15 @@ var servers = []serverSpec{
 		genField:    "reqGen",
 		sliceField:  "requests",
 		recordSites: []recordSite{
-			{file: "restconftest/server.go", recv: "Server", method: "recordOversized"},
-			{file: "restconftest/server.go", recv: "Server", method: "recordExchange"},
+			{recv: "Server", method: "recordOversized"},
+			{recv: "Server", method: "recordExchange"},
 		},
 		outOfOrder: false,
 		waitStyle:  styleAfterSelect,
 	},
 	{
 		name:        "smtptest.Server",
-		serverFile:  "smtptest/server.go",
+		pkg:         "smtptest",
 		recv:        "Server",
 		waitMethod:  "WaitFor",
 		predParam:   "match",
@@ -228,15 +206,14 @@ var servers = []serverSpec{
 		genField:    "gen",
 		sliceField:  "msgs",
 		recordSites: []recordSite{
-			{file: "smtptest/server.go", recv: "Server", method: "record"},
+			{recv: "Server", method: "record"},
 		},
 		outOfOrder: false,
 		waitStyle:  styleAfterSelect,
 	},
 	{
 		name:        "snmptest.Agent",
-		serverFile:  "snmptest/agent.go",
-		coreFile:    "snmptest/agent_core.go",
+		pkg:         "snmptest",
 		recv:        "Agent",
 		waitMethod:  "WaitForRequest",
 		predParam:   "pred",
@@ -248,15 +225,14 @@ var servers = []serverSpec{
 		coreSlice:   "requests",
 		coreGen:     "reqGen",
 		recordSites: []recordSite{
-			{file: "snmptest/agent.go", recv: "Agent", method: "handleDatagram", coreCall: "accept", coreMutateMethod: "recordRequest"},
+			{recv: "Agent", method: "handleDatagram", coreCall: "accept", coreMutateMethod: "recordRequest"},
 		},
 		outOfOrder: false,
 		waitStyle:  styleBeforeLock,
 	},
 	{
 		name:        "snmptest.TrapReceiver",
-		serverFile:  "snmptest/trap.go",
-		coreFile:    "snmptest/trap_core.go",
+		pkg:         "snmptest",
 		recv:        "TrapReceiver",
 		waitMethod:  "WaitFor",
 		predParam:   "pred",
@@ -268,15 +244,14 @@ var servers = []serverSpec{
 		coreSlice:   "traps",
 		coreGen:     "gen",
 		recordSites: []recordSite{
-			{file: "snmptest/trap.go", recv: "TrapReceiver", method: "recordTrap", coreCall: "recordTrap"},
+			{recv: "TrapReceiver", method: "recordTrap", coreCall: "recordTrap"},
 		},
 		outOfOrder: false,
 		waitStyle:  styleBeforeLock,
 	},
 	{
 		name:        "sshtest.Server",
-		serverFile:  "sshtest/server.go",
-		coreFile:    "sshtest/session.go",
+		pkg:         "sshtest",
 		recv:        "Server",
 		waitMethod:  "WaitForCommand",
 		predParam:   "match",
@@ -284,7 +259,7 @@ var servers = []serverSpec{
 		genField:    "commandGen",
 		sliceField:  "commands",
 		recordSites: []recordSite{
-			{file: "sshtest/session.go", recv: "Server", method: "record"},
+			{recv: "Server", method: "record"},
 		},
 		inlineServe: true,
 		outOfOrder:  false,
@@ -292,8 +267,7 @@ var servers = []serverSpec{
 	},
 	{
 		name:        "syslogtest.Server",
-		serverFile:  "syslogtest/server.go",
-		coreFile:    "syslogtest/server_core.go",
+		pkg:         "syslogtest",
 		recv:        "Server",
 		waitMethod:  "WaitFor",
 		predParam:   "match",
@@ -305,14 +279,14 @@ var servers = []serverSpec{
 		coreSlice:   "msgs",
 		coreGen:     "gen",
 		recordSites: []recordSite{
-			{file: "syslogtest/server.go", recv: "Server", method: "record", coreCall: "record"},
+			{recv: "Server", method: "record", coreCall: "record"},
 		},
 		outOfOrder: false,
 		waitStyle:  styleAfterSelect,
 	},
 	{
 		name:        "tacacstest.Server",
-		serverFile:  "tacacstest/server.go",
+		pkg:         "tacacstest",
 		recv:        "Server",
 		waitMethod:  "WaitForRequest",
 		predParam:   "pred",
@@ -320,7 +294,7 @@ var servers = []serverSpec{
 		genField:    "reqGen",
 		sliceField:  "requests",
 		recordSites: []recordSite{
-			{file: "tacacstest/server.go", recv: "Server", method: "recordRequest"},
+			{recv: "Server", method: "recordRequest"},
 		},
 		outOfOrder: true,
 		waitStyle:  styleAfterSelect,
@@ -373,17 +347,22 @@ func main() {
 
 func run() int {
 	thorough := flag.Bool("thorough", false, "run MaxRecords=3, MaxResets=2 thorough sweep instead of fast default check")
-	strictDrift := flag.Bool("strict-drift", false, "exit non-zero if covered Go files drift from pinned SHA-256 digests")
+	strictDrift := flag.Bool("strict-drift", false, "exit non-zero if covered Go scopes drift from pinned SHA-256 digests")
+	driftOnly := flag.Bool("drift-only", false, "check covered scope SHA-256 digests and Go AST facts without running TLC")
 	exportDir := flag.String("export-dir", "", "optional scratch directory outside the repo to stage TLA+ files")
 	workers := flag.Int("workers", min(max(runtime.NumCPU()/2, 1), 4), "number of TLC worker threads")
 	flag.Parse()
 
-	repoRoot, skillDir, err := resolvePaths()
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		return failf("resolve paths: runtime.Caller unavailable")
+	}
+	repoRoot, skillDir, err := checkscope.ResolvePaths(thisFile)
 	if err != nil {
 		return failf("resolve paths: %v", err)
 	}
 
-	driftReport, err := checkCoveredDigests(repoRoot, *strictDrift)
+	driftReport, err := checkscope.CheckDigests(repoRoot, "Confirm WaitForNotification.tla describes every modified path, rerun --thorough,", coveredScopes, coveredRecvFilters(), *strictDrift || *driftOnly)
 	if err != nil {
 		return failf("check covered digests: %v", err)
 	}
@@ -403,6 +382,22 @@ func run() int {
 	fmt.Printf("  OutOfOrderServersTrackSeenSeq   = %v\n", facts.OutOfOrderServersTrackSeenSeq)
 	for _, n := range notes {
 		fmt.Printf("  AST detail: %s\n", n)
+	}
+
+	if *driftOnly {
+		ok := true
+		if driftReport != "" {
+			fmt.Fprintf(os.Stderr, "FAIL (--drift-only):\n%s", driftReport)
+			ok = false
+		}
+		if failed := failedFacts(facts); len(failed) > 0 {
+			fmt.Fprintf(os.Stderr, "FAIL (--drift-only): AST facts false: %s\n", strings.Join(failed, ", "))
+			ok = false
+		}
+		if !ok {
+			return 1
+		}
+		return 0
 	}
 
 	stageDir := *exportDir
@@ -513,55 +508,50 @@ func runModel(stageDir, jarPath, modelName, cfgName string, workers int) (string
 	return raw, reportTLCResult(cfgName, elapsed, raw, runErr)
 }
 
-func resolvePaths() (repoRoot, skillDir string, err error) {
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		return "", "", fmt.Errorf("runtime.Caller unavailable")
+func failedFacts(f extractedFacts) []string {
+	var out []string
+	for _, c := range []struct {
+		name string
+		ok   bool
+	}{
+		{"BroadcastClosesBeforeReplace", f.BroadcastClosesBeforeReplace},
+		{"RecordBroadcastsUnderMu", f.RecordBroadcastsUnderMu},
+		{"ResetIncrementsGenAndBroadcasts", f.ResetIncrementsGenAndBroadcasts},
+		{"CloseAndFailServeBroadcast", f.CloseAndFailServeBroadcast},
+		{"WaitForSnapshotsChanUnderMu", f.WaitForSnapshotsChanUnderMu},
+		{"WaitForResetsCursorOnGenChange", f.WaitForResetsCursorOnGenChange},
+		{"WaitForRescansAfterCtxDone", f.WaitForRescansAfterCtxDone},
+		{"OutOfOrderServersTrackSeenSeq", f.OutOfOrderServersTrackSeenSeq},
+	} {
+		if !c.ok {
+			out = append(out, c.name)
+		}
 	}
-	scriptsDir := filepath.Dir(thisFile)
-	skillDir = filepath.Dir(scriptsDir)
-	repoRoot = filepath.Clean(filepath.Join(skillDir, "..", "..", ".."))
-	if _, err := os.Stat(filepath.Join(repoRoot, "dnstest", "server.go")); err != nil {
-		return "", "", fmt.Errorf("expected dnstest/server.go under %s: %w", repoRoot, err)
-	}
-	return repoRoot, skillDir, nil
+	return out
 }
 
-func checkCoveredDigests(repoRoot string, strict bool) (string, error) {
-	var changed []string
-	current := make([]coveredFile, 0, len(coveredFiles))
-
-	for _, cf := range coveredFiles {
-		raw, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(cf.path)))
-		if err != nil {
-			return "", fmt.Errorf("read %s: %w", cf.path, err)
+func coveredRecvFilters() map[string]map[string]bool {
+	filters := make(map[string]map[string]bool)
+	for _, sp := range servers {
+		set := filters[sp.pkg]
+		if set == nil {
+			set = make(map[string]bool)
+			filters[sp.pkg] = set
 		}
-		normalized := bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
-		sum := sha256.Sum256(normalized)
-		got := hex.EncodeToString(sum[:])
-		current = append(current, coveredFile{path: cf.path, sha256: got})
-		if got != cf.sha256 {
-			changed = append(changed, fmt.Sprintf("%s (pinned %s, current %s)", cf.path, cf.sha256[:12], got[:12]))
+		set[sp.recv] = true
+		if sp.coreRecv != "" {
+			set[sp.coreRecv] = true
+		}
+		for _, rs := range sp.recordSites {
+			set[rs.recv] = true
+			for _, lc := range rs.lockedCallers {
+				if lc.recv != "" {
+					set[lc.recv] = true
+				}
+			}
 		}
 	}
-
-	if len(changed) == 0 {
-		fmt.Printf("Drift check: all %d covered files match pinned SHA-256 digests.\n", len(coveredFiles))
-		return "", nil
-	}
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "  Covered Go files changed: %s\n", strings.Join(changed, ", "))
-	fmt.Fprintf(&b, "  Confirm WaitForNotification.tla describes every modified path, rerun --thorough,\n")
-	fmt.Fprintf(&b, "  and update the pinned digests in scripts/check.go:\n")
-	for _, cf := range current {
-		fmt.Fprintf(&b, "    %s: %s\n", cf.path, cf.sha256)
-	}
-	msg := b.String()
-	if !strict {
-		fmt.Printf("Drift notice:\n%s", msg)
-	}
-	return msg, nil
+	return filters
 }
 
 func resolveTLA2Tools() (string, error) {
@@ -704,13 +694,13 @@ func failf(format string, args ...any) int {
 
 func extractCodeFacts(repoRoot string) (extractedFacts, []string, error) {
 	fset := token.NewFileSet()
-	parsed := make(map[string]*ast.File, len(coveredFiles))
-	for _, cf := range coveredFiles {
-		af, err := parser.ParseFile(fset, filepath.Join(repoRoot, filepath.FromSlash(cf.path)), nil, 0)
+	parsedPkg := make(map[string]*ast.File, len(coveredScopes))
+	for _, sc := range coveredScopes {
+		af, err := checkscope.ParseMergedPackage(fset, repoRoot, sc.Dir)
 		if err != nil {
-			return extractedFacts{}, nil, fmt.Errorf("parse %s: %w", cf.path, err)
+			return extractedFacts{}, nil, err
 		}
-		parsed[cf.path] = af
+		parsedPkg[sc.Dir] = af
 	}
 
 	facts := extractedFacts{
@@ -730,34 +720,30 @@ func extractCodeFacts(repoRoot string) (extractedFacts, []string, error) {
 	}
 
 	for _, sp := range servers {
-		srvAST := parsed[sp.serverFile]
-		var coreAST *ast.File
-		if sp.coreFile != "" {
-			coreAST = parsed[sp.coreFile]
-		}
+		pkgAST := parsedPkg[sp.pkg]
 
-		if ok, reason := checkBroadcastAndWaitChan(srvAST, sp); !ok {
+		if ok, reason := checkBroadcastAndWaitChan(pkgAST, sp); !ok {
 			failFact(&facts.BroadcastClosesBeforeReplace, sp.name, "BroadcastClosesBeforeReplace", reason)
 		}
-		if ok, reason := checkRecordBroadcasts(parsed, sp); !ok {
+		if ok, reason := checkRecordBroadcasts(pkgAST, sp); !ok {
 			failFact(&facts.RecordBroadcastsUnderMu, sp.name, "RecordBroadcastsUnderMu", reason)
 		}
-		if ok, reason := checkReset(srvAST, coreAST, sp); !ok {
+		if ok, reason := checkReset(pkgAST, pkgAST, sp); !ok {
 			failFact(&facts.ResetIncrementsGenAndBroadcasts, sp.name, "ResetIncrementsGenAndBroadcasts", reason)
 		}
-		if ok, reason := checkCloseAndFailServe(srvAST, sp); !ok {
+		if ok, reason := checkCloseAndFailServe(pkgAST, sp); !ok {
 			failFact(&facts.CloseAndFailServeBroadcast, sp.name, "CloseAndFailServeBroadcast", reason)
 		}
-		if ok, reason := checkWaitForChanUnderMu(srvAST, sp); !ok {
+		if ok, reason := checkWaitForChanUnderMu(pkgAST, sp); !ok {
 			failFact(&facts.WaitForSnapshotsChanUnderMu, sp.name, "WaitForSnapshotsChanUnderMu", reason)
 		}
-		if ok, reason := checkWaitForGenReset(srvAST, sp); !ok {
+		if ok, reason := checkWaitForGenReset(pkgAST, sp); !ok {
 			failFact(&facts.WaitForResetsCursorOnGenChange, sp.name, "WaitForResetsCursorOnGenChange", reason)
 		}
-		if ok, reason := checkWaitForCtxRescan(srvAST, sp); !ok {
+		if ok, reason := checkWaitForCtxRescan(pkgAST, sp); !ok {
 			failFact(&facts.WaitForRescansAfterCtxDone, sp.name, "WaitForRescansAfterCtxDone", reason)
 		}
-		if ok, reason := checkOutOfOrderTracking(srvAST, coreAST, sp); !ok {
+		if ok, reason := checkOutOfOrderTracking(pkgAST, pkgAST, sp); !ok {
 			failFact(&facts.OutOfOrderServersTrackSeenSeq, sp.name, "OutOfOrderServersTrackSeenSeq", reason)
 		}
 	}
@@ -836,13 +822,12 @@ func checkBroadcastAndWaitChan(file *ast.File, sp serverSpec) (bool, string) {
 // Fact 2: RecordBroadcastsUnderMu
 // ---------------------------------------------------------------------------
 
-func checkRecordBroadcasts(parsed map[string]*ast.File, sp serverSpec) (bool, string) {
+func checkRecordBroadcasts(pkgAF *ast.File, sp serverSpec) (bool, string) {
 	for _, site := range sp.recordSites {
-		af := parsed[site.file]
-		if af == nil {
-			return false, "missing parsed file " + site.file
+		if pkgAF == nil {
+			return false, "missing parsed package " + sp.pkg
 		}
-		fn := findMethod(af, site.recv, site.method)
+		fn := findMethod(pkgAF, site.recv, site.method)
 		if fn == nil || fn.Body == nil {
 			return false, fmt.Sprintf("missing (%s).%s", site.recv, site.method)
 		}
@@ -869,7 +854,7 @@ func checkRecordBroadcasts(parsed map[string]*ast.File, sp serverSpec) (bool, st
 			}
 			// Verify every listed caller invokes it under Server.mu.
 			for _, caller := range site.lockedCallers {
-				cfn := findMethod(af, caller.recv, caller.method)
+				cfn := findMethod(pkgAF, caller.recv, caller.method)
 				if cfn == nil || cfn.Body == nil {
 					return false, fmt.Sprintf("missing caller (%s).%s", caller.recv, caller.method)
 				}
@@ -925,22 +910,18 @@ func checkRecordBroadcasts(parsed map[string]*ast.File, sp serverSpec) (bool, st
 
 		// Also verify the core helper actually appends/inserts to the core slice.
 		if site.coreCall != "" {
-			coreAF := parsed[sp.coreFile]
-			if coreAF == nil {
-				return false, "missing core file " + sp.coreFile
-			}
 			mutateMethod := site.coreMutateMethod
 			if mutateMethod == "" {
 				mutateMethod = site.coreCall
 			}
 			if site.coreMutateMethod != "" && site.coreMutateMethod != site.coreCall {
 				// Verify coreCall invokes coreMutateMethod.
-				entryFn := findMethod(coreAF, sp.coreRecv, site.coreCall)
+				entryFn := findMethod(pkgAF, sp.coreRecv, site.coreCall)
 				if entryFn == nil || entryFn.Body == nil || !stmtsContainCall(entryFn.Body.List, mutateMethod) {
 					return false, fmt.Sprintf("(%s).%s does not call %s", sp.coreRecv, site.coreCall, mutateMethod)
 				}
 			}
-			mutFn := findMethod(coreAF, sp.coreRecv, mutateMethod)
+			mutFn := findMethod(pkgAF, sp.coreRecv, mutateMethod)
 			if mutFn == nil || mutFn.Body == nil {
 				return false, fmt.Sprintf("missing (%s).%s", sp.coreRecv, mutateMethod)
 			}

@@ -1,6 +1,6 @@
 ---
 name: wiretest-fizzbee-mbt
-description: Formally checks wiretest.Net TCP dial, partition, isolation, hold, release, accept, cancel, timeout, port reuse, and StreamStats behavior with FizzBee and executes model-based tests against real wiretest.Net inside testing/synctest bubbles. Run whenever editing or reviewing wiretest/{net,net_dial,net_listener,net_topology}.go.
+description: Formally checks wiretest.Net TCP dial, partition, isolation, hold, release, accept, cancel, timeout, port reuse, and StreamStats behavior with FizzBee and executes model-based tests against real wiretest.Net inside testing/synctest bubbles. Run whenever editing or reviewing wiretest.Net TCP dial, StreamListener, or link topology logic.
 ---
 
 # Wiretest TCP dial FizzBee model check and model-based testing
@@ -9,7 +9,7 @@ This skill checks the TCP dial, link fault, listener accept, teardown, port reus
 
 ## Coverage and sync record
 
-The pinned LF-normalized SHA-256 digests live solely in `scripts/check.go` (`coveredFiles`), enforced in CI with `--strict-drift`. Advance them only after `model/WiretestNetDial.fizz` and `mbt/wiretest_net_dial_adapters.go` match the updated Go code and pass `--thorough --check-scaffold`, then rerun with `--thorough --strict-drift --check-scaffold`.
+Pinned comment-stripped, declaration-sorted scope AST SHA-256 digests live solely in `scripts/check.go` (`coveredScopes`), enforced in `go test ./.agents/verification` via `--drift-only` and in CI with `--strict-drift`. Comment edits and intra-scope declaration moves between `wiretest/net*.go` files do not alter digests. Advance them only after `model/WiretestNetDial.fizz` and `mbt/wiretest_net_dial_adapters.go` match the updated Go code and pass `--thorough --check-scaffold`, then rerun with `--thorough --strict-drift --check-scaffold`.
 
 - `wiretest/net.go`: `(*Net).StreamStats`.
 - `wiretest/net_dial.go`: `(*Net).DialFromContext`, `(*Net).dialFromHostContext`, `(*Net).dialTCP`, `(*Net).waitHandshakeDelayLocked`, `(*Net).dialFailure`, `(tcpDialQueue).refuseLocked`, `(*Net).releaseClientPortLocked`, `(*Net).recordTCPBlockedTimeoutLocked`.

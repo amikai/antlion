@@ -1,6 +1,6 @@
 ---
 name: netconftest-session-protocol
-description: Formally verifies netconftest multi-session locking, candidate and confirmed-commit rollback, RPC recording atomicity, notification write-lock ordering, and synctest durable blocking with TLA+ (TLC). Use whenever editing or reviewing netconftest/server.go, netconftest/session.go, or netconftest/ops.go.
+description: Formally verifies netconftest multi-session locking, candidate and confirmed-commit rollback, RPC recording atomicity, notification write-lock ordering, and synctest durable blocking with TLA+ (TLC). Use whenever editing or reviewing netconftest session, datastore, lock, confirmed-commit, or notification logic.
 ---
 
 # NETCONF Session, Lock, Confirmed-Commit, Notification, and Teardown Verification
@@ -9,7 +9,7 @@ Checks the concurrent session and datastore protocol of `netconftest` with TLA+ 
 
 ## Coverage and Sync Record
 
-Pinned LF-normalized SHA-256 digests live solely in `scripts/check.go` (`coveredFiles`), enforced in CI via `--strict-drift`. Advance them only after `model/NetconfSessionProtocol.tla` matches the updated Go critical sections and passes `--thorough`.
+Pinned comment-stripped, declaration-sorted scope AST SHA-256 digests live solely in `scripts/check.go` (`coveredScopes`), enforced in `go test ./.agents/verification` via `--drift-only` and in CI via `--strict-drift`. Comment edits and intra-package declaration moves across `netconftest` server, session, and operation files do not alter digests. Advance them only after `model/NetconfSessionProtocol.tla` matches the updated Go critical sections and passes `--thorough`.
 
 - **Covered files:**
   - `netconftest/server.go`: `(*Server).Close`, `(*Server).SetConfig`, `(*Server).Config`, `(*Server).stopConfirmedLocked`, `(*Server).rollbackConfirmedLocked`, `(*Server).startConfirmTimerLocked`, `(*Server).Notify`, `(*Server).RPCs`, `(*Server).ResetRPCs`, `(*Server).WaitForRPC`

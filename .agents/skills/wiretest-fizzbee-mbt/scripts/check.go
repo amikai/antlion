@@ -25,6 +25,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/amikai/antlion/internal/checkscope"
 )
 
 const (
@@ -34,16 +36,8 @@ const (
 	mbtServerPort     = 50051
 )
 
-type coveredFile struct {
-	path   string
-	sha256 string
-}
-
-var coveredFiles = []coveredFile{
-	{path: "wiretest/net.go", sha256: "d8be3abae70ef6fca5d63e0db843757b4e83d21b584ef1f8b820225f4463cef3"},
-	{path: "wiretest/net_dial.go", sha256: "9c0111ed904e22c5d8ac9a0284470eb18edda792350ef8442bd940bf9bbea286"},
-	{path: "wiretest/net_listener.go", sha256: "88d7de7dbbb45fdea94a0bf449be4751772c0a8b495b7e2b451a1ef6bc364d35"},
-	{path: "wiretest/net_topology.go", sha256: "7c3e3270be3f1c0781d9eab01a89b6d0141eb0a43cb1def7540b03a028e4f5e7"},
+var coveredScopes = []checkscope.Scope{
+	{Dir: "wiretest", Include: []string{"net*.go"}, Exclude: []string{"net_packet.go"}, SHA256: "7de67edb44829f07128060b9bf080b16e48291da5f2d8d0cdef6c7dc40275f94"},
 }
 
 type archiveSpec struct {
@@ -71,7 +65,8 @@ func main() {
 
 func run() int {
 	thorough := flag.Bool("thorough", false, "run larger MBT sweep (1000 sequential, 200 parallel, 35 actions)")
-	strictDrift := flag.Bool("strict-drift", false, "exit non-zero if covered Go files drift from pinned SHA-256 digests")
+	strictDrift := flag.Bool("strict-drift", false, "exit non-zero if covered Go scopes drift from pinned SHA-256 digests")
+	driftOnly := flag.Bool("drift-only", false, "check covered scope SHA-256 digests without downloading or running fizzbee")
 	modelOnly := flag.Bool("model-only", false, "run FizzBee model check (and optional scaffold check) without Go MBT execution")
 	checkScaffold := flag.Bool("check-scaffold", false, "verify generated Go MBT interfaces and test runner match committed mbt/ files")
 	exportDir := flag.String("export-dir", "", "optional scratch directory outside the repo to stage FizzBee model and state graph")
@@ -94,14 +89,25 @@ func run() int {
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 
-	repoRoot, skillDir, err := resolvePaths()
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		return failf("resolve paths: runtime.Caller unavailable")
+	}
+	repoRoot, skillDir, err := checkscope.ResolvePaths(thisFile)
 	if err != nil {
 		return failf("resolve paths: %v", err)
 	}
 
-	driftReport, err := checkCoveredDigests(repoRoot, *strictDrift)
+	driftReport, err := checkscope.CheckDigests(repoRoot, "Confirm model/WiretestNetDial.fizz and mbt/ describe every modified path, rerun --thorough,", coveredScopes, nil, *strictDrift || *driftOnly)
 	if err != nil {
 		return failf("check covered digests: %v", err)
+	}
+	if *driftOnly {
+		if driftReport != "" {
+			fmt.Fprintf(os.Stderr, "FAIL (--drift-only):\n%s", driftReport)
+			return 1
+		}
+		return 0
 	}
 
 	var fizzBin string
@@ -209,20 +215,6 @@ func run() int {
 	return 0
 }
 
-func resolvePaths() (repoRoot, skillDir string, err error) {
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		return "", "", errors.New("runtime.Caller unavailable")
-	}
-	scriptsDir := filepath.Dir(thisFile)
-	skillDir = filepath.Dir(scriptsDir)
-	repoRoot = filepath.Clean(filepath.Join(skillDir, "..", "..", ".."))
-	if _, err := os.Stat(filepath.Join(repoRoot, "wiretest", "net.go")); err != nil {
-		return "", "", fmt.Errorf("expected wiretest/net.go under %s: %w", repoRoot, err)
-	}
-	return repoRoot, skillDir, nil
-}
-
 func prepareStageDir(repoRoot, exportDir string) (string, func(), error) {
 	if exportDir == "" {
 		tmp, err := os.MkdirTemp("", "antlion-wiretest-fizzbee-*")
@@ -243,43 +235,6 @@ func prepareStageDir(repoRoot, exportDir string) (string, func(), error) {
 		return "", nil, err
 	}
 	return absExport, func() {}, nil
-}
-
-func checkCoveredDigests(repoRoot string, strict bool) (string, error) {
-	var changed []string
-	current := make([]coveredFile, 0, len(coveredFiles))
-
-	for _, cf := range coveredFiles {
-		raw, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(cf.path)))
-		if err != nil {
-			return "", fmt.Errorf("read %s: %w", cf.path, err)
-		}
-		normalized := bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
-		sum := sha256.Sum256(normalized)
-		got := hex.EncodeToString(sum[:])
-		current = append(current, coveredFile{path: cf.path, sha256: got})
-		if got != cf.sha256 {
-			changed = append(changed, fmt.Sprintf("%s (pinned %s, current %s)", cf.path, cf.sha256[:12], got[:12]))
-		}
-	}
-
-	if len(changed) == 0 {
-		fmt.Printf("Drift check: covered files match pinned SHA-256 digests.\n")
-		return "", nil
-	}
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "  Covered Go files changed: %s\n", strings.Join(changed, ", "))
-	fmt.Fprintf(&b, "  Confirm model/WiretestNetDial.fizz and mbt/ describe every modified path, rerun --thorough,\n")
-	fmt.Fprintf(&b, "  and update the pinned digests in scripts/check.go:\n")
-	for _, cf := range current {
-		fmt.Fprintf(&b, "    %s: %s\n", cf.path, cf.sha256)
-	}
-	msg := b.String()
-	if !strict {
-		fmt.Printf("Drift notice:\n%s", msg)
-	}
-	return msg, nil
 }
 
 func cacheDir() string {
