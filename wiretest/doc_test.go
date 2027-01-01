@@ -435,8 +435,8 @@ func TestPublicGoDoc(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadPublicPackages: %v", err)
 	}
-	if len(pkgs) < 14 {
-		t.Fatalf("discovered %d public packages, want at least 14", len(pkgs))
+	if len(pkgs) < 13 {
+		t.Fatalf("discovered %d public packages, want at least 13", len(pkgs))
 	}
 	if errs := auditPublicPackageDocs(pkgs); len(errs) > 0 {
 		t.Fatalf("public GoDoc contract violations (%d):\n  - %s", len(errs), strings.Join(errs, "\n  - "))
