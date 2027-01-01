@@ -153,13 +153,21 @@ func (n *Net) attachStreamHooksLocked(st *activeStream) {
 	discHook := func(fromCli bool) func(useReset bool) {
 		return func(useReset bool) {
 			n.mu.Lock()
-			n.streamStats.Disconnects++
+			countDisc := !st.disconnected
+			if countDisc {
+				st.disconnected = true
+				n.streamStats.Disconnects++
+			}
+			countReset := useReset && !st.resetRecorded
+			if countReset {
+				st.resetRecorded = true
+				n.streamStats.Resets++
+			}
 			from, to := st.srvAP, st.cliAP
 			if fromCli {
 				from, to = st.cliAP, st.srvAP
 			}
 			if useReset {
-				n.streamStats.Resets++
 				n.recordTraceLocked(TraceEvent{
 					ConnSeq: st.seq,
 					At:      time.Now(),
@@ -178,10 +186,12 @@ func (n *Net) attachStreamHooksLocked(st *activeStream) {
 					Reason:  "disconnect",
 				}, nil)
 			}
-			if st.ln != nil {
+			if st.ln != nil && (countDisc || countReset) {
 				st.ln.mu.Lock()
-				st.ln.stats.Disconnects++
-				if useReset {
+				if countDisc {
+					st.ln.stats.Disconnects++
+				}
+				if countReset {
 					st.ln.stats.Resets++
 				}
 				st.ln.mu.Unlock()

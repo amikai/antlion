@@ -3551,3 +3551,205 @@ func TestStreamListenerSetDeadline(t *testing.T) {
 		wg.Wait()
 	})
 }
+
+func TestNetBothEndpointsDisconnectCountsConnectionOnce(t *testing.T) {
+	dialPair := func(t *testing.T, vnet *wiretest.Net, ln *wiretest.StreamListener) (*wiretest.StreamConn, *wiretest.StreamConn) {
+		t.Helper()
+		srvCh := make(chan *wiretest.StreamConn, 1)
+		errCh := make(chan error, 1)
+		go func() {
+			c, err := ln.Accept()
+			if err != nil {
+				errCh <- err
+				return
+			}
+			srvCh <- c.(*wiretest.StreamConn)
+		}()
+		rawCli, err := vnet.DialContext(t.Context(), "tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatalf("DialContext: %v", err)
+		}
+		select {
+		case err := <-errCh:
+			t.Fatalf("Accept: %v", err)
+			return nil, nil
+		case srv := <-srvCh:
+			return rawCli.(*wiretest.StreamConn), srv
+		}
+	}
+
+	t.Run("BothCleanDisconnect", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(701)
+			defer vnet.Close()
+
+			tb := wiretest.NewTraceBuffer(64)
+			vnet.AddObserver(tb)
+
+			ln := vnet.MustListen("tcp", "127.0.0.1:0")
+			defer ln.Close()
+
+			cli, srv := dialPair(t, vnet, ln)
+			defer cli.Close()
+			defer srv.Close()
+
+			cliAP := netip.MustParseAddrPort(cli.LocalAddr().String())
+			srvAP := netip.MustParseAddrPort(srv.LocalAddr().String())
+
+			if _, err := cli.Write([]byte("abcd")); err != nil {
+				t.Fatalf("cli.Write: %v", err)
+			}
+			if _, err := srv.Write([]byte("wxyz")); err != nil {
+				t.Fatalf("srv.Write: %v", err)
+			}
+
+			cli.CutAfterBytes(wiretest.DirInbound, 2, false)
+			srv.CutAfterBytes(wiretest.DirInbound, 2, false)
+
+			var buf [4]byte
+			if n, err := cli.Read(buf[:]); err != nil || n != 2 || string(buf[:n]) != "wx" {
+				t.Fatalf("cli.Read = (%d, %q, %v), want (2, \"wx\", nil)", n, buf[:n], err)
+			}
+			if n, err := srv.Read(buf[:]); err != nil || n != 2 || string(buf[:n]) != "ab" {
+				t.Fatalf("srv.Read = (%d, %q, %v), want (2, \"ab\", nil)", n, buf[:n], err)
+			}
+
+			st := ln.Stats()
+			if st.Accepted != 1 || st.Disconnects != 1 || st.Resets != 0 {
+				t.Fatalf("ln.Stats() = %+v, want Accepted=1 Disconnects=1 Resets=0", st)
+			}
+			if got := vnet.StreamStats(); got != st {
+				t.Fatalf("vnet.StreamStats() = %+v, want %+v", got, st)
+			}
+
+			var sawCliToSrv, sawSrvToCli bool
+			for _, ev := range tb.Events() {
+				if ev.Kind != wiretest.TraceConnDisconnected {
+					continue
+				}
+				if ev.From == cliAP && ev.To == srvAP {
+					sawCliToSrv = true
+				}
+				if ev.From == srvAP && ev.To == cliAP {
+					sawSrvToCli = true
+				}
+			}
+			if !sawCliToSrv || !sawSrvToCli {
+				t.Fatalf("TraceConnDisconnected events missing per-endpoint coverage: cli->srv=%v srv->cli=%v events=%+v", sawCliToSrv, sawSrvToCli, tb.Events())
+			}
+		})
+	})
+
+	t.Run("CleanThenResetDisconnect", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(702)
+			defer vnet.Close()
+
+			tb := wiretest.NewTraceBuffer(64)
+			vnet.AddObserver(tb)
+
+			ln := vnet.MustListen("tcp", "127.0.0.1:0")
+			defer ln.Close()
+
+			cli, srv := dialPair(t, vnet, ln)
+			defer cli.Close()
+			defer srv.Close()
+
+			cliAP := netip.MustParseAddrPort(cli.LocalAddr().String())
+			srvAP := netip.MustParseAddrPort(srv.LocalAddr().String())
+
+			if _, err := cli.Write([]byte("abcd")); err != nil {
+				t.Fatalf("cli.Write: %v", err)
+			}
+			if _, err := srv.Write([]byte("wxyz")); err != nil {
+				t.Fatalf("srv.Write: %v", err)
+			}
+
+			cli.CutAfterBytes(wiretest.DirInbound, 2, false)
+			srv.CutAfterBytes(wiretest.DirInbound, 2, true)
+
+			var buf [4]byte
+			if n, err := cli.Read(buf[:]); err != nil || n != 2 || string(buf[:n]) != "wx" {
+				t.Fatalf("cli.Read = (%d, %q, %v), want (2, \"wx\", nil)", n, buf[:n], err)
+			}
+			if n, err := srv.Read(buf[:]); err != nil || n != 2 || string(buf[:n]) != "ab" {
+				t.Fatalf("srv.Read = (%d, %q, %v), want (2, \"ab\", nil)", n, buf[:n], err)
+			}
+
+			st := ln.Stats()
+			if st.Accepted != 1 || st.Disconnects != 1 || st.Resets != 1 {
+				t.Fatalf("ln.Stats() = %+v, want Accepted=1 Disconnects=1 Resets=1", st)
+			}
+			if got := vnet.StreamStats(); got != st {
+				t.Fatalf("vnet.StreamStats() = %+v, want %+v", got, st)
+			}
+
+			var sawCliDisc, sawSrvReset bool
+			for _, ev := range tb.Events() {
+				if ev.Kind == wiretest.TraceConnDisconnected && ev.From == cliAP && ev.To == srvAP {
+					sawCliDisc = true
+				}
+				if ev.Kind == wiretest.TraceConnReset && ev.From == srvAP && ev.To == cliAP {
+					sawSrvReset = true
+				}
+			}
+			if !sawCliDisc || !sawSrvReset {
+				t.Fatalf("disconnect trace events missing: cliDisc=%v srvReset=%v events=%+v", sawCliDisc, sawSrvReset, tb.Events())
+			}
+		})
+	})
+
+	t.Run("BothResetDisconnect", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(703)
+			defer vnet.Close()
+
+			tb := wiretest.NewTraceBuffer(64)
+			vnet.AddObserver(tb)
+
+			ln := vnet.MustListen("tcp", "127.0.0.1:0")
+			defer ln.Close()
+
+			cli, srv := dialPair(t, vnet, ln)
+			defer cli.Close()
+			defer srv.Close()
+
+			cliAP := netip.MustParseAddrPort(cli.LocalAddr().String())
+			srvAP := netip.MustParseAddrPort(srv.LocalAddr().String())
+
+			cli.DropNext(wiretest.DirOutbound, wiretest.DropReset)
+			srv.DropNext(wiretest.DirOutbound, wiretest.DropReset)
+
+			if _, err := cli.Write([]byte("a")); !errors.Is(err, wiretest.ErrDisconnected) {
+				t.Fatalf("cli.Write = %v, want ErrDisconnected", err)
+			}
+			if _, err := srv.Write([]byte("b")); !errors.Is(err, wiretest.ErrDisconnected) {
+				t.Fatalf("srv.Write = %v, want ErrDisconnected", err)
+			}
+
+			st := ln.Stats()
+			if st.Accepted != 1 || st.Disconnects != 1 || st.Resets != 1 {
+				t.Fatalf("ln.Stats() = %+v, want Accepted=1 Disconnects=1 Resets=1", st)
+			}
+			if got := vnet.StreamStats(); got != st {
+				t.Fatalf("vnet.StreamStats() = %+v, want %+v", got, st)
+			}
+
+			var sawCliReset, sawSrvReset bool
+			for _, ev := range tb.Events() {
+				if ev.Kind != wiretest.TraceConnReset {
+					continue
+				}
+				if ev.From == cliAP && ev.To == srvAP {
+					sawCliReset = true
+				}
+				if ev.From == srvAP && ev.To == cliAP {
+					sawSrvReset = true
+				}
+			}
+			if !sawCliReset || !sawSrvReset {
+				t.Fatalf("TraceConnReset events missing per-endpoint coverage: cli->srv=%v srv->cli=%v events=%+v", sawCliReset, sawSrvReset, tb.Events())
+			}
+		})
+	})
+}
