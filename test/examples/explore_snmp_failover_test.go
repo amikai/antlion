@@ -16,7 +16,8 @@ import (
 
 const pinnedSNMPFailoverPlan = "udp:10.0.0.10->10.0.1.1:16100@1=drop,udp:10.0.0.10->10.0.1.2:16100@1=drop"
 
-func TestExploreSNMPFailover(t *testing.T) {
+func newSNMPFailoverScenario(t *testing.T, primaryRetries, backupRetries int) func(x *explore.T) {
+	t.Helper()
 	startAgent := func(x *explore.T, vnet *wiretest.Net, addr, sysDescr, sysName string) net.Addr {
 		conn := vnet.MustListenPacket("udp", addr)
 		agent := snmptest.NewUnstartedAgent(x)
@@ -42,46 +43,47 @@ func TestExploreSNMPFailover(t *testing.T) {
 		return cli
 	}
 
-	runScenario := func(t *testing.T, primaryRetries, backupRetries int) func(x *explore.T) {
-		t.Helper()
-		// Pre-initialize GoSNMP outside synctest bubbles (see snmpNewInitializedGoSNMP),
-		// isolated per subtest with fixed Retries.
-		prePrimary := snmpNewInitializedGoSNMP(t, 40*time.Millisecond, primaryRetries)
-		preBackup := snmpNewInitializedGoSNMP(t, 40*time.Millisecond, backupRetries)
-		return func(x *explore.T) {
-			failedOver := x.Goal("failed-over-to-backup")
-			retriedPrimary := x.Goal("retried-on-primary")
+	// Pre-initialize GoSNMP outside synctest bubbles (see snmpNewInitializedGoSNMP),
+	// isolated per subtest with fixed Retries.
+	prePrimary := snmpNewInitializedGoSNMP(t, 40*time.Millisecond, primaryRetries)
+	preBackup := snmpNewInitializedGoSNMP(t, 40*time.Millisecond, backupRetries)
+	return func(x *explore.T) {
+		failedOver := x.Goal("failed-over-to-backup")
+		retriedPrimary := x.Goal("retried-on-primary")
 
-			vnet := wiretest.NewNet(20261231)
-			x.Cleanup(func() { _ = vnet.Close() })
+		vnet := wiretest.NewNet(20261231)
+		x.Cleanup(func() { _ = vnet.Close() })
 
-			primaryAddr := startAgent(x, vnet, "10.0.1.1:16100", "primary-router", "primary-agent")
-			backupAddr := startAgent(x, vnet, "10.0.1.2:16100", "backup-router", "backup-agent")
+		primaryAddr := startAgent(x, vnet, "10.0.1.1:16100", "primary-router", "primary-agent")
+		backupAddr := startAgent(x, vnet, "10.0.1.2:16100", "backup-router", "backup-agent")
 
-			x.HookPackets(vnet, explore.WithPacketServers(primaryAddr, backupAddr))
+		x.HookPackets(vnet, explore.WithPacketServers(primaryAddr, backupAddr))
 
-			primary := bindClient(x, vnet, prePrimary, "10.0.0.10", primaryAddr.String())
-			backup := bindClient(x, vnet, preBackup, "10.0.0.10", backupAddr.String())
+		primary := bindClient(x, vnet, prePrimary, "10.0.0.10", primaryAddr.String())
+		backup := bindClient(x, vnet, preBackup, "10.0.0.10", backupAddr.String())
 
-			val, source, err := snmpQueryFailover(primary, backup, snmpOIDSysName)
-			if err != nil {
-				x.Fatalf("failover query failed (primaryRetries=%d backupRetries=%d): %v", primaryRetries, backupRetries, err)
+		val, source, err := snmpQueryFailover(primary, backup, snmpOIDSysName)
+		if err != nil {
+			x.Fatalf("failover query failed (primaryRetries=%d backupRetries=%d): %v", primaryRetries, backupRetries, err)
+		}
+		if source == "primary" {
+			if string(val) != "primary-agent" {
+				x.Fatalf("primary returned %q, want primary-agent", val)
 			}
-			if source == "primary" {
-				if string(val) != "primary-agent" {
-					x.Fatalf("primary returned %q, want primary-agent", val)
-				}
-				if x.InjectedFaults() > 0 {
-					retriedPrimary.Reach()
-				}
-			} else {
-				failedOver.Reach()
-				if string(val) != "backup-agent" {
-					x.Fatalf("backup returned %q, want backup-agent", val)
-				}
+			if x.InjectedFaults() > 0 {
+				retriedPrimary.Reach()
+			}
+		} else {
+			failedOver.Reach()
+			if string(val) != "backup-agent" {
+				x.Fatalf("backup returned %q, want backup-agent", val)
 			}
 		}
 	}
+}
+
+func TestExploreSNMPFailover(t *testing.T) {
+	runScenario := newSNMPFailoverScenario
 
 	t.Run("FindsMinimalTwoFaultCounterexample", func(t *testing.T) {
 		// With Retries=0 on both primary and backup, the client survives any

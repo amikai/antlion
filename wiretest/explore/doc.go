@@ -9,7 +9,14 @@
 //     minimum-fault counterexample and single-line replay command. [Replay]
 //     executes one named plan in a regression test, and [Check] returns
 //     (*[Report], error) (concrete [*Error]) without failing the outer
-//     [*testing.T].
+//     [testing.TB]. Passing a nil [testing.TB] to [Check] runs in headless
+//     mode (for example inside rapid.MakeFuzz or a standalone CLI).
+//   - Pluggable exploration. [WithChooser] runs one dynamic iteration driven
+//     by an external [Chooser] (serialized across concurrent goroutines), with
+//     [ByteChooser] adapting byte slices from [testing.F]. [WithStrategy]
+//     replaces the default [NewBFSStrategy] with a custom ask-tell [Strategy]
+//     receiving [Outcome] feedback. [WithShrink] runs delta-debugging plan
+//     minimization after a multi-fault failure.
 //   - Per-run handle. Each iteration receives an isolated [*T] implementing
 //     [testing.TB] with buffered logs emitted only on failure, [T.Goal] and
 //     [T.Sometimes] reachability checks, and a wall-clock stall watchdog
