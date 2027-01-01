@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"io"
 	"math"
+	"net"
 	"net/netip"
 	"strings"
 	"testing"
@@ -872,8 +874,8 @@ func TestWriterTCPInterleavedUDPAndLifecycle(t *testing.T) {
 		}
 		got := readTCPChecks(t, buf.Bytes())
 		want := []tcpCheck{
-			{src: srv, dst: cli, flags: flagSYN | flagACK, seq: 1, ack: 1},
-			{src: cli, dst: srv, flags: flagACK, seq: 1, ack: 2},
+			{src: srv, dst: cli, flags: flagSYN | flagACK, seq: 1, ack: 2},
+			{src: cli, dst: srv, flags: flagACK, seq: 2, ack: 2},
 		}
 		if len(got) != len(want) {
 			t.Fatalf("len=%d, want %d: %+v", len(got), len(want), got)
@@ -892,16 +894,348 @@ func TestWriterTCPInterleavedUDPAndLifecycle(t *testing.T) {
 		w.OnEvent(wiretest.TraceEvent{Seq: 2, Kind: wiretest.TraceConnEstablished, From: cli, To: srv}, nil)
 		w.OnEvent(wiretest.TraceEvent{Seq: 3, Kind: wiretest.TraceConnClosed, From: cli, To: srv, Reason: "disconnect"}, nil)
 		w.OnEvent(wiretest.TraceEvent{Seq: 4, Kind: wiretest.TraceConnClosed, From: cli, To: srv, Reason: "closed"}, nil)
-		// After closed deletes the flow, a fresh Established without Dial starts at seq=1, ack=1.
+		// After closed deletes the flow, a fresh Established without Dial starts at seq=1, ack=2.
 		w.OnEvent(wiretest.TraceEvent{Seq: 5, Kind: wiretest.TraceConnEstablished, From: cli, To: srv}, nil)
 		if err := w.Flush(); err != nil {
 			t.Fatal(err)
 		}
 		got := readTCPChecks(t, buf.Bytes())
-		want := tcpCheck{src: srv, dst: cli, flags: flagSYN | flagACK, seq: 1, ack: 1}
+		want := tcpCheck{src: srv, dst: cli, flags: flagSYN | flagACK, seq: 1, ack: 2}
 		if got[len(got)-1] != want {
 			t.Fatalf("last segment = %+v, want %+v", got[len(got)-1], want)
 		}
+	})
+
+	t.Run("accept-before-established", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := pcapng.NewWriter(&buf)
+		w.OnEvent(wiretest.TraceEvent{Seq: 1, Kind: wiretest.TraceConnDialed, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 3, Kind: wiretest.TraceConnAccepted, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 2, Kind: wiretest.TraceConnEstablished, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 4, Kind: wiretest.TraceConnClosed, From: cli, To: srv, Reason: "closed"}, nil)
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		got := readTCPChecks(t, buf.Bytes())
+		want := []tcpCheck{
+			{src: cli, dst: srv, flags: flagSYN, seq: 1, ack: 0},
+			{src: srv, dst: cli, flags: flagSYN | flagACK, seq: 1, ack: 2},
+			{src: cli, dst: srv, flags: flagACK, seq: 2, ack: 2},
+			{src: cli, dst: srv, flags: flagFIN | flagACK, seq: 2, ack: 2},
+		}
+		if len(got) != len(want) {
+			t.Fatalf("len=%d, want %d: %+v", len(got), len(want), got)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("tcp[%d] = %+v, want %+v", i, got[i], want[i])
+			}
+		}
+	})
+
+	t.Run("accept-before-dial-and-established", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := pcapng.NewWriter(&buf)
+		w.OnEvent(wiretest.TraceEvent{Seq: 3, Kind: wiretest.TraceConnAccepted, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 1, Kind: wiretest.TraceConnDialed, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 2, Kind: wiretest.TraceConnEstablished, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 4, Kind: wiretest.TraceConnClosed, From: cli, To: srv, Reason: "closed"}, nil)
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		got := readTCPChecks(t, buf.Bytes())
+		want := []tcpCheck{
+			{src: cli, dst: srv, flags: flagSYN, seq: 1, ack: 0},
+			{src: srv, dst: cli, flags: flagSYN | flagACK, seq: 1, ack: 2},
+			{src: cli, dst: srv, flags: flagACK, seq: 2, ack: 2},
+			{src: cli, dst: srv, flags: flagFIN | flagACK, seq: 2, ack: 2},
+		}
+		if len(got) != len(want) {
+			t.Fatalf("len=%d, want %d: %+v", len(got), len(want), got)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("tcp[%d] = %+v, want %+v", i, got[i], want[i])
+			}
+		}
+	})
+
+	t.Run("closed-before-client-disconnect", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := pcapng.NewWriter(&buf)
+		w.OnEvent(wiretest.TraceEvent{Seq: 1, Kind: wiretest.TraceConnDialed, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 2, Kind: wiretest.TraceConnEstablished, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 3, Kind: wiretest.TraceConnAccepted, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 4, Kind: wiretest.TraceConnClosed, From: cli, To: srv, Reason: "closed"}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 5, Kind: wiretest.TraceConnClosed, From: cli, To: srv, Reason: "disconnect"}, nil)
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		got := readTCPChecks(t, buf.Bytes())
+		want := []tcpCheck{
+			{src: cli, dst: srv, flags: flagSYN, seq: 1, ack: 0},
+			{src: srv, dst: cli, flags: flagSYN | flagACK, seq: 1, ack: 2},
+			{src: cli, dst: srv, flags: flagACK, seq: 2, ack: 2},
+			{src: cli, dst: srv, flags: flagFIN | flagACK, seq: 2, ack: 2},
+			{src: srv, dst: cli, flags: flagFIN | flagACK, seq: 2, ack: 3},
+		}
+		if len(got) != len(want) {
+			t.Fatalf("len=%d, want %d: %+v", len(got), len(want), got)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("tcp[%d] = %+v, want %+v", i, got[i], want[i])
+			}
+		}
+	})
+
+	t.Run("closed-before-server-disconnect", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := pcapng.NewWriter(&buf)
+		w.OnEvent(wiretest.TraceEvent{Seq: 1, Kind: wiretest.TraceConnDialed, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 2, Kind: wiretest.TraceConnEstablished, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 3, Kind: wiretest.TraceConnAccepted, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 4, Kind: wiretest.TraceConnClosed, From: cli, To: srv, Reason: "closed"}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 5, Kind: wiretest.TraceConnClosed, From: srv, To: cli, Reason: "disconnect"}, nil)
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		got := readTCPChecks(t, buf.Bytes())
+		want := []tcpCheck{
+			{src: cli, dst: srv, flags: flagSYN, seq: 1, ack: 0},
+			{src: srv, dst: cli, flags: flagSYN | flagACK, seq: 1, ack: 2},
+			{src: cli, dst: srv, flags: flagACK, seq: 2, ack: 2},
+			{src: cli, dst: srv, flags: flagFIN | flagACK, seq: 2, ack: 2},
+			{src: srv, dst: cli, flags: flagFIN | flagACK, seq: 2, ack: 3},
+		}
+		if len(got) != len(want) {
+			t.Fatalf("len=%d, want %d: %+v", len(got), len(want), got)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("tcp[%d] = %+v, want %+v", i, got[i], want[i])
+			}
+		}
+	})
+
+	t.Run("both-disconnect-then-closed-emits-final-ack", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := pcapng.NewWriter(&buf)
+		w.OnEvent(wiretest.TraceEvent{Seq: 1, Kind: wiretest.TraceConnDialed, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 2, Kind: wiretest.TraceConnEstablished, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 3, Kind: wiretest.TraceConnAccepted, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 4, Kind: wiretest.TraceConnClosed, From: cli, To: srv, Reason: "disconnect"}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 5, Kind: wiretest.TraceConnClosed, From: srv, To: cli, Reason: "disconnect"}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 6, Kind: wiretest.TraceConnClosed, From: cli, To: srv, Reason: "closed"}, nil)
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		got := readTCPChecks(t, buf.Bytes())
+		want := []tcpCheck{
+			{src: cli, dst: srv, flags: flagSYN, seq: 1, ack: 0},
+			{src: srv, dst: cli, flags: flagSYN | flagACK, seq: 1, ack: 2},
+			{src: cli, dst: srv, flags: flagACK, seq: 2, ack: 2},
+			{src: cli, dst: srv, flags: flagFIN | flagACK, seq: 2, ack: 2},
+			{src: srv, dst: cli, flags: flagFIN | flagACK, seq: 2, ack: 3},
+			{src: cli, dst: srv, flags: flagACK, seq: 3, ack: 3},
+		}
+		if len(got) != len(want) {
+			t.Fatalf("len=%d, want %d: %+v", len(got), len(want), got)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("tcp[%d] = %+v, want %+v", i, got[i], want[i])
+			}
+		}
+	})
+}
+
+type pauseObserver struct {
+	kind    wiretest.TraceKind
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (o *pauseObserver) OnEvent(ev wiretest.TraceEvent, _ []byte) {
+	if ev.Kind == o.kind {
+		close(o.entered)
+		<-o.release
+	}
+}
+
+func TestWriterTCPConcurrentAcceptAndLateDisconnect(t *testing.T) {
+	const (
+		flagFIN uint8 = 0x01
+		flagSYN uint8 = 0x02
+		flagACK uint8 = 0x10
+	)
+	type tcpFrame struct {
+		src     netip.AddrPort
+		dst     netip.AddrPort
+		flags   uint8
+		seq     uint32
+		ack     uint32
+		comment string
+	}
+	readFrames := func(t *testing.T, raw []byte) []tcpFrame {
+		t.Helper()
+		var out []tcpFrame
+		for _, blk := range parseBlocks(t, raw)[2:] {
+			capLen := int(binary.LittleEndian.Uint32(blk.body[12:16]))
+			pkt := blk.body[20 : 20+capLen]
+			if pkt[9] != 6 {
+				continue
+			}
+			if !verifyIPv4Checksum(pkt) || !verifyTCPv4Checksum(pkt) {
+				t.Fatalf("invalid IPv4/TCP checksum")
+			}
+			tcp := pkt[20:]
+			opts := parseOptions(t, blk.body[20+((capLen+3)&^3):])
+			out = append(out, tcpFrame{
+				src:     netip.AddrPortFrom(netip.AddrFrom4([4]byte(pkt[12:16])), binary.BigEndian.Uint16(tcp[0:2])),
+				dst:     netip.AddrPortFrom(netip.AddrFrom4([4]byte(pkt[16:20])), binary.BigEndian.Uint16(tcp[2:4])),
+				flags:   tcp[13],
+				seq:     binary.BigEndian.Uint32(tcp[4:8]),
+				ack:     binary.BigEndian.Uint32(tcp[8:12]),
+				comment: string(opts[1]),
+			})
+		}
+		return out
+	}
+
+	t.Run("concurrent-accept-overtaking-established", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(1)
+			defer vnet.Close()
+
+			pause := &pauseObserver{
+				kind:    wiretest.TraceConnEstablished,
+				entered: make(chan struct{}),
+				release: make(chan struct{}),
+			}
+			detachPause := vnet.AddObserver(pause)
+			defer detachPause()
+
+			var buf bytes.Buffer
+			w := pcapng.NewWriter(&buf)
+			detachW := vnet.AddObserver(w)
+			defer detachW()
+
+			ln := vnet.MustListen("tcp", "10.0.0.1:8080")
+			defer ln.Close()
+
+			type dialRes struct {
+				conn net.Conn
+				err  error
+			}
+			dialDone := make(chan dialRes, 1)
+			go func() {
+				c, err := vnet.Dial("tcp", "10.0.0.1:8080")
+				dialDone <- dialRes{conn: c, err: err}
+			}()
+
+			<-pause.entered
+			srv, err := ln.Accept()
+			if err != nil {
+				close(pause.release)
+				t.Fatalf("Accept: %v", err)
+			}
+			close(pause.release)
+
+			dr := <-dialDone
+			if dr.err != nil {
+				t.Fatalf("Dial: %v", dr.err)
+			}
+			cli := dr.conn
+			_ = cli.Close()
+			_ = srv.Close()
+
+			if err := w.Flush(); err != nil {
+				t.Fatalf("Flush: %v", err)
+			}
+
+			cliAP := netip.MustParseAddrPort(cli.LocalAddr().String())
+			srvAP := netip.MustParseAddrPort(srv.LocalAddr().String())
+			got := readFrames(t, buf.Bytes())
+			want := []tcpFrame{
+				{src: cliAP, dst: srvAP, flags: flagSYN, seq: 1, ack: 0},
+				{src: srvAP, dst: cliAP, flags: flagSYN | flagACK, seq: 1, ack: 2},
+				{src: cliAP, dst: srvAP, flags: flagACK, seq: 2, ack: 2},
+				{src: cliAP, dst: srvAP, flags: flagFIN | flagACK, seq: 2, ack: 2},
+			}
+			if len(got) != len(want) {
+				t.Fatalf("frames len=%d, want %d: %+v", len(got), len(want), got)
+			}
+			for i := range want {
+				g := got[i]
+				g.comment = ""
+				if g != want[i] {
+					t.Errorf("frame[%d] = %+v (comment=%q), want %+v", i, g, got[i].comment, want[i])
+				}
+			}
+		})
+	})
+
+	t.Run("late-disconnect-after-closed-via-cut-after-bytes", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(1)
+			defer vnet.Close()
+
+			var buf bytes.Buffer
+			w := pcapng.NewWriter(&buf)
+			detach := vnet.AddObserver(w)
+			defer detach()
+
+			ln := vnet.MustListen("tcp", "10.0.0.1:8080")
+			defer ln.Close()
+
+			cli, err := vnet.Dial("tcp", "10.0.0.1:8080")
+			if err != nil {
+				t.Fatalf("Dial: %v", err)
+			}
+			srv, err := ln.Accept()
+			if err != nil {
+				t.Fatalf("Accept: %v", err)
+			}
+
+			cli.(*wiretest.StreamConn).CutAfterBytes(wiretest.DirInbound, 1, false)
+			if _, err := srv.Write([]byte{'x'}); err != nil {
+				t.Fatalf("srv.Write: %v", err)
+			}
+			if err := srv.Close(); err != nil {
+				t.Fatalf("srv.Close: %v", err)
+			}
+			var one [1]byte
+			if _, err := io.ReadFull(cli, one[:]); err != nil {
+				t.Fatalf("cli ReadFull: %v", err)
+			}
+			_ = cli.Close()
+
+			if err := w.Flush(); err != nil {
+				t.Fatalf("Flush: %v", err)
+			}
+
+			cliAP := netip.MustParseAddrPort(cli.LocalAddr().String())
+			srvAP := netip.MustParseAddrPort(srv.LocalAddr().String())
+			got := readFrames(t, buf.Bytes())
+			want := []tcpFrame{
+				{src: cliAP, dst: srvAP, flags: flagSYN, seq: 1, ack: 0},
+				{src: srvAP, dst: cliAP, flags: flagSYN | flagACK, seq: 1, ack: 2},
+				{src: cliAP, dst: srvAP, flags: flagACK, seq: 2, ack: 2},
+				{src: cliAP, dst: srvAP, flags: flagFIN | flagACK, seq: 2, ack: 2},
+				{src: srvAP, dst: cliAP, flags: flagFIN | flagACK, seq: 2, ack: 3},
+			}
+			if len(got) != len(want) {
+				t.Fatalf("frames len=%d, want %d: %+v", len(got), len(want), got)
+			}
+			for i := range want {
+				g := got[i]
+				g.comment = ""
+				if g != want[i] {
+					t.Errorf("frame[%d] = %+v (comment=%q), want %+v", i, g, got[i].comment, want[i])
+				}
+			}
+		})
 	})
 }
 
