@@ -1,5 +1,7 @@
 package explore
 
+import "bytes"
+
 // ChoicePoint describes one fault decision point evaluated during an iteration.
 type ChoicePoint struct {
 	// Site is the fault site key (for example, "op:write" or "udp:10.0.0.2->10.0.0.1:9000").
@@ -42,6 +44,7 @@ func WithChooser(c Chooser) Option {
 // selects cp.Actions[int(actionByte)%len(cp.Actions)] on the next point. When
 // fewer than 2 bytes remain, all subsequent points pass.
 func ByteChooser(data []byte) Chooser {
+	data = bytes.Clone(data)
 	pos := 0
 	hasPending := false
 	skip := 0

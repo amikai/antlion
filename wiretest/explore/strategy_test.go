@@ -186,6 +186,88 @@ func TestCustomStrategyContractAndMaxPlans(t *testing.T) {
 			t.Fatalf("report = %+v, want Truncated=true Runs=3 FaultPlans=2", rep)
 		}
 	})
+
+	t.Run("repeated_empty_baseline_bounded_by_max_plans", func(t *testing.T) {
+		st := &sliceStrategy{
+			attempts: []explore.Attempt{
+				{},
+				{},
+				{},
+				{},
+				{},
+			},
+		}
+		rep, err := explore.Check(t, func(x *explore.T) {
+			_ = x.Fault("op:a")
+		}, explore.WithStrategy(st), explore.WithMaxPlans(2))
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if !rep.Truncated || rep.Runs != 3 {
+			t.Fatalf("report = %+v, want Truncated=true Runs=3 (1 baseline + 2 repeated)", rep)
+		}
+	})
+
+	t.Run("custom_chooser_strategy_zero_faults_reports_no_faults", func(t *testing.T) {
+		st := &sliceStrategy{
+			attempts: []explore.Attempt{
+				{Chooser: func(explore.ChoicePoint) string { return "" }},
+			},
+		}
+		_, err := explore.Check(t, func(*explore.T) {}, explore.WithStrategy(st))
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 || expErr.Failures[0].Kind != explore.FailureNoFaults {
+			t.Fatalf("err = %v, want FailureNoFaults", err)
+		}
+	})
+}
+
+func TestBFSStrategySyncsMaxFaults(t *testing.T) {
+	t.Run("k0_does_not_fail_with_no_faults", func(t *testing.T) {
+		rep, err := explore.Check(t, func(*explore.T) {}, explore.WithStrategy(explore.NewBFSStrategy(0)))
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if rep.Runs != 1 || rep.FaultPlans != 0 {
+			t.Fatalf("report = %+v, want Runs=1 FaultPlans=0", rep)
+		}
+	})
+
+	t.Run("k1_does_not_set_per_site_capped", func(t *testing.T) {
+		rep, err := explore.Check(t, func(x *explore.T) {
+			// Only exceed MaxPerSite=2 on the 1-fault plan (via retries after fault).
+			if x.Fault("op:a") {
+				for range 3 {
+					_ = x.Fault("op:a")
+				}
+			}
+		}, explore.WithStrategy(explore.NewBFSStrategy(1)), explore.WithMaxPerSite(2))
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if rep.PerSiteCapped {
+			t.Fatalf("PerSiteCapped = true, want false for NewBFSStrategy(1)")
+		}
+	})
+
+	t.Run("k3_sets_per_site_capped_on_2_fault_plan", func(t *testing.T) {
+		rep, err := explore.Check(t, func(x *explore.T) {
+			// Only exceed MaxPerSite=2 on a 2-fault plan (both op:a and op:b faulted).
+			a := x.Fault("op:a")
+			b := x.Fault("op:b")
+			if a && b {
+				for range 2 {
+					_ = x.Fault("op:a")
+				}
+			}
+		}, explore.WithStrategy(explore.NewBFSStrategy(3)), explore.WithMaxPerSite(2))
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if !rep.PerSiteCapped {
+			t.Fatalf("PerSiteCapped = false, want true for NewBFSStrategy(3)")
+		}
+	})
 }
 
 func TestWithShrinkMinimizesPlanAndRespectsGuards(t *testing.T) {

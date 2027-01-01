@@ -36,7 +36,9 @@ type Outcome struct {
 	FaultPoints uint64
 	// PerSiteCapped reports whether MaxPerSite omitted at least one site occurrence.
 	PerSiteCapped bool
-	// Observed lists decision points visited within MaxPerSite in evaluation order.
+	// Observed lists decision points visited within MaxPerSite in evaluation
+	// order. Deferred points such as TransferDropSilent are appended at
+	// commit time rather than when first chosen.
 	Observed []ObservedPoint
 	// Trace lists recent pass and injected fault points for the iteration.
 	Trace []PointEvent

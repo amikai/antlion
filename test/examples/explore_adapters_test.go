@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"runtime"
 	"slices"
 	"strconv"
@@ -91,9 +92,11 @@ func homunChooser(ht *homun.T) explore.Chooser {
 
 // Adapter 3: github.com/c-bata/goptuna Ask-Tell Strategy.
 type goptunaStrategy struct {
-	study     *goptuna.Study
-	trialID   int
-	seenNovel map[string]bool
+	study    *goptuna.Study
+	primed   bool
+	hasTrial bool
+	trialID  int
+	known    map[string][]string
 }
 
 func newGoptunaStrategy(seed int64) (*goptunaStrategy, error) {
@@ -103,34 +106,71 @@ func newGoptunaStrategy(seed int64) (*goptunaStrategy, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &goptunaStrategy{study: study, seenNovel: make(map[string]bool)}, nil
+	return &goptunaStrategy{study: study, known: make(map[string][]string)}, nil
 }
 
 func (s *goptunaStrategy) Next() (explore.Attempt, bool) {
+	if !s.primed {
+		s.primed = true
+		s.hasTrial = false
+		return explore.Attempt{}, true
+	}
 	id, err := s.study.Storage.CreateNewTrial(s.study.ID)
 	if err != nil {
 		return explore.Attempt{}, false
 	}
+	s.hasTrial = true
 	s.trialID = id
 	trial := &goptuna.Trial{Study: s.study, ID: id}
+	// Pre-suggest known sites in sorted order so concurrent goroutine scheduling
+	// never scrambles TPE's PRNG stream across trials.
+	decisions := make(map[string]string, len(s.known))
+	for _, key := range slices.Sorted(maps.Keys(s.known)) {
+		decisions[key] = suggestAction(trial, key, s.known[key])
+	}
 	return explore.Attempt{Chooser: func(cp explore.ChoicePoint) string {
-		if pick, err := trial.SuggestCategorical(fmt.Sprintf("%s@%d", cp.Site, cp.At), append([]string{"pass"}, cp.Actions...)); err == nil && pick != "pass" {
+		key := fmt.Sprintf("%s@%d", cp.Site, cp.At)
+		if _, ok := s.known[key]; !ok {
+			s.known[key] = slices.Clone(cp.Actions)
+		}
+		if pick, ok := decisions[key]; ok {
 			return pick
 		}
-		return ""
+		pick := suggestAction(trial, key, cp.Actions)
+		decisions[key] = pick
+		return pick
 	}}, true
 }
 
+// suggestAction uses SuggestUniform because goptuna@v0.9.0 ignores its seeded
+// RNG for CategoricalDistribution startup trials and evaluates small
+// categorical domains with deterministic argmax post-startup.
+func suggestAction(trial *goptuna.Trial, key string, actions []string) string {
+	v, err := trial.SuggestUniform(key, 0, float64(len(actions)+1))
+	if err != nil {
+		return ""
+	}
+	idx := int(v)
+	if idx <= 0 || idx > len(actions) {
+		return ""
+	}
+	return actions[idx-1]
+}
+
 func (s *goptunaStrategy) Observe(out explore.Outcome) {
-	score := float64(len(out.ReachedGoals)) * 10
+	for _, pt := range out.Observed {
+		key := fmt.Sprintf("%s@%d", pt.Site, pt.At)
+		if _, ok := s.known[key]; !ok {
+			s.known[key] = slices.Clone(pt.Actions)
+		}
+	}
+	if !s.hasTrial {
+		return
+	}
+	s.hasTrial = false
+	score := float64(len(out.ReachedGoals))*10 + float64(out.Plan.Len())
 	if out.Failed {
 		score += 1000
-	}
-	for _, pt := range out.Observed {
-		if k := fmt.Sprintf("%s@%d=%s", pt.Site, pt.At, pt.Action); !s.seenNovel[k] {
-			s.seenNovel[k] = true
-			score++
-		}
 	}
 	_ = s.study.Storage.SetTrialValue(s.trialID, score)
 	_ = s.study.Storage.SetTrialState(s.trialID, goptuna.TrialStateComplete)
@@ -139,6 +179,7 @@ func (s *goptunaStrategy) Observe(out explore.Outcome) {
 // Adapter 4: github.com/alextanhongpin/go-bandit UCB1 Strategy.
 type banditStrategy struct {
 	maxFaults        int
+	primed           bool
 	steps            []explore.Step
 	counts, lastArms []int
 	rewards          []float64
@@ -146,7 +187,12 @@ type banditStrategy struct {
 }
 
 func (s *banditStrategy) Next() (explore.Attempt, bool) {
-	if s.lastArms = nil; len(s.steps) == 0 || s.maxFaults == 0 {
+	s.lastArms = nil
+	if len(s.steps) == 0 || s.maxFaults == 0 {
+		if s.primed {
+			return explore.Attempt{}, false
+		}
+		s.primed = true
 		return explore.Attempt{}, true
 	}
 	c, r, chosen := slices.Clone(s.counts), slices.Clone(s.rewards), make([]explore.Step, 0, s.maxFaults)
@@ -162,15 +208,18 @@ func (s *banditStrategy) Next() (explore.Attempt, bool) {
 }
 
 func (s *banditStrategy) Observe(out explore.Outcome) {
-	sig, reward := "", float64(len(out.ReachedGoals))
+	reward := float64(len(out.ReachedGoals))
+	toks := make([]string, 0, len(out.Observed))
 	for _, pt := range out.Observed {
-		sig += fmt.Sprintf("%s@%d=%s;", pt.Site, pt.At, pt.Action)
+		toks = append(toks, fmt.Sprintf("%s@%d=%s", pt.Site, pt.At, pt.Action))
 		for _, act := range pt.Actions {
 			if st := (explore.Step{Site: pt.Site, At: pt.At, Action: act}); !slices.Contains(s.steps, st) {
 				s.steps, s.counts, s.rewards = append(s.steps, st), append(s.counts, 0), append(s.rewards, 0)
 			}
 		}
 	}
+	slices.Sort(toks)
+	sig := strings.Join(toks, ";")
 	if out.Failed {
 		reward = 10
 	} else if !s.seenSig[sig] {
@@ -360,7 +409,7 @@ func TestExploreAdapterGoptuna(t *testing.T) {
 
 	_, err = explore.Check(t, deepConcurrentQuorumScenario,
 		explore.WithStrategy(strat),
-		explore.WithMaxFaults(5),
+		explore.WithMaxFaults(6),
 		explore.WithMaxPlans(80),
 		explore.WithShrink(),
 	)

@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,6 +36,30 @@ func TestChooserAndTBGuardsPanic(t *testing.T) {
 	mustPanic(t, "Replay(nil)", func() {
 		explore.Replay(nil, "none", func(*explore.T) {})
 	})
+	mustPanic(t, "Run((*testing.T)(nil))", func() {
+		explore.Run((*testing.T)(nil), func(*explore.T) {})
+	})
+	mustPanic(t, "Replay((*testing.T)(nil))", func() {
+		explore.Replay((*testing.T)(nil), "none", func(*explore.T) {})
+	})
+	for _, tc := range []struct {
+		name string
+		opts []explore.Option
+	}{
+		{name: "static", opts: []explore.Option{explore.WithMaxFaults(0)}},
+		{name: "chooser", opts: []explore.Option{explore.WithChooser(func(explore.ChoicePoint) string { return "" })}},
+	} {
+		_, err := explore.Check(t, func(x *explore.T) {
+			op := x.BeginOp("op:order")
+			_ = op.FailAfter()
+			_ = op.FailBefore()
+		}, tc.opts...)
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 || expErr.Failures[0].Kind != explore.FailurePanic ||
+			!strings.Contains(expErr.Failures[0].Message, "OpScope.FailBefore called after FailAfter") {
+			t.Fatalf("OpScope.FailBefore after FailAfter (%s): err = %v, want FailurePanic", tc.name, err)
+		}
+	}
 	mustPanic(t, "Chooser invalid action", func() {
 		_, _ = explore.Check(t, func(x *explore.T) {
 			_ = x.Point("op:a", "fail")
@@ -574,16 +597,24 @@ func TestHeadlessCheckAndBenchmarkTB(t *testing.T) {
 	}
 	subDir := t.TempDir()
 
-	for _, realTime := range []bool{false, true} {
-		name := "synctest"
+	for _, tc := range []struct {
+		name     string
+		tb       testing.TB
+		realTime bool
+	}{
+		{name: "headless_synctest", tb: nil, realTime: false},
+		{name: "headless_realtime", tb: nil, realTime: true},
+		{name: "typed_nil_synctest", tb: (*testing.T)(nil), realTime: false},
+		{name: "typed_nil_realtime", tb: (*testing.T)(nil), realTime: true},
+	} {
 		opts := []explore.Option{explore.WithAllowNoFaults()}
-		if realTime {
-			name = "realtime"
+		if tc.realTime {
 			opts = append(opts, explore.WithRealTime())
 		}
-		t.Run("headless_"+name, func(t *testing.T) {
-			var tempDir, artifactDir string
-			rep, err := explore.Check(nil, func(x *explore.T) {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotName, tempDir, artifactDir string
+			rep, err := explore.Check(tc.tb, func(x *explore.T) {
+				gotName = x.Name()
 				tempDir = x.TempDir()
 				artifactDir = x.ArtifactDir()
 				if err := os.WriteFile(filepath.Join(artifactDir, "out.txt"), []byte("ok"), 0o644); err != nil {
@@ -597,6 +628,9 @@ func TestHeadlessCheckAndBenchmarkTB(t *testing.T) {
 			}, opts...)
 			if err != nil {
 				t.Fatalf("headless Check: %v", err)
+			}
+			if gotName != "headless/run#0[none]" {
+				t.Fatalf("x.Name() = %q, want headless/run#0[none]", gotName)
 			}
 			if rep.Sometimes["reached-headless"].TrueCount == 0 || rep.Sometimes["always-true"].TrueCount == 0 {
 				t.Fatalf("sometimes = %+v, want both reached", rep.Sometimes)
@@ -691,6 +725,18 @@ func TestByteChooserEncoding(t *testing.T) {
 			t.Fatalf("idx %d = %q, want %q (all=%v)", i, got, want, res)
 		}
 	}
+	buf := []byte{0, 0, 1, 1}
+	ch := explore.ByteChooser(buf)
+	buf[0], buf[1], buf[2], buf[3] = 9, 1, 9, 0
+	if got := ch(explore.ChoicePoint{Site: "op:s", At: 1, Actions: []string{"a", "b"}}); got != "a" {
+		t.Fatalf("cloned chooser[0] = %q, want a", got)
+	}
+	if got := ch(explore.ChoicePoint{Site: "op:s", At: 2, Actions: []string{"a", "b"}}); got != "" {
+		t.Fatalf("cloned chooser[1] = %q, want pass", got)
+	}
+	if got := ch(explore.ChoicePoint{Site: "op:s", At: 3, Actions: []string{"a", "b"}}); got != "b" {
+		t.Fatalf("cloned chooser[2] = %q, want b", got)
+	}
 }
 
 func FuzzByteChooser(f *testing.F) {
@@ -699,7 +745,6 @@ func FuzzByteChooser(f *testing.F) {
 	f.Add([]byte{1, 0, 2, 1})
 	f.Add([]byte{0, 0, 0, 1, 0, 0})
 
-	var found atomic.Bool
 	f.Fuzz(func(t *testing.T, data []byte) {
 		scenario := func(x *explore.T) {
 			f1 := x.Point("op:step", "a", "b")
@@ -725,7 +770,6 @@ func FuzzByteChooser(f *testing.F) {
 			if !errors.As(repErr, &repExpErr) || repExpErr.Failures[0].Kind != explore.FailureAssertion {
 				t.Fatalf("replay failed to reproduce: %v", repErr)
 			}
-			found.Store(true)
 		}
 	})
 }

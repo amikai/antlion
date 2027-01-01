@@ -3,6 +3,7 @@ package explore
 import (
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -53,6 +54,7 @@ const (
 
 type config struct {
 	maxFaults       int
+	hasMaxFaults    bool
 	maxPerSite      uint64
 	maxPlans        int
 	replayMode      replayKind
@@ -92,7 +94,10 @@ func WithMaxFaults(n int) Option {
 	if n < 0 {
 		panic("explore: negative MaxFaults")
 	}
-	return Option{apply: func(c *config) { c.maxFaults = n }}
+	return Option{apply: func(c *config) {
+		c.maxFaults = n
+		c.hasMaxFaults = true
+	}}
 }
 
 // WithMaxPerSite caps discovered occurrences per site key in one run (default 3;
@@ -177,7 +182,8 @@ func WithSometimes(names ...string) Option {
 }
 
 // WithAssertSometimesOnReplay enforces registered [T.Sometimes] and [T.Goal]
-// checks during single-plan replay in addition to full exploration.
+// checks during single-plan replay and single-run [WithChooser] mode in
+// addition to full exploration.
 func WithAssertSometimesOnReplay() Option {
 	return Option{apply: func(c *config) { c.assertSometimes = true }}
 }
@@ -189,6 +195,17 @@ func WithKeepGoing(maxFailures int) Option {
 		c.keepGoing = true
 		c.maxFailures = maxFailures
 	}}
+}
+
+func normalizeTB(t testing.TB) testing.TB {
+	if t == nil {
+		return nil
+	}
+	rv := reflect.ValueOf(t)
+	if rv.Kind() == reflect.Pointer && rv.IsNil() {
+		return nil
+	}
+	return t
 }
 
 // Run systematically runs fn across bounded fault plans (or replays one
@@ -209,6 +226,7 @@ func WithKeepGoing(maxFailures int) Option {
 // bubble ([WithStallTimeout], [StallEnvVar], [T.Heartbeat], [T.OnStall]) and
 // fails stalled iterations with [FailureStall] and bubble goroutine stacks.
 func Run(t testing.TB, fn func(x *T), opts ...Option) *Report {
+	t = normalizeTB(t)
 	if t == nil {
 		panic("explore: nil testing.TB")
 	}
@@ -230,6 +248,7 @@ func Run(t testing.TB, fn func(x *T), opts ...Option) *Report {
 // fn fails, plan is invalid, or any step in plan goes unfired during a passing
 // run. Replay overrides [ReplayEnvVar].
 func Replay(t testing.TB, plan string, fn func(x *T), opts ...Option) *Report {
+	t = normalizeTB(t)
 	if t == nil {
 		panic("explore: nil testing.TB")
 	}
@@ -260,6 +279,7 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 	if fn == nil {
 		panic("explore: nil scenario callback")
 	}
+	t = normalizeTB(t)
 	outerName := ""
 	if t != nil {
 		outerName = t.Name()
@@ -431,10 +451,14 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 	strat := cfg.strategy
 	if strat == nil {
 		strat = NewBFSStrategy(cfg.maxFaults)
+	} else if bfs, ok := strat.(*bfsStrategy); ok && !cfg.hasMaxFaults {
+		cfg.maxFaults = bfs.pl.maxFaults
 	}
 	var sawBaseline bool
 	var baselineFaultPoints uint64
 	var baselineSkipped bool
+	var nonSkippedRuns int
+	var totalFaultPoints uint64
 	executedNonBaseline := 0
 	failedPlans := 0
 
@@ -443,7 +467,7 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 		if !ok {
 			break
 		}
-		isNonBaseline := attempt.Chooser != nil || !attempt.Plan.IsBaseline()
+		isNonBaseline := attempt.Chooser != nil || !attempt.Plan.IsBaseline() || sawBaseline
 		if isNonBaseline && cfg.maxPlans > 0 && executedNonBaseline >= cfg.maxPlans {
 			rep.Truncated = true
 			break
@@ -462,6 +486,10 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 			sawBaseline = true
 			baselineFaultPoints = res.faultPoints
 			baselineSkipped = res.skipped
+		}
+		if !res.skipped {
+			nonSkippedRuns++
+			totalFaultPoints += res.faultPoints
 		}
 		if res.perSiteCapped {
 			rep.PerSiteCapped = true
@@ -519,10 +547,16 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 	}
 
 	if len(failures) == 0 {
-		if sawBaseline && !baselineSkipped && cfg.maxFaults > 0 && !cfg.allowNoFaults && baselineFaultPoints == 0 && rep.DiscoveredPlans == 0 && rep.FaultPlans == 0 {
+		noFaultsBaseline := sawBaseline && !baselineSkipped && baselineFaultPoints == 0
+		noFaultsCustom := !sawBaseline && nonSkippedRuns > 0 && totalFaultPoints == 0
+		if (noFaultsBaseline || noFaultsCustom) && cfg.maxFaults > 0 && !cfg.allowNoFaults && rep.DiscoveredPlans == 0 && rep.FaultPlans == 0 {
+			msg := "baseline run reached 0 fault sites while MaxFaults > 0 (attach explorer hooks or pass WithAllowNoFaults)"
+			if !sawBaseline {
+				msg = "strategy runs reached 0 fault sites while MaxFaults > 0 (attach explorer hooks or pass WithAllowNoFaults)"
+			}
 			failures = append(failures, Failure{
 				Kind:    FailureNoFaults,
-				Message: "baseline run reached 0 fault sites while MaxFaults > 0 (attach explorer hooks or pass WithAllowNoFaults)",
+				Message: msg,
 				File:    entryFrame.File,
 				Line:    entryFrame.Line,
 			})

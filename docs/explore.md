@@ -58,7 +58,7 @@ In [`TestExploreSNMPFailover`](../test/examples/explore_snmp_failover_test.go), 
 
 ```text
 explore: TestExploreSNMPFailover/FindsMinimalTwoFaultCounterexample failed on run 3 [assertion] (plan: udp:10.0.0.10->10.0.1.1:16100@1=drop,udp:10.0.0.10->10.0.1.2:16100@1=drop)
-  assertion failed at explore_snmp_failover_test.go:70: failover query failed (primaryRetries=0 backupRetries=0): request timeout (after 0 retries): max retries exceeded
+  assertion failed at explore_snmp_failover_test.go:67: failover query failed (primaryRetries=0 backupRetries=0): request timeout (after 0 retries): max retries exceeded
   injected faults (2/2 fired):
     [1] t=+0s udp:10.0.0.10->10.0.1.1:16100@1=drop at marshal.go:277 (github.com/gosnmp/gosnmp.(*GoSNMP).sendOneRequest)
     [2] t=+40ms udp:10.0.0.10->10.0.1.2:16100@1=drop at marshal.go:277 (github.com/gosnmp/gosnmp.(*GoSNMP).sendOneRequest)

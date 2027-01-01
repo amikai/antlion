@@ -145,6 +145,10 @@ func (o *OpScope) FailBefore() bool {
 		defer iter.chooserMu.Unlock()
 
 		iter.mu.Lock()
+		if o.afterCalled {
+			iter.mu.Unlock()
+			panic("explore: OpScope.FailBefore called after FailAfter")
+		}
 		if o.beforeCalled {
 			iter.mu.Unlock()
 			panic("explore: OpScope.FailBefore called more than once")
@@ -171,6 +175,10 @@ func (o *OpScope) FailBefore() bool {
 	}
 
 	iter.mu.Lock()
+	if o.afterCalled {
+		iter.mu.Unlock()
+		panic("explore: OpScope.FailBefore called after FailAfter")
+	}
 	if o.beforeCalled {
 		iter.mu.Unlock()
 		panic("explore: OpScope.FailBefore called more than once")
