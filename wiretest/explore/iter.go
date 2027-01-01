@@ -89,17 +89,13 @@ type chooserContractPanic struct {
 
 func newIterState(runIdx int, plan Plan, chooser Chooser, isReplay bool, cfg *config) *iterState {
 	var targets map[stepTarget]string
-	var chooserMu lock.ChanMutex
 	if chooser == nil {
 		targets = make(map[stepTarget]string, len(plan.steps))
 		for _, s := range plan.steps {
 			targets[stepTarget{site: s.Site, at: s.At}] = s.Action
 		}
-	} else {
-		chooserMu = lock.NewChanMutex()
 	}
 	return &iterState{
-		chooserMu:  chooserMu,
 		chooser:    chooser,
 		runIdx:     runIdx,
 		plan:       plan,
@@ -393,6 +389,9 @@ func executeIteration(
 	var contractPanic atomic.Pointer[string]
 
 	runBody := func(tb testing.TB, parentCtx context.Context) {
+		if chooser != nil {
+			iter.chooserMu = lock.NewChanMutex()
+		}
 		iter.mu.Lock()
 		iter.startTime = time.Now()
 		iter.mu.Unlock()
@@ -525,6 +524,7 @@ func executeIteration(
 			if !doneClosed {
 				iter.finishHostState(hostGuard)
 				return iterResult{
+					plan:             stallFail.Plan,
 					failures:         []Failure{stallFail},
 					injected:         stallFail.Injected,
 					trace:            stallFail.Trace,

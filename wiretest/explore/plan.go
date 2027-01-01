@@ -301,28 +301,22 @@ type oneFaultRecord struct {
 
 type planner struct {
 	maxFaults       int
-	maxPerSite      uint64
-	maxPlans        int
 	buckets         [][]Plan
 	heads           []int
 	seen            map[string]bool
 	discoveredPlans int
-	executedFaults  int
-	truncated       bool
 	oneFaultRuns    []oneFaultRecord
 }
 
-func newPlanner(maxFaults int, maxPerSite uint64, maxPlans int) *planner {
+func newPlanner(maxFaults int) *planner {
 	buckets := make([][]Plan, maxFaults+1)
 	heads := make([]int, maxFaults+1)
 	buckets[0] = []Plan{{}}
 	return &planner{
-		maxFaults:  maxFaults,
-		maxPerSite: maxPerSite,
-		maxPlans:   maxPlans,
-		buckets:    buckets,
-		heads:      heads,
-		seen:       map[string]bool{"none": true},
+		maxFaults: maxFaults,
+		buckets:   buckets,
+		heads:     heads,
+		seen:      map[string]bool{"none": true},
 	}
 }
 
@@ -331,15 +325,8 @@ func (p *planner) next() (Plan, bool) {
 		if p.heads[d] >= len(p.buckets[d]) {
 			continue
 		}
-		if d > 0 && p.maxPlans > 0 && p.executedFaults >= p.maxPlans {
-			p.truncated = true
-			return Plan{}, false
-		}
 		plan := p.buckets[d][p.heads[d]]
 		p.heads[d]++
-		if d > 0 {
-			p.executedFaults++
-		}
 		return plan, true
 	}
 	return Plan{}, false
@@ -357,45 +344,6 @@ func (p *planner) enqueue(plan Plan) {
 	p.seen[key] = true
 	p.discoveredPlans++
 	p.buckets[d] = append(p.buckets[d], plan)
-}
-
-func (p *planner) recordObserved(plan Plan, observed []ObservedPoint) {
-	k := plan.Len()
-	if k >= p.maxFaults {
-		return
-	}
-	var discovered []Step
-	var preFirst []Step
-	var preFirstSeen map[Step]bool
-	injectedCount := 0
-	for _, pt := range observed {
-		if pt.Action != "" {
-			injectedCount++
-			continue
-		}
-		if injectedCount == 0 && k == 1 && p.maxFaults >= 2 {
-			if preFirstSeen == nil {
-				preFirstSeen = make(map[Step]bool)
-			}
-			for _, act := range pt.Actions {
-				step := Step{Site: pt.Site, At: pt.At, Action: act}
-				if !preFirstSeen[step] {
-					preFirstSeen[step] = true
-					preFirst = append(preFirst, step)
-				}
-			}
-		}
-		if injectedCount == k {
-			for _, act := range pt.Actions {
-				discovered = append(discovered, Step{
-					Site:   pt.Site,
-					At:     pt.At,
-					Action: act,
-				})
-			}
-		}
-	}
-	p.recordCompleted(plan, discovered, preFirst)
 }
 
 func (p *planner) recordCompleted(plan Plan, discovered []Step, preFirst []Step) {

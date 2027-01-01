@@ -19,12 +19,16 @@ type ChoicePoint struct {
 type Chooser func(cp ChoicePoint) string
 
 // WithChooser executes a single iteration driven by c unless overridden by
-// [WithReplay], [WithReplayPlan], or [ReplayEnvVar]. It panics if c is nil.
+// [WithReplay], [WithReplayPlan], or [ReplayEnvVar]. It panics if c is nil or
+// combined with [WithStrategy].
 func WithChooser(c Chooser) Option {
 	if c == nil {
 		panic("explore: nil Chooser")
 	}
 	return Option{apply: func(cfg *config) {
+		if cfg.exploreMode == exploreStrategy {
+			panic("explore: WithChooser and WithStrategy are mutually exclusive")
+		}
 		cfg.exploreMode = exploreChooser
 		cfg.chooser = c
 	}}

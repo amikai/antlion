@@ -1,0 +1,362 @@
+package explore_test
+
+import (
+	"errors"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/amikai/antlion/internal/leaktest"
+	"github.com/amikai/antlion/wiretest/explore"
+)
+
+type sliceStrategy struct {
+	attempts []explore.Attempt
+	idx      int
+	outcomes []explore.Outcome
+}
+
+func (s *sliceStrategy) Next() (explore.Attempt, bool) {
+	if s.idx >= len(s.attempts) {
+		return explore.Attempt{}, false
+	}
+	a := s.attempts[s.idx]
+	s.idx++
+	return a, true
+}
+
+func (s *sliceStrategy) Observe(out explore.Outcome) {
+	s.outcomes = append(s.outcomes, out)
+}
+
+func TestStrategyGuardsAndPrecedence(t *testing.T) {
+	mustPanic(t, "WithStrategy(nil)", func() {
+		explore.WithStrategy(nil)
+	})
+	mustPanic(t, "NewBFSStrategy(-1)", func() {
+		explore.NewBFSStrategy(-1)
+	})
+	dummyStrat := &sliceStrategy{}
+	dummyChooser := func(explore.ChoicePoint) string { return "" }
+
+	mustPanic(t, "WithChooser then WithStrategy", func() {
+		_, _ = explore.Check(t, func(*explore.T) {},
+			explore.WithChooser(dummyChooser),
+			explore.WithStrategy(dummyStrat),
+		)
+	})
+	mustPanic(t, "WithStrategy then WithChooser", func() {
+		_, _ = explore.Check(t, func(*explore.T) {},
+			explore.WithStrategy(dummyStrat),
+			explore.WithChooser(dummyChooser),
+		)
+	})
+
+	scenario := func(x *explore.T) {
+		if x.Fault("op:a") {
+			x.Fatal("boom")
+		}
+	}
+
+	t.Run("WithReplay_overrides_WithStrategy", func(t *testing.T) {
+		st := &sliceStrategy{attempts: []explore.Attempt{{Plan: explore.MustParsePlan("op:a@1=fault")}}}
+		_, err := explore.Check(t, scenario, explore.WithStrategy(st), explore.WithReplay("none"))
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if st.idx != 0 || len(st.outcomes) != 0 {
+			t.Fatalf("strategy invoked despite WithReplay: idx=%d outcomes=%d", st.idx, len(st.outcomes))
+		}
+	})
+
+	t.Run("WithReplayPlan_overrides_WithStrategy", func(t *testing.T) {
+		st := &sliceStrategy{attempts: []explore.Attempt{{Plan: explore.MustParsePlan("op:a@1=fault")}}}
+		_, err := explore.Check(t, scenario, explore.WithStrategy(st), explore.WithReplayPlan(explore.Plan{}))
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if st.idx != 0 {
+			t.Fatalf("strategy invoked despite WithReplayPlan")
+		}
+	})
+
+	t.Run("ReplayEnvVar_overrides_WithStrategy", func(t *testing.T) {
+		t.Setenv(explore.ReplayEnvVar, "none")
+		st := &sliceStrategy{attempts: []explore.Attempt{{Plan: explore.MustParsePlan("op:a@1=fault")}}}
+		_, err := explore.Check(t, scenario, explore.WithStrategy(st))
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if st.idx != 0 {
+			t.Fatalf("strategy invoked despite ReplayEnvVar")
+		}
+	})
+}
+
+func TestCustomStrategyContractAndMaxPlans(t *testing.T) {
+	t.Run("mixed_plan_and_chooser_observes_pass_skip_and_fail", func(t *testing.T) {
+		st := &sliceStrategy{
+			attempts: []explore.Attempt{
+				// 0: static baseline (passes, reaches goal)
+				{Plan: explore.Plan{}},
+				// 1: dynamic chooser injecting "skip"
+				{Chooser: func(cp explore.ChoicePoint) string {
+					if cp.Site == "op:a" {
+						return "skip"
+					}
+					return ""
+				}},
+				// 2: static plan injecting "fail"
+				{Plan: explore.MustParsePlan("op:a@1=fail")},
+				// 3: dynamic chooser injecting "pass" (never reached without KeepGoing)
+				{Chooser: func(explore.ChoicePoint) string { return "" }},
+			},
+		}
+
+		rep, err := explore.Check(t, func(x *explore.T) {
+			g := x.Goal("saw-ok")
+			act := x.Point("op:a", "skip", "fail")
+			_ = x.Point("op:b", "drop")
+			switch act {
+			case "":
+				g.Reach()
+			case "skip":
+				x.Skip("skipped by strategy")
+			case "fail":
+				x.Fatal("failed by strategy")
+			}
+		}, explore.WithStrategy(st), explore.WithKeepGoing(1))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 || expErr.Failures[0].Kind != explore.FailureAssertion {
+			t.Fatalf("err = %v, want 1 FailureAssertion", err)
+		}
+		if rep.Runs != 3 || rep.SkippedRuns != 1 || rep.FaultPlans != 2 {
+			t.Fatalf("report = %+v, want Runs=3 SkippedRuns=1 FaultPlans=2", rep)
+		}
+		if len(st.outcomes) != 3 {
+			t.Fatalf("len(outcomes) = %d, want 3 (pass, skip, fail)", len(st.outcomes))
+		}
+
+		// Passing baseline outcome.
+		o0 := st.outcomes[0]
+		if o0.Failed || o0.Skipped || !o0.AllTargetsFired || !slices.Equal(o0.ReachedGoals, []string{"saw-ok"}) {
+			t.Fatalf("outcome[0] = %+v, want passing with ReachedGoals=[saw-ok]", o0)
+		}
+		if len(o0.Observed) != 2 || o0.Observed[0].Site != "op:a" || o0.Observed[1].Site != "op:b" {
+			t.Fatalf("outcome[0].Observed = %+v, want [op:a, op:b]", o0.Observed)
+		}
+		if len(o0.Trace) != 2 {
+			t.Fatalf("outcome[0].Trace len = %d, want 2", len(o0.Trace))
+		}
+
+		// Skipped dynamic outcome.
+		o1 := st.outcomes[1]
+		if !o1.Skipped || o1.Failed || o1.Plan.String() != "op:a@1=skip" || len(o1.ReachedGoals) != 0 {
+			t.Fatalf("outcome[1] = %+v, want skipped op:a@1=skip with no ReachedGoals", o1)
+		}
+
+		// Failing static outcome.
+		o2 := st.outcomes[2]
+		if !o2.Failed || len(o2.Failures) != 1 || o2.Plan.String() != "op:a@1=fail" {
+			t.Fatalf("outcome[2] = %+v, want failed op:a@1=fail", o2)
+		}
+	})
+
+	t.Run("max_plans_truncates_custom_strategy", func(t *testing.T) {
+		st := &sliceStrategy{
+			attempts: []explore.Attempt{
+				{Plan: explore.Plan{}},
+				{Plan: explore.MustParsePlan("op:a@1=f1")},
+				{Chooser: func(cp explore.ChoicePoint) string { return cp.Actions[0] }},
+				{Plan: explore.MustParsePlan("op:a@1=f2")},
+			},
+		}
+		rep, err := explore.Check(t, func(x *explore.T) {
+			_ = x.Point("op:a", "f1", "f2")
+		}, explore.WithStrategy(st), explore.WithMaxPlans(2))
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if !rep.Truncated || rep.Runs != 3 || rep.FaultPlans != 2 {
+			t.Fatalf("report = %+v, want Truncated=true Runs=3 FaultPlans=2", rep)
+		}
+	})
+}
+
+func TestWithShrinkMinimizesPlanAndRespectsGuards(t *testing.T) {
+	base := leaktest.Snapshot()
+
+	t.Run("shrinks_6_fault_plan_to_exact_2_fault_minimal_plan", func(t *testing.T) {
+		scenario := func(x *explore.T) {
+			g := x.Goal("baseline-ok")
+			var hit [6]bool
+			for i := range hit {
+				hit[i] = x.Fault("op:s" + string(rune('0'+i)))
+			}
+			// Only index 1 and index 4 are necessary to trigger the bug.
+			if hit[1] && hit[4] {
+				x.Fatal("pair bug")
+			}
+			g.Reach()
+		}
+
+		rep, err := explore.Check(t, scenario,
+			explore.WithMaxFaults(6),
+			explore.WithChooser(func(cp explore.ChoicePoint) string { return cp.Actions[0] }),
+			explore.WithShrink(),
+		)
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 {
+			t.Fatalf("err = %v, want 1 Failure", err)
+		}
+		gotPlan := expErr.Failures[0].Plan.String()
+		if gotPlan != "op:s1@1=fault,op:s4@1=fault" {
+			t.Fatalf("shrunk plan = %q, want op:s1@1=fault,op:s4@1=fault", gotPlan)
+		}
+		if rep.Sometimes["baseline-ok"].EvalCount != 0 {
+			t.Fatalf("shrink polluted Report.Sometimes EvalCount: %+v", rep.Sometimes["baseline-ok"])
+		}
+
+		// Minimized plan must replay cleanly to the same failure kind.
+		_, repErr := explore.Check(t, scenario, explore.WithReplay(gotPlan))
+		var repExpErr *explore.Error
+		if !errors.As(repErr, &repExpErr) || repExpErr.Failures[0].Kind != explore.FailureAssertion {
+			t.Fatalf("replay err = %v, want FailureAssertion", repErr)
+		}
+	})
+
+	t.Run("does_not_accept_different_failure_kind", func(t *testing.T) {
+		scenario := func(x *explore.T) {
+			a := x.Fault("op:a")
+			b := x.Fault("op:b")
+			c := x.Fault("op:c")
+			if a && b && c {
+				x.Fatal("triple assertion failure")
+			}
+			if a && !b && !c {
+				panic("unrelated single-fault panic")
+			}
+		}
+
+		_, err := explore.Check(t, scenario,
+			explore.WithMaxFaults(3),
+			explore.WithChooser(func(cp explore.ChoicePoint) string { return cp.Actions[0] }),
+			explore.WithShrink(),
+		)
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 {
+			t.Fatalf("err = %v, want 1 Failure", err)
+		}
+		f := expErr.Failures[0]
+		if f.Kind != explore.FailureAssertion {
+			t.Fatalf("kind = %v, want FailureAssertion (must not shrink into panic)", f.Kind)
+		}
+		if f.Plan.String() != "op:a@1=fault,op:b@1=fault,op:c@1=fault" {
+			t.Fatalf("plan = %q, want original 3-fault plan", f.Plan.String())
+		}
+	})
+
+	t.Run("stops_immediately_on_unrecovered_stall", func(t *testing.T) {
+		stopAll := make(chan struct{})
+		var helperMu sync.Mutex
+		var stopped bool
+		var helperWG sync.WaitGroup
+		var secondStrategyRun atomic.Bool
+		var shrinkStallTriggered atomic.Bool
+
+		cleanupAll := func() {
+			helperMu.Lock()
+			if !stopped {
+				stopped = true
+				close(stopAll)
+			}
+			helperMu.Unlock()
+			helperWG.Wait()
+		}
+		defer cleanupAll()
+
+		st := &sliceStrategy{
+			attempts: []explore.Attempt{
+				{Plan: explore.MustParsePlan("op:a@1=fault,op:b@1=fault,op:c@1=fault")},
+				{Plan: explore.MustParsePlan("op:second@1=fault")},
+			},
+		}
+
+		resCh := make(chan error, 1)
+		go func() {
+			_, err := explore.Check(t, func(x *explore.T) {
+				if x.Fault("op:second") {
+					secondStrategyRun.Store(true)
+					return
+				}
+				a := x.Fault("op:a")
+				b := x.Fault("op:b")
+				c := x.Fault("op:c")
+				if a && b && c {
+					x.Fatal("original assertion")
+				}
+				// Trigger an unrecovered stall when shrinking tests a subset.
+				if !shrinkStallTriggered.Swap(true) {
+					var startOnce sync.Once
+					x.OnStall(func() {
+						startOnce.Do(func() {
+							helperMu.Lock()
+							if stopped {
+								helperMu.Unlock()
+								return
+							}
+							helperWG.Add(1)
+							helperMu.Unlock()
+							go func() {
+								defer helperWG.Done()
+								ticker := time.NewTicker(3 * time.Millisecond)
+								defer ticker.Stop()
+								for {
+									select {
+									case <-stopAll:
+										return
+									case <-ticker.C:
+										x.Heartbeat()
+									}
+								}
+							}()
+						})
+					})
+					<-stopAll
+				}
+			},
+				explore.WithStrategy(st),
+				explore.WithShrink(),
+				explore.WithKeepGoing(5),
+				explore.WithStallTimeout(25*time.Millisecond),
+			)
+			resCh <- err
+		}()
+
+		select {
+		case err := <-resCh:
+			cleanupAll()
+			var expErr *explore.Error
+			if !errors.As(err, &expErr) || len(expErr.Failures) != 1 {
+				t.Fatalf("err = %v, want 1 Failure", err)
+			}
+			if expErr.Failures[0].Kind != explore.FailureAssertion {
+				t.Fatalf("kind = %v, want preserved FailureAssertion", expErr.Failures[0].Kind)
+			}
+			if secondStrategyRun.Load() {
+				t.Fatal("WithKeepGoing unexpectedly ran next attempt after unrecovered shrink stall")
+			}
+		case <-time.After(1500 * time.Millisecond):
+			cleanupAll()
+			<-resCh
+			t.Fatal("Check hung after unrecovered shrink stall")
+		}
+	})
+
+	if leaked := leaktest.Check(base); leaked != "" {
+		t.Fatalf("leaked goroutines:\n%s", leaked)
+	}
+}
