@@ -14,8 +14,11 @@ import (
 	"github.com/amikai/antlion/internal/lock"
 )
 
-// DefaultPipeBufSize is the default per-direction single-pool buffer capacity (256 KiB).
-const DefaultPipeBufSize = 256 << 10
+// DefaultPipeBufSize is the default per-direction single-pool buffer capacity.
+// Negative values remove the limit (matching Go stdlib's synctestNetPipe);
+// normalizeBufSize(-1) yields math.MaxInt. Finite sizes are opt-in via
+// SetReadBufferSize or StreamConfig.ReadBufferSize.
+const DefaultPipeBufSize = -1
 
 // ErrCanceled is returned when the caller-supplied cancel channel closes before progress completes.
 var ErrCanceled = errors.New("wiretest/core: canceled")
@@ -215,6 +218,14 @@ func (e *PipeEnd) lockHalves() (first, second *pipeHalf) {
 	first.mu.Lock()
 	second.mu.Lock()
 	return first, second
+}
+
+func (h *pipeHalf) backpressureUsedLocked() int {
+	used := h.buf.Len() + h.deadBytes + h.reservedBytes
+	if h.blocked {
+		used += h.inflightBytes
+	}
+	return used
 }
 
 func (h *pipeHalf) closeWriteChLocked() {
@@ -440,7 +451,7 @@ func (e *PipeEnd) Read(p []byte, cancel <-chan struct{}) (int, error) {
 		if !blocked {
 			if h.buf.Len() > 0 {
 				n, _ := h.buf.Read(p)
-				if n > 0 && h.buf.Len()+h.inflightBytes+h.deadBytes+h.reservedBytes < h.bufMax {
+				if n > 0 && h.backpressureUsedLocked() < h.bufMax {
 					NotifyChan(&h.writable)
 				}
 				h.mu.Unlock()
@@ -533,7 +544,10 @@ func (e *PipeEnd) WaitWritable(wantLen int, cancel <-chan struct{}) (reserved in
 			}
 			return 0, err
 		}
-		used := h.buf.Len() + h.inflightBytes + h.deadBytes + h.reservedBytes
+		if !h.blocked && h.bufMax != math.MaxInt && len(h.inflight) > 0 {
+			_ = h.flushDueLocked(time.Now())
+		}
+		used := h.backpressureUsedLocked()
 		if avail := h.bufMax - used; avail > 0 {
 			reserved = min(wantLen, avail)
 			h.reservedBytes += reserved
@@ -555,7 +569,7 @@ func (e *PipeEnd) CommitWrite(data []byte, deliverAt time.Time) (written int, er
 
 	if err := h.writeStateErrLocked(nil, false); err != nil {
 		isReset := h.writeErrIsReset
-		if released > 0 && h.buf.Len()+h.inflightBytes+h.deadBytes < h.bufMax {
+		if released > 0 && h.backpressureUsedLocked() < h.bufMax {
 			NotifyChan(&h.writable)
 		}
 		h.mu.Unlock()
@@ -566,7 +580,7 @@ func (e *PipeEnd) CommitWrite(data []byte, deliverAt time.Time) (written int, er
 	}
 
 	if len(data) == 0 {
-		if released > 0 && h.buf.Len()+h.inflightBytes+h.deadBytes < h.bufMax {
+		if released > 0 && h.backpressureUsedLocked() < h.bufMax {
 			NotifyChan(&h.writable)
 		}
 		h.mu.Unlock()
@@ -575,7 +589,7 @@ func (e *PipeEnd) CommitWrite(data []byte, deliverAt time.Time) (written int, er
 
 	if h.readClosed {
 		h.deadBytes += len(data)
-		if released > len(data) && h.buf.Len()+h.inflightBytes+h.deadBytes < h.bufMax {
+		if released > len(data) && h.backpressureUsedLocked() < h.bufMax {
 			NotifyChan(&h.writable)
 		}
 		h.mu.Unlock()
@@ -614,7 +628,7 @@ func (e *PipeEnd) CommitWrite(data []byte, deliverAt time.Time) (written int, er
 		}
 		NotifyChan(&h.readable)
 	}
-	if released > len(data) && h.buf.Len()+h.inflightBytes+h.deadBytes < h.bufMax {
+	if released > len(data) && h.backpressureUsedLocked() < h.bufMax {
 		NotifyChan(&h.writable)
 	}
 	h.mu.Unlock()
@@ -628,7 +642,7 @@ func (e *PipeEnd) ReleaseWriteReservation() {
 	h.mu.Lock()
 	if h.reservedBytes > 0 {
 		h.reservedBytes = 0
-		if h.buf.Len()+h.inflightBytes+h.deadBytes < h.bufMax {
+		if h.backpressureUsedLocked() < h.bufMax {
 			NotifyChan(&h.writable)
 		}
 	}

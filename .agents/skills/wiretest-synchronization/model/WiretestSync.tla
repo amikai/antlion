@@ -209,7 +209,7 @@ Init ==
 
 PathBlocked == netPartition[0] \/ netPartition[1]
 
-HalfUsed(h) == Len(buf[h]) + Len(inflight[h]) + deadBytes[h]
+HalfUsed(h) == Len(buf[h]) + (IF halfBlocked[h] THEN Len(inflight[h]) ELSE 0) + deadBytes[h]
 
 \* What writeErrLocked reports about the peer. While peerResetPending is set,
 \* the deferred peer reset has not yet been rebased/delivered across the partition.
@@ -1178,7 +1178,7 @@ ReaderStep(h) ==
           THEN /\ buf' = [buf EXCEPT ![h] = Tail(@)]
                /\ delivered' = [delivered EXCEPT ![h] = Append(@, Head(buf[h]))]
                /\ writeWoken' = [writeWoken EXCEPT ![h] =
-                    IF writePC[h] = "wait_space" /\ (Len(Tail(buf[h])) + Len(inflight[h]) + deadBytes[h] < BufMax) THEN TRUE ELSE @]
+                    IF writePC[h] = "wait_space" /\ (Len(Tail(buf[h])) + (IF halfBlocked[h] THEN Len(inflight[h]) ELSE 0) + deadBytes[h] < BufMax) THEN TRUE ELSE @]
                /\ readPC' = [readPC EXCEPT ![h] = "idle"]
                /\ readWoken' = [readWoken EXCEPT ![h] = FALSE]
                /\ readEnteredBlocked' = [readEnteredBlocked EXCEPT ![h] = FALSE]
@@ -1226,7 +1226,7 @@ ReaderStep(h) ==
           THEN /\ buf' = [buf EXCEPT ![h] = Tail(@)]
                /\ delivered' = [delivered EXCEPT ![h] = Append(@, Head(buf[h]))]
                /\ writeWoken' = [writeWoken EXCEPT ![h] =
-                    IF writePC[h] = "wait_space" /\ (Len(Tail(buf[h])) + Len(inflight[h]) + deadBytes[h] < BufMax) THEN TRUE ELSE @]
+                    IF writePC[h] = "wait_space" /\ (Len(Tail(buf[h])) + (IF halfBlocked[h] THEN Len(inflight[h]) ELSE 0) + deadBytes[h] < BufMax) THEN TRUE ELSE @]
                /\ readPC' = [readPC EXCEPT ![h] = "idle"]
                /\ readWoken' = [readWoken EXCEPT ![h] = FALSE]
                /\ readEnteredBlocked' = [readEnteredBlocked EXCEPT ![h] = FALSE]
@@ -1292,10 +1292,11 @@ Writer1Start(h, chunks, delayed) ==
                   >>
           ELSE LET used == HalfUsed(h)
                    avail == IF BufMax > used THEN BufMax - used ELSE 0
-                   take == Min(avail, chunks)
+                   toInflight == delayed \/ Len(inflight[h]) > 0
+                   unblockedInflight == ~readClosed[h] /\ toInflight /\ ~halfBlocked[h] /\ avail > 0
+                   take == IF unblockedInflight THEN chunks ELSE Min(avail, chunks)
                    rem == chunks - take
                    watches == WriterWatches(h)
-                   toInflight == delayed \/ Len(inflight[h]) > 0
                IN /\ IF take > 0
                      THEN IF readClosed[h]
                           THEN /\ deadBytes' = [deadBytes EXCEPT ![h] = @ + take]
@@ -1361,7 +1362,8 @@ Writer1Step(h) ==
                /\ UNCHANGED <<buf, inflight, deadBytes, hiddenDiscarded, nextToken, readWoken, peerReadablePulse>>
           ELSE LET used == HalfUsed(h)
                    avail == IF BufMax > used THEN BufMax - used ELSE 0
-                   take == Min(avail, writeRem[h])
+                   unblockedInflight == ~readClosed[h] /\ Len(inflight[h]) > 0 /\ ~halfBlocked[h] /\ avail > 0
+                   take == IF unblockedInflight THEN writeRem[h] ELSE Min(avail, writeRem[h])
                    rem == writeRem[h] - take
                    watches == WriterWatches(h)
                IN /\ IF take > 0
@@ -1870,7 +1872,7 @@ HalfCloseAndResetSemantics ==
     /\ CoreAbortLocalKeepsPeerOpen
     /\ (LocksFreeAndNotMidClose =>
         \A h \in Halves :
-            /\ HalfUsed(h) <= BufMax
+            /\ (~EnableInflight => HalfUsed(h) <= BufMax)
             /\ ((writeReset[h] \/ readReset[h] \/ readClosed[h]) => (Len(buf[h]) = 0 /\ Len(inflight[h]) = 0))
             /\ (~halfBlocked[Rev(h)] => ~peerResetPending[h])
             /\ ((localAborted[WriteEnd(h)] /\ ~writeClosed[h]) => (~finQueued[h] /\ Len(inflight[h]) = 0))

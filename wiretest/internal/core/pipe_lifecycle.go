@@ -420,6 +420,9 @@ func (e *PipeEnd) SetWriteBlocked(fwd, rev bool) (hadOutboundInflight bool) {
 				NotifyChan(&e.r.writable)
 			}
 		}
+		if w.backpressureUsedLocked() < w.bufMax {
+			NotifyChan(&w.writable)
+		}
 	}
 	if !fwd || !rev {
 		NotifyChan(&w.readWake)
@@ -427,7 +430,7 @@ func (e *PipeEnd) SetWriteBlocked(fwd, rev bool) (hadOutboundInflight bool) {
 	}
 	if !fwd && !rev {
 		w.deadBytes = 0
-		if w.buf.Len()+w.inflightBytes+w.reservedBytes < w.bufMax {
+		if w.backpressureUsedLocked() < w.bufMax {
 			NotifyChan(&w.writable)
 		}
 	}
@@ -442,7 +445,7 @@ func (e *PipeEnd) SetReadBufferSize(size int) {
 	h := e.r
 	h.mu.Lock()
 	h.bufMax = normalizeBufSize(size)
-	if h.buf.Len()+h.inflightBytes+h.deadBytes+h.reservedBytes < h.bufMax {
+	if h.backpressureUsedLocked() < h.bufMax {
 		NotifyChan(&h.writable)
 	}
 	h.mu.Unlock()

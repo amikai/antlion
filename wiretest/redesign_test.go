@@ -20,9 +20,9 @@ import (
 	"github.com/amikai/antlion/wiretest"
 )
 
-func TestDefaultPipeBufferSizeIs256KiB(t *testing.T) {
-	if wiretest.DefaultPipeBufferSize != 256<<10 {
-		t.Fatalf("DefaultPipeBufferSize = %d, want %d (256 KiB)", wiretest.DefaultPipeBufferSize, 256<<10)
+func TestDefaultPipeBufferSizeIsUnlimited(t *testing.T) {
+	if wiretest.DefaultPipeBufferSize != -1 {
+		t.Fatalf("DefaultPipeBufferSize = %d, want -1 (unlimited)", wiretest.DefaultPipeBufferSize)
 	}
 }
 
@@ -778,7 +778,7 @@ func TestLayer1BUnlimitedBufferBurstLossIndependentPCGBlackholeAndHealReset(t *t
 			}
 			defer srv.Close()
 
-			big := bytes.Repeat([]byte("Z"), 2*wiretest.DefaultPipeBufferSize)
+			big := bytes.Repeat([]byte("Z"), 512<<10)
 			if n, err := cli.Write(big); n != len(big) || err != nil {
 				t.Fatalf("unlimited Write = (%d, %v), want (%d, nil)", n, err, len(big))
 			}

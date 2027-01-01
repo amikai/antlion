@@ -32,9 +32,9 @@ const (
 )
 
 var coveredScopes = []checkscope.Scope{
-	{Dir: "wiretest/internal/core", SHA256: "72cdf745076c46c4278110edd78864a4e0861f0f8d02dc9b26773af02b679f9e"},
+	{Dir: "wiretest/internal/core", SHA256: "13f7a73c4a12f7ef0d16c7b346d76a6c65cf6042f6e96fc87967694bf8d05e0c"},
 	{Dir: "wiretest/internal/streamctl", Exclude: []string{"registry.go", "streamctl.go"}, SHA256: "60f253934b91ab25ee40b22b9ab0947682791f70cc367a0556c97c9280c70615"},
-	{Dir: "wiretest", Exclude: []string{"fault_listener.go", "policy.go", "trace.go", "types.go"}, SHA256: "02842d2e8a0e8c5831d536bb26e1475876590d83bd057d65d4773e15472cad6b"},
+	{Dir: "wiretest", Exclude: []string{"fault_listener.go", "policy.go", "trace.go", "types.go"}, SHA256: "26eafedea647526e42f45ec02af2539e867eb4c767f715dc744d5c4816c37bc6"},
 }
 
 type extractedFacts struct {
@@ -2059,8 +2059,19 @@ func checkResetCarriedToOtherHalf(corePipe *ast.File) bool {
 }
 
 func checkCoreWriteTwoPhaseReserved(corePipe, pipeFile *ast.File) bool {
+	bpOK := false
+	if fn := findMethod(corePipe, "pipeHalf", "backpressureUsedLocked"); fn != nil && fn.Body != nil && len(fn.Body.List) == 3 {
+		s0 := nodeString(fn.Body.List[0])
+		s1 := nodeString(fn.Body.List[1])
+		s2 := nodeString(fn.Body.List[2])
+		bpOK = s0 == "used := h.buf.Len() + h.deadBytes + h.reservedBytes" &&
+			s1 == "if h.blocked {\n\tused += h.inflightBytes\n}" &&
+			s2 == "return used"
+	}
 	waitOK := methodHasText(corePipe, "PipeEnd", "WaitWritable",
-		"used := h.buf.Len() + h.inflightBytes + h.deadBytes + h.reservedBytes",
+		"if !h.blocked && h.bufMax != math.MaxInt && len(h.inflight) > 0 {",
+		"_ = h.flushDueLocked(time.Now())",
+		"used := h.backpressureUsedLocked()",
 		"h.reservedBytes += reserved",
 	)
 	commitOK := methodHasText(corePipe, "PipeEnd", "CommitWrite",
@@ -2073,7 +2084,7 @@ func checkCoreWriteTwoPhaseReserved(corePipe, pipeFile *ast.File) bool {
 		"plan := c.planOutbound(now, rem[:avail])",
 		"written, cerr := c.end.CommitWrite(rem[:plan.Size], plan.DeliverAt)",
 	)
-	return waitOK && commitOK && streamOK
+	return bpOK && waitOK && commitOK && streamOK
 }
 
 func checkCoreBlockingFreezeAndRebase(corePipe *ast.File) bool {
