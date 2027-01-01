@@ -51,7 +51,7 @@ var coveredFiles = []coveredFile{
 	{path: "wiretest/net.go", sha256: "d8be3abae70ef6fca5d63e0db843757b4e83d21b584ef1f8b820225f4463cef3"},
 	{path: "wiretest/net_dial.go", sha256: "9c0111ed904e22c5d8ac9a0284470eb18edda792350ef8442bd940bf9bbea286"},
 	{path: "wiretest/net_listener.go", sha256: "88d7de7dbbb45fdea94a0bf449be4751772c0a8b495b7e2b451a1ef6bc364d35"},
-	{path: "wiretest/net_packet.go", sha256: "9a1c69c2eefb30d97399db65e03d84157b72310c98eb8d5395b701e40243aa99"},
+	{path: "wiretest/net_packet.go", sha256: "c05f4e3c7dedcffa0dbc09a58876bd0cb40dd4cd3f190231d7ef08444f078e18"},
 	{path: "wiretest/net_topology.go", sha256: "7c3e3270be3f1c0781d9eab01a89b6d0141eb0a43cb1def7540b03a028e4f5e7"},
 	{path: "wiretest/packet.go", sha256: "7a240ec70affe3ac55a189ea0ada8dacb89b4df44d013736e3716ff4d1013a7f"},
 	{path: "wiretest/pipe.go", sha256: "0fa5b1d2858bcb02bd0c334460a03dbd78b978469ee956a048afac8c0a5659ea"},

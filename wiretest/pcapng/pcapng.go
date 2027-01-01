@@ -88,7 +88,11 @@ var _ wiretest.Observer = (*Writer)(nil)
 //     are omitted.
 //
 // Writer is safe for concurrent use. Attach it to a [wiretest.Net] with
-// [wiretest.Net.AddObserver] and call [Writer.Flush] when done.
+// [wiretest.Net.AddObserver] and call [Writer.Flush] when done. When running
+// inside [testing/synctest.Test], create [Writer] inside the bubble callback
+// and invoke all methods ([Writer.OnEvent], [Writer.Flush], [Writer.Count],
+// [Writer.Err]) within that same bubble; crossing a bubble boundary panics
+// under [testing/synctest].
 type Writer struct {
 	mu          lock.ChanMutex
 	bw          *bufio.Writer
@@ -141,6 +145,8 @@ type tcpSegment struct {
 }
 
 // NewWriter returns a [Writer] writing PCAPNG blocks to w. Panics if w is nil.
+// When used inside [testing/synctest.Test], construct and use the returned
+// [Writer] entirely within the same bubble.
 func NewWriter(w io.Writer) *Writer {
 	if w == nil {
 		panic("wiretest/pcapng: NewWriter requires non-nil io.Writer")
@@ -156,7 +162,9 @@ func NewWriter(w io.Writer) *Writer {
 // synthetic IP or UDP headers. Captured packet bytes are truncated at 262,144
 // bytes, while each block's original length records max(len(payload),
 // ev.PayloadLen) clamped to math.MaxUint32. Topology events, TCP connection
-// lifecycle events, and empty payloads are skipped. Panics if w is nil.
+// lifecycle events, and empty payloads are skipped. Panics if w is nil. When
+// used inside [testing/synctest.Test], construct and use the returned [Writer]
+// entirely within the same bubble.
 func NewRawIPWriter(w io.Writer) *Writer {
 	if w == nil {
 		panic("wiretest/pcapng: NewRawIPWriter requires non-nil io.Writer")
@@ -498,17 +506,14 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 		if w.tcpFlows == nil {
 			w.tcpFlows = make(map[tcpFlowKey]*tcpFlowState)
 		}
-		f := w.tcpFlows[key]
-		if f == nil {
-			f = &tcpFlowState{
-				cli:     ev.From,
-				srv:     ev.To,
-				cliNorm: fromNorm,
-				cliSeq:  initialTCPSeq + 1,
-				srvSeq:  initialTCPSeq,
-			}
-			w.tcpFlows[key] = f
+		f := &tcpFlowState{
+			cli:     ev.From,
+			srv:     ev.To,
+			cliNorm: fromNorm,
+			cliSeq:  initialTCPSeq + 1,
+			srvSeq:  initialTCPSeq,
 		}
+		w.tcpFlows[key] = f
 		seg := tcpSegment{
 			from:  ev.To,
 			to:    ev.From,
@@ -566,8 +571,8 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 			cli:     ev.From,
 			srv:     ev.To,
 			cliNorm: fromNorm,
-			cliSeq:  initialTCPSeq,
-			srvSeq:  initialTCPSeq,
+			cliSeq:  initialTCPSeq + 1,
+			srvSeq:  initialTCPSeq + 1,
 		}
 		seg := closeSegment(&st, ev, fromNorm)
 		w.recordClosedFlowLocked(key, st)
@@ -589,8 +594,8 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 			cli:     ev.From,
 			srv:     ev.To,
 			cliNorm: fromNorm,
-			cliSeq:  initialTCPSeq,
-			srvSeq:  initialTCPSeq,
+			cliSeq:  initialTCPSeq + 1,
+			srvSeq:  initialTCPSeq + 1,
 		}
 		seg := closeSegment(&st, ev, fromNorm)
 		w.recordClosedFlowLocked(key, st)
@@ -604,6 +609,8 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 			} else {
 				seq = f.srvSeq
 			}
+			delete(w.tcpFlows, key)
+			w.recordClosedFlowLocked(key, *f)
 		} else if entry, ok := w.closedFlows[key]; ok {
 			if fromNorm == entry.st.cliNorm {
 				seq = entry.st.cliSeq

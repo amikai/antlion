@@ -2324,3 +2324,216 @@ func TestWave2Regressions(t *testing.T) {
 		})
 	})
 }
+
+type funcObserver func(ev wiretest.TraceEvent, payload []byte)
+
+func (f funcObserver) OnEvent(ev wiretest.TraceEvent, payload []byte) { f(ev, payload) }
+
+func TestTraceDispatchOrderCompactionPanicAndConnSeq(t *testing.T) {
+	t.Run("reentrant-observer-preserves-ev1-across-observers-before-ev2", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(1)
+			defer vnet.Close()
+
+			addr1 := &net.UDPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 1000}
+			addr2 := &net.UDPAddr{IP: net.IPv4(10, 0, 0, 2), Port: 2000}
+
+			type delivery struct {
+				obs int
+				seq uint64
+			}
+			var mu sync.Mutex
+			var got []delivery
+			var triggered bool
+
+			vnet.AddObserver(funcObserver(func(ev wiretest.TraceEvent, _ []byte) {
+				mu.Lock()
+				got = append(got, delivery{obs: 1, seq: ev.Seq})
+				doNested := !triggered
+				triggered = true
+				mu.Unlock()
+				if doNested {
+					vnet.Hold(addr1, addr2)
+				}
+			}))
+			vnet.AddObserver(funcObserver(func(ev wiretest.TraceEvent, _ []byte) {
+				mu.Lock()
+				got = append(got, delivery{obs: 2, seq: ev.Seq})
+				mu.Unlock()
+			}))
+
+			vnet.Isolate(addr1)
+
+			want := []delivery{
+				{obs: 1, seq: 1},
+				{obs: 2, seq: 1},
+				{obs: 1, seq: 2},
+				{obs: 2, seq: 2},
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("delivery order = %+v, want %+v", got, want)
+			}
+		})
+	})
+
+	t.Run("queue-compaction-delivers-all-events-in-strict-order", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(1)
+			defer vnet.Close()
+
+			addr := &net.UDPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 1000}
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			var pausedOnce sync.Once
+			var seqs []uint64
+
+			vnet.AddObserver(funcObserver(func(ev wiretest.TraceEvent, _ []byte) {
+				seqs = append(seqs, ev.Seq)
+				if ev.Seq == 1 {
+					pausedOnce.Do(func() {
+						close(entered)
+						<-release
+					})
+				}
+			}))
+
+			firstDone := make(chan struct{})
+			go func() {
+				vnet.Isolate(addr)
+				close(firstDone)
+			}()
+
+			<-entered
+			for range 80 {
+				vnet.Isolate(addr)
+				vnet.Rejoin(addr)
+			}
+			close(release)
+			<-firstDone
+
+			const wantCount = 1 + 160
+			if len(seqs) != wantCount {
+				t.Fatalf("received %d events, want %d", len(seqs), wantCount)
+			}
+			for i, seq := range seqs {
+				if seq != uint64(i+1) {
+					t.Fatalf("seqs[%d] = %d, want %d", i, seq, i+1)
+				}
+			}
+		})
+	})
+
+	t.Run("observer-panic-resets-draining-for-subsequent-events", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(1)
+			defer vnet.Close()
+
+			addr1 := &net.UDPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 1000}
+			addr2 := &net.UDPAddr{IP: net.IPv4(10, 0, 0, 2), Port: 2000}
+
+			var panickedOnce bool
+			vnet.AddObserver(funcObserver(func(ev wiretest.TraceEvent, _ []byte) {
+				if ev.Kind == wiretest.TraceHoldChanged && ev.Reason == "hold" && !panickedOnce {
+					panickedOnce = true
+					panic("boom")
+				}
+			}))
+			tb := wiretest.NewTraceBuffer(16)
+			vnet.AddObserver(tb)
+
+			var caught any
+			func() {
+				defer func() { caught = recover() }()
+				vnet.Hold(addr1, addr2)
+			}()
+			if caught != "boom" {
+				t.Fatalf("recovered = %v, want boom", caught)
+			}
+
+			vnet.ReleaseAll()
+			var sawReleaseAll bool
+			for _, ev := range tb.Events() {
+				if ev.Kind == wiretest.TraceHoldChanged && ev.Reason == "release-all" {
+					sawReleaseAll = true
+				}
+			}
+			if !sawReleaseAll {
+				t.Fatalf("missing TraceHoldChanged(release-all) after observer panic in %+v", tb.Events())
+			}
+		})
+	})
+
+	t.Run("conn-seq-populated-on-reset-closed-and-timed-out", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(1)
+			defer vnet.Close()
+
+			tb := wiretest.NewTraceBuffer(64)
+			vnet.AddObserver(tb)
+
+			ln := vnet.MustListen("tcp", "10.0.0.1:8080")
+			defer ln.Close()
+
+			// Conn 1: Reset + Closed.
+			cli1, err := vnet.Dial("tcp", "10.0.0.1:8080")
+			if err != nil {
+				t.Fatalf("Dial1: %v", err)
+			}
+			srv1, err := ln.Accept()
+			if err != nil {
+				t.Fatalf("Accept1: %v", err)
+			}
+			info1, ok := vnet.ConnInfo(srv1)
+			if !ok || info1.Seq == 0 {
+				t.Fatalf("ConnInfo(srv1) = (%+v, %v)", info1, ok)
+			}
+			if err := srv1.(*wiretest.StreamConn).Reset(); err != nil {
+				t.Fatalf("srv1.Reset: %v", err)
+			}
+			_ = cli1.Close()
+			_ = srv1.Close()
+
+			// Conn 2: BlackholeTimeout -> TraceConnTimedOut.
+			vnet.SetStreamConfig(wiretest.StreamConfig{BlackholeTimeout: 10 * time.Millisecond})
+			cli2, err := vnet.Dial("tcp", "10.0.0.1:8080")
+			if err != nil {
+				t.Fatalf("Dial2: %v", err)
+			}
+			defer cli2.Close()
+			srv2, err := ln.Accept()
+			if err != nil {
+				t.Fatalf("Accept2: %v", err)
+			}
+			defer srv2.Close()
+			info2, ok := vnet.ConnInfo(srv2)
+			if !ok || info2.Seq == info1.Seq {
+				t.Fatalf("ConnInfo(srv2) = (%+v, %v)", info2, ok)
+			}
+			vnet.SetPartition(cli2.LocalAddr(), srv2.LocalAddr(), true)
+			_, _ = cli2.Write([]byte("x"))
+			time.Sleep(20 * time.Millisecond)
+			synctest.Wait()
+
+			var sawReset1, sawClosed1, sawTimeout2 bool
+			for _, ev := range tb.Events() {
+				switch ev.Kind {
+				case wiretest.TraceConnReset:
+					if ev.ConnSeq == info1.Seq {
+						sawReset1 = true
+					}
+				case wiretest.TraceConnClosed:
+					if ev.ConnSeq == info1.Seq {
+						sawClosed1 = true
+					}
+				case wiretest.TraceConnTimedOut:
+					if ev.ConnSeq == info2.Seq {
+						sawTimeout2 = true
+					}
+				}
+			}
+			if !sawReset1 || !sawClosed1 || !sawTimeout2 {
+				t.Fatalf("ConnSeq checks: reset1=%v closed1=%v timeout2=%v in %+v", sawReset1, sawClosed1, sawTimeout2, tb.Events())
+			}
+		})
+	})
+}

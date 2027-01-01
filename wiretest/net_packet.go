@@ -114,11 +114,11 @@ func (n *Net) flushDueLocked(now time.Time) (aborts []*StreamConn) {
 			n.inFlightPackets--
 			n.deliverLocked(now, ev.Item.pkt)
 		case evBlackholeCheck:
-			if sc := n.handleBlackholeCheckLocked(ev.Item); sc != nil {
+			if sc := n.handleBlackholeCheckLocked(now, ev.Item); sc != nil {
 				aborts = append(aborts, sc)
 			}
 		case evKeepAliveCheck:
-			if sc := n.handleKeepAliveCheckLocked(ev.Item); sc != nil {
+			if sc := n.handleKeepAliveCheckLocked(now, ev.Item); sc != nil {
 				aborts = append(aborts, sc)
 			}
 		}

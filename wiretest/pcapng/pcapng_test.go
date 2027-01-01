@@ -922,6 +922,62 @@ func TestWriterTCPInterleavedUDPAndLifecycle(t *testing.T) {
 		}
 		assertTCPFrames(t, readTCPFrames(t, buf.Bytes()), want)
 	})
+
+	t.Run("repeated-established-overwrites-stale-flow-state", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := pcapng.NewWriter(&buf)
+		w.OnEvent(wiretest.TraceEvent{Seq: 1, Kind: wiretest.TraceConnEstablished, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 2, Kind: wiretest.TraceConnReset, From: srv, To: cli}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: 3, Kind: wiretest.TraceConnEstablished, From: cli, To: srv}, nil)
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		got := readTCPFrames(t, buf.Bytes())
+		last := got[len(got)-1]
+		last.comment = ""
+		want := tcpFrame{src: srv, dst: cli, flags: flagSYN | flagACK, seq: 1, ack: 2}
+		if last != want {
+			t.Fatalf("second Established = %+v, want %+v", last, want)
+		}
+	})
+
+	t.Run("writer-attached-between-dial-and-accept-keeps-monotonic-seq", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(1)
+			defer vnet.Close()
+
+			ln := vnet.MustListen("tcp", "10.0.0.1:8080")
+			defer ln.Close()
+
+			cli, err := vnet.Dial("tcp", "10.0.0.1:8080")
+			if err != nil {
+				t.Fatalf("Dial: %v", err)
+			}
+
+			var buf bytes.Buffer
+			w := pcapng.NewWriter(&buf)
+			defer vnet.AddObserver(w)()
+
+			srv, err := ln.Accept()
+			if err != nil {
+				t.Fatalf("Accept: %v", err)
+			}
+			_ = cli.Close()
+			_ = srv.Close()
+
+			if err := w.Flush(); err != nil {
+				t.Fatalf("Flush: %v", err)
+			}
+
+			cliAP := netip.MustParseAddrPort(cli.LocalAddr().String())
+			srvAP := netip.MustParseAddrPort(srv.LocalAddr().String())
+			want := []tcpFrame{
+				{src: cliAP, dst: srvAP, flags: flagACK, seq: 2, ack: 2},
+				{src: cliAP, dst: srvAP, flags: flagFIN | flagACK, seq: 2, ack: 2},
+			}
+			assertTCPFrames(t, readTCPFrames(t, buf.Bytes()), want)
+		})
+	})
 }
 
 type pauseObserver struct {

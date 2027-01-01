@@ -696,7 +696,7 @@ func (n *Net) armBlackholeCheckLocked(st *activeStream, fromCli bool) {
 	n.sched.EnsureStartedLocked(n.events.Len() > 0, preempted)
 }
 
-func (n *Net) handleBlackholeCheckLocked(ev scheduledEvent) (abortConn *StreamConn) {
+func (n *Net) handleBlackholeCheckLocked(now time.Time, ev scheduledEvent) (abortConn *StreamConn) {
 	st := ev.stream
 	if st == nil || ev.writeSeq == 0 {
 		return nil
@@ -717,7 +717,7 @@ func (n *Net) handleBlackholeCheckLocked(ev scheduledEvent) (abortConn *StreamCo
 		abortConn = st.cliConn
 		n.recordTraceLocked(TraceEvent{
 			ConnSeq: st.seq,
-			At:      time.Now(),
+			At:      now,
 			Kind:    TraceConnTimedOut,
 			From:    st.cliAP,
 			To:      st.srvAP,
@@ -733,7 +733,7 @@ func (n *Net) handleBlackholeCheckLocked(ev scheduledEvent) (abortConn *StreamCo
 		abortConn = st.srvConn
 		n.recordTraceLocked(TraceEvent{
 			ConnSeq: st.seq,
-			At:      time.Now(),
+			At:      now,
 			Kind:    TraceConnTimedOut,
 			From:    st.srvAP,
 			To:      st.cliAP,
@@ -822,7 +822,7 @@ func (n *Net) scheduleKeepAliveLocked(st *activeStream, fromCli bool, on bool, c
 	n.armKeepAliveLocked(st, fromCli)
 }
 
-func (n *Net) handleKeepAliveCheckLocked(ev scheduledEvent) (abortConn *StreamConn) {
+func (n *Net) handleKeepAliveCheckLocked(now time.Time, ev scheduledEvent) (abortConn *StreamConn) {
 	st := ev.stream
 	if st == nil {
 		return nil
@@ -857,7 +857,7 @@ func (n *Net) handleKeepAliveCheckLocked(ev scheduledEvent) (abortConn *StreamCo
 	}
 	n.recordTraceLocked(TraceEvent{
 		ConnSeq: st.seq,
-		At:      time.Now(),
+		At:      now,
 		Kind:    TraceConnTimedOut,
 		From:    from,
 		To:      to,
