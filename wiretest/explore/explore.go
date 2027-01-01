@@ -43,6 +43,13 @@ const (
 	replayParsed
 )
 
+type exploreMode uint8
+
+const (
+	exploreDefault exploreMode = iota
+	exploreChooser
+)
+
 type config struct {
 	maxFaults       int
 	maxPerSite      uint64
@@ -50,6 +57,8 @@ type config struct {
 	replayMode      replayKind
 	replayRaw       string
 	replayPlan      Plan
+	exploreMode     exploreMode
+	chooser         Chooser
 	stallTimeout    time.Duration
 	hasStallTimeout bool
 	onStall         []func()
@@ -330,7 +339,7 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 	var failures []Failure
 
 	if isReplay {
-		res := executeIteration(t, outerName, fn, 0, targetPlan, true, &cfg, st, wd, hostGuard)
+		res := executeIteration(t, outerName, fn, 0, targetPlan, nil, true, &cfg, st, wd, hostGuard)
 		rep.Runs = 1
 		if !targetPlan.IsBaseline() {
 			rep.FaultPlans = 1
@@ -378,6 +387,40 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 		return rep, nil
 	}
 
+	if cfg.exploreMode == exploreChooser {
+		res := executeIteration(t, outerName, fn, 0, Plan{}, cfg.chooser, false, &cfg, st, wd, hostGuard)
+		rep.Runs = 1
+		if !res.plan.IsBaseline() {
+			rep.FaultPlans = 1
+		}
+		if res.perSiteCapped {
+			rep.PerSiteCapped = true
+		}
+		if res.skipped {
+			rep.SkippedRuns = 1
+			rep.skipReason = res.skipReason
+		}
+		failures = append(failures, res.failures...)
+		if len(failures) == 0 && !res.skipped {
+			st.commit(res.stagedTrue)
+		}
+		if len(failures) == 0 && cfg.assertSometimes {
+			if unreached := st.unreached(); len(unreached) > 0 {
+				failures = append(failures, Failure{
+					Kind:               FailureSometimes,
+					RunIndex:           0,
+					Plan:               res.plan,
+					UnreachedSometimes: unreached,
+				})
+			}
+		}
+		rep.Sometimes = st.snapshot()
+		if len(failures) > 0 {
+			return rep, &Error{TestName: outerName, TotalRuns: rep.Runs, Failures: failures}
+		}
+		return rep, nil
+	}
+
 	pl := newPlanner(cfg.maxFaults, cfg.maxPerSite, cfg.maxPlans)
 	var baselineFaultPoints uint64
 	var baselineSkipped bool
@@ -389,7 +432,7 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 			break
 		}
 		runIdx := rep.Runs
-		res := executeIteration(t, outerName, fn, runIdx, plan, false, &cfg, st, wd, hostGuard)
+		res := executeIteration(t, outerName, fn, runIdx, plan, nil, false, &cfg, st, wd, hostGuard)
 		rep.Runs++
 		if !plan.IsBaseline() {
 			rep.FaultPlans++

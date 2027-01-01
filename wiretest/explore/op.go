@@ -140,6 +140,36 @@ func (o *OpScope) FailBefore() bool {
 	iter := o.x.iter
 	target := stepTarget{site: o.site, at: o.at}
 
+	if iter.chooser != nil {
+		iter.chooserMu.Lock()
+		defer iter.chooserMu.Unlock()
+
+		iter.mu.Lock()
+		if o.beforeCalled {
+			iter.mu.Unlock()
+			panic("explore: OpScope.FailBefore called more than once")
+		}
+		o.beforeCalled = true
+		elapsed := time.Since(iter.startTime)
+		actions := []string{string(OpFailBefore)}
+		chosen, shortCircuited := iter.decideChooser(target, actions, frame, elapsed, true)
+		if shortCircuited {
+			iter.mu.Unlock()
+			return false
+		}
+		if chosen == string(OpFailBefore) {
+			o.abortedBefore = true
+			iter.recordInjectedLocked(target, string(OpFailBefore), frame, elapsed)
+			iter.recordObservedLocked(target, actions, string(OpFailBefore), false)
+			iter.mu.Unlock()
+			return true
+		}
+		iter.recordObservedLocked(target, actions, "", false)
+		iter.recordPassLocked(target, frame, elapsed)
+		iter.mu.Unlock()
+		return false
+	}
+
 	iter.mu.Lock()
 	if o.beforeCalled {
 		iter.mu.Unlock()
@@ -179,6 +209,41 @@ func (o *OpScope) FailAfter() bool {
 	frame := o.x.caller(true)
 	iter := o.x.iter
 	target := stepTarget{site: o.site, at: o.at}
+
+	if iter.chooser != nil {
+		iter.chooserMu.Lock()
+		defer iter.chooserMu.Unlock()
+
+		iter.mu.Lock()
+		if o.abortedBefore {
+			iter.mu.Unlock()
+			panic("explore: OpScope.FailAfter called after FailBefore returned true")
+		}
+		if o.afterCalled {
+			iter.mu.Unlock()
+			panic("explore: OpScope.FailAfter called more than once")
+		}
+		o.afterCalled = true
+		elapsed := time.Since(iter.startTime)
+		actions := []string{string(OpFailAfter)}
+		chosen, shortCircuited := iter.decideChooser(target, actions, frame, elapsed, !o.beforeCalled)
+		if shortCircuited {
+			iter.mu.Unlock()
+			return false
+		}
+		if chosen == string(OpFailAfter) {
+			iter.recordInjectedLocked(target, string(OpFailAfter), frame, elapsed)
+			iter.recordObservedLocked(target, actions, string(OpFailAfter), false)
+			iter.mu.Unlock()
+			return true
+		}
+		iter.recordObservedLocked(target, actions, "", false)
+		if !o.beforeCalled {
+			iter.recordPassLocked(target, frame, elapsed)
+		}
+		iter.mu.Unlock()
+		return false
+	}
 
 	iter.mu.Lock()
 	if o.abortedBefore {

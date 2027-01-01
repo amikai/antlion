@@ -166,34 +166,9 @@ func (x *T) Fault(site string) bool {
 // scheduled action string when faulting. It panics if site is empty or actions
 // is empty or invalid.
 func (x *T) Point(site string, actions ...string) string {
-	if site == "" {
-		panic("explore: empty fault site")
-	}
-	validated := validateCandidateActions(actions)
-	x.bumpProgress()
-	frame := x.caller(true)
-
-	x.iter.mu.Lock()
-	at, schedAct, isScheduled := x.iter.allocOccurrenceLocked(site)
-	target := stepTarget{site: site, at: at}
-	elapsed := time.Since(x.iter.startTime)
-
-	if isScheduled {
-		if !slices.Contains(validated, schedAct) {
-			x.iter.mu.Unlock()
-			x.recordReplayInvalidAction(site, at, schedAct, validated, frame)
-			return ""
-		}
-		x.iter.recordInjectedLocked(target, schedAct, frame, elapsed)
-		x.iter.recordObservedLocked(target, validated, schedAct, false)
-		x.iter.mu.Unlock()
-		return schedAct
-	}
-
-	x.iter.recordObservedLocked(target, validated, "", true)
-	x.iter.recordPassLocked(target, frame, elapsed)
-	x.iter.mu.Unlock()
-	return ""
+	x.Helper()
+	act, _ := x.evalPointMaybeDeferred(site, actions, nil)
+	return act
 }
 
 func (x *T) evalPointMaybeDeferred(
@@ -207,6 +182,10 @@ func (x *T) evalPointMaybeDeferred(
 	validated := validateCandidateActions(actions)
 	x.bumpProgress()
 	frame := x.caller(true)
+
+	if x.iter.chooser != nil {
+		return x.evalPointChooser(site, validated, frame, shouldDefer)
+	}
 
 	x.iter.mu.Lock()
 	at, schedAct, isScheduled := x.iter.allocOccurrenceLocked(site)
@@ -243,6 +222,55 @@ func (x *T) evalPointMaybeDeferred(
 	x.iter.recordPassLocked(target, frame, elapsed)
 	x.iter.mu.Unlock()
 	return "", nil
+}
+
+func (x *T) evalPointChooser(
+	site string,
+	validated []string,
+	frame runtime.Frame,
+	shouldDefer func(action string) bool,
+) (string, func(applied bool)) {
+	iter := x.iter
+	iter.chooserMu.Lock()
+	defer iter.chooserMu.Unlock()
+
+	iter.mu.Lock()
+	at, _, _ := iter.allocOccurrenceLocked(site)
+	target := stepTarget{site: site, at: at}
+	elapsed := time.Since(iter.startTime)
+
+	chosen, shortCircuited := iter.decideChooser(target, validated, frame, elapsed, true)
+	if shortCircuited {
+		iter.mu.Unlock()
+		return "", nil
+	}
+	if chosen == "" {
+		iter.recordObservedLocked(target, validated, "", false)
+		iter.recordPassLocked(target, frame, elapsed)
+		iter.mu.Unlock()
+		return "", nil
+	}
+	if shouldDefer != nil && shouldDefer(chosen) {
+		iter.pendingFaults++
+		seq := iter.reserveSeqLocked()
+		iter.mu.Unlock()
+		return chosen, func(applied bool) {
+			iter.mu.Lock()
+			iter.pendingFaults--
+			if applied {
+				iter.recordInjectedAtLocked(seq, target, chosen, frame, elapsed)
+				iter.recordObservedLocked(target, validated, chosen, false)
+			} else {
+				iter.recordPassAtLocked(seq, target, frame, elapsed)
+				iter.recordObservedLocked(target, validated, "", false)
+			}
+			iter.mu.Unlock()
+		}
+	}
+	iter.recordInjectedLocked(target, chosen, frame, elapsed)
+	iter.recordObservedLocked(target, validated, chosen, false)
+	iter.mu.Unlock()
+	return chosen, nil
 }
 
 func (x *T) recordReplayInvalidAction(site string, at uint64, got string, valid []string, frame runtime.Frame) {

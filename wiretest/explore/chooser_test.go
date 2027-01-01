@@ -1,0 +1,697 @@
+package explore_test
+
+import (
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/amikai/antlion/internal/leaktest"
+	"github.com/amikai/antlion/wiretest"
+	"github.com/amikai/antlion/wiretest/explore"
+)
+
+func mustPanic(t *testing.T, name string, fn func()) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatalf("%s: expected panic, got none", name)
+		}
+	}()
+	fn()
+}
+
+func TestChooserAndTBGuardsPanic(t *testing.T) {
+	mustPanic(t, "WithChooser(nil)", func() {
+		explore.WithChooser(nil)
+	})
+	mustPanic(t, "Run(nil)", func() {
+		explore.Run(nil, func(*explore.T) {})
+	})
+	mustPanic(t, "Replay(nil)", func() {
+		explore.Replay(nil, "none", func(*explore.T) {})
+	})
+	mustPanic(t, "Chooser invalid action", func() {
+		_, _ = explore.Check(t, func(x *explore.T) {
+			_ = x.Point("op:a", "fail")
+		}, explore.WithChooser(func(explore.ChoicePoint) string {
+			return "bogus"
+		}))
+	})
+	mustPanic(t, "Chooser returns pass literal", func() {
+		_, _ = explore.Check(t, func(x *explore.T) {
+			_ = x.Point("op:a", "fail")
+		}, explore.WithChooser(func(explore.ChoicePoint) string {
+			return "pass"
+		}))
+	})
+}
+
+func TestChooserShortCircuitsBudgetAndPerSite(t *testing.T) {
+	t.Run("max_faults_zero_never_calls_chooser", func(t *testing.T) {
+		var calls int
+		rep, err := explore.Check(t, func(x *explore.T) {
+			if x.Fault("op:a") || x.Fault("op:b") {
+				x.Fatal("unexpected fault")
+			}
+		}, explore.WithMaxFaults(0), explore.WithChooser(func(explore.ChoicePoint) string {
+			calls++
+			return "fault"
+		}))
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if calls != 0 {
+			t.Fatalf("calls = %d, want 0", calls)
+		}
+		if rep.Runs != 1 || rep.FaultPlans != 0 {
+			t.Fatalf("report = %+v, want Runs=1 FaultPlans=0", rep)
+		}
+	})
+
+	t.Run("max_faults_k_stops_calling_after_budget_spent", func(t *testing.T) {
+		var calls int
+		rep, err := explore.Check(t, func(x *explore.T) {
+			var fired int
+			for range 5 {
+				if x.Fault("op:step") {
+					fired++
+				}
+			}
+			if fired != 2 {
+				x.Fatalf("fired = %d, want 2", fired)
+			}
+			if x.IsReplay() {
+				x.Fatal("expected IsReplay=false in chooser mode")
+			}
+			if got := x.Plan().String(); got != "op:step@1=fault,op:step@2=fault" {
+				x.Fatalf("x.Plan() = %q, want first two faults", got)
+			}
+		}, explore.WithMaxFaults(2), explore.WithMaxPerSite(10), explore.WithChooser(func(cp explore.ChoicePoint) string {
+			calls++
+			if cp.Injected != calls-1 {
+				t.Errorf("call %d: cp.Injected = %d, want %d", calls, cp.Injected, calls-1)
+			}
+			if cp.MaxFaults != 2 {
+				t.Errorf("cp.MaxFaults = %d, want 2", cp.MaxFaults)
+			}
+			return cp.Actions[0]
+		}))
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if calls != 2 {
+			t.Fatalf("calls = %d, want 2", calls)
+		}
+		if rep.Runs != 1 || rep.FaultPlans != 1 {
+			t.Fatalf("report = %+v, want Runs=1 FaultPlans=1", rep)
+		}
+	})
+
+	t.Run("max_per_site_short_circuits_and_sets_capped", func(t *testing.T) {
+		var calls int
+		rep, err := explore.Check(t, func(x *explore.T) {
+			for range 5 {
+				_ = x.Fault("op:poll")
+			}
+		}, explore.WithMaxFaults(3), explore.WithMaxPerSite(2), explore.WithChooser(func(explore.ChoicePoint) string {
+			calls++
+			return ""
+		}))
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if calls != 2 {
+			t.Fatalf("calls = %d, want 2", calls)
+		}
+		if !rep.PerSiteCapped {
+			t.Fatal("expected PerSiteCapped=true")
+		}
+	})
+}
+
+func TestChooserBeginOpAndReplayRoundTrip(t *testing.T) {
+	cases := []struct {
+		name     string
+		choose   func(explore.ChoicePoint) string
+		wantPlan string
+		wantRes  string
+	}{
+		{
+			name: "fail_before",
+			choose: func(cp explore.ChoicePoint) string {
+				if cp.Actions[0] == string(explore.OpFailBefore) {
+					return string(explore.OpFailBefore)
+				}
+				return ""
+			},
+			wantPlan: "op:write@1=fail-before",
+			wantRes:  "before",
+		},
+		{
+			name: "pass_before_fail_after",
+			choose: func(cp explore.ChoicePoint) string {
+				if cp.Actions[0] == string(explore.OpFailAfter) {
+					return string(explore.OpFailAfter)
+				}
+				return ""
+			},
+			wantPlan: "op:write@1=fail-after",
+			wantRes:  "after",
+		},
+		{
+			name: "both_pass",
+			choose: func(explore.ChoicePoint) string {
+				return ""
+			},
+			wantPlan: "none",
+			wantRes:  "ok",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			scenario := func(x *explore.T) {
+				op := x.BeginOp("op:write")
+				got := "ok"
+				if op.FailBefore() {
+					got = "before"
+				} else if op.FailAfter() {
+					got = "after"
+				}
+				if got == tc.wantRes && tc.wantPlan != "none" {
+					x.Fatalf("hit %s", got)
+				}
+				if tc.wantPlan == "none" && got != "ok" {
+					x.Fatalf("got %s, want ok", got)
+				}
+			}
+
+			_, err := explore.Check(t, scenario, explore.WithChooser(tc.choose))
+			if tc.wantPlan == "none" {
+				if err != nil {
+					t.Fatalf("unexpected err: %v", err)
+				}
+				return
+			}
+			var expErr *explore.Error
+			if !errors.As(err, &expErr) || len(expErr.Failures) != 1 {
+				t.Fatalf("err = %v, want single Failure", err)
+			}
+			gotPlan := expErr.Failures[0].Plan.String()
+			if gotPlan != tc.wantPlan {
+				t.Fatalf("plan = %q, want %q", gotPlan, tc.wantPlan)
+			}
+
+			_, repErr := explore.Check(t, scenario, explore.WithReplay(gotPlan))
+			var repExpErr *explore.Error
+			if !errors.As(repErr, &repExpErr) || repExpErr.Failures[0].Kind != explore.FailureAssertion {
+				t.Fatalf("replay err = %v, want FailureAssertion", repErr)
+			}
+			if !strings.Contains(repExpErr.Failures[0].Message, "hit "+tc.wantRes) {
+				t.Fatalf("replay message = %q, want hit %s", repExpErr.Failures[0].Message, tc.wantRes)
+			}
+		})
+	}
+}
+
+func TestChooserDeferredDropSilentEOFRefundsBudget(t *testing.T) {
+	var calls int
+	rep, err := explore.Check(t, func(x *explore.T) {
+		vnet := wiretest.NewNet(0)
+		ln, err := vnet.Listen("tcp", "10.0.0.1:8080")
+		if err != nil {
+			x.Fatal(err)
+		}
+		x.Cleanup(func() { _ = ln.Close() })
+
+		srvDone := make(chan struct{})
+		go func() {
+			defer close(srvDone)
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}()
+
+		raw, err := vnet.DialContext(x.Context(), "tcp", "10.0.0.1:8080")
+		if err != nil {
+			x.Fatal(err)
+		}
+		c := x.WrapConn(raw, "tcp:cli",
+			explore.WithWriteFaults(),
+			explore.WithReadFaults(explore.TransferDropSilent()),
+		)
+		defer c.Close()
+
+		var buf [16]byte
+		n, rerr := c.Read(buf[:])
+		if n != 0 || !errors.Is(rerr, io.EOF) {
+			x.Fatalf("Read = (%d, %v), want (0, EOF)", n, rerr)
+		}
+		<-srvDone
+
+		// Budget must have been refunded after EOF so this fault still runs.
+		if !x.Fault("op:after-eof") {
+			x.Fatal("expected op:after-eof to receive refunded fault budget")
+		}
+		if got := x.Plan().String(); got != "op:after-eof@1=fault" {
+			x.Fatalf("x.Plan() = %q, want op:after-eof@1=fault (EOF drop must not enter plan)", got)
+		}
+	}, explore.WithMaxFaults(1), explore.WithChooser(func(cp explore.ChoicePoint) string {
+		calls++
+		return cp.Actions[0]
+	}))
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("calls = %d, want 2 (deferred EOF + refunded op:after-eof)", calls)
+	}
+	if rep.FaultPlans != 1 {
+		t.Fatalf("FaultPlans = %d, want 1", rep.FaultPlans)
+	}
+}
+
+func TestChooserSerializesConcurrentCallsAndDoesNotBlockWatchdog(t *testing.T) {
+	base := leaktest.Snapshot()
+
+	t.Run("serializes_concurrent_calls_race_free", func(t *testing.T) {
+		var unsyncedCounter int
+		const workers = 8
+		const perWorker = 4
+		_, err := explore.Check(t, func(x *explore.T) {
+			var wg sync.WaitGroup
+			for range workers {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for range perWorker {
+						_ = x.Fault("op:concurrent")
+					}
+				}()
+			}
+			wg.Wait()
+		},
+			explore.WithMaxFaults(workers*perWorker),
+			explore.WithMaxPerSite(0),
+			explore.WithChooser(func(cp explore.ChoicePoint) string {
+				// Deliberately unsynchronized: -race proves explore serializes calls.
+				unsyncedCounter++
+				return ""
+			}),
+		)
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if unsyncedCounter != workers*perWorker {
+			t.Fatalf("counter = %d, want %d", unsyncedCounter, workers*perWorker)
+		}
+	})
+
+	t.Run("blocked_chooser_does_not_block_watchdog", func(t *testing.T) {
+		unblock := make(chan struct{})
+		var closeOnce sync.Once
+
+		_, err := explore.Check(t, func(x *explore.T) {
+			_ = x.Fault("op:first")
+			_ = x.Fault("op:second")
+		},
+			explore.WithMaxFaults(2),
+			explore.WithStallTimeout(25*time.Millisecond),
+			explore.WithOnStall(func() {
+				closeOnce.Do(func() { close(unblock) })
+			}),
+			explore.WithChooser(func(cp explore.ChoicePoint) string {
+				if cp.Site == "op:first" {
+					return "fault"
+				}
+				<-unblock
+				return ""
+			}),
+		)
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 || expErr.Failures[0].Kind != explore.FailureStall {
+			t.Fatalf("err = %v, want FailureStall", err)
+		}
+		if got := expErr.Failures[0].Plan.String(); got != "op:first@1=fault" {
+			t.Fatalf("stalled Plan = %q, want op:first@1=fault", got)
+		}
+	})
+
+	if leaked := leaktest.Check(base); leaked != "" {
+		t.Fatalf("leaked goroutines:\n%s", leaked)
+	}
+}
+
+func TestChooserReconstructsPlanAcrossAllFailureKindsAndReplays(t *testing.T) {
+	if os.Getenv("WIRETEST_EXPLORE_CHOOSER_DEADLOCK_SUBPROC") == "1" {
+		scenario := func(x *explore.T) {
+			if x.Fault("op:a") && x.Fault("op:b") {
+				ch := make(chan struct{})
+				<-ch
+			}
+		}
+		checkChooserAndReplay(t, scenario, explore.FailureDeadlock, "op:a@1=fault,op:b@1=fault", nil)
+		os.Exit(0)
+	}
+
+	base := leaktest.Snapshot()
+
+	t.Run("assertion", func(t *testing.T) {
+		scenario := func(x *explore.T) {
+			a := x.Fault("op:a")
+			b := x.Fault("op:b")
+			if a && b {
+				x.Fatal("boom-assertion")
+			}
+		}
+		checkChooserAndReplay(t, scenario, explore.FailureAssertion, "op:a@1=fault,op:b@1=fault", nil)
+	})
+
+	t.Run("panic", func(t *testing.T) {
+		scenario := func(x *explore.T) {
+			if x.Fault("op:a") && x.Fault("op:b") {
+				panic("boom-panic")
+			}
+		}
+		checkChooserAndReplay(t, scenario, explore.FailurePanic, "op:a@1=fault,op:b@1=fault", nil)
+	})
+
+	t.Run("deadlock", func(t *testing.T) {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestChooserReconstructsPlanAcrossAllFailureKindsAndReplays$")
+		cmd.Env = append(os.Environ(), "WIRETEST_EXPLORE_CHOOSER_DEADLOCK_SUBPROC=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("deadlock subprocess failed: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("stall", func(t *testing.T) {
+		// Channels must be allocated outside synctest so receiving on them is a non-durable stall.
+		unblocks := []chan struct{}{make(chan struct{}), make(chan struct{})}
+		var mu sync.Mutex
+		next := 0
+		var active chan struct{}
+		getUnblock := func() chan struct{} {
+			mu.Lock()
+			ch := unblocks[next]
+			next++
+			active = ch
+			mu.Unlock()
+			return ch
+		}
+		release := func() {
+			mu.Lock()
+			ch := active
+			active = nil
+			mu.Unlock()
+			if ch != nil {
+				close(ch)
+			}
+		}
+		scenario := func(x *explore.T) {
+			if x.Fault("op:a") && x.Fault("op:b") {
+				<-getUnblock()
+			}
+		}
+		checkChooserAndReplay(t, scenario, explore.FailureStall, "op:a@1=fault,op:b@1=fault", []explore.Option{
+			explore.WithStallTimeout(25 * time.Millisecond),
+			explore.WithOnStall(release),
+		})
+	})
+
+	if leaked := leaktest.Check(base); leaked != "" {
+		t.Fatalf("leaked goroutines:\n%s", leaked)
+	}
+}
+
+func checkChooserAndReplay(
+	t *testing.T,
+	scenario func(*explore.T),
+	wantKind explore.FailureKind,
+	wantPlan string,
+	extra []explore.Option,
+) {
+	t.Helper()
+	opts := append(append([]explore.Option(nil), extra...), explore.WithChooser(func(cp explore.ChoicePoint) string {
+		return cp.Actions[0]
+	}))
+	_, err := explore.Check(t, scenario, opts...)
+	var expErr *explore.Error
+	if !errors.As(err, &expErr) || len(expErr.Failures) == 0 {
+		t.Fatalf("err = %v, want *explore.Error", err)
+	}
+	f := expErr.Failures[0]
+	if f.Kind != wantKind {
+		t.Fatalf("kind = %v, want %v (err=%v)", f.Kind, wantKind, err)
+	}
+	if f.Plan.String() != wantPlan {
+		t.Fatalf("plan = %q, want %q", f.Plan.String(), wantPlan)
+	}
+
+	parsed, parseErr := explore.ParsePlan(f.Plan.String())
+	if parseErr != nil {
+		t.Fatalf("ParsePlan(%q): %v", f.Plan.String(), parseErr)
+	}
+	replayOpts := append(append([]explore.Option(nil), extra...), explore.WithReplayPlan(parsed))
+	_, repErr := explore.Check(t, scenario, replayOpts...)
+	var repExpErr *explore.Error
+	if !errors.As(repErr, &repExpErr) || len(repExpErr.Failures) == 0 {
+		t.Fatalf("replay err = %v, want *explore.Error", repErr)
+	}
+	if repExpErr.Failures[0].Kind != wantKind {
+		t.Fatalf("replay kind = %v, want %v", repExpErr.Failures[0].Kind, wantKind)
+	}
+}
+
+func TestReplayOverridesWithChooser(t *testing.T) {
+	chooserCalled := false
+	scenario := func(x *explore.T) {
+		if x.Fault("op:a") {
+			x.Fatal("faulted")
+		}
+	}
+
+	t.Run("WithReplay", func(t *testing.T) {
+		chooserCalled = false
+		_, err := explore.Check(t, scenario,
+			explore.WithChooser(func(explore.ChoicePoint) string {
+				chooserCalled = true
+				return "fault"
+			}),
+			explore.WithReplay("none"),
+		)
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if chooserCalled {
+			t.Fatal("Chooser was called despite WithReplay")
+		}
+	})
+
+	t.Run("WithReplayPlan", func(t *testing.T) {
+		chooserCalled = false
+		_, err := explore.Check(t, scenario,
+			explore.WithChooser(func(explore.ChoicePoint) string {
+				chooserCalled = true
+				return "fault"
+			}),
+			explore.WithReplayPlan(explore.Plan{}),
+		)
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if chooserCalled {
+			t.Fatal("Chooser was called despite WithReplayPlan")
+		}
+	})
+
+	t.Run("ReplayEnvVar", func(t *testing.T) {
+		t.Setenv(explore.ReplayEnvVar, "none")
+		chooserCalled = false
+		_, err := explore.Check(t, scenario,
+			explore.WithChooser(func(explore.ChoicePoint) string {
+				chooserCalled = true
+				return "fault"
+			}),
+		)
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if chooserCalled {
+			t.Fatal("Chooser was called despite ReplayEnvVar")
+		}
+	})
+}
+
+func TestHeadlessCheckAndBenchmarkTB(t *testing.T) {
+	const envKey = "WIRETEST_EXPLORE_HEADLESS_TEST_ENV"
+	origEnv, hadEnv := os.LookupEnv(envKey)
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	subDir := t.TempDir()
+
+	for _, realTime := range []bool{false, true} {
+		name := "synctest"
+		opts := []explore.Option{explore.WithAllowNoFaults()}
+		if realTime {
+			name = "realtime"
+			opts = append(opts, explore.WithRealTime())
+		}
+		t.Run("headless_"+name, func(t *testing.T) {
+			var tempDir, artifactDir string
+			rep, err := explore.Check(nil, func(x *explore.T) {
+				tempDir = x.TempDir()
+				artifactDir = x.ArtifactDir()
+				if err := os.WriteFile(filepath.Join(artifactDir, "out.txt"), []byte("ok"), 0o644); err != nil {
+					x.Fatal(err)
+				}
+				x.Setenv(envKey, "inside")
+				x.Chdir(subDir)
+				g := x.Goal("reached-headless")
+				g.Reach()
+				x.Sometimes("always-true", true)
+			}, opts...)
+			if err != nil {
+				t.Fatalf("headless Check: %v", err)
+			}
+			if rep.Sometimes["reached-headless"].TrueCount == 0 || rep.Sometimes["always-true"].TrueCount == 0 {
+				t.Fatalf("sometimes = %+v, want both reached", rep.Sometimes)
+			}
+			if _, statErr := os.Stat(tempDir); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("tempDir %q leaked: %v", tempDir, statErr)
+			}
+			if _, statErr := os.Stat(artifactDir); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("artifactDir %q leaked: %v", artifactDir, statErr)
+			}
+			curEnv, curHad := os.LookupEnv(envKey)
+			if curHad != hadEnv || curEnv != origEnv {
+				t.Fatalf("env not restored: got (%q, %v), want (%q, %v)", curEnv, curHad, origEnv, hadEnv)
+			}
+			curWD, wdErr := os.Getwd()
+			if wdErr != nil || curWD != origWD {
+				t.Fatalf("wd not restored: got (%q, %v), want %q", curWD, wdErr, origWD)
+			}
+		})
+	}
+
+	t.Run("headless_error_omits_run_flag", func(t *testing.T) {
+		_, err := explore.Check(nil, func(x *explore.T) {
+			if x.Fault("op:fail") {
+				x.Fatal("headless boom")
+			}
+		})
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) {
+			t.Fatalf("err = %v, want *explore.Error", err)
+		}
+		if expErr.TestName != "" {
+			t.Fatalf("TestName = %q, want empty", expErr.TestName)
+		}
+		msg := expErr.Error()
+		if strings.Contains(msg, "-run ") {
+			t.Fatalf("headless replay CLI unexpectedly included -run:\n%s", msg)
+		}
+		if !strings.Contains(msg, "WIRETEST_EXPLORE_REPLAY='op:fail@1=fault' go test -v") {
+			t.Fatalf("headless replay CLI missing expected command:\n%s", msg)
+		}
+	})
+}
+
+func BenchmarkExploreTB(b *testing.B) {
+	for b.Loop() {
+		_, err := explore.Check(b, func(x *explore.T) {
+			_ = x.Fault("op:bench")
+		}, explore.WithMaxFaults(0))
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+	explore.Run(b, func(x *explore.T) {
+		_ = x.Fault("op:bench-run")
+	}, explore.WithMaxFaults(1))
+}
+
+func TestByteChooserEncoding(t *testing.T) {
+	eval := func(data []byte, n int) []string {
+		ch := explore.ByteChooser(data)
+		out := make([]string, n)
+		for i := range n {
+			out[i] = ch(explore.ChoicePoint{
+				Site:    "op:s",
+				At:      uint64(i + 1),
+				Actions: []string{"a", "b"},
+			})
+		}
+		return out
+	}
+
+	if got := strings.Join(eval(nil, 4), ","); got != ",,," {
+		t.Fatalf("empty = %q, want all pass", got)
+	}
+	if got := strings.Join(eval([]byte{5}, 4), ","); got != ",,," {
+		t.Fatalf("single odd byte = %q, want all pass", got)
+	}
+	if got := strings.Join(eval([]byte{0, 0}, 3), ","); got != "a,," {
+		t.Fatalf("[0,0] = %q, want a,,", got)
+	}
+	res := eval([]byte{10, 0, 5, 1, 7}, 19)
+	for i, got := range res {
+		want := ""
+		switch i {
+		case 10:
+			want = "a"
+		case 16:
+			want = "b"
+		}
+		if got != want {
+			t.Fatalf("idx %d = %q, want %q (all=%v)", i, got, want, res)
+		}
+	}
+}
+
+func FuzzByteChooser(f *testing.F) {
+	f.Add([]byte{})
+	f.Add([]byte{0, 0, 0, 0})
+	f.Add([]byte{1, 0, 2, 1})
+	f.Add([]byte{0, 0, 0, 1, 0, 0})
+
+	var found atomic.Bool
+	f.Fuzz(func(t *testing.T, data []byte) {
+		scenario := func(x *explore.T) {
+			f1 := x.Point("op:step", "a", "b")
+			f2 := x.Point("op:step", "a", "b")
+			f3 := x.Point("op:step", "a", "b")
+			if f1 == "a" && f2 == "b" && f3 == "a" {
+				x.Fatal("3-fault bug")
+			}
+		}
+		_, err := explore.Check(t, scenario,
+			explore.WithMaxFaults(3),
+			explore.WithMaxPerSite(5),
+			explore.WithChooser(explore.ByteChooser(data)),
+		)
+		if err != nil {
+			var expErr *explore.Error
+			if !errors.As(err, &expErr) || expErr.Failures[0].Plan.String() != "op:step@1=a,op:step@2=b,op:step@3=a" {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			// Verify replay round-trip for every discovered failure.
+			_, repErr := explore.Check(t, scenario, explore.WithReplayPlan(expErr.Failures[0].Plan))
+			var repExpErr *explore.Error
+			if !errors.As(repErr, &repExpErr) || repExpErr.Failures[0].Kind != explore.FailureAssertion {
+				t.Fatalf("replay failed to reproduce: %v", repErr)
+			}
+			found.Store(true)
+		}
+	})
+}

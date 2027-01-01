@@ -34,6 +34,12 @@ type ObservedPoint struct {
 }
 
 type iterState struct {
+	// chooserMu serializes dynamic Chooser calls within an iteration.
+	// Strict lock order: chooserMu -> mu. watchdog, Log, Fatal, and Cleanup
+	// never acquire chooserMu.
+	chooserMu lock.ChanMutex
+	chooser   Chooser
+
 	mu             lock.Mutex
 	runIdx         int
 	plan           Plan
@@ -42,6 +48,7 @@ type iterState struct {
 	isReplay       bool
 	targets        map[stepTarget]string
 	fired          map[stepTarget]bool
+	pendingFaults  int
 	siteCounts     map[string]uint64
 	observed       []ObservedPoint
 	perSiteCapped  bool
@@ -76,12 +83,24 @@ type iterState struct {
 	nets  map[*wiretest.Net]*netBinding
 }
 
-func newIterState(runIdx int, plan Plan, isReplay bool, cfg *config) *iterState {
-	targets := make(map[stepTarget]string, len(plan.steps))
-	for _, s := range plan.steps {
-		targets[stepTarget{site: s.Site, at: s.At}] = s.Action
+type chooserContractPanic struct {
+	msg string
+}
+
+func newIterState(runIdx int, plan Plan, chooser Chooser, isReplay bool, cfg *config) *iterState {
+	var targets map[stepTarget]string
+	var chooserMu lock.ChanMutex
+	if chooser == nil {
+		targets = make(map[stepTarget]string, len(plan.steps))
+		for _, s := range plan.steps {
+			targets[stepTarget{site: s.Site, at: s.At}] = s.Action
+		}
+	} else {
+		chooserMu = lock.NewChanMutex()
 	}
 	return &iterState{
+		chooserMu:  chooserMu,
+		chooser:    chooser,
 		runIdx:     runIdx,
 		plan:       plan,
 		maxFaults:  cfg.maxFaults,
@@ -98,7 +117,57 @@ func newIterState(runIdx int, plan Plan, isReplay bool, cfg *config) *iterState 
 }
 
 func (s *iterState) effectivePlanLocked() Plan {
-	return s.plan
+	if s.chooser == nil {
+		return s.plan
+	}
+	if len(s.injected) == 0 {
+		return Plan{}
+	}
+	steps := make([]Step, len(s.injected))
+	for i, ev := range s.injected {
+		steps[i] = Step{Site: ev.Site, At: ev.At, Action: ev.Action}
+	}
+	return Plan{steps: steps}
+}
+
+func (s *iterState) decideChooser(
+	target stepTarget,
+	actions []string,
+	frame runtime.Frame,
+	elapsed time.Duration,
+	recordPass bool,
+) (chosen string, capOrBudget bool) {
+	cappedBySite := s.maxPerSite > 0 && target.at > s.maxPerSite
+	budgetFull := s.maxFaults == 0 || len(s.fired)+s.pendingFaults >= s.maxFaults
+	if cappedBySite || budgetFull {
+		if cappedBySite {
+			s.perSiteCapped = true
+		} else {
+			s.recordObservedLocked(target, actions, "", false)
+		}
+		if recordPass {
+			s.recordPassLocked(target, frame, elapsed)
+		}
+		return "", true
+	}
+	cp := ChoicePoint{
+		Site:      target.site,
+		At:        target.at,
+		Actions:   slices.Clone(actions),
+		Injected:  len(s.fired),
+		MaxFaults: s.maxFaults,
+	}
+	s.mu.Unlock()
+	chosen = s.chooser(cp)
+	s.mu.Lock()
+	if chosen != "" && !slices.Contains(actions, chosen) {
+		s.mu.Unlock()
+		panic(chooserContractPanic{
+			msg: fmt.Sprintf("explore: Chooser returned invalid action %q for site %s@%d (valid actions: %s)",
+				chosen, target.site, target.at, strings.Join(actions, ", ")),
+		})
+	}
+	return chosen, false
 }
 
 func (s *iterState) setBubbleTag(tag string) {
@@ -302,13 +371,14 @@ func executeIteration(
 	fn func(x *T),
 	runIdx int,
 	plan Plan,
+	chooser Chooser,
 	isReplay bool,
 	cfg *config,
 	st *sometimesTable,
 	wd *watchdog,
 	hostGuard *hostStateGuard,
 ) iterResult {
-	iter := newIterState(runIdx, plan, isReplay, cfg)
+	iter := newIterState(runIdx, plan, chooser, isReplay, cfg)
 	defer iter.finishHostState(hostGuard)
 
 	if wd != nil {
@@ -320,6 +390,7 @@ func executeIteration(
 	var runnerPanic any
 	var runnerStack string
 	var deadlockStacks string
+	var contractPanic atomic.Pointer[string]
 
 	runBody := func(tb testing.TB, parentCtx context.Context) {
 		iter.mu.Lock()
@@ -350,6 +421,11 @@ func executeIteration(
 			defer close(bodyDone)
 			defer func() {
 				if r := recover(); r != nil {
+					if cp, ok := r.(chooserContractPanic); ok {
+						msg := cp.msg
+						contractPanic.Store(&msg)
+						return
+					}
 					frame := x.caller(false)
 					iter.recordFailure(
 						FailurePanic,
@@ -471,6 +547,9 @@ func executeIteration(
 	}
 
 	iter.finishHostState(hostGuard)
+	if msg := contractPanic.Load(); msg != nil {
+		panic(*msg)
+	}
 	return collectIterResult(iter)
 }
 
@@ -483,9 +562,11 @@ func collectIterResult(iter *iterState) iterResult {
 	defer iter.mu.Unlock()
 
 	var unfired []Step
-	for _, s := range iter.plan.steps {
-		if !iter.fired[stepTarget{site: s.Site, at: s.At}] {
-			unfired = append(unfired, s)
+	if iter.chooser == nil {
+		for _, s := range iter.plan.steps {
+			if !iter.fired[stepTarget{site: s.Site, at: s.At}] {
+				unfired = append(unfired, s)
+			}
 		}
 	}
 
@@ -498,7 +579,7 @@ func collectIterResult(iter *iterState) iterResult {
 		perSiteCapped:   iter.perSiteCapped,
 		stagedTrue:      maps.Clone(iter.stagedTrue),
 		faultPoints:     iter.faultPoints,
-		allTargetsFired: len(iter.fired) == len(iter.plan.steps),
+		allTargetsFired: iter.chooser != nil || len(iter.fired) == len(iter.plan.steps),
 		unfired:         unfired,
 		injected:        slices.Clone(iter.injected),
 		trace:           iter.compactTraceLocked(),
