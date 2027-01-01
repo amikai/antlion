@@ -87,15 +87,18 @@ func homunChooser(ht *homun.T) explore.Chooser {
 
 // Adapter 3: github.com/c-bata/goptuna Ask-Tell Strategy.
 type goptunaStrategy struct {
-	study     *goptuna.Study
-	maxFaults int
-	primed    bool
-	hasTrial  bool
-	trialID   int
-	known     map[string][]string
+	study    *goptuna.Study
+	primed   bool
+	hasTrial bool
+	trialID  int
+	known    map[string][]string
 }
 
-func newGoptunaStrategy(seed int64, cfg explore.SearchConfig) (*goptunaStrategy, error) {
+func goptunaPointKey(site string, at uint64, actions []string) string {
+	return fmt.Sprintf("%s@%d:%s", site, at, strings.Join(actions, ","))
+}
+
+func newGoptunaStrategy(seed int64) (*goptunaStrategy, error) {
 	sampler := tpe.NewSampler(tpe.SamplerOptionSeed(seed), tpe.SamplerOptionNumberOfStartupTrials(8))
 	logger := &goptuna.StdLogger{Logger: log.New(io.Discard, "", 0)}
 	study, err := goptuna.CreateStudy("explore", goptuna.StudyOptionDirection(goptuna.StudyDirectionMaximize), goptuna.StudyOptionSampler(sampler), goptuna.StudyOptionLogger(logger))
@@ -103,9 +106,8 @@ func newGoptunaStrategy(seed int64, cfg explore.SearchConfig) (*goptunaStrategy,
 		return nil, err
 	}
 	return &goptunaStrategy{
-		study:     study,
-		maxFaults: cfg.MaxFaults,
-		known:     make(map[string][]string),
+		study: study,
+		known: make(map[string][]string),
 	}, nil
 }
 
@@ -129,10 +131,7 @@ func (s *goptunaStrategy) Next() (explore.Attempt, bool) {
 		decisions[key] = suggestAction(trial, key, s.known[key])
 	}
 	return explore.Attempt{Chooser: func(cp explore.ChoicePoint) string {
-		if cp.Injected >= s.maxFaults {
-			return ""
-		}
-		key := fmt.Sprintf("%s@%d", cp.Site, cp.At)
+		key := goptunaPointKey(cp.Site, cp.At, cp.Actions)
 		if pick, ok := decisions[key]; ok {
 			return pick
 		}
@@ -159,7 +158,7 @@ func suggestAction(trial *goptuna.Trial, key string, actions []string) string {
 
 func (s *goptunaStrategy) Observe(out explore.Outcome) {
 	for _, pt := range out.Observed {
-		key := fmt.Sprintf("%s@%d", pt.Site, pt.At)
+		key := goptunaPointKey(pt.Site, pt.At, pt.Actions)
 		if _, ok := s.known[key]; !ok {
 			s.known[key] = slices.Clone(pt.Actions)
 		}
@@ -412,8 +411,8 @@ func TestExploreAdapterGoptuna(t *testing.T) {
 	t.Cleanup(func() { checkNoLeakedGoroutines(t, base) })
 
 	_, err := explore.Check(t, deepConcurrentQuorumScenario,
-		explore.WithStrategy(func(cfg explore.SearchConfig) explore.Strategy {
-			strat, stratErr := newGoptunaStrategy(42, cfg)
+		explore.WithStrategy(func(explore.SearchConfig) explore.Strategy {
+			strat, stratErr := newGoptunaStrategy(42)
 			require.NoError(t, stratErr)
 			return strat
 		}),

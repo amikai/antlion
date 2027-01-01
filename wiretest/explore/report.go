@@ -272,6 +272,7 @@ type Report struct {
 	// FaultPlans is the number of non-baseline fault plans executed.
 	FaultPlans int
 	// DiscoveredPlans is the total number of distinct non-baseline fault plans discovered.
+	// Custom [Strategy] implementations may optionally implement DiscoveredPlans() int to populate this field.
 	DiscoveredPlans int
 	// SkippedRuns is the number of iterations skipped via T.Skip, T.Skipf, or T.SkipNow.
 	SkippedRuns int

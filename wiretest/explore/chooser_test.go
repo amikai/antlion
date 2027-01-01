@@ -588,6 +588,39 @@ func TestReplayOverridesWithChooser(t *testing.T) {
 	})
 }
 
+func TestChooserWithAssertSometimes(t *testing.T) {
+	scenario := func(x *explore.T) {
+		g := x.Goal("hit-on-fault")
+		if x.Fault("op:step") {
+			g.Reach()
+		}
+	}
+
+	t.Run("unreached_fails_when_asserted", func(t *testing.T) {
+		_, err := explore.Check(t, scenario,
+			explore.WithChooser(func(explore.ChoicePoint) string { return "" }),
+			explore.WithAssertSometimes(),
+		)
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 || expErr.Failures[0].Kind != explore.FailureSometimes {
+			t.Fatalf("err = %v, want FailureSometimes", err)
+		}
+	})
+
+	t.Run("reached_passes_when_asserted", func(t *testing.T) {
+		rep, err := explore.Check(t, scenario,
+			explore.WithChooser(func(explore.ChoicePoint) string { return "fault" }),
+			explore.WithAssertSometimes(),
+		)
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if rep.Sometimes["hit-on-fault"].TrueCount != 1 {
+			t.Fatalf("Sometimes = %+v, want TrueCount=1", rep.Sometimes)
+		}
+	})
+}
+
 func TestHeadlessCheckAndBenchmarkTB(t *testing.T) {
 	const envKey = "WIRETEST_EXPLORE_HEADLESS_TEST_ENV"
 	origEnv, hadEnv := os.LookupEnv(envKey)
