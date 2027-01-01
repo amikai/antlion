@@ -31,17 +31,17 @@ const (
 )
 
 var coveredScopes = []checkscope.Scope{
-	{Dir: "dnstest", SHA256: "cea79b364d38d7b9f68cc3536df9cf3a113335371542d35d95ce3e36918f0919"},
-	{Dir: "modbustest", SHA256: "fbfe60c44582b9d3f15585fd94adec5bbd688e47bbbb867006b824173c8247af"},
-	{Dir: "netconftest", SHA256: "007789ece273b1d7e40e7f00928e815f14c940f42116c9f268599bd6dc6cf1e2"},
-	{Dir: "ntptest", SHA256: "7c6aba9b7578ee4a0944f9af06c36815b6e0334d7ebb39073765d2673f6eddbb"},
-	{Dir: "radiustest", SHA256: "323a4112f45f8e8b16cb0af8a11b9aa7456b80cf4b61d951e94f85549cf02a18"},
-	{Dir: "restconftest", SHA256: "4118b18a5fd5b868c59935e5de93f9280a268a71c462bb06354d8ebe04da93cf"},
-	{Dir: "smtptest", SHA256: "b4e2bb71dcfa8653e399f064d5cf76fd2b10528bd5b2f5e02750a18ddf8b2afd"},
-	{Dir: "snmptest", SHA256: "c4fba002129edde312bb631585caa26d3598cff2a26371cd386c4c526cc5bbf8"},
-	{Dir: "sshtest", SHA256: "9c22e98949b90b3121baa5a507449f970eeb49f87af46ccc17d699968a1d7402"},
-	{Dir: "syslogtest", SHA256: "954454b8d3867c92cff393c5ee9ccd894a484fa971a5c684b001bf001d8c95f3"},
-	{Dir: "tacacstest", SHA256: "3cfb188c690638d2fab25343a0349124844361e3d3f4f3be2e5721762d6d6327"},
+	{Dir: "dnstest", SHA256: "a4ece9730cd86b1c8a38ae2685ce183215d4ff66baf291ba95bb008353233e74"},
+	{Dir: "modbustest", SHA256: "0745ae0ef8ebeae9206f93611235d2b2b37d0bab37189118c4277fff8c1e0a9c"},
+	{Dir: "netconftest", SHA256: "0f163a37f506ac42b5656cabb1ad014f2ac9091e62cbdb46dbe0b3ddfbd0432b"},
+	{Dir: "ntptest", SHA256: "b38fda977506a6c7aa5d1d9b87b833e7b217fbc4a3d35198937977063c63a241"},
+	{Dir: "radiustest", SHA256: "d006e05507b74b8974107bc38004e7ceb18d4e3ea882560042bc1c16e072dd0c"},
+	{Dir: "restconftest", SHA256: "852b0021f61b612cde1ab78ab08737c4939e4b1e171f46a7dcee0480cd411ee1"},
+	{Dir: "smtptest", SHA256: "38cc1f0e2c55f7a465576881cb7b483cca3d08a40f376b3ae019641b839d2b3c"},
+	{Dir: "snmptest", SHA256: "60c2aa3d6f230f152bdb85607e87cdeb8ae759340b7e8f743084295f0ce88445"},
+	{Dir: "sshtest", SHA256: "033a4ca3fafe427b5f15c39a04f35f29dd818d60cd04285f3ac93772f086e33e"},
+	{Dir: "syslogtest", SHA256: "7074c7b28af09b3b66a7e095d278d91785bf81a7659b1fb4aaa2680533986f9e"},
+	{Dir: "tacacstest", SHA256: "65239f3b025920c608538d11df0c36660f44a615f9efd95cdb25063495dcf549"},
 }
 
 type waitStyle int
@@ -544,6 +544,11 @@ func coveredRecvFilters() map[string]map[string]bool {
 		}
 		for _, rs := range sp.recordSites {
 			set[rs.recv] = true
+			for _, lc := range rs.lockedCallers {
+				if lc.recv != "" {
+					set[lc.recv] = true
+				}
+			}
 		}
 	}
 	return filters

@@ -3,6 +3,7 @@ package verification
 import (
 	"bytes"
 	"go/ast"
+	"go/build"
 	"go/format"
 	"go/parser"
 	"go/scanner"
@@ -13,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/amikai/antlion/internal/checkscope"
 )
 
 type edit struct{ before, after string }
@@ -380,51 +383,38 @@ func findTokenMatches(srcToks, patToks []scannedTok) [][2]int {
 	return spans
 }
 
-func importLocalName(spec *ast.ImportSpec) string {
-	if spec.Name != nil {
-		return spec.Name.Name
-	}
-	path, err := strconv.Unquote(spec.Path.Value)
-	if err != nil {
-		return ""
-	}
-	base := path
-	if i := strings.LastIndex(base, "/"); i >= 0 {
-		base = base[i+1:]
-	}
-	if len(base) >= 2 && base[0] == 'v' {
-		allDigits := true
-		for _, r := range base[1:] {
-			if r < '0' || r > '9' {
-				allDigits = false
-				break
-			}
-		}
-		if allDigits {
-			if i := strings.LastIndex(path, "/"); i > 0 {
-				parent := path[:i]
-				if j := strings.LastIndex(parent, "/"); j >= 0 {
-					base = parent[j+1:]
-				} else {
-					base = parent
-				}
-			}
-		}
-	}
-	return base
+type importBinding struct {
+	alias string
+	path  string
 }
 
-func collectPkgImportsAndDecls(files []struct {
+func defaultStdlibImports() map[string]importBinding {
+	return map[string]importBinding{
+		"atomic":  {path: "sync/atomic"},
+		"bytes":   {path: "bytes"},
+		"context": {path: "context"},
+		"errors":  {path: "errors"},
+		"fmt":     {path: "fmt"},
+		"io":      {path: "io"},
+		"net":     {path: "net"},
+		"os":      {path: "os"},
+		"slices":  {path: "slices"},
+		"strconv": {path: "strconv"},
+		"strings": {path: "strings"},
+		"sync":    {path: "sync"},
+		"syscall": {path: "syscall"},
+		"time":    {path: "time"},
+	}
+}
+
+func collectPkgImportsAndDecls(pkgDir string, files []struct {
 	path string
 	src  string
-}) (map[string]string, map[string]bool) {
-	knownImports := map[string]string{
-		"context": "context",
-		"errors":  "errors",
-		"fmt":     "fmt",
-		"sync":    "sync",
-		"syscall": "syscall",
-	}
+}) (map[string]importBinding, map[string]bool) {
+	stdDefaults := defaultStdlibImports()
+	knownImports := defaultStdlibImports()
+	unaliasedBound := map[string]string{}
+	ambiguousAlias := map[string]bool{}
 	pkgDecls := map[string]bool{}
 	fset := token.NewFileSet()
 	for _, f := range files {
@@ -433,14 +423,39 @@ func collectPkgImportsAndDecls(files []struct {
 			continue
 		}
 		for _, imp := range af.Imports {
-			name := importLocalName(imp)
+			name := checkscope.ResolveImportLocalName(pkgDir, imp)
 			if name == "" || name == "_" || name == "." {
 				continue
 			}
 			path, err := strconv.Unquote(imp.Path.Value)
-			if err == nil {
-				knownImports[name] = path
+			if err != nil {
+				continue
 			}
+			if imp.Name == nil {
+				if prev, ok := unaliasedBound[name]; ok && prev != path {
+					delete(knownImports, name)
+					ambiguousAlias[name] = true
+					continue
+				}
+				unaliasedBound[name] = path
+				knownImports[name] = importBinding{path: path}
+				continue
+			}
+			if std, isStd := stdDefaults[name]; isStd && std.path != path {
+				continue
+			}
+			if _, hasUnaliased := unaliasedBound[name]; hasUnaliased {
+				continue
+			}
+			if ambiguousAlias[name] {
+				continue
+			}
+			if prev, exists := knownImports[name]; exists && prev.path != path {
+				delete(knownImports, name)
+				ambiguousAlias[name] = true
+				continue
+			}
+			knownImports[name] = importBinding{alias: imp.Name.Name, path: path}
 		}
 		for _, d := range af.Decls {
 			switch decl := d.(type) {
@@ -467,6 +482,40 @@ func collectPkgImportsAndDecls(files []struct {
 		}
 	}
 	return knownImports, pkgDecls
+}
+
+func extractRecvTypeParams(recv *ast.FieldList) []string {
+	if recv == nil {
+		return nil
+	}
+	var out []string
+	for _, field := range recv.List {
+		t := field.Type
+		for {
+			switch w := t.(type) {
+			case *ast.StarExpr:
+				t = w.X
+			case *ast.ParenExpr:
+				t = w.X
+			default:
+				goto unwrapped
+			}
+		}
+	unwrapped:
+		switch x := t.(type) {
+		case *ast.IndexExpr:
+			if id, ok := x.Index.(*ast.Ident); ok && id.Name != "_" {
+				out = append(out, id.Name)
+			}
+		case *ast.IndexListExpr:
+			for _, idx := range x.Indices {
+				if id, ok := idx.(*ast.Ident); ok && id.Name != "_" {
+					out = append(out, id.Name)
+				}
+			}
+		}
+	}
+	return out
 }
 
 func usedPackageRefs(af *ast.File, pkgDecls map[string]bool) map[string]bool {
@@ -508,6 +557,14 @@ func usedPackageRefs(af *ast.File, pkgDecls map[string]bool) map[string]bool {
 			visitNode(e)
 		}
 	}
+	visitFieldTypes := func(fl *ast.FieldList) {
+		if fl == nil {
+			return
+		}
+		for _, field := range fl.List {
+			visitExpr(field.Type)
+		}
+	}
 	visitBlock := func(b *ast.BlockStmt) {
 		if b == nil {
 			return
@@ -517,6 +574,45 @@ func usedPackageRefs(af *ast.File, pkgDecls map[string]bool) map[string]bool {
 			visitStmt(st)
 		}
 		pop()
+	}
+	visitFunc := func(recv *ast.FieldList, ftype *ast.FuncType, body *ast.BlockStmt) {
+		push()
+		for _, tp := range extractRecvTypeParams(recv) {
+			declare(tp)
+		}
+		if ftype != nil && ftype.TypeParams != nil {
+			visitFieldTypes(ftype.TypeParams)
+			declareFields(ftype.TypeParams)
+		}
+		if ftype != nil {
+			visitFieldTypes(ftype.Params)
+			visitFieldTypes(ftype.Results)
+		}
+		declareFields(recv)
+		if ftype != nil {
+			declareFields(ftype.Params)
+			declareFields(ftype.Results)
+		}
+		if body != nil {
+			for _, st := range body.List {
+				visitStmt(st)
+			}
+		}
+		pop()
+	}
+	visitTypeSpec := func(sp *ast.TypeSpec, declareInScope bool) {
+		if sp.TypeParams != nil {
+			push()
+			visitFieldTypes(sp.TypeParams)
+			declareFields(sp.TypeParams)
+			visitExpr(sp.Type)
+			pop()
+		} else {
+			visitExpr(sp.Type)
+		}
+		if declareInScope && sp.Name != nil {
+			declare(sp.Name.Name)
+		}
 	}
 	visitStmt = func(st ast.Stmt) {
 		if st == nil {
@@ -551,8 +647,7 @@ func usedPackageRefs(af *ast.File, pkgDecls map[string]bool) map[string]bool {
 							declare(id.Name)
 						}
 					case *ast.TypeSpec:
-						visitExpr(sp.Type)
-						declare(sp.Name.Name)
+						visitTypeSpec(sp, true)
 					}
 				}
 			}
@@ -595,16 +690,48 @@ func usedPackageRefs(af *ast.File, pkgDecls map[string]bool) map[string]bool {
 		case *ast.TypeSwitchStmt:
 			push()
 			visitStmt(s.Init)
-			visitStmt(s.Assign)
-			visitBlock(s.Body)
+			boundIdent := ""
+			switch a := s.Assign.(type) {
+			case *ast.AssignStmt:
+				for _, rhs := range a.Rhs {
+					visitExpr(rhs)
+				}
+				if a.Tok == token.DEFINE && len(a.Lhs) == 1 {
+					if id, ok := a.Lhs[0].(*ast.Ident); ok {
+						boundIdent = id.Name
+					}
+				}
+			default:
+				visitStmt(s.Assign)
+			}
+			if s.Body != nil {
+				for _, item := range s.Body.List {
+					cc, ok := item.(*ast.CaseClause)
+					if !ok {
+						visitStmt(item)
+						continue
+					}
+					for _, e := range cc.List {
+						visitExpr(e)
+					}
+					push()
+					if boundIdent != "" {
+						declare(boundIdent)
+					}
+					for _, bodyStmt := range cc.Body {
+						visitStmt(bodyStmt)
+					}
+					pop()
+				}
+			}
 			pop()
 		case *ast.CaseClause:
 			for _, e := range s.List {
 				visitExpr(e)
 			}
 			push()
-			for _, st := range s.Body {
-				visitStmt(st)
+			for _, bodyStmt := range s.Body {
+				visitStmt(bodyStmt)
 			}
 			pop()
 		case *ast.SelectStmt:
@@ -612,8 +739,8 @@ func usedPackageRefs(af *ast.File, pkgDecls map[string]bool) map[string]bool {
 		case *ast.CommClause:
 			push()
 			visitStmt(s.Comm)
-			for _, st := range s.Body {
-				visitStmt(st)
+			for _, bodyStmt := range s.Body {
+				visitStmt(bodyStmt)
 			}
 			pop()
 		default:
@@ -632,11 +759,7 @@ func usedPackageRefs(af *ast.File, pkgDecls map[string]bool) map[string]bool {
 				}
 				return true
 			case *ast.FuncLit:
-				push()
-				declareFields(x.Type.Params)
-				declareFields(x.Type.Results)
-				visitBlock(x.Body)
-				pop()
+				visitFunc(nil, x.Type, x.Body)
 				return false
 			case *ast.BlockStmt:
 				visitBlock(x)
@@ -652,63 +775,71 @@ func usedPackageRefs(af *ast.File, pkgDecls map[string]bool) map[string]bool {
 	for _, d := range af.Decls {
 		switch decl := d.(type) {
 		case *ast.FuncDecl:
-			push()
-			declareFields(decl.Recv)
-			declareFields(decl.Type.Params)
-			declareFields(decl.Type.Results)
-			visitExpr(decl.Type)
-			visitBlock(decl.Body)
-			pop()
+			visitFunc(decl.Recv, decl.Type, decl.Body)
 		case *ast.GenDecl:
 			if decl.Tok == token.IMPORT {
 				continue
 			}
-			visitNode(decl)
+			for _, spec := range decl.Specs {
+				switch sp := spec.(type) {
+				case *ast.TypeSpec:
+					visitTypeSpec(sp, false)
+				case *ast.ValueSpec:
+					visitExpr(sp.Type)
+					for _, val := range sp.Values {
+						visitExpr(val)
+					}
+				}
+			}
 		}
 	}
 	return used
 }
 
-func adjustImports(path, src string, knownImports map[string]string, pkgDecls map[string]bool) string {
+func adjustImports(path, src string, knownImports map[string]importBinding, pkgDecls map[string]bool) string {
 	fset := token.NewFileSet()
 	af, err := parser.ParseFile(fset, path, src, parser.ParseComments)
 	if err != nil {
 		return src
 	}
+	if knownImports == nil {
+		knownImports = defaultStdlibImports()
+	}
+	fromDir := filepath.Dir(path)
 	used := usedPackageRefs(af, pkgDecls)
-	existingByName := map[string]string{}
-	existingByPath := map[string]bool{}
+	existingByName := map[string]bool{}
+	toRemoveSpec := map[*ast.ImportSpec]bool{}
 	for _, imp := range af.Imports {
-		name := importLocalName(imp)
-		p, err := strconv.Unquote(imp.Path.Value)
-		if err != nil {
+		name := checkscope.ResolveImportLocalName(fromDir, imp)
+		if _, err := strconv.Unquote(imp.Path.Value); err != nil {
 			continue
 		}
-		existingByPath[p] = true
-		if name != "" && name != "_" && name != "." {
-			existingByName[name] = p
-		}
-	}
-
-	var toAdd []string
-	for name := range used {
-		if _, exists := existingByName[name]; exists {
+		if name == "" || name == "_" || name == "." {
 			continue
 		}
-		if p := knownImports[name]; p != "" && !existingByPath[p] {
-			toAdd = append(toAdd, p)
-		}
-	}
-	slices.Sort(toAdd)
-
-	toRemove := map[string]bool{}
-	for name, p := range existingByName {
+		existingByName[name] = true
 		if !used[name] {
-			toRemove[p] = true
+			toRemoveSpec[imp] = true
 		}
 	}
 
-	if len(toAdd) == 0 && len(toRemove) == 0 {
+	var toAdd []importBinding
+	for name := range used {
+		if existingByName[name] {
+			continue
+		}
+		if b := knownImports[name]; b.path != "" {
+			toAdd = append(toAdd, b)
+		}
+	}
+	slices.SortFunc(toAdd, func(a, b importBinding) int {
+		if c := strings.Compare(a.path, b.path); c != 0 {
+			return c
+		}
+		return strings.Compare(a.alias, b.alias)
+	})
+
+	if len(toAdd) == 0 && len(toRemoveSpec) == 0 {
 		return src
 	}
 
@@ -723,8 +854,7 @@ func adjustImports(path, src string, knownImports map[string]string, pkgDecls ma
 		var kept []ast.Spec
 		for _, spec := range gd.Specs {
 			is := spec.(*ast.ImportSpec)
-			p, err := strconv.Unquote(is.Path.Value)
-			if err == nil && toRemove[p] && (is.Name == nil || (is.Name.Name != "_" && is.Name.Name != ".")) {
+			if toRemoveSpec[is] {
 				continue
 			}
 			kept = append(kept, is)
@@ -745,10 +875,14 @@ func adjustImports(path, src string, knownImports map[string]string, pkgDecls ma
 		} else if len(importDecl.Specs) > 0 && !importDecl.Lparen.IsValid() {
 			importDecl.Lparen = 1
 		}
-		for _, p := range toAdd {
-			importDecl.Specs = append(importDecl.Specs, &ast.ImportSpec{
-				Path: &ast.BasicLit{Kind: token.STRING, Value: strconv.Quote(p)},
-			})
+		for _, b := range toAdd {
+			spec := &ast.ImportSpec{
+				Path: &ast.BasicLit{Kind: token.STRING, Value: strconv.Quote(b.path)},
+			}
+			if b.alias != "" {
+				spec.Name = ast.NewIdent(b.alias)
+			}
+			importDecl.Specs = append(importDecl.Specs, spec)
 		}
 	}
 	if importDecl != nil && len(importDecl.Specs) > 1 {
@@ -783,19 +917,33 @@ func applyEditsInDir(t *testing.T, pkgDir string, edits []edit) map[string]strin
 		src  string
 	}
 	for _, e := range entries {
-		if e.IsDir() {
+		name := e.Name()
+		if strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") {
 			continue
 		}
-		name := e.Name()
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
 		p := filepath.Join(pkgDir, name)
+		info, statErr := os.Stat(p)
+		if statErr != nil || info.IsDir() {
+			continue
+		}
+		matched, matchErr := build.Default.MatchFile(pkgDir, name)
+		if matchErr != nil {
+			t.Fatalf("match build constraints %s/%s: %v", pkgDir, name, matchErr)
+		}
+		if !matched {
+			continue
+		}
 		b, err := os.ReadFile(p)
 		if err != nil {
 			t.Fatal(err)
 		}
 		src := strings.ReplaceAll(string(b), "\r\n", "\n")
+		if af, err := parser.ParseFile(token.NewFileSet(), p, src, parser.PackageClauseOnly); err == nil && af.Name != nil && af.Name.Name == "documentation" {
+			continue
+		}
 		files = append(files, fileContent{
 			path: p,
 			src:  src,
@@ -806,7 +954,7 @@ func applyEditsInDir(t *testing.T, pkgDir string, edits []edit) map[string]strin
 			src  string
 		}{path: p, src: src})
 	}
-	knownImports, pkgDecls := collectPkgImportsAndDecls(rawFiles)
+	knownImports, pkgDecls := collectPkgImportsAndDecls(pkgDir, rawFiles)
 
 	type spanEdit struct {
 		start int

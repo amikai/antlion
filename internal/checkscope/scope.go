@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/build/constraint"
 	"go/format"
 	"go/parser"
@@ -25,7 +27,7 @@ type Scope struct {
 	SHA256  string
 }
 
-var knownOS = map[string]bool{
+var KnownOS = map[string]bool{
 	"aix": true, "android": true, "darwin": true, "dragonfly": true,
 	"freebsd": true, "hurd": true, "illumos": true, "ios": true,
 	"js": true, "linux": true, "nacl": true, "netbsd": true,
@@ -33,7 +35,13 @@ var knownOS = map[string]bool{
 	"windows": true, "zos": true,
 }
 
-var knownArch = map[string]bool{
+var UnixOS = map[string]bool{
+	"aix": true, "android": true, "darwin": true, "dragonfly": true,
+	"freebsd": true, "hurd": true, "illumos": true, "ios": true,
+	"linux": true, "netbsd": true, "openbsd": true, "solaris": true,
+}
+
+var KnownArch = map[string]bool{
 	"386": true, "amd64": true, "amd64p32": true, "arm": true,
 	"armbe": true, "arm64": true, "arm64be": true, "loong64": true,
 	"mips": true, "mipsle": true, "mips64": true, "mips64le": true,
@@ -41,6 +49,15 @@ var knownArch = map[string]bool{
 	"ppc64le": true, "riscv": true, "riscv64": true, "s390": true,
 	"s390x": true, "sparc": true, "sparc64": true, "wasm": true,
 }
+
+var allKnownOS = func() []string {
+	out := make([]string, 0, len(KnownOS))
+	for k := range KnownOS {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}()
 
 func ResolvePaths(callerFile string) (repoRoot, skillDir string, err error) {
 	if callerFile == "" {
@@ -86,8 +103,13 @@ func ResolveScopeFiles(repoRoot string, sc Scope) ([]string, error) {
 	}
 	present := make(map[string]bool, len(entries))
 	for _, e := range entries {
-		if !e.IsDir() {
-			present[e.Name()] = true
+		name := e.Name()
+		if strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") {
+			continue
+		}
+		info, statErr := os.Stat(filepath.Join(dirPath, name))
+		if statErr == nil && !info.IsDir() {
+			present[name] = true
 		}
 	}
 	for _, ex := range sc.Exclude {
@@ -97,11 +119,14 @@ func ResolveScopeFiles(repoRoot string, sc Scope) ([]string, error) {
 	}
 	var files []string
 	for _, e := range entries {
-		if e.IsDir() {
+		name := e.Name()
+		if strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") {
 			continue
 		}
-		name := e.Name()
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		if !present[name] {
 			continue
 		}
 		if len(sc.Include) > 0 {
@@ -132,61 +157,137 @@ func ResolveScopeFiles(repoRoot string, sc Scope) ([]string, error) {
 }
 
 func EffectiveBuildConstraint(filename string, src []byte) (string, error) {
-	explicit, err := parseExplicitConstraint(src)
+	expr, err := EffectiveBuildConstraintExpr(filename, src)
 	if err != nil {
 		return "", err
 	}
-	implicit := implicitFilenameConstraint(filename)
-	var combined constraint.Expr
-	switch {
-	case explicit != nil && implicit != nil:
-		combined = &constraint.AndExpr{X: explicit, Y: implicit}
-	case explicit != nil:
-		combined = explicit
-	case implicit != nil:
-		combined = implicit
-	default:
+	if expr == nil {
 		return "", nil
 	}
-	return combined.String(), nil
+	return expr.String(), nil
 }
 
-func parseExplicitConstraint(src []byte) (constraint.Expr, error) {
-	fset := token.NewFileSet()
-	af, err := parser.ParseFile(fset, "", src, parser.PackageClauseOnly|parser.ParseComments)
+func EffectiveBuildConstraintExpr(filename string, src []byte) (constraint.Expr, error) {
+	explicit, err := parseExplicitConstraint(src)
 	if err != nil {
 		return nil, err
 	}
-	var goBuildLines []string
-	var plusBuildLines []string
-	for _, cg := range af.Comments {
-		if cg.Pos() >= af.Package {
-			continue
+	implicit := implicitFilenameConstraint(filename)
+	switch {
+	case explicit != nil && implicit != nil:
+		return &constraint.AndExpr{X: explicit, Y: implicit}, nil
+	case explicit != nil:
+		return explicit, nil
+	case implicit != nil:
+		return implicit, nil
+	default:
+		return nil, nil
+	}
+}
+
+var (
+	slashSlash     = []byte("//")
+	slashStar      = []byte("/*")
+	starSlash      = []byte("*/")
+	plusBuildBytes = []byte("+build")
+	goBuildBytes   = []byte("//go:build")
+	utf8BOM        = []byte("\xef\xbb\xbf")
+)
+
+func isGoBuildComment(line []byte) bool {
+	if !bytes.HasPrefix(line, goBuildBytes) {
+		return false
+	}
+	line = bytes.TrimSpace(line)
+	rest := line[len(goBuildBytes):]
+	return len(rest) == 0 || len(bytes.TrimSpace(rest)) < len(rest)
+}
+
+func parseGoBuildFileHeader(content []byte) (trimmed, goBuild []byte, err error) {
+	content = bytes.TrimPrefix(content, utf8BOM)
+	end := 0
+	p := content
+	ended := false
+	inSlashStar := false
+
+Lines:
+	for len(p) > 0 {
+		line := p
+		if i := bytes.IndexByte(line, '\n'); i >= 0 {
+			line, p = line[:i], p[i+1:]
+		} else {
+			p = p[len(p):]
 		}
-		for _, c := range cg.List {
-			if constraint.IsGoBuild(c.Text) {
-				goBuildLines = append(goBuildLines, c.Text)
-			} else if constraint.IsPlusBuild(c.Text) {
-				plusBuildLines = append(plusBuildLines, c.Text)
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 && !ended {
+			end = len(content) - len(p)
+			continue Lines
+		}
+		if !bytes.HasPrefix(line, slashSlash) {
+			ended = true
+		}
+		if !inSlashStar && isGoBuildComment(line) {
+			if goBuild != nil {
+				return nil, nil, errors.New("multiple //go:build comments")
 			}
+			goBuild = line
+		}
+
+	Comments:
+		for len(line) > 0 {
+			if inSlashStar {
+				if i := bytes.Index(line, starSlash); i >= 0 {
+					inSlashStar = false
+					line = bytes.TrimSpace(line[i+len(starSlash):])
+					continue Comments
+				}
+				continue Lines
+			}
+			if bytes.HasPrefix(line, slashSlash) {
+				continue Lines
+			}
+			if bytes.HasPrefix(line, slashStar) {
+				inSlashStar = true
+				line = bytes.TrimSpace(line[len(slashStar):])
+				continue Comments
+			}
+			break Lines
 		}
 	}
-	if len(goBuildLines) > 1 {
-		return nil, fmt.Errorf("multiple //go:build lines found")
+	return content[:end], goBuild, nil
+}
+
+func parseExplicitConstraint(src []byte) (constraint.Expr, error) {
+	trimmed, goBuild, err := parseGoBuildFileHeader(src)
+	if err != nil {
+		return nil, err
 	}
-	if len(goBuildLines) == 1 {
-		return constraint.Parse(goBuildLines[0])
+	if goBuild != nil {
+		return constraint.Parse(string(goBuild))
 	}
 	var combined constraint.Expr
-	for _, line := range plusBuildLines {
-		expr, err := constraint.Parse(line)
-		if err != nil {
-			return nil, err
-		}
-		if combined == nil {
-			combined = expr
+	p := trimmed
+	for len(p) > 0 {
+		line := p
+		if i := bytes.IndexByte(line, '\n'); i >= 0 {
+			line, p = line[:i], p[i+1:]
 		} else {
-			combined = &constraint.AndExpr{X: combined, Y: expr}
+			p = p[len(p):]
+		}
+		line = bytes.TrimSpace(line)
+		if !bytes.HasPrefix(line, slashSlash) || !bytes.Contains(line, plusBuildBytes) {
+			continue
+		}
+		text := string(line)
+		if !constraint.IsPlusBuild(text) {
+			continue
+		}
+		if expr, err := constraint.Parse(text); err == nil {
+			if combined == nil {
+				combined = expr
+			} else {
+				combined = &constraint.AndExpr{X: combined, Y: expr}
+			}
 		}
 	}
 	return combined, nil
@@ -205,16 +306,284 @@ func implicitFilenameConstraint(filename string) constraint.Expr {
 		l = l[:len(l)-1]
 	}
 	n := len(l)
-	if n >= 2 && knownOS[l[n-2]] && knownArch[l[n-1]] {
+	if n >= 2 && KnownOS[l[n-2]] && KnownArch[l[n-1]] {
 		return &constraint.AndExpr{
 			X: &constraint.TagExpr{Tag: l[n-2]},
 			Y: &constraint.TagExpr{Tag: l[n-1]},
 		}
 	}
-	if n >= 1 && (knownOS[l[n-1]] || knownArch[l[n-1]]) {
+	if n >= 1 && (KnownOS[l[n-1]] || KnownArch[l[n-1]]) {
 		return &constraint.TagExpr{Tag: l[n-1]}
 	}
 	return nil
+}
+
+func CollectExprTags(expr constraint.Expr) []string {
+	if expr == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var walk func(constraint.Expr)
+	walk = func(e constraint.Expr) {
+		switch x := e.(type) {
+		case *constraint.TagExpr:
+			seen[x.Tag] = true
+		case *constraint.NotExpr:
+			walk(x.X)
+		case *constraint.AndExpr:
+			walk(x.X)
+			walk(x.Y)
+		case *constraint.OrExpr:
+			walk(x.X)
+			walk(x.Y)
+		}
+	}
+	walk(expr)
+	out := make([]string, 0, len(seen))
+	for t := range seen {
+		out = append(out, t)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func SatisfiableWithoutIgnore(expr constraint.Expr) bool {
+	if expr == nil {
+		return true
+	}
+	tags := CollectExprTags(expr)
+	var archCandidates []string
+	var otherTags []string
+	hasOSOrUnix := false
+	for _, t := range tags {
+		switch {
+		case t == "ignore":
+			continue
+		case KnownOS[t] || t == "unix":
+			hasOSOrUnix = true
+		case KnownArch[t]:
+			archCandidates = append(archCandidates, t)
+		default:
+			otherTags = append(otherTags, t)
+		}
+	}
+	osChoices := []string{""}
+	if hasOSOrUnix {
+		osChoices = allKnownOS
+	}
+	archChoices := append([]string{""}, archCandidates...)
+	if len(otherTags) > 14 {
+		otherTags = otherTags[:14]
+	}
+	limit := 1 << len(otherTags)
+	for _, goos := range osChoices {
+		for _, goarch := range archChoices {
+			for mask := 0; mask < limit; mask++ {
+				gcTrue := false
+				gccgoTrue := false
+				for i, t := range otherTags {
+					if (mask>>i)&1 != 0 {
+						if t == "gc" {
+							gcTrue = true
+						} else if t == "gccgo" {
+							gccgoTrue = true
+						}
+					}
+				}
+				if gcTrue && gccgoTrue {
+					continue
+				}
+				ok := expr.Eval(func(tag string) bool {
+					switch {
+					case tag == "ignore":
+						return false
+					case tag == "unix":
+						return UnixOS[goos]
+					case KnownOS[tag]:
+						return tag == goos
+					case KnownArch[tag]:
+						return tag == goarch
+					default:
+						idx := slices.Index(otherTags, tag)
+						return idx >= 0 && ((mask>>idx)&1 != 0)
+					}
+				})
+				if ok {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func DefaultImportIdent(importPath string) string {
+	base := importPath
+	if i := strings.LastIndex(base, "/"); i >= 0 {
+		base = base[i+1:]
+	}
+	if len(base) >= 2 && base[0] == 'v' {
+		allDigits := true
+		for _, r := range base[1:] {
+			if r < '0' || r > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			if i := strings.LastIndex(importPath, "/"); i > 0 {
+				parent := importPath[:i]
+				if j := strings.LastIndex(parent, "/"); j >= 0 {
+					base = parent[j+1:]
+				} else {
+					base = parent
+				}
+			}
+		}
+	}
+	return base
+}
+
+func findEnclosingModule(startDir string) (modRoot, modPath string) {
+	dir := filepath.Clean(startDir)
+	for {
+		gomod := filepath.Join(dir, "go.mod")
+		if raw, err := os.ReadFile(gomod); err == nil {
+			for line := range strings.SplitSeq(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+				line = strings.TrimSpace(line)
+				if after, ok := strings.CutPrefix(line, "module "); ok {
+					fields := strings.Fields(after)
+					if len(fields) > 0 {
+						mod := strings.Trim(fields[0], `"`)
+						return dir, mod
+					}
+				}
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", ""
+		}
+		dir = parent
+	}
+}
+
+func readDirPackageName(pkgDir string) string {
+	entries, err := os.ReadDir(pkgDir)
+	if err != nil {
+		return ""
+	}
+	fset := token.NewFileSet()
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") ||
+			!strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		full := filepath.Join(pkgDir, name)
+		info, statErr := os.Stat(full)
+		if statErr != nil || info.IsDir() {
+			continue
+		}
+		raw, readErr := os.ReadFile(full)
+		if readErr != nil {
+			continue
+		}
+		expr, cErr := EffectiveBuildConstraintExpr(name, raw)
+		if cErr != nil || (expr != nil && !SatisfiableWithoutIgnore(expr)) {
+			continue
+		}
+		af, pErr := parser.ParseFile(fset, full, raw, parser.PackageClauseOnly)
+		if pErr == nil && af.Name != nil && af.Name.Name != "" && af.Name.Name != "documentation" {
+			return af.Name.Name
+		}
+	}
+	return ""
+}
+
+func ResolveImportLocalName(fromDir string, spec *ast.ImportSpec) string {
+	if spec.Name != nil {
+		return spec.Name.Name
+	}
+	importPath, err := strconv.Unquote(spec.Path.Value)
+	if err != nil {
+		return ""
+	}
+	if fromDir != "" {
+		if modRoot, modPath := findEnclosingModule(fromDir); modRoot != "" && modPath != "" {
+			if importPath == modPath {
+				if pkg := readDirPackageName(modRoot); pkg != "" {
+					return pkg
+				}
+			} else if rel, ok := strings.CutPrefix(importPath, modPath+"/"); ok {
+				if pkg := readDirPackageName(filepath.Join(modRoot, filepath.FromSlash(rel))); pkg != "" {
+					return pkg
+				}
+			}
+		}
+	}
+	guess := DefaultImportIdent(importPath)
+	if fromDir != "" && (strings.ContainsAny(guess, "-.") || !token.IsIdentifier(guess)) {
+		if bp, err := build.Import(importPath, fromDir, 0); err == nil && bp.Name != "" {
+			return bp.Name
+		}
+	}
+	return guess
+}
+
+func expandCanonicalDecls(d ast.Decl) []ast.Decl {
+	gd, ok := d.(*ast.GenDecl)
+	if !ok {
+		return []ast.Decl{d}
+	}
+	switch gd.Tok {
+	case token.TYPE, token.VAR:
+		out := make([]ast.Decl, 0, len(gd.Specs))
+		for _, spec := range gd.Specs {
+			out = append(out, &ast.GenDecl{
+				Tok:   gd.Tok,
+				Specs: []ast.Spec{spec},
+			})
+		}
+		return out
+	case token.CONST:
+		canSplit := true
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok || len(vs.Values) == 0 {
+				canSplit = false
+				break
+			}
+			ast.Inspect(vs, func(n ast.Node) bool {
+				if id, ok := n.(*ast.Ident); ok && id.Name == "iota" {
+					canSplit = false
+					return false
+				}
+				return true
+			})
+			if !canSplit {
+				break
+			}
+		}
+		if !canSplit {
+			cp := *gd
+			if len(cp.Specs) == 1 {
+				cp.Lparen = 0
+				cp.Rparen = 0
+			}
+			return []ast.Decl{&cp}
+		}
+		out := make([]ast.Decl, 0, len(gd.Specs))
+		for _, spec := range gd.Specs {
+			out = append(out, &ast.GenDecl{
+				Tok:   token.CONST,
+				Specs: []ast.Spec{spec},
+			})
+		}
+		return out
+	default:
+		return []ast.Decl{d}
+	}
 }
 
 func ScopeDigest(repoRoot string, sc Scope, recvFilter map[string]bool) (string, error) {
@@ -229,7 +598,6 @@ func ScopeDigest(repoRoot string, sc Scope, recvFilter map[string]bool) (string,
 	var pkgName string
 	importSet := make(map[string]struct{})
 	var decls []string
-	nonDoc := 0
 
 	for _, name := range files {
 		fullPath := filepath.Join(dirPath, name)
@@ -238,25 +606,24 @@ func ScopeDigest(repoRoot string, sc Scope, recvFilter map[string]bool) (string,
 			return "", fmt.Errorf("read %s/%s: %w", sc.Dir, name, err)
 		}
 		src := bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
-		buildExpr, err := EffectiveBuildConstraint(name, src)
+		expr, err := EffectiveBuildConstraintExpr(name, src)
 		if err != nil {
 			return "", fmt.Errorf("build constraint %s/%s: %w", sc.Dir, name, err)
+		}
+		if expr != nil && !SatisfiableWithoutIgnore(expr) {
+			continue
+		}
+		buildExpr := ""
+		if expr != nil {
+			buildExpr = expr.String()
 		}
 		af, err := parser.ParseFile(token.NewFileSet(), fullPath, src, 0)
 		if err != nil {
 			return "", fmt.Errorf("parse %s/%s: %w", sc.Dir, name, err)
 		}
-		var nonImport []ast.Decl
-		for _, d := range af.Decls {
-			if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.IMPORT {
-				continue
-			}
-			nonImport = append(nonImport, d)
-		}
-		if len(nonImport) == 0 && len(af.Imports) == 0 && buildExpr == "" {
+		if af.Name.Name == "documentation" {
 			continue
 		}
-		nonDoc++
 		if pkgName == "" {
 			pkgName = af.Name.Name
 		} else if pkgName != af.Name.Name {
@@ -273,16 +640,21 @@ func ScopeDigest(repoRoot string, sc Scope, recvFilter map[string]bool) (string,
 			}
 			importSet[fmt.Sprintf("import[%s] %s %s", buildExpr, alias, unquoted)] = struct{}{}
 		}
-		for _, d := range nonImport {
-			var buf bytes.Buffer
-			if err := format.Node(&buf, token.NewFileSet(), d); err != nil {
-				return "", fmt.Errorf("format decl in %s/%s: %w", sc.Dir, name, err)
+		for _, d := range af.Decls {
+			if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.IMPORT {
+				continue
 			}
-			decls = append(decls, fmt.Sprintf("decl[%s]\n%s", buildExpr, buf.String()))
+			for _, unit := range expandCanonicalDecls(d) {
+				var buf bytes.Buffer
+				if err := format.Node(&buf, token.NewFileSet(), unit); err != nil {
+					return "", fmt.Errorf("format decl in %s/%s: %w", sc.Dir, name, err)
+				}
+				decls = append(decls, fmt.Sprintf("decl[%s]\n%s", buildExpr, buf.String()))
+			}
 		}
 	}
-	if nonDoc == 0 {
-		return "", fmt.Errorf("scope %s: matched 0 non-doc Go files", sc.Dir)
+	if pkgName == "" || (len(decls) == 0 && len(importSet) == 0) {
+		return "", fmt.Errorf("scope %s: matched 0 active declarations", sc.Dir)
 	}
 	imports := make([]string, 0, len(importSet))
 	for imp := range importSet {
@@ -303,6 +675,7 @@ func filteredScopeDigest(scopeDir, dirPath string, files []string, recvFilter ma
 		return "", fmt.Errorf("scope %s: matched 0 non-test Go files", scopeDir)
 	}
 	var pkgName string
+	importSet := make(map[string]struct{})
 	var decls []string
 	for _, name := range files {
 		fullPath := filepath.Join(dirPath, name)
@@ -311,19 +684,41 @@ func filteredScopeDigest(scopeDir, dirPath string, files []string, recvFilter ma
 			return "", fmt.Errorf("read %s/%s: %w", scopeDir, name, err)
 		}
 		src := bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
-		buildExpr, err := EffectiveBuildConstraint(name, src)
+		expr, err := EffectiveBuildConstraintExpr(name, src)
 		if err != nil {
 			return "", fmt.Errorf("build constraint %s/%s: %w", scopeDir, name, err)
+		}
+		if expr != nil && !SatisfiableWithoutIgnore(expr) {
+			continue
+		}
+		buildExpr := ""
+		if expr != nil {
+			buildExpr = expr.String()
 		}
 		af, err := parser.ParseFile(token.NewFileSet(), fullPath, src, 0)
 		if err != nil {
 			return "", fmt.Errorf("parse %s/%s: %w", scopeDir, name, err)
+		}
+		if af.Name.Name == "documentation" {
+			continue
 		}
 		if pkgName == "" {
 			pkgName = af.Name.Name
 		} else if pkgName != af.Name.Name {
 			return "", fmt.Errorf("scope %s: mismatched package names %q and %q", scopeDir, pkgName, af.Name.Name)
 		}
+		referenced := map[string]bool{}
+		recordRefs := func(n ast.Node) {
+			ast.Inspect(n, func(node ast.Node) bool {
+				if sel, ok := node.(*ast.SelectorExpr); ok {
+					if id, ok := sel.X.(*ast.Ident); ok {
+						referenced[id.Name] = true
+					}
+				}
+				return true
+			})
+		}
+		keptInFile := false
 		for _, d := range af.Decls {
 			switch decl := d.(type) {
 			case *ast.GenDecl:
@@ -335,6 +730,8 @@ func filteredScopeDigest(scopeDir, dirPath string, files []string, recvFilter ma
 					if !ok || !recvFilter[ts.Name.Name] {
 						continue
 					}
+					keptInFile = true
+					recordRefs(ts)
 					standalone := &ast.GenDecl{
 						Tok:   token.TYPE,
 						Specs: []ast.Spec{ts},
@@ -349,6 +746,8 @@ func filteredScopeDigest(scopeDir, dirPath string, files []string, recvFilter ma
 				if !recvFilter[recvBaseType(decl.Recv)] {
 					continue
 				}
+				keptInFile = true
+				recordRefs(decl)
 				var buf bytes.Buffer
 				if err := format.Node(&buf, token.NewFileSet(), decl); err != nil {
 					return "", fmt.Errorf("format func %s in %s/%s: %w", decl.Name.Name, scopeDir, name, err)
@@ -356,12 +755,34 @@ func filteredScopeDigest(scopeDir, dirPath string, files []string, recvFilter ma
 				decls = append(decls, fmt.Sprintf("decl[%s]\n%s", buildExpr, buf.String()))
 			}
 		}
+		if keptInFile {
+			for _, imp := range af.Imports {
+				unquoted, err := strconv.Unquote(imp.Path.Value)
+				if err != nil {
+					return "", fmt.Errorf("unquote import in %s/%s: %w", scopeDir, name, err)
+				}
+				local := ResolveImportLocalName(dirPath, imp)
+				if local != "_" && local != "." && !referenced[local] {
+					continue
+				}
+				alias := ""
+				if imp.Name != nil {
+					alias = imp.Name.Name
+				}
+				importSet[fmt.Sprintf("import[%s] %s %s", buildExpr, alias, unquoted)] = struct{}{}
+			}
+		}
 	}
 	if len(decls) == 0 {
 		return "", fmt.Errorf("scope %s: matched 0 declarations for covered receivers", scopeDir)
 	}
+	imports := make([]string, 0, len(importSet))
+	for imp := range importSet {
+		imports = append(imports, imp)
+	}
+	slices.Sort(imports)
 	slices.Sort(decls)
-	canonical := "pkg " + pkgName + "\n---\n" + strings.Join(decls, "\n---\n")
+	canonical := "pkg " + pkgName + "\n" + strings.Join(imports, "\n") + "\n---\n" + strings.Join(decls, "\n---\n")
 	sum := sha256.Sum256([]byte(canonical))
 	return hex.EncodeToString(sum[:]), nil
 }
@@ -447,9 +868,19 @@ func ParseMergedScope(fset *token.FileSet, repoRoot string, sc Scope) (*ast.File
 	var imports []*ast.ImportSpec
 	var decls []ast.Decl
 	for _, name := range files {
+		matched, err := build.Default.MatchFile(dirPath, name)
+		if err != nil {
+			return nil, fmt.Errorf("match build constraints %s/%s: %w", sc.Dir, name, err)
+		}
+		if !matched {
+			continue
+		}
 		af, err := parser.ParseFile(fset, filepath.Join(dirPath, name), nil, 0)
 		if err != nil {
 			return nil, fmt.Errorf("parse %s/%s: %w", sc.Dir, name, err)
+		}
+		if af.Name.Name == "documentation" {
+			continue
 		}
 		if pkgName == nil {
 			pkgName = af.Name
@@ -458,6 +889,9 @@ func ParseMergedScope(fset *token.FileSet, repoRoot string, sc Scope) (*ast.File
 		}
 		imports = append(imports, af.Imports...)
 		decls = append(decls, af.Decls...)
+	}
+	if pkgName == nil {
+		return nil, fmt.Errorf("scope %s: matched 0 active Go files", sc.Dir)
 	}
 	return &ast.File{
 		Name:    pkgName,

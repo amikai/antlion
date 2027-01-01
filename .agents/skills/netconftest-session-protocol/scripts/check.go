@@ -31,7 +31,7 @@ const (
 )
 
 var coveredScopes = []checkscope.Scope{
-	{Dir: "netconftest", Exclude: []string{"framing.go", "message.go"}, SHA256: "dd6a0b37bdece18b39ca15e3af90cea8b43a96a6b17a28b666d1a9a3955eb7da"},
+	{Dir: "netconftest", Exclude: []string{"framing.go", "message.go"}, SHA256: "fe8de1d1abc2d16210efb81fb2a64cd49abd4a614418a0050455360a75f9f759"},
 }
 
 type extractedFacts struct {

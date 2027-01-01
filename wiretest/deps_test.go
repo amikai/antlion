@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/amikai/antlion/internal/checkscope"
 )
 
 const (
@@ -96,6 +98,37 @@ import (
 	}
 }
 
+func TestFindExternalDependenciesFollowsGoBuildExclusions(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("good.go", "package sample\n\nimport \"net\"\n\nvar _ net.Conn\n")
+	write("_scratch.go", "package sample\n\nimport \"golang.org/x/crypto/ssh\"\n")
+	write(".editor_swap.go", "package sample\n\nfunc broken(\n")
+	write("_ignored_dir/helper.go", "package helper\n\nimport \"golang.org/x/net/idna\"\n")
+	write("gen.go", "//go:build ignore\n\npackage main\n\nimport \"golang.org/x/mod/modfile\"\n\nfunc main() {}\n")
+	write("doc.go", "package documentation\n\nimport \"golang.org/x/text/unicode\"\n")
+	if err := os.MkdirAll(filepath.Join(dir, "target_dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "target_dir"), filepath.Join(dir, "dirlink.go")); err != nil {
+		t.Fatal(err)
+	}
+
+	scanned, violations, err := findExternalDependencies(dir)
+	if err != nil || scanned != 1 || len(violations) != 0 {
+		t.Fatalf("scanned=%d (want 1), violations=%v (want nil), err=%v (want nil)", scanned, violations, err)
+	}
+}
+
 func findExternalDependencies(root string) (int, []string, error) {
 	fset := token.NewFileSet()
 	var (
@@ -113,20 +146,39 @@ func findExternalDependencies(root string) (int, []string, error) {
 		}
 		if d.IsDir() {
 			name := d.Name()
-			if rel != "." && (strings.HasPrefix(name, ".") || name == "testdata") {
+			if rel != "." && (strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || name == "testdata" || name == "vendor") {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !strings.HasSuffix(d.Name(), ".go") {
+		name := d.Name()
+		if strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".go") {
+			return nil
+		}
+		info, statErr := os.Stat(path)
+		if statErr != nil || info.IsDir() {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", rel, err)
+		}
+		expr, err := checkscope.EffectiveBuildConstraintExpr(name, raw)
+		if err != nil {
+			return fmt.Errorf("parse build constraint %s: %w", rel, err)
+		}
+		if expr != nil && !checkscope.SatisfiableWithoutIgnore(expr) {
+			return nil
+		}
+		file, err := parser.ParseFile(fset, path, raw, parser.ImportsOnly)
+		if err != nil {
+			return fmt.Errorf("parse %s: %w", rel, err)
+		}
+		if file.Name != nil && file.Name.Name == "documentation" {
 			return nil
 		}
 
 		scanned++
-		file, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
-		if err != nil {
-			return fmt.Errorf("parse %s: %w", rel, err)
-		}
 
 		isTest := strings.HasSuffix(d.Name(), "_test.go")
 		slashRel := filepath.ToSlash(rel)

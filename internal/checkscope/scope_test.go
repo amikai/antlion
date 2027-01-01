@@ -42,6 +42,11 @@ func TestEffectiveBuildConstraint(t *testing.T) {
 		{"dot_in_name_ignored", "foo.windows.go", "package p\n", "", false},
 		{"multiple_gobuild_err", "foo.go", "//go:build linux\n//go:build darwin\n\npackage p\n", "", true},
 		{"comment_after_package_ignored", "foo.go", "package p\n\n//go:build windows\n", "", false},
+		{"plusbuild_no_blank_line_is_doc_comment", "foo.go", "// +build windows\npackage p\n", "", false},
+		{"plusbuild_after_block_comment_ignored", "foo.go", "/* Copyright */\n\n// +build windows\n\npackage p\n", "", false},
+		{"plusbuild_prose_doc_comment_ignored", "foo.go", "// +build notes: see RFC 6241\npackage p\n", "", false},
+		{"gobuild_after_inline_block_comment_ignored", "foo.go", "/* note */ //go:build windows\n\npackage p\n", "", false},
+		{"gobuild_after_multiline_block_comment_ok", "foo.go", "/*\nCopyright\n*/\n//go:build unix\n\npackage p\n", "unix", false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -123,6 +128,26 @@ func TestScopeDigestInvarianceAndSensitivity(t *testing.T) {
 	if sum, err := ScopeDigest(legacyRoot, Scope{Dir: "pkg"}, nil); err != nil || sum == baseSum {
 		t.Fatalf("legacy // +build did not drift: err=%v got=%s", err, sum)
 	}
+
+	underscorePartial := newPkg(t, map[string]string{"a.go": aSrc, "_b.go": bSrc})
+	if sum, err := ScopeDigest(underscorePartial, Scope{Dir: "pkg"}, nil); err != nil || sum == baseSum {
+		t.Fatalf("renaming b.go to _b.go did not drift: err=%v got=%s", err, sum)
+	}
+
+	dotPartial := newPkg(t, map[string]string{"a.go": aSrc, ".b.go": bSrc})
+	if sum, err := ScopeDigest(dotPartial, Scope{Dir: "pkg"}, nil); err != nil || sum == baseSum {
+		t.Fatalf("renaming b.go to .b.go did not drift: err=%v got=%s", err, sum)
+	}
+
+	underscoreAll := newPkg(t, map[string]string{"_resolv.go": "package pkg\n\n" + aBody + bBody})
+	if _, err := ScopeDigest(underscoreAll, Scope{Dir: "pkg"}, nil); err == nil {
+		t.Fatal("expected error when only Go file is underscore-prefixed")
+	}
+
+	docPkgPartial := newPkg(t, map[string]string{"a.go": aSrc, "b.go": "package documentation\n\n" + bBody})
+	if sum, err := ScopeDigest(docPkgPartial, Scope{Dir: "pkg"}, nil); err != nil || sum == baseSum {
+		t.Fatalf("changing package to documentation did not drift: err=%v got=%s", err, sum)
+	}
 }
 
 func TestScopeDigestReceiverFilter(t *testing.T) {
@@ -174,4 +199,86 @@ func TestResolveScopeFilesStaleExclude(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "stale exclude") {
 		t.Fatalf("expected stale exclude error, got %v", err)
 	}
+}
+
+func TestScopeDigestEdgeCases(t *testing.T) {
+	t.Run("ignore_main_generator_skipped", func(t *testing.T) {
+		root := t.TempDir()
+		pkgDir := filepath.Join(root, "pkg")
+		writeFile(t, pkgDir, "srv.go", "package pkg\n\ntype Server struct{}\nfunc (s *Server) Run() {}\n")
+		wantU, err := ScopeDigest(root, Scope{Dir: "pkg"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantF, err := ScopeDigest(root, Scope{Dir: "pkg"}, map[string]bool{"Server": true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, pkgDir, "gen.go", "//go:build ignore\n\npackage main\n\nfunc main() {}\n")
+		if gotU, err := ScopeDigest(root, Scope{Dir: "pkg"}, nil); err != nil || gotU != wantU {
+			t.Fatalf("unfiltered ScopeDigest with //go:build ignore = (%q, %v), want (%q, nil)", gotU, err, wantU)
+		}
+		if gotF, err := ScopeDigest(root, Scope{Dir: "pkg"}, map[string]bool{"Server": true}); err != nil || gotF != wantF {
+			t.Fatalf("filtered ScopeDigest with //go:build ignore = (%q, %v), want (%q, nil)", gotF, err, wantF)
+		}
+	})
+
+	t.Run("empty_file_mismatched_package_rejected", func(t *testing.T) {
+		root := t.TempDir()
+		pkgDir := filepath.Join(root, "pkg")
+		writeFile(t, pkgDir, "a.go", "package pkg\n\nfunc A() int { return 1 }\n")
+		writeFile(t, pkgDir, "bad.go", "package wrongpkg\n")
+		if _, err := ScopeDigest(root, Scope{Dir: "pkg"}, nil); err == nil {
+			t.Fatal("expected package mismatch error for empty file with wrong package name")
+		}
+	})
+
+	t.Run("grouped_type_and_var_split_invariant", func(t *testing.T) {
+		rootGrouped := t.TempDir()
+		writeFile(t, filepath.Join(rootGrouped, "pkg"), "all.go", `package pkg
+
+type (
+	A struct{ X int }
+	B struct{ Y int }
+)
+
+var (
+	V1 = 1
+	V2 = 2
+)
+`)
+		rootSplit := t.TempDir()
+		writeFile(t, filepath.Join(rootSplit, "pkg"), "a.go", "package pkg\n\ntype A struct{ X int }\n\nvar V1 = 1\n")
+		writeFile(t, filepath.Join(rootSplit, "pkg"), "b.go", "package pkg\n\ntype B struct{ Y int }\n\nvar V2 = 2\n")
+		sumG, err := ScopeDigest(rootGrouped, Scope{Dir: "pkg"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sumS, err := ScopeDigest(rootSplit, Scope{Dir: "pkg"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sumG != sumS {
+			t.Fatalf("grouped vs split declarations drifted: grouped=%s split=%s", sumG, sumS)
+		}
+	})
+
+	t.Run("filtered_digest_detects_referenced_import_change", func(t *testing.T) {
+		rootA := t.TempDir()
+		writeFile(t, filepath.Join(rootA, "srv"), "srv.go", "package srv\n\nimport dep \"example.com/safe\"\n\ntype Server struct{}\nfunc (s *Server) Run() { dep.Do() }\n")
+		rootB := t.TempDir()
+		writeFile(t, filepath.Join(rootB, "srv"), "srv.go", "package srv\n\nimport dep \"example.com/unsafe_replacement\"\n\ntype Server struct{}\nfunc (s *Server) Run() { dep.Do() }\n")
+		filter := map[string]bool{"Server": true}
+		sumA, err := ScopeDigest(rootA, Scope{Dir: "srv"}, filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sumB, err := ScopeDigest(rootB, Scope{Dir: "srv"}, filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sumA == sumB {
+			t.Fatalf("expected filtered digest to change when referenced import path changed, got %s", sumA)
+		}
+	})
 }

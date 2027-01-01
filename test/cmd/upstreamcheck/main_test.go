@@ -1,8 +1,10 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -192,6 +194,19 @@ func TestDetectCustomTags(t *testing.T) {
 			want: []string{"noassets"},
 		},
 		{
+			name: "underscore and dot prefixed files do not suppress custom test tags",
+			env:  linuxEnv,
+			files: map[string]string{
+				"go.mod":          "module example.com/a\n\ngo 1.26\n",
+				"helper.go":       "package a\n",
+				"_helper_test.go": "package a_test\n",
+				".hidden_test.go": "package a_test\n",
+				"doc_pkg_test.go": "package documentation\n",
+				"real_test.go":    "//go:build noassets\n\npackage a_test\n",
+			},
+			want: []string{"noassets"},
+		},
+		{
 			name: "nested submodule directory skipped",
 			env:  linuxEnv,
 			files: map[string]string{
@@ -201,6 +216,74 @@ func TestDetectCustomTags(t *testing.T) {
 				"sub/sub_custom_test.go": "//go:build subonly\n\npackage sub_test\n",
 			},
 			want: nil,
+		},
+		{
+			name: "underscore directory skipped",
+			env:  linuxEnv,
+			files: map[string]string{
+				"go.mod":               "module example.com/a\n\ngo 1.26\n",
+				"a.go":                 "package a\n",
+				"_draft/draft_test.go": "//go:build draftonly\n\npackage draft_test\n",
+				"_draft/broken.go":     "not valid go syntax!!!\n",
+			},
+			want: nil,
+		},
+		{
+			name: "plusbuild without blank line is doc comment",
+			env:  linuxEnv,
+			files: map[string]string{
+				"go.mod": "module example.com/a\n\ngo 1.26\n",
+				"a.go":   "// +build customtag\npackage a\n",
+			},
+			want: nil,
+		},
+		{
+			name: "plusbuild after block comment ignored",
+			env:  linuxEnv,
+			files: map[string]string{
+				"go.mod": "module example.com/a\n\ngo 1.26\n",
+				"a.go":   "/* Copyright */\n// +build customtag\n\npackage a\n",
+			},
+			want: nil,
+		},
+		{
+			name: "negated compound custom constraint satisfied",
+			env:  linuxEnv,
+			files: map[string]string{
+				"go.mod": "module example.com/a\n\ngo 1.26\n",
+				"a.go":   "//go:build !(linux && !customtag)\n\npackage a\n",
+			},
+			want: []string{"customtag"},
+		},
+		{
+			name: "implication custom constraint satisfied",
+			env:  linuxEnv,
+			files: map[string]string{
+				"go.mod": "module example.com/a\n\ngo 1.26\n",
+				"a.go":   "//go:build tag1 && (!tag1 || tag2)\n\npackage a\n",
+			},
+			want: []string{"tag1", "tag2"},
+		},
+		{
+			name: "mutually exclusive custom tags pick satisfiable branch",
+			env:  linuxEnv,
+			files: map[string]string{
+				"go.mod": "module example.com/a\n\ngo 1.26\n",
+				"a.go":   "//go:build mode_a && !mode_b\n\npackage a\n",
+				"b.go":   "//go:build mode_b && !mode_a\n\npackage a\n",
+			},
+			want: []string{"mode_a"},
+		},
+		{
+			name: "internal test does not mask custom-tagged external test",
+			env:  linuxEnv,
+			files: map[string]string{
+				"go.mod":           "module example.com/a\n\ngo 1.26\n",
+				"a.go":             "package a\n",
+				"internal_test.go": "package a\n",
+				"external_test.go": "//go:build noassets\n\npackage a_test\n",
+			},
+			want: []string{"noassets"},
 		},
 	}
 
@@ -329,8 +412,9 @@ func TestRunHelperDoesNotMaskBrokenTaggedTest(t *testing.T) {
 		"go.mod":      "module example.com/root\n\ngo 1.26\n",
 		"test/go.mod": "module example.com/root/test\n\ngo 1.26\n",
 
-		"test/upstream/masked/go.mod":    "module example.com/masked\n\ngo 1.26\n",
-		"test/upstream/masked/helper.go": "package masked\n",
+		"test/upstream/masked/go.mod":          "module example.com/masked\n\ngo 1.26\n",
+		"test/upstream/masked/helper.go":       "package masked\n",
+		"test/upstream/masked/_helper_test.go": "package masked_test\n",
 		"test/upstream/masked/broken_test.go": `//go:build noassets
 
 package masked_test
@@ -359,10 +443,15 @@ func TestRunCompileOnlySkipsTestMain(t *testing.T) {
 		"test/go.mod": "module example.com/root/test\n\ngo 1.26\n",
 
 		"test/upstream/testmain/go.mod": "module example.com/testmain\n\ngo 1.26\n",
-		"test/upstream/testmain/main_test.go": `package testmain_test
+		"test/upstream/testmain/a/client/main_test.go": `package client_test
 import "testing"
 func TestMain(m *testing.M) { panic("TestMain must not run in compile-only") }
-func TestDummy(t *testing.T) {}
+func TestDummyA(t *testing.T) {}
+`,
+		"test/upstream/testmain/b/client/main_test.go": `package client_test
+import "testing"
+func TestMain(m *testing.M) { panic("TestMain must not run in compile-only") }
+func TestDummyB(t *testing.T) {}
 `,
 	})
 
@@ -383,5 +472,110 @@ func TestDummy(t *testing.T) {}
 	}
 	if !strings.Contains(stderr.String(), "TestMain must not run in compile-only") {
 		t.Errorf("stderr missing TestMain panic:\n%s", stderr.String())
+	}
+}
+
+func TestDetectCustomTagsRejectsMultipleGoBuildLines(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"go.mod": "module example.com/a\n\ngo 1.26\n",
+		"a.go":   "//go:build linux\n//go:build customtag\n\npackage a\n",
+	})
+	if _, err := detectCustomTags(dir, currentBuildEnv()); err == nil {
+		t.Fatal("expected error for multiple //go:build comments")
+	}
+}
+
+func TestCurrentBuildEnvRespectsGOOSEnv(t *testing.T) {
+	t.Setenv("GOOS", "windows")
+	t.Setenv("GOARCH", "amd64")
+	env := currentBuildEnv()
+	if !env.stdTrue["windows"] || env.stdTrue["unix"] {
+		t.Fatalf("currentBuildEnv with GOOS=windows = %v, want windows=true unix=false", env.stdTrue)
+	}
+}
+
+func TestRunCompileOnlySeparatesGoListStderrOnColdCache(t *testing.T) {
+	proxyDir := t.TempDir()
+	modVerDir := filepath.Join(proxyDir, "example.com", "dep", "@v")
+	if err := os.MkdirAll(modVerDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modVerDir, "v1.0.0.info"), []byte(`{"Version":"v1.0.0","Time":"2026-01-01T00:00:00Z"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modVerDir, "v1.0.0.mod"), []byte("module example.com/dep\n\ngo 1.26\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(modVerDir, "v1.0.0.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for name, content := range map[string]string{
+		"example.com/dep@v1.0.0/go.mod": "module example.com/dep\n\ngo 1.26\n",
+		"example.com/dep@v1.0.0/dep.go": "package dep\n\nfunc Val() int { return 1 }\n",
+	} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"go.mod":                    "module example.com/root\n\ngo 1.26\n",
+		"test/go.mod":               "module example.com/root/test\n\ngo 1.26\n",
+		"test/upstream/cold/go.mod": "module example.com/cold\n\ngo 1.26\n\nrequire example.com/dep v1.0.0\n",
+		"test/upstream/cold/cold.go": `package cold
+import "example.com/dep"
+func Get() int { return dep.Val() }
+`,
+		"test/upstream/cold/cold_test.go": `package cold_test
+import (
+	"testing"
+	"example.com/cold"
+)
+func TestCold(t *testing.T) {
+	if cold.Get() != 1 {
+		t.Fatal("bad")
+	}
+}
+`,
+	})
+
+	proxyURL := "file://" + filepath.ToSlash(proxyDir)
+	tidyCache := filepath.Join(t.TempDir(), "tidycache")
+	t.Cleanup(func() {
+		clean := exec.Command("go", "clean", "-modcache")
+		clean.Env = setEnv(os.Environ(), "GOMODCACHE", tidyCache)
+		_ = clean.Run()
+	})
+	tidy := exec.CommandContext(t.Context(), "go", "mod", "tidy")
+	tidy.Dir = filepath.Join(root, "test", "upstream", "cold")
+	tidy.Env = setEnv(setEnv(setEnv(setEnv(setEnv(os.Environ(), "GOMODCACHE", tidyCache), "GOPROXY", proxyURL), "GOSUMDB", "off"), "GOWORK", "off"), "GOFLAGS", "-modcacherw")
+	if out, err := tidy.CombinedOutput(); err != nil {
+		t.Fatalf("go mod tidy: %v\n%s", err, out)
+	}
+
+	coldCache := filepath.Join(t.TempDir(), "coldcache")
+	t.Setenv("GOMODCACHE", coldCache)
+	t.Setenv("GOPROXY", proxyURL)
+	t.Setenv("GOSUMDB", "off")
+	t.Setenv("GOFLAGS", "-modcacherw")
+
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"-root", root, "-compile-only"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("run -compile-only on cold cache exited %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
 	}
 }
