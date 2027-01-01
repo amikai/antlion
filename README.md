@@ -122,8 +122,8 @@ func TestClientOutage(t *testing.T) {
 - **Per-connection TCP accept fault hooks.** Rewrite faults or apply live controls to selected accepted connections.
 - **Seeded packet and stream faults.** Delay, jitter, bimodal tail latency, loss, duplication, truncation, corruption, stream segmentation, mid-connection disconnects, and TCP resets.
 - **Point-to-point wrappers.** Wrap virtual or real sockets directly in `wiretest` (`WrapConn`, `WrapListener`, `WrapPacketConn` with `StreamFault`/`PacketFault`) for single-link faults (fail, stall, drop next reply, or reset) without a separate package.
-- **`wiretest/explore`** ([source](./wiretest/explore), [guide](./docs/explore.md), [reference](https://pkg.go.dev/github.com/amikai/antlion/wiretest/explore)): automated bounded fault-plan exploration (`explore.Run`) and single-line replay (`explore.Replay` / `WIRETEST_EXPLORE_REPLAY`), with automatic `failure.pcapng` capture and an out-of-bubble stall watchdog for `testing/synctest`.
-- **`wiretest/pcapng`** ([source](./wiretest/pcapng), [reference](https://pkg.go.dev/github.com/amikai/antlion/wiretest/pcapng)): export `wiretest.Net` traces as Wireshark PCAPNG captures for packet-level debugging.
+- **`wiretest/explore`** (experimental; [source](./wiretest/explore), [guide](./docs/explore.md), [reference](https://pkg.go.dev/github.com/amikai/antlion/wiretest/explore)): automated bounded fault-plan exploration (`explore.Run`), single-line replay (`explore.Replay` / `WIRETEST_EXPLORE_REPLAY`), `Goal` reachability checks, and an out-of-bubble stall watchdog for `testing/synctest`.
+- **`wiretest/pcapng`** ([source](./wiretest/pcapng), [reference](https://pkg.go.dev/github.com/amikai/antlion/wiretest/pcapng)): export `wiretest.Net` UDP datagram payloads and synthetic TCP connection lifecycle markers as Wireshark PCAPNG captures.
 
 See the [wiretest package reference](https://pkg.go.dev/github.com/amikai/antlion/wiretest) for the full API and single-link wrapper examples.
 
@@ -211,7 +211,7 @@ synctest.Test(t, func(t *testing.T) {
 | Guide / Suite | What it covers |
 | --- | --- |
 | [`docs/examples.md`](./docs/examples.md) (`test/examples/`) | Standalone client fault suites plus pairings with `pgregory.net/rapid`, `franz-go/pkg/kfake`, `prometheus/promhttp`, `testing/fstest`, and gVisor `netstack` |
-| [`docs/explore.md`](./docs/explore.md) | Automated bounded fault-plan exploration, single-line replay, and automatic `failure.pcapng` captures |
+| [`docs/explore.md`](./docs/explore.md) | Automated bounded fault-plan exploration, single-line replay, and on-demand `wiretest/pcapng` captures |
 | [`docs/nettest.md`](./docs/nettest.md) | Finding `net.Conn` bugs in `zgrab2`, `bfe`, and `mihomo` with `x/net/nettest` and segmented TCP streams |
 | [`test/raft/`](./test/raft) | 5-node `hashicorp/raft` linearizability testing under 6 network fault shapes checked with Porcupine |
 
@@ -224,7 +224,7 @@ synctest.Test(t, func(t *testing.T) {
 | `gosim`, `go-dst-kit` | Custom | Source translation / rewrite | Custom runtime / primitives | Full DST (scheduler, disk, net) |
 | `hmdsefi/faultline` | Yes | `-toolexec` or node API | `faultline-toolexec` / MPL-2.0 | Network, disk (`fsync`), crashes |
 | `glycerine/gosimnet` | Yes | Yes | `rpc25519` dependency tree | Virtual `net.Conn` simulator |
-| **`antlion/wiretest`** | **Yes** | **Yes (`DialContext`)** | **Zero external deps** | **TCP/UDP/DNS switch, explore, PCAPNG, 11 doubles** |
+| **`antlion/wiretest`** | **Yes** | **Yes (`DialContext`)** | **Zero external deps (package-level)** | **TCP/UDP/DNS switch, explore, PCAPNG, 11 doubles** |
 
 `wiretest` keeps Go's native nondeterministic goroutine scheduler. It pairs naturally with `pgregory.net/rapid`, `anishathalye/porcupine`, and `gvisor.dev/gvisor` ([examples](./docs/examples.md)).
 

@@ -50,8 +50,8 @@ func (k FailureKind) String() string {
 	}
 }
 
-// TraceEvent records one fault decision point encountered during an iteration.
-type TraceEvent struct {
+// PointEvent records one fault decision point encountered during an iteration.
+type PointEvent struct {
 	// Seq is the 1-based decision-point sequence number within the iteration.
 	Seq int
 	// Elapsed is the time elapsed since the start of the iteration when the site was evaluated.
@@ -104,22 +104,15 @@ type Failure struct {
 	// Stack holds captured goroutine stack traces for panics, deadlocks, and stalls.
 	Stack string
 	// Injected lists the scheduled fault steps that fired during the iteration.
-	Injected []TraceEvent
+	Injected []PointEvent
 	// Trace lists recent pass and injected fault points leading up to the failure.
-	Trace []TraceEvent
+	Trace []PointEvent
 	// Logs contains lines buffered via T.Log, T.Logf, T.Attr, and T.Output during the iteration.
 	Logs []string
 	// UnreachedSometimes lists unsatisfied Sometimes or Goal obligations for FailureSometimes.
 	UnreachedSometimes []SometimesStat
 	// UnfiredSteps lists scheduled replay steps that did not fire for FailureReplay.
 	UnfiredSteps []Step
-	// PCAPNG is the primary path to the flushed PCAPNG capture for a failing
-	// iteration that bound a *wiretest.Net, when available.
-	PCAPNG string
-	// PCAPNGs lists all flushed PCAPNG capture paths for a failing iteration
-	// in network binding order; when non-empty, PCAPNGs[0] equals PCAPNG.
-	PCAPNGs    []string
-	pcapngTemp bool
 }
 
 // Error is the concrete error returned by [Check] when exploration or replay fails.
@@ -237,18 +230,6 @@ func formatFailure(b *strings.Builder, testName string, f Failure) {
 		}
 	}
 
-	pcapPaths := f.PCAPNGs
-	if len(pcapPaths) == 0 && f.PCAPNG != "" {
-		pcapPaths = []string{f.PCAPNG}
-	}
-	for i, p := range pcapPaths {
-		if i == 0 && f.pcapngTemp {
-			fmt.Fprintf(b, "  pcapng: %s (pass -artifacts to keep)\n", p)
-		} else {
-			fmt.Fprintf(b, "  pcapng: %s\n", p)
-		}
-	}
-
 	if f.Kind != FailureReplay || len(f.UnfiredSteps) > 0 {
 		fmt.Fprintf(b, "  replay (CLI):\n    %s=%s go test -v -run %s\n",
 			ReplayEnvVar, shellQuote(planStr), shellQuote(formatRunPattern(testName)))
@@ -287,10 +268,13 @@ type Report struct {
 	SkippedRuns int
 	// Truncated reports whether WithMaxPlans stopped exploration before all discovered plans ran.
 	Truncated bool
+	// PerSiteCapped reports whether WithMaxPerSite (or DefaultMaxPerSite) omitted
+	// at least one discovered occurrence from fault exploration.
+	PerSiteCapped bool
 	// Replay reports whether execution ran in single-plan replay mode.
 	Replay bool
 	// Sometimes maps each registered Sometimes or Goal name to its summary counts.
 	Sometimes map[string]SometimesStat
-	// PCAPNGs lists all PCAPNG capture paths written during the run.
-	PCAPNGs []string
+
+	skipReason string
 }

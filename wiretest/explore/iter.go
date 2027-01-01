@@ -1,10 +1,10 @@
 package explore
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
-	"net/netip"
 	"os"
 	"runtime"
 	"runtime/debug"
@@ -17,7 +17,6 @@ import (
 
 	"github.com/amikai/antlion/internal/lock"
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/internal/streamctl"
 )
 
 type envRestore struct {
@@ -36,19 +35,19 @@ type iterState struct {
 	targets        map[stepTarget]string
 	fired          map[stepTarget]bool
 	siteCounts     map[string]uint64
-	openBefore     map[string][]*OpScope
 	discovered     []Step
 	preFirst       []Step
 	preFirstSeen   map[Step]bool
+	perSiteCapped  bool
 	faultPoints    uint64
 	seq            int
-	recentPass     []TraceEvent
+	recentPass     []PointEvent
 	recentPassHead int
-	injected       []TraceEvent
-	pendingDrops   []*pendingPoint
+	injected       []PointEvent
 	helperPCs      map[uintptr]struct{}
 	helperNames    map[string]struct{}
 	logs           []string
+	skipReason     string
 	cleanups       []func()
 	tempDirs       []string
 	artifactDir    string
@@ -67,16 +66,8 @@ type iterState struct {
 	failed         atomic.Bool
 	skipped        atomic.Bool
 
-	netMu            lock.Mutex
-	nets             map[*wiretest.Net]*netBinding
-	listeners        map[*wiretest.StreamListener]*listenerBinding
-	connsByAddr      map[netip.AddrPort][]FaultControl
-	connsByRaw       map[string][]FaultControl
-	dropPacket       map[netip.AddrPort]int
-	connDrops        map[FaultControl]*connDropState
-	connHooks        map[*streamctl.Gate]*gateHooks
-	closedFaultConns map[FaultControl]bool
-	captures         []*pcapngCapture
+	netMu lock.Mutex
+	nets  map[*wiretest.Net]*netBinding
 }
 
 func newIterState(runIdx int, plan Plan, isReplay bool, cfg *config) *iterState {
@@ -85,27 +76,19 @@ func newIterState(runIdx int, plan Plan, isReplay bool, cfg *config) *iterState 
 		targets[stepTarget{site: s.Site, at: s.At}] = s.Action
 	}
 	return &iterState{
-		runIdx:           runIdx,
-		plan:             plan,
-		maxFaults:        cfg.maxFaults,
-		maxPerSite:       cfg.maxPerSite,
-		isReplay:         isReplay,
-		targets:          targets,
-		fired:            make(map[stepTarget]bool, len(plan.steps)),
-		siteCounts:       make(map[string]uint64),
-		openBefore:       make(map[string][]*OpScope),
-		preFirstSeen:     make(map[Step]bool),
-		helperPCs:        make(map[uintptr]struct{}),
-		stagedTrue:       make(map[string]int),
-		stallCh:          make(chan stallNotification, 1),
-		nets:             make(map[*wiretest.Net]*netBinding),
-		listeners:        make(map[*wiretest.StreamListener]*listenerBinding),
-		connsByAddr:      make(map[netip.AddrPort][]FaultControl),
-		connsByRaw:       make(map[string][]FaultControl),
-		dropPacket:       make(map[netip.AddrPort]int),
-		connDrops:        make(map[FaultControl]*connDropState),
-		connHooks:        make(map[*streamctl.Gate]*gateHooks),
-		closedFaultConns: make(map[FaultControl]bool),
+		runIdx:       runIdx,
+		plan:         plan,
+		maxFaults:    cfg.maxFaults,
+		maxPerSite:   cfg.maxPerSite,
+		isReplay:     isReplay,
+		targets:      targets,
+		fired:        make(map[stepTarget]bool, len(plan.steps)),
+		siteCounts:   make(map[string]uint64),
+		preFirstSeen: make(map[Step]bool),
+		helperPCs:    make(map[uintptr]struct{}),
+		stagedTrue:   make(map[string]int),
+		stallCh:      make(chan stallNotification, 1),
+		nets:         make(map[*wiretest.Net]*netBinding),
 	}
 }
 
@@ -145,7 +128,6 @@ func (s *iterState) recordStall(runIdx int, plan Plan, msg, formattedStacks stri
 	if s.finished || s.stallCbDone != nil {
 		return Failure{}, nil, false
 	}
-	s.resolvePendingDropsLocked()
 	s.failed.Store(true)
 	s.stallCbDone = cbDone
 	fail := Failure{
@@ -178,30 +160,20 @@ func (s *iterState) stallCallbackDone() (<-chan struct{}, Failure) {
 	return s.stallCbDone, stallFail
 }
 
-func (s *iterState) compactTraceLocked() []TraceEvent {
+func (s *iterState) compactTraceLocked() []PointEvent {
 	nInj := len(s.injected)
 	nPass := len(s.recentPass)
 	if nInj == 0 && nPass == 0 {
 		return nil
 	}
-	out := make([]TraceEvent, 0, nInj+nPass)
-	i, j := 0, 0
-	for i < nInj && j < nPass {
-		passEv := s.recentPass[(s.recentPassHead+j)%nPass]
-		if s.injected[i].Seq < passEv.Seq {
-			out = append(out, s.injected[i])
-			i++
-		} else {
-			out = append(out, passEv)
-			j++
-		}
-	}
-	if i < nInj {
-		out = append(out, s.injected[i:]...)
-	}
-	for ; j < nPass; j++ {
+	out := make([]PointEvent, 0, nInj+nPass)
+	out = append(out, s.injected...)
+	for j := range nPass {
 		out = append(out, s.recentPass[(s.recentPassHead+j)%nPass])
 	}
+	slices.SortFunc(out, func(a, b PointEvent) int {
+		return cmp.Compare(a.Seq, b.Seq)
+	})
 	return out
 }
 
@@ -209,7 +181,6 @@ func (s *iterState) recordFailure(kind FailureKind, msg, file string, line int, 
 	s.failed.Store(true)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.resolvePendingDropsLocked()
 	s.failures = append(s.failures, Failure{
 		Kind:     kind,
 		RunIndex: s.runIdx,
@@ -228,7 +199,6 @@ func (s *iterState) ensureFailureRecorded(file string, line int) {
 	s.failed.Store(true)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.resolvePendingDropsLocked()
 	if len(s.failures) == 0 {
 		s.failures = append(s.failures, Failure{
 			Kind:     FailureAssertion,
@@ -301,20 +271,20 @@ func (s *iterState) finishHostState(g *hostStateGuard) {
 }
 
 type iterResult struct {
-	failures        []Failure
-	skipped         bool
-	discovered      []Step
-	preFirst        []Step
-	stagedTrue      map[string]int
-	faultPoints     uint64
-	allTargetsFired bool
-	unfired         []Step
-	injected        []TraceEvent
-	trace           []TraceEvent
-	logs            []string
-	pcapngPaths     []string
-	pcapngTemp      bool
-	pcapngErr       error
+	failures         []Failure
+	skipped          bool
+	skipReason       string
+	discovered       []Step
+	preFirst         []Step
+	perSiteCapped    bool
+	stagedTrue       map[string]int
+	faultPoints      uint64
+	allTargetsFired  bool
+	unfired          []Step
+	injected         []PointEvent
+	trace            []PointEvent
+	logs             []string
+	unrecoveredStall bool
 }
 
 func executeIteration(
@@ -457,14 +427,13 @@ func executeIteration(
 			graceTimer.Stop()
 			if !doneClosed {
 				iter.finishHostState(hostGuard)
-				res := iterResult{
-					failures: []Failure{stallFail},
-					injected: stallFail.Injected,
-					trace:    stallFail.Trace,
-					logs:     stallFail.Logs,
+				return iterResult{
+					failures:         []Failure{stallFail},
+					injected:         stallFail.Injected,
+					trace:            stallFail.Trace,
+					logs:             stallFail.Logs,
+					unrecoveredStall: true,
 				}
-				applyPCAPNGCapture(iter, cfg, hostGuard, &res, isReplay)
-				return res
 			}
 		}
 	}
@@ -481,9 +450,7 @@ func executeIteration(
 	}
 
 	iter.finishHostState(hostGuard)
-	res := collectIterResult(iter)
-	applyPCAPNGCapture(iter, cfg, hostGuard, &res, isReplay)
-	return res
+	return collectIterResult(iter)
 }
 
 func runScenario(fn func(x *T), x *T) {
@@ -493,7 +460,6 @@ func runScenario(fn func(x *T), x *T) {
 func collectIterResult(iter *iterState) iterResult {
 	iter.mu.Lock()
 	defer iter.mu.Unlock()
-	iter.resolvePendingDropsLocked()
 
 	var unfired []Step
 	for _, s := range iter.plan.steps {
@@ -505,8 +471,10 @@ func collectIterResult(iter *iterState) iterResult {
 	return iterResult{
 		failures:        slices.Clone(iter.failures),
 		skipped:         iter.skipped.Load() && !iter.failed.Load(),
+		skipReason:      iter.skipReason,
 		discovered:      slices.Clone(iter.discovered),
 		preFirst:        slices.Clone(iter.preFirst),
+		perSiteCapped:   iter.perSiteCapped,
 		stagedTrue:      maps.Clone(iter.stagedTrue),
 		faultPoints:     iter.faultPoints,
 		allTargetsFired: len(iter.fired) == len(iter.plan.steps),
@@ -517,44 +485,6 @@ func collectIterResult(iter *iterState) iterResult {
 	}
 }
 
-type pendingPoint struct {
-	target   stepTarget
-	action   string
-	frame    runtime.Frame
-	elapsed  time.Duration
-	consumed *atomic.Bool
-	resolved bool
-}
-
-func (s *iterState) registerPendingDrop(p *pendingPoint) {
-	if p == nil {
-		return
-	}
-	s.mu.Lock()
-	s.pendingDrops = append(s.pendingDrops, p)
-	s.mu.Unlock()
-}
-
-func (s *iterState) resolvePendingDropsLocked() {
-	if len(s.pendingDrops) == 0 {
-		return
-	}
-	kept := s.pendingDrops[:0]
-	for _, p := range s.pendingDrops {
-		if p.resolved {
-			continue
-		}
-		if p.consumed != nil && p.consumed.Load() {
-			p.resolved = true
-			s.recordInjectedLocked(p.target, p.action, p.frame, p.elapsed)
-			continue
-		}
-		kept = append(kept, p)
-	}
-	clear(s.pendingDrops[len(kept):])
-	s.pendingDrops = kept
-}
-
 func (s *iterState) allocOccurrenceLocked(site string) (uint64, string, bool) {
 	at := s.siteCounts[site] + 1
 	s.siteCounts[site] = at
@@ -563,11 +493,19 @@ func (s *iterState) allocOccurrenceLocked(site string) (uint64, string, bool) {
 	return at, sched, hasSched
 }
 
-func (s *iterState) recordInjectedLocked(target stepTarget, action string, frame runtime.Frame, elapsed time.Duration) {
-	s.fired[target] = true
+func (s *iterState) reserveSeqLocked() int {
 	s.seq++
-	ev := TraceEvent{
-		Seq:      s.seq,
+	return s.seq
+}
+
+func (s *iterState) recordInjectedLocked(target stepTarget, action string, frame runtime.Frame, elapsed time.Duration) {
+	s.recordInjectedAtLocked(s.reserveSeqLocked(), target, action, frame, elapsed)
+}
+
+func (s *iterState) recordInjectedAtLocked(seq int, target stepTarget, action string, frame runtime.Frame, elapsed time.Duration) {
+	s.fired[target] = true
+	ev := PointEvent{
+		Seq:      seq,
 		Elapsed:  elapsed,
 		Site:     target.site,
 		At:       target.at,
@@ -577,13 +515,20 @@ func (s *iterState) recordInjectedLocked(target stepTarget, action string, frame
 		Line:     frame.Line,
 		Func:     frame.Function,
 	}
-	s.injected = append(s.injected, ev)
+	i := len(s.injected)
+	for i > 0 && s.injected[i-1].Seq > seq {
+		i--
+	}
+	s.injected = slices.Insert(s.injected, i, ev)
 }
 
 func (s *iterState) recordPassLocked(target stepTarget, frame runtime.Frame, elapsed time.Duration) {
-	s.seq++
-	ev := TraceEvent{
-		Seq:      s.seq,
+	s.recordPassAtLocked(s.reserveSeqLocked(), target, frame, elapsed)
+}
+
+func (s *iterState) recordPassAtLocked(seq int, target stepTarget, frame runtime.Frame, elapsed time.Duration) {
+	ev := PointEvent{
+		Seq:      seq,
 		Elapsed:  elapsed,
 		Site:     target.site,
 		At:       target.at,
@@ -597,12 +542,28 @@ func (s *iterState) recordPassLocked(target stepTarget, frame runtime.Frame, ela
 		s.recentPass = append(s.recentPass, ev)
 		return
 	}
-	s.recentPass[s.recentPassHead] = ev
-	s.recentPassHead = (s.recentPassHead + 1) % maxRecentPassTrace
+	minIdx := s.recentPassHead
+	minSeq := s.recentPass[minIdx].Seq
+	for idx := range s.recentPass {
+		if s.recentPass[idx].Seq < minSeq {
+			minSeq = s.recentPass[idx].Seq
+			minIdx = idx
+		}
+	}
+	if seq < minSeq {
+		return
+	}
+	s.recentPass[minIdx] = ev
+	if minIdx == s.recentPassHead {
+		s.recentPassHead = (s.recentPassHead + 1) % maxRecentPassTrace
+	}
 }
 
 func (s *iterState) proposeLocked(target stepTarget, actions []string) {
 	if s.maxPerSite > 0 && target.at > s.maxPerSite {
+		if len(s.plan.steps) < s.maxFaults && len(s.fired) == len(s.plan.steps) {
+			s.perSiteCapped = true
+		}
 		return
 	}
 	if len(s.fired) == 0 && len(s.plan.steps) == 1 && s.maxFaults >= 2 {

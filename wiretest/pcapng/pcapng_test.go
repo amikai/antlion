@@ -9,6 +9,8 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -716,7 +718,6 @@ func TestWriterCapturesWiretestNetTCPEvents(t *testing.T) {
 			{src: wantSrv, dst: wantCli, flags: 0x12, seq: 1, ack: 2},
 			{src: wantCli, dst: wantSrv, flags: 0x10, seq: 2, ack: 2},
 			{src: wantSrv, dst: wantCli, flags: 0x04, seq: 2, ack: 0},
-			{src: wantCli, dst: wantSrv, flags: 0x11, seq: 2, ack: 2},
 		}
 		assertTCPFrames(t, readTCPFrames(t, buf.Bytes()), want)
 	})
@@ -1194,7 +1195,6 @@ func TestWriterTCPConcurrentAcceptAndLateDisconnect(t *testing.T) {
 				{src: srvAP, dst: cliAP, flags: flagSYN | flagACK, seq: 1, ack: 2},
 				{src: cliAP, dst: srvAP, flags: flagACK, seq: 2, ack: 2},
 				{src: srvAP, dst: cliAP, flags: flagRST, seq: 2, ack: 0},
-				{src: cliAP, dst: srvAP, flags: flagFIN | flagACK, seq: 2, ack: 2},
 			}
 			assertTCPFrames(t, readTCPFrames(t, buf.Bytes()), want)
 		})
@@ -1261,7 +1261,6 @@ func TestWriterTCPConcurrentAcceptAndLateDisconnect(t *testing.T) {
 				{src: srvAP, dst: cliAP, flags: flagSYN | flagACK, seq: 1, ack: 2},
 				{src: srvAP, dst: cliAP, flags: flagRST, seq: 2, ack: 0},
 				{src: cliAP, dst: srvAP, flags: flagACK, seq: 2, ack: 2},
-				{src: cliAP, dst: srvAP, flags: flagFIN | flagACK, seq: 2, ack: 2},
 			}
 			assertTCPFrames(t, readTCPFrames(t, buf.Bytes()), want)
 		})
@@ -1842,25 +1841,14 @@ func TestWriterTCPConcurrentAcceptAndLateDisconnect(t *testing.T) {
 	}
 }
 
-type blockingWriteObserver struct {
-	entered chan struct{}
-	once    sync.Once
-}
-
-func (w *blockingWriteObserver) Write(p []byte) (int, error) {
-	w.once.Do(func() { close(w.entered) })
-	time.Sleep(time.Millisecond)
-	return len(p), nil
-}
-
-func TestNewRawIPWriter(t *testing.T) {
+func TestWithRawIP(t *testing.T) {
 	t.Run("panics-on-nil-writer", func(t *testing.T) {
 		defer func() {
 			if r := recover(); r == nil {
 				t.Fatal("expected panic on nil io.Writer")
 			}
 		}()
-		_ = pcapng.NewRawIPWriter(nil)
+		_ = pcapng.NewWriter(nil, pcapng.WithRawIP())
 	})
 
 	t.Run("passthrough-and-truncation", func(t *testing.T) {
@@ -1885,7 +1873,7 @@ func TestNewRawIPWriter(t *testing.T) {
 		corrupted[0] ^= 0x10
 
 		var buf bytes.Buffer
-		w := pcapng.NewRawIPWriter(&buf)
+		w := pcapng.NewWriter(&buf, pcapng.WithRawIP())
 		w.OnEvent(wiretest.TraceEvent{Seq: 1, At: time.Unix(100, 1), Kind: wiretest.TracePacketSent}, rawIPv4)
 		w.OnEvent(wiretest.TraceEvent{Seq: 2, At: time.Unix(100, 2), Kind: wiretest.TracePacketDelivered}, rawIPv6Large)
 		w.OnEvent(wiretest.TraceEvent{Seq: 3, At: time.Unix(100, 3), Kind: wiretest.TracePacketSent, PayloadLen: len(oversized)}, oversized)
@@ -1934,7 +1922,7 @@ func TestNewRawIPWriter(t *testing.T) {
 
 	t.Run("skips-non-packet-and-empty-events", func(t *testing.T) {
 		var buf bytes.Buffer
-		w := pcapng.NewRawIPWriter(&buf)
+		w := pcapng.NewWriter(&buf, pcapng.WithRawIP())
 		skipKinds := []wiretest.TraceKind{
 			wiretest.TraceConnDialed,
 			wiretest.TraceConnEstablished,
@@ -1966,7 +1954,7 @@ func TestNewRawIPWriter(t *testing.T) {
 
 	t.Run("does-not-retain-caller-payload", func(t *testing.T) {
 		var buf bytes.Buffer
-		w := pcapng.NewRawIPWriter(&buf)
+		w := pcapng.NewWriter(&buf, pcapng.WithRawIP())
 
 		first := []byte{0x45, 0x00, 0x00, 0x14, 'A', 'A', 'A', 'A', 0x40, 0x11, 0, 0, 10, 0, 0, 1, 10, 0, 0, 2}
 		firstSnapshot := append([]byte(nil), first...)
@@ -1998,28 +1986,176 @@ func TestNewRawIPWriter(t *testing.T) {
 			}
 		}
 	})
+}
 
-	t.Run("concurrent-count-does-not-stall-synctest-during-blocking-write", func(t *testing.T) {
+func TestWriterCrossBubbleAndOptions(t *testing.T) {
+	t.Run("safe-across-synctest-bubble-boundary", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := pcapng.NewWriter(
+			&buf,
+			pcapng.WithComment("plan: udp@1=drop"),
+			pcapng.WithInterfaceName("vnet0"),
+			pcapng.WithFilter(func(ev wiretest.TraceEvent) bool {
+				return ev.Kind != wiretest.TracePacketDelivered
+			}),
+		)
+
 		synctest.Test(t, func(t *testing.T) {
-			bw := &blockingWriteObserver{entered: make(chan struct{})}
-			w := pcapng.NewRawIPWriter(bw)
-			payload := make([]byte, 8192)
-			payload[0] = 0x45
+			vnet := wiretest.NewNet(1)
+			defer vnet.Close()
+			detach := vnet.AddObserver(w)
+			defer detach()
 
-			done := make(chan struct{})
-			go func() {
-				w.OnEvent(wiretest.TraceEvent{Seq: 1, Kind: wiretest.TracePacketSent}, payload)
-				close(done)
-			}()
-
-			<-bw.entered
-			_ = w.Count()
-			<-done
-			if got := w.Count(); got != 1 {
-				t.Fatalf("Count() = %d, want 1", got)
+			srv := vnet.MustListenPacket("udp", "10.0.0.1:9000")
+			cli := vnet.MustListenPacket("udp", "10.0.0.2:40000")
+			if _, err := cli.WriteTo([]byte("ping"), srv.LocalAddr()); err != nil {
+				t.Fatalf("WriteTo: %v", err)
 			}
 		})
+
+		if err := w.Flush(); err != nil {
+			t.Fatalf("Flush outside bubble: %v", err)
+		}
+		if err := w.Err(); err != nil {
+			t.Fatalf("Err outside bubble: %v", err)
+		}
+		if got := w.Count(); got != 1 {
+			t.Fatalf("Count() = %d, want 1 (delivered filtered out)", got)
+		}
+
+		blocks := parseBlocks(t, buf.Bytes())
+		if len(blocks) != 3 {
+			t.Fatalf("blocks = %d, want 3 (SHB + IDB + 1 EPB)", len(blocks))
+		}
+		shbOpts := parseOptions(t, blocks[0].body[16:])
+		if got := string(shbOpts[1]); got != "plan: udp@1=drop" {
+			t.Fatalf("SHB opt_comment = %q, want %q", got, "plan: udp@1=drop")
+		}
+		idbOpts := parseOptions(t, blocks[1].body[8:])
+		if got := string(idbOpts[2]); got != "vnet0" {
+			t.Fatalf("IDB if_name = %q, want %q", got, "vnet0")
+		}
 	})
+
+	t.Run("ignores-unknown-trace-kind", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := pcapng.NewWriter(&buf)
+		w.OnEvent(wiretest.TraceEvent{Seq: 1, Kind: wiretest.TraceKind(250)}, []byte("opaque"))
+		if err := w.Flush(); err != nil {
+			t.Fatalf("Flush: %v", err)
+		}
+		if got := w.Count(); got != 0 {
+			t.Fatalf("Count() = %d, want 0 for unknown TraceKind", got)
+		}
+		if blocks := parseBlocks(t, buf.Bytes()); len(blocks) != 2 {
+			t.Fatalf("blocks = %d, want 2 (SHB + IDB only)", len(blocks))
+		}
+	})
+
+	t.Run("reset-close-suppression-bounded-by-512-flow-history", func(t *testing.T) {
+		srv := netip.MustParseAddrPort("10.0.0.1:8080")
+		cli := netip.MustParseAddrPort("10.0.0.2:40000")
+
+		// Within the 512-flow history window, closing flow 1 after RST emits no FIN.
+		var within bytes.Buffer
+		w1 := pcapng.NewWriter(&within)
+		for i := range 512 {
+			seq := uint64(i + 1)
+			w1.OnEvent(wiretest.TraceEvent{Seq: seq, ConnSeq: seq, Kind: wiretest.TraceConnReset, From: srv, To: cli}, nil)
+		}
+		w1.OnEvent(wiretest.TraceEvent{Seq: 1000, ConnSeq: 1, Kind: wiretest.TraceConnClosed, From: cli, To: srv, Reason: "closed"}, nil)
+		if err := w1.Flush(); err != nil {
+			t.Fatalf("Flush within 512: %v", err)
+		}
+		if got := w1.Count(); got != 512 {
+			t.Fatalf("within 512 Count() = %d, want 512 (close suppressed)", got)
+		}
+
+		// After 513 distinct resets, flow 1 is evicted from the bounded 512-slot
+		// history ring, so a late close is treated as an orphan close.
+		var evicted bytes.Buffer
+		w2 := pcapng.NewWriter(&evicted)
+		for i := range 513 {
+			seq := uint64(i + 1)
+			w2.OnEvent(wiretest.TraceEvent{Seq: seq, ConnSeq: seq, Kind: wiretest.TraceConnReset, From: srv, To: cli}, nil)
+		}
+		w2.OnEvent(wiretest.TraceEvent{Seq: 1000, ConnSeq: 1, Kind: wiretest.TraceConnClosed, From: cli, To: srv, Reason: "closed"}, nil)
+		if err := w2.Flush(); err != nil {
+			t.Fatalf("Flush after 513: %v", err)
+		}
+		if got := w2.Count(); got != 514 {
+			t.Fatalf("after 513 Count() = %d, want 514 (evicted flow emits orphan close)", got)
+		}
+	})
+}
+
+type gatedWriter struct {
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+	mu      sync.Mutex
+	buf     bytes.Buffer
+}
+
+func (g *gatedWriter) Write(p []byte) (int, error) {
+	g.once.Do(func() {
+		close(g.entered)
+		<-g.release
+	})
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.buf.Write(p)
+}
+
+func (g *gatedWriter) Bytes() []byte {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return bytes.Clone(g.buf.Bytes())
+}
+
+func TestWriterCrossBubbleConcurrentFlushSubprocess(t *testing.T) {
+	if os.Getenv("PCAPNG_CROSS_BUBBLE_HELPER") == "1" {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		sink := &gatedWriter{entered: entered, release: release}
+		w := pcapng.NewWriter(sink, pcapng.WithRawIP())
+		payload := make([]byte, 8192)
+		payload[0] = 0x45
+
+		outsideDone := make(chan struct{})
+		go func() {
+			defer close(outsideDone)
+			w.OnEvent(wiretest.TraceEvent{Seq: 1, Kind: wiretest.TracePacketSent}, payload)
+		}()
+		<-entered
+
+		go func() {
+			time.Sleep(10 * time.Millisecond)
+			close(release)
+		}()
+
+		synctest.Test(t, func(t *testing.T) {
+			if err := w.Flush(); err != nil {
+				t.Fatalf("Flush inside bubble: %v", err)
+			}
+		})
+		<-outsideDone
+
+		if got := w.Count(); got != 1 {
+			t.Fatalf("Count() = %d, want 1", got)
+		}
+		if blocks := parseBlocks(t, sink.Bytes()); len(blocks) != 3 {
+			t.Fatalf("blocks = %d, want 3 (SHB + IDB + 1 EPB)", len(blocks))
+		}
+		return
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWriterCrossBubbleConcurrentFlushSubprocess$")
+	cmd.Env = append(os.Environ(), "PCAPNG_CROSS_BUBBLE_HELPER=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("cross-bubble concurrent Flush subprocess failed: %v\n%s", err, out)
+	}
 }
 
 func TestWriterSampledDelayComment(t *testing.T) {

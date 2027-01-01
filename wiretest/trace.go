@@ -63,11 +63,11 @@ func (tb *TraceBuffer) Reset() {
 	tb.mu.Unlock()
 }
 
-// ConnInfo returns the [ConnInfo] recorded for c if c is an active [*StreamConn]
-// belonging to n.
+// ConnInfo returns the [ConnInfo] recorded for c if c is (or unwraps via
+// NetConn() net.Conn to) an active [*StreamConn] belonging to n.
 func (n *Net) ConnInfo(c net.Conn) (ConnInfo, bool) {
-	sc, ok := c.(*StreamConn)
-	if !ok || sc == nil {
+	sc := unwrapStreamConn(c)
+	if sc == nil {
 		return ConnInfo{}, false
 	}
 	n.mu.Lock()
@@ -86,4 +86,22 @@ func (n *Net) ConnInfo(c net.Conn) (ConnInfo, bool) {
 		ServerAddr: cloneAddr(st.srvAddr),
 		Conn:       sc,
 	}, true
+}
+
+func unwrapStreamConn(c net.Conn) *StreamConn {
+	type netConner interface{ NetConn() net.Conn }
+	for range 16 {
+		if c == nil {
+			return nil
+		}
+		if sc, ok := c.(*StreamConn); ok {
+			return sc
+		}
+		u, ok := c.(netConner)
+		if !ok {
+			return nil
+		}
+		c = u.NetConn()
+	}
+	return nil
 }

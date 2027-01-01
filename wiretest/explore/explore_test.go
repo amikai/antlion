@@ -6,12 +6,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/amikai/antlion/internal/leaktest"
@@ -141,7 +143,7 @@ func TestConcurrentPreFirstFaultRaceClosure(t *testing.T) {
 	}
 }
 
-func TestBeginOpAndPairedFailBeforeFailAfter(t *testing.T) {
+func TestBeginOpFailBeforeAndFailAfter(t *testing.T) {
 	var seenPlans []string
 	rep := explore.Run(t, func(x *explore.T) {
 		seenPlans = append(seenPlans, x.Plan().String())
@@ -170,18 +172,12 @@ func TestBeginOpAndPairedFailBeforeFailAfter(t *testing.T) {
 			state = 0
 			_ = attempt()
 		}
-
-		if !x.FailBefore("hook:commit") {
-			_ = x.FailAfter("hook:commit")
-		}
 	}, explore.WithMaxFaults(1))
 
 	for _, want := range []string{
 		"none",
 		"op:set@1=fail-before",
 		"op:set@1=fail-after",
-		"hook:commit@1=fail-before",
-		"hook:commit@1=fail-after",
 	} {
 		if !slices.Contains(seenPlans, want) {
 			t.Fatalf("seenPlans %v missing %q", seenPlans, want)
@@ -210,7 +206,7 @@ func TestSometimesAndGoalSemantics(t *testing.T) {
 
 	repFailOrSkip, err := explore.Check(t, func(x *explore.T) {
 		g := x.Goal("only-hit-on-failed-or-skipped-runs")
-		act := x.Choose("step", "skip-me", "fail-me")
+		act := x.Point("step", "skip-me", "fail-me")
 		switch act {
 		case "skip-me":
 			g.Reach()
@@ -333,7 +329,7 @@ func TestPanicIsolationMaxPlansRealTimeAndTBMethods(t *testing.T) {
 	}
 
 	rep := explore.Run(t, func(x *explore.T) {
-		_ = x.Choose("step", "a", "b", "c")
+		_ = x.Point("step", "a", "b", "c")
 	}, explore.WithMaxFaults(1), explore.WithMaxPlans(2))
 	if rep.FaultPlans != 2 || rep.Runs != 3 || !rep.Truncated || rep.DiscoveredPlans != 3 {
 		t.Fatalf("WithMaxPlans(2) report = %+v, want Runs=3 FaultPlans=2 DiscoveredPlans=3 Truncated=true", rep)
@@ -585,7 +581,7 @@ func parallelPanicString(v any) string {
 
 func TestWithKeepGoingCountsFailedPlansSeparatelyFromAssertions(t *testing.T) {
 	rep, err := explore.Check(t, func(x *explore.T) {
-		switch x.Choose("step", "fail-1", "fail-2", "fail-3") {
+		switch x.Point("step", "fail-1", "fail-2", "fail-3") {
 		case "fail-1":
 			x.Error("first assertion in plan 1")
 			x.Error("second assertion in plan 1")
@@ -713,7 +709,7 @@ func TestHostStateGuardInvalidCallsConcurrencyFDCountAndArtifactDir(t *testing.T
 		explore.Run(st, func(x *explore.T) {
 			x.Chdir(x.TempDir())
 			x.Chdir(x.TempDir())
-			_ = x.Choose("step", actions...)
+			_ = x.Point("step", actions...)
 		}, explore.WithMaxFaults(1))
 		after := countOpenFDs()
 
@@ -737,7 +733,7 @@ func TestHostStateGuardInvalidCallsConcurrencyFDCountAndArtifactDir(t *testing.T
 				x.Fatalf("run %d reused ArtifactDir %q from run %d", x.RunIndex(), d1, prevRun)
 			}
 			seen[d1] = x.RunIndex()
-			_ = x.Choose("rt-step", "one", "two")
+			_ = x.Point("rt-step", "one", "two")
 		}, explore.WithRealTime(), explore.WithMaxFaults(1))
 
 		if len(seen) != rep.Runs || rep.Runs != 3 {
@@ -856,13 +852,11 @@ func TestAbandonedStalledIterationCannotMutateProcessState(t *testing.T) {
 	unblock := make(chan struct{})
 	cleanupDone := make(chan struct{})
 
-	var secondSawEnv string
-	var secondHadEnv bool
-	var secondSawWD string
+	var secondRan bool
 	var lateArtifactReturned bool
 
-	_, checkErr := explore.Check(t, func(x *explore.T) {
-		switch x.Choose("step", "stall-first", "unblock-second") {
+	rep, checkErr := explore.Check(t, func(x *explore.T) {
+		switch x.Point("step", "stall-first", "unblock-second") {
 		case "stall-first":
 			_ = x.ArtifactDir()
 			x.Cleanup(func() {
@@ -878,24 +872,21 @@ func TestAbandonedStalledIterationCannotMutateProcessState(t *testing.T) {
 			})
 			<-unblock
 		case "unblock-second":
-			x.Setenv("TMPDIR", secondTmpDir)
-			close(unblock)
-			<-cleanupDone
-			secondSawEnv, secondHadEnv = os.LookupEnv(envKey)
-			secondSawWD, _ = os.Getwd()
-			x.Fatal("trigger keep-going stop after observing state")
+			secondRan = true
+			x.Fatal("should not run after unrecovered stall")
 		}
 	}, explore.WithMaxFaults(1), explore.WithKeepGoing(2), explore.WithStallTimeout(30*time.Millisecond))
 
+	t.Setenv("TMPDIR", secondTmpDir)
+	close(unblock)
+	<-cleanupDone
+
 	var expErr *explore.Error
-	if !errors.As(checkErr, &expErr) {
-		t.Fatalf("checkErr = %v, want *explore.Error", checkErr)
+	if !errors.As(checkErr, &expErr) || len(expErr.Failures) != 1 || expErr.Failures[0].Kind != explore.FailureStall {
+		t.Fatalf("checkErr = %v, want 1 FailureStall", checkErr)
 	}
-	if secondHadEnv || secondSawEnv != "" {
-		t.Fatalf("second iteration observed late env %q (had=%v), want unset", secondSawEnv, secondHadEnv)
-	}
-	if secondSawWD != origWD {
-		t.Fatalf("second iteration observed late cwd %q, want %q", secondSawWD, origWD)
+	if secondRan || rep.Runs != 2 {
+		t.Fatalf("secondRan=%v rep.Runs=%d, want WithKeepGoing to stop after unrecovered stall", secondRan, rep.Runs)
 	}
 	if afterEnv, ok := os.LookupEnv(envKey); ok {
 		t.Fatalf("caller after Check observed late env %q, want unset", afterEnv)
@@ -908,11 +899,91 @@ func TestAbandonedStalledIterationCannotMutateProcessState(t *testing.T) {
 		t.Fatalf("ReadDir(%s): %v", secondTmpDir, rErr)
 	}
 	if len(entries) != 0 {
-		t.Fatalf("retired iteration TempDir leaked %d entries into second iteration TMPDIR: %v", len(entries), entries)
+		t.Fatalf("retired iteration TempDir leaked %d entries into TMPDIR: %v", len(entries), entries)
 	}
 	if lateArtifactReturned {
 		t.Fatal("retired iteration ArtifactDir returned cached path instead of exiting")
 	}
+}
+
+func TestExploreTExplicitlyDefinesAllTestingTBMethods(t *testing.T) {
+	tbType := reflect.TypeFor[testing.TB]()
+	tType := reflect.TypeFor[*explore.T]()
+	for i := range tbType.NumMethod() {
+		m := tbType.Method(i)
+		if !m.IsExported() {
+			continue
+		}
+		got, ok := tType.MethodByName(m.Name)
+		if !ok {
+			t.Errorf("*explore.T missing testing.TB method %s", m.Name)
+			continue
+		}
+		if got.Func.Pointer() == 0 {
+			t.Errorf("*explore.T method %s has nil func pointer", m.Name)
+		}
+		fnName := runtime.FuncForPC(got.Func.Pointer()).Name()
+		if !strings.Contains(fnName, "(*T)."+m.Name) {
+			t.Errorf("*explore.T.%s is promoted (%s) instead of explicitly overridden on *explore.T", m.Name, fnName)
+		}
+	}
+}
+
+func TestNestedSynctestRealTimeWatchdogPerSiteCappedAndSkipReason(t *testing.T) {
+	t.Run("rejects_nested_synctest_bubble", func(t *testing.T) {
+		var checkErr error
+		synctest.Test(t, func(st *testing.T) {
+			_, checkErr = explore.Check(st, func(x *explore.T) {
+				_ = x.Fault("step")
+			})
+		})
+		var expErr *explore.Error
+		if !errors.As(checkErr, &expErr) || len(expErr.Failures) == 0 || !strings.Contains(expErr.Failures[0].Message, "outside testing/synctest.Test") {
+			t.Fatalf("nested synctest err = %v, want explicit outside-synctest error", checkErr)
+		}
+	})
+
+	t.Run("per_site_capped_flag_set_when_max_per_site_omits_occurrences", func(t *testing.T) {
+		rep := explore.Run(t, func(x *explore.T) {
+			for range 4 {
+				_ = x.Fault("loop")
+			}
+		}, explore.WithMaxFaults(1), explore.WithMaxPerSite(2))
+		if !rep.PerSiteCapped {
+			t.Fatalf("Report.PerSiteCapped = false, want true when 4 occurrences exceed MaxPerSite(2)")
+		}
+		if rep.FaultPlans != 2 {
+			t.Fatalf("FaultPlans = %d, want 2", rep.FaultPlans)
+		}
+	})
+
+	t.Run("with_real_time_disables_default_watchdog", func(t *testing.T) {
+		rep := explore.Run(t, func(x *explore.T) {
+			_ = x.Fault("rt")
+			time.Sleep(5 * time.Millisecond)
+		}, explore.WithRealTime(), explore.WithMaxFaults(1))
+		if rep.Runs != 2 {
+			t.Fatalf("Runs = %d, want 2", rep.Runs)
+		}
+	})
+
+	t.Run("skip_reason_propagates_to_outer_t", func(t *testing.T) {
+		if os.Getenv("WIRETEST_EXPLORE_SKIP_REASON_HELPER") == "1" {
+			explore.Run(t, func(x *explore.T) {
+				x.Skip("missing external tool")
+			})
+			return
+		}
+		cmd := exec.Command(os.Args[0], "-test.v", "-test.run=^TestNestedSynctestRealTimeWatchdogPerSiteCappedAndSkipReason/skip_reason_propagates_to_outer_t$")
+		cmd.Env = append(os.Environ(), "WIRETEST_EXPLORE_SKIP_REASON_HELPER=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("subprocess failed: %v\n%s", err, out)
+		}
+		if !strings.Contains(string(out), "missing external tool") {
+			t.Fatalf("expected skip reason in output:\n%s", out)
+		}
+	})
 }
 
 func TestBoundedPassTraceRetention(t *testing.T) {

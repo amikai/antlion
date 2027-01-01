@@ -1,11 +1,22 @@
 // Package pcapng exports [wiretest.Net] trace events as Wireshark-compatible
 // PCAPNG captures using only the Go standard library.
 //
-// Create a [*Writer] with [NewWriter] for synthetic IP/UDP and IP/TCP framing,
-// or with [NewRawIPWriter] to record raw IP packet payloads as LINKTYPE_RAW
-// blocks. Attach it to a virtual network with [wiretest.Net.AddObserver], and
-// call [Writer.Flush] after the scenario completes. See [Writer] for Enhanced
-// Packet Block details.
+// Scope:
+//   - Only [wiretest.Net] observer events are recorded (point-to-point
+//     [wiretest.NewPipePair], [wiretest.NewPacketPair], and [wiretest.WrapConn]
+//     transports do not emit [wiretest.TraceEvent] records).
+//   - UDP packet events carry actual datagram payloads. Each datagram lifecycle
+//     stage (such as sent, modify, hold, release, and deliver) emits its own
+//     Enhanced Packet Block tagged in opt_comment. Pass [WithFilter] (or filter
+//     in Wireshark/tshark with frame.comment) to keep a single stage per packet.
+//   - TCP connection lifecycle events emit 0-byte synthetic IP/TCP frames
+//     (SYN, SYN+ACK, ACK, FIN+ACK, RST). Application TCP stream payloads and
+//     pre-handshake dial failures are not emitted by [wiretest.Net].
+//   - Topology events (partition, hold, host crash, and host pause) are omitted.
+//
+// Create a [*Writer] with [NewWriter] (passing [WithRawIP] for raw IP packet
+// payloads), attach it via [wiretest.Net.AddObserver], and call [Writer.Flush]
+// when done.
 package pcapng
 
 import (
@@ -34,6 +45,7 @@ const (
 
 	optEndOfOpt  uint16 = 0
 	optComment   uint16 = 1
+	optIFName    uint16 = 2
 	optSHBUser   uint16 = 4
 	optIFTsResol uint16 = 9
 
@@ -62,41 +74,87 @@ const (
 
 var _ wiretest.Observer = (*Writer)(nil)
 
+// Option configures a [*Writer] created by [NewWriter].
+type Option struct {
+	apply func(*writerConfig)
+}
+
+type writerConfig struct {
+	rawIP   bool
+	filter  func(wiretest.TraceEvent) bool
+	comment string
+	ifName  string
+}
+
+// WithRawIP configures [NewWriter] to write non-empty packet event payloads
+// verbatim as LINKTYPE_RAW Enhanced Packet Blocks without synthetic IP or UDP
+// wrappers. Captured packet bytes are truncated at 262,144 bytes, while each
+// block's original length records max(len(payload), ev.PayloadLen) clamped to
+// math.MaxUint32. TCP connection lifecycle events and empty payloads are
+// skipped.
+func WithRawIP() Option {
+	return Option{apply: func(c *writerConfig) { c.rawIP = true }}
+}
+
+// WithFilter restricts recorded events to those for which fn returns true.
+// Pass a filter such as ev.Kind != wiretest.TracePacketDelivered to avoid
+// writing both sent and delivered blocks for each UDP datagram. Passing a nil
+// fn clears any previously set filter.
+func WithFilter(fn func(wiretest.TraceEvent) bool) Option {
+	return Option{apply: func(c *writerConfig) { c.filter = fn }}
+}
+
+// WithComment attaches an opt_comment option to the PCAPNG Section Header
+// Block (for example, to record a failing replay plan or test name).
+func WithComment(text string) Option {
+	return Option{apply: func(c *writerConfig) { c.comment = text }}
+}
+
+// WithInterfaceName attaches an if_name option to the PCAPNG Interface
+// Description Block.
+func WithInterfaceName(name string) Option {
+	return Option{apply: func(c *writerConfig) { c.ifName = name }}
+}
+
 // Writer implements [wiretest.Observer] and encodes observed [wiretest.Net]
 // events as PCAPNG Enhanced Packet Blocks:
 //
-//   - With [NewWriter], UDP packet events ([wiretest.TracePacketSent],
+//   - By default, UDP packet events ([wiretest.TracePacketSent],
 //     [wiretest.TracePacketDelivered], [wiretest.TracePacketDropped], and
 //     related packet kinds) are written as IPv4 or IPv6 UDP blocks carrying the
 //     observed payload bytes.
-//   - With [NewWriter], TCP connection lifecycle events
+//   - By default, TCP connection lifecycle events
 //     ([wiretest.TraceConnDialed], [wiretest.TraceConnEstablished],
 //     [wiretest.TraceConnAccepted], [wiretest.TraceConnDisconnected],
 //     [wiretest.TraceConnClosed], [wiretest.TraceConnReset], and
-//     [wiretest.TraceConnTimedOut]) are written synchronously as synthetic IPv4
-//     or IPv6 TCP frames with matching SYN, SYN+ACK (swapped from server to
-//     client), ACK, FIN+ACK, or RST flags and per-flow sequence and
-//     acknowledgment tracking keyed by [wiretest.TraceEvent.ConnSeq] when
-//     non-zero (or by normalized endpoint tuple when zero).
-//   - With [NewRawIPWriter], non-empty packet event payloads are written
-//     verbatim as LINKTYPE_RAW blocks without synthetic IP or UDP wrappers, and
-//     TCP connection lifecycle events are skipped.
+//     [wiretest.TraceConnTimedOut]) are written synchronously as 0-byte
+//     synthetic IPv4 or IPv6 TCP frames with SYN, SYN+ACK, ACK, FIN+ACK, or RST
+//     flags and per-flow sequence and acknowledgment tracking keyed by
+//     [wiretest.TraceEvent.ConnSeq] when non-zero (or by normalized endpoint
+//     tuple when zero). Trailing [wiretest.TraceConnClosed] events after a flow
+//     has emitted RST are suppressed while that flow remains in the bounded
+//     512-flow recent-close history.
+//   - With [WithRawIP], non-empty packet event payloads are written verbatim as
+//     LINKTYPE_RAW blocks without synthetic IP or UDP wrappers, and TCP
+//     connection lifecycle events are skipped.
 //   - Every block records nanosecond timestamps from [wiretest.TraceEvent.At]
 //     and an opt_comment annotation containing the event kind, sequence number,
 //     flight delay, sampled delay (when distinct), and reason tag.
-//     Topology-only events (partition, hold, and host crash or pause updates)
-//     are omitted.
+//     Topology-only and unknown events are omitted.
 //
-// Writer is safe for concurrent use. Attach it to a [wiretest.Net] with
-// [wiretest.Net.AddObserver] and call [Writer.Flush] when done. When running
-// inside [testing/synctest.Test], create [Writer] inside the bubble callback
-// and invoke all methods ([Writer.OnEvent], [Writer.Flush], [Writer.Count],
-// [Writer.Err]) within that same bubble; crossing a bubble boundary panics
-// under [testing/synctest].
+// Writer is safe for concurrent use across goroutines and [testing/synctest]
+// bubble boundaries. Use it with an ordinary [io.Writer] such as
+// [*bytes.Buffer] or [*os.File]; do not pass a writer that blocks on
+// [testing/synctest] virtual time while other goroutines in the same bubble
+// call Writer methods. Attach it to a [wiretest.Net] with
+// [wiretest.Net.AddObserver] and call [Writer.Flush] when done.
 type Writer struct {
-	mu          lock.ChanMutex
+	mu          lock.Mutex
 	bw          *bufio.Writer
 	rawIP       bool
+	filter      func(wiretest.TraceEvent) bool
+	comment     string
+	ifName      string
 	wroteHeader bool
 	err         error
 	count       uint64
@@ -124,6 +182,7 @@ type tcpFlowState struct {
 	cliFIN         bool
 	srvFIN         bool
 	lastFINFromCli bool
+	reset          bool
 }
 
 type closedFlowEntry struct {
@@ -144,58 +203,60 @@ type tcpSegment struct {
 	ack   uint32
 }
 
-// NewWriter returns a [Writer] writing PCAPNG blocks to w. Panics if w is nil.
-// When used inside [testing/synctest.Test], construct and use the returned
-// [Writer] entirely within the same bubble.
-func NewWriter(w io.Writer) *Writer {
+// NewWriter returns a [Writer] writing PCAPNG blocks to w configured by opts.
+// Panics if w is nil.
+func NewWriter(w io.Writer, opts ...Option) *Writer {
 	if w == nil {
 		panic("wiretest/pcapng: NewWriter requires non-nil io.Writer")
 	}
-	return &Writer{
-		mu: lock.NewChanMutex(),
-		bw: bufio.NewWriter(w),
-	}
-}
-
-// NewRawIPWriter returns a [Writer] that writes non-empty packet event payloads
-// verbatim as LINKTYPE_RAW Enhanced Packet Blocks without wrapping them in
-// synthetic IP or UDP headers. Captured packet bytes are truncated at 262,144
-// bytes, while each block's original length records max(len(payload),
-// ev.PayloadLen) clamped to math.MaxUint32. Topology events, TCP connection
-// lifecycle events, and empty payloads are skipped. Panics if w is nil. When
-// used inside [testing/synctest.Test], construct and use the returned [Writer]
-// entirely within the same bubble.
-func NewRawIPWriter(w io.Writer) *Writer {
-	if w == nil {
-		panic("wiretest/pcapng: NewRawIPWriter requires non-nil io.Writer")
+	var cfg writerConfig
+	for _, opt := range opts {
+		if opt.apply != nil {
+			opt.apply(&cfg)
+		}
 	}
 	return &Writer{
-		mu:    lock.NewChanMutex(),
-		bw:    bufio.NewWriter(w),
-		rawIP: true,
+		bw:      bufio.NewWriter(w),
+		rawIP:   cfg.rawIP,
+		filter:  cfg.filter,
+		comment: cfg.comment,
+		ifName:  cfg.ifName,
 	}
 }
 
 // OnEvent writes ev as an Enhanced Packet Block without retaining payload.
-// Non-packet topology events are skipped, and writers created with
-// [NewRawIPWriter] also skip TCP connection lifecycle events and empty
-// payloads.
+// Topology and unknown events are skipped; writers configured with [WithRawIP]
+// also skip TCP connection lifecycle events and empty payloads.
 func (w *Writer) OnEvent(ev wiretest.TraceEvent, payload []byte) {
+	isTCP := false
+	emit := true
 	if w.rawIP {
 		if !isPacketEvent(ev.Kind) || len(payload) == 0 {
 			return
 		}
-	} else if isTopologyEvent(ev.Kind) {
+		if w.filter != nil && !w.filter(ev) {
+			return
+		}
+	} else if isPacketEvent(ev.Kind) {
+		if w.filter != nil && !w.filter(ev) {
+			return
+		}
+	} else if isTCPEvent(ev.Kind) {
+		isTCP = true
+		if w.filter != nil && !w.filter(ev) {
+			emit = false
+		}
+	} else {
 		return
 	}
+
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.err != nil {
 		return
 	}
-	if err := w.handleEventLocked(ev, payload); err != nil {
+	if err := w.handleEventLocked(ev, payload, isTCP, emit); err != nil {
 		w.err = err
-		return
 	}
 }
 
@@ -247,7 +308,11 @@ func (w *Writer) ensureHeaderLocked() error {
 }
 
 func (w *Writer) writeSHBLocked() error {
-	w.optBuf = appendOption(w.optBuf[:0], optSHBUser, []byte("wiretest/pcapng"))
+	w.optBuf = w.optBuf[:0]
+	if w.comment != "" {
+		w.optBuf = appendOption(w.optBuf, optComment, []byte(w.comment))
+	}
+	w.optBuf = appendOption(w.optBuf, optSHBUser, []byte("wiretest/pcapng"))
 	w.optBuf = appendEndOpt(w.optBuf)
 
 	totalLen := uint32(12 + 16 + len(w.optBuf))
@@ -263,7 +328,11 @@ func (w *Writer) writeSHBLocked() error {
 }
 
 func (w *Writer) writeIDBLocked() error {
-	w.optBuf = appendOption(w.optBuf[:0], optIFTsResol, []byte{tsResolNanoseconds})
+	w.optBuf = w.optBuf[:0]
+	if w.ifName != "" {
+		w.optBuf = appendOption(w.optBuf, optIFName, []byte(w.ifName))
+	}
+	w.optBuf = appendOption(w.optBuf, optIFTsResol, []byte{tsResolNanoseconds})
 	w.optBuf = appendEndOpt(w.optBuf)
 
 	totalLen := uint32(12 + 8 + len(w.optBuf))
@@ -276,7 +345,7 @@ func (w *Writer) writeIDBLocked() error {
 	return w.writeBlockLocked(hdr[:], nil, w.optBuf, totalLen)
 }
 
-func (w *Writer) handleEventLocked(ev wiretest.TraceEvent, payload []byte) error {
+func (w *Writer) handleEventLocked(ev wiretest.TraceEvent, payload []byte, isTCP, emit bool) error {
 	if w.rawIP {
 		origLen := clampedOrigLen(0, len(payload), ev.PayloadLen)
 		pkt := payload
@@ -285,15 +354,18 @@ func (w *Writer) handleEventLocked(ev wiretest.TraceEvent, payload []byte) error
 		}
 		return w.writePacketEPBLocked(ev, pkt, origLen)
 	}
-	if isTCPEvent(ev.Kind) {
-		return w.handleTCPEventLocked(ev, payload)
+	if isTCP {
+		return w.handleTCPEventLocked(ev, payload, emit)
 	}
 	pkt, origLen := buildIPUDP(w.pktBuf[:0], ev, payload)
 	w.pktBuf = pkt
 	return w.writePacketEPBLocked(ev, pkt, origLen)
 }
 
-func (w *Writer) writeTCPSegmentLocked(ev wiretest.TraceEvent, seg tcpSegment, payload []byte) error {
+func (w *Writer) writeTCPSegmentLocked(ev wiretest.TraceEvent, seg tcpSegment, payload []byte, emit bool) error {
+	if !emit {
+		return nil
+	}
 	pkt, origLen := buildIPTCP(w.pktBuf[:0], ev, seg, payload)
 	w.pktBuf = pkt
 	return w.writePacketEPBLocked(ev, pkt, origLen)
@@ -365,18 +437,6 @@ func isPacketEvent(k wiretest.TraceKind) bool {
 		wiretest.TracePacketReleased,
 		wiretest.TracePacketModified,
 		wiretest.TracePacketDuplicated:
-		return true
-	default:
-		return false
-	}
-}
-
-func isTopologyEvent(k wiretest.TraceKind) bool {
-	switch k {
-	case wiretest.TracePartitionChanged,
-		wiretest.TraceHoldChanged,
-		wiretest.TraceHostCrashed,
-		wiretest.TraceHostPaused:
 		return true
 	default:
 		return false
@@ -480,7 +540,7 @@ func closeSegment(st *tcpFlowState, ev wiretest.TraceEvent, fromNorm netip.AddrP
 	return seg
 }
 
-func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) error {
+func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte, emit bool) error {
 	fromNorm := normalizeAddrPort(ev.From)
 	key := makeTCPFlowKey(ev)
 
@@ -497,7 +557,7 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 			seq:   initialTCPSeq,
 			ack:   0,
 		}
-		return w.writeTCPSegmentLocked(ev, seg, payload)
+		return w.writeTCPSegmentLocked(ev, seg, payload, emit)
 
 	case wiretest.TraceConnEstablished:
 		if ev.ConnSeq == 0 {
@@ -522,7 +582,7 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 			ack:   f.cliSeq,
 		}
 		f.srvSeq++
-		return w.writeTCPSegmentLocked(ev, seg, payload)
+		return w.writeTCPSegmentLocked(ev, seg, payload, emit)
 
 	case wiretest.TraceConnAccepted:
 		if f := w.tcpFlows[key]; f != nil {
@@ -534,7 +594,7 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 				seq:   f.cliSeq,
 				ack:   f.srvSeq,
 			}
-			return w.writeTCPSegmentLocked(ev, seg, payload)
+			return w.writeTCPSegmentLocked(ev, seg, payload, emit)
 		}
 		if entry, ok := w.closedFlows[key]; ok {
 			entry.st.accepted = true
@@ -546,7 +606,7 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 				seq:   entry.st.cliSeq,
 				ack:   entry.st.srvSeq,
 			}
-			return w.writeTCPSegmentLocked(ev, seg, payload)
+			return w.writeTCPSegmentLocked(ev, seg, payload, emit)
 		}
 		seg := tcpSegment{
 			from:  ev.From,
@@ -555,17 +615,17 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 			seq:   initialTCPSeq + 1,
 			ack:   initialTCPSeq + 1,
 		}
-		return w.writeTCPSegmentLocked(ev, seg, payload)
+		return w.writeTCPSegmentLocked(ev, seg, payload, emit)
 
 	case wiretest.TraceConnDisconnected:
 		if f := w.tcpFlows[key]; f != nil {
 			seg := closeSegment(f, ev, fromNorm)
-			return w.writeTCPSegmentLocked(ev, seg, payload)
+			return w.writeTCPSegmentLocked(ev, seg, payload, emit)
 		}
 		if entry, ok := w.closedFlows[key]; ok {
 			seg := closeSegment(&entry.st, ev, fromNorm)
 			w.closedFlows[key] = entry
-			return w.writeTCPSegmentLocked(ev, seg, payload)
+			return w.writeTCPSegmentLocked(ev, seg, payload, emit)
 		}
 		st := tcpFlowState{
 			cli:     ev.From,
@@ -576,19 +636,22 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 		}
 		seg := closeSegment(&st, ev, fromNorm)
 		w.recordClosedFlowLocked(key, st)
-		return w.writeTCPSegmentLocked(ev, seg, payload)
+		return w.writeTCPSegmentLocked(ev, seg, payload, emit)
 
 	case wiretest.TraceConnClosed:
 		if f := w.tcpFlows[key]; f != nil {
 			seg := closeSegment(f, ev, fromNorm)
 			delete(w.tcpFlows, key)
 			w.recordClosedFlowLocked(key, *f)
-			return w.writeTCPSegmentLocked(ev, seg, payload)
+			return w.writeTCPSegmentLocked(ev, seg, payload, emit)
 		}
 		if entry, ok := w.closedFlows[key]; ok {
+			if entry.st.reset {
+				return nil
+			}
 			seg := closeSegment(&entry.st, ev, fromNorm)
 			w.closedFlows[key] = entry
-			return w.writeTCPSegmentLocked(ev, seg, payload)
+			return w.writeTCPSegmentLocked(ev, seg, payload, emit)
 		}
 		st := tcpFlowState{
 			cli:     ev.From,
@@ -599,7 +662,7 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 		}
 		seg := closeSegment(&st, ev, fromNorm)
 		w.recordClosedFlowLocked(key, st)
-		return w.writeTCPSegmentLocked(ev, seg, payload)
+		return w.writeTCPSegmentLocked(ev, seg, payload, emit)
 
 	case wiretest.TraceConnReset, wiretest.TraceConnTimedOut:
 		seq := initialTCPSeq
@@ -609,6 +672,7 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 			} else {
 				seq = f.srvSeq
 			}
+			f.reset = true
 			delete(w.tcpFlows, key)
 			w.recordClosedFlowLocked(key, *f)
 		} else if entry, ok := w.closedFlows[key]; ok {
@@ -617,6 +681,17 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 			} else {
 				seq = entry.st.srvSeq
 			}
+			entry.st.reset = true
+			w.closedFlows[key] = entry
+		} else {
+			w.recordClosedFlowLocked(key, tcpFlowState{
+				cli:     ev.From,
+				srv:     ev.To,
+				cliNorm: fromNorm,
+				cliSeq:  initialTCPSeq + 1,
+				srvSeq:  initialTCPSeq + 1,
+				reset:   true,
+			})
 		}
 		seg := tcpSegment{
 			from:  ev.From,
@@ -625,7 +700,7 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 			seq:   seq,
 			ack:   0,
 		}
-		return w.writeTCPSegmentLocked(ev, seg, payload)
+		return w.writeTCPSegmentLocked(ev, seg, payload, emit)
 
 	default:
 		return nil
@@ -861,7 +936,7 @@ func pad4(n int) int {
 
 func formatEventComment(ev wiretest.TraceEvent) string {
 	var b strings.Builder
-	b.WriteString(traceKindLabel(ev.Kind))
+	b.WriteString(ev.Kind.String())
 	if ev.Seq != 0 {
 		fmt.Fprintf(&b, " seq=%d", ev.Seq)
 	}
@@ -875,51 +950,4 @@ func formatEventComment(ev wiretest.TraceEvent) string {
 		fmt.Fprintf(&b, " reason=%s", ev.Reason)
 	}
 	return b.String()
-}
-
-func traceKindLabel(k wiretest.TraceKind) string {
-	switch k {
-	case wiretest.TracePacketSent:
-		return "sent"
-	case wiretest.TracePacketDelivered:
-		return "deliver"
-	case wiretest.TracePacketDropped:
-		return "drop"
-	case wiretest.TracePacketQueueDropped:
-		return "queue-drop"
-	case wiretest.TracePacketPartitioned:
-		return "partition"
-	case wiretest.TracePacketHeld:
-		return "hold"
-	case wiretest.TracePacketReleased:
-		return "release"
-	case wiretest.TracePacketModified:
-		return "modify"
-	case wiretest.TracePacketDuplicated:
-		return "dup"
-	case wiretest.TraceConnDialed:
-		return "dial"
-	case wiretest.TraceConnEstablished:
-		return "established"
-	case wiretest.TraceConnAccepted:
-		return "accept"
-	case wiretest.TraceConnDisconnected:
-		return "disconnect"
-	case wiretest.TraceConnReset:
-		return "rst"
-	case wiretest.TraceConnClosed:
-		return "close"
-	case wiretest.TraceConnTimedOut:
-		return "timeout"
-	case wiretest.TracePartitionChanged:
-		return "partition-changed"
-	case wiretest.TraceHoldChanged:
-		return "hold-changed"
-	case wiretest.TraceHostCrashed:
-		return "host-crashed"
-	case wiretest.TraceHostPaused:
-		return "host-paused"
-	default:
-		return fmt.Sprintf("kind-%d", k)
-	}
 }

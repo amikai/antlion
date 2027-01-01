@@ -64,9 +64,9 @@ func ExampleNewWriter() {
 	// packets=2 shb=0x0a0d0d0a
 }
 
-func ExampleNewRawIPWriter() {
+func ExampleWithRawIP() {
 	var capture bytes.Buffer
-	pw := pcapng.NewRawIPWriter(&capture)
+	pw := pcapng.NewWriter(&capture, pcapng.WithRawIP())
 
 	// Complete IPv4 + UDP datagram (10.0.0.1:40000 -> 10.0.0.2:9000, payload "hello").
 	rawIPv4 := []byte{

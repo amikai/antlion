@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"reflect"
 	"slices"
 	"sync/atomic"
 	"syscall"
@@ -15,36 +14,17 @@ import (
 
 	"github.com/amikai/antlion/internal/lock"
 	"github.com/amikai/antlion/wiretest"
-	"github.com/amikai/antlion/wiretest/internal/streamctl"
 )
 
-// FaultControl is the stream fault-control interface satisfied by
-// [*wiretest.StreamConn], [*wiretest.FaultConn], and [*Conn].
-type FaultControl interface {
-	net.Conn
-	CloseRead() error
-	CloseWrite() error
-	Reset() error
-	SetLinger(sec int) error
-	SetReadBufferSize(size int) error
-	Fail(dir wiretest.Direction, err error)
-	Stall(dir wiretest.Direction, on bool)
-	DropNext(dir wiretest.Direction, action wiretest.DropAction)
-}
-
-var (
-	_ FaultControl = (*wiretest.StreamConn)(nil)
-	_ FaultControl = (*wiretest.FaultConn)(nil)
-	_ FaultControl = (*Conn)(nil)
-)
-
-// TransferInfo describes one non-empty Read or Write call on a wrapped [Conn].
+// TransferInfo describes one non-empty Read or Write call on a wrapped [*Conn].
 type TransferInfo struct {
-	// Site is the stream fault site identifier for this direction.
+	// Site is the default stream fault site identifier for this direction.
 	Site string
 	// Dir is DirInbound for Read calls or DirOutbound for Write calls.
 	Dir wiretest.Direction
-	// At is the 1-based non-empty transfer count in Dir on this Conn.
+	// At is the 1-based non-empty transfer count in Dir on this Conn (distinct
+	// from the iteration-wide Plan occurrence count when multiple Conns share a
+	// site or when WithTransferFilter skips calls).
 	At uint64
 	// Data is a copy of the write payload for DirOutbound, or nil for DirInbound.
 	Data []byte
@@ -59,7 +39,9 @@ type TransferInfo struct {
 type transferFaultKind uint8
 
 const (
-	transferDrop transferFaultKind = iota + 1
+	transferReset transferFaultKind = iota + 1
+	transferClose
+	transferDropSilent
 	transferPartialReset
 	transferStall
 	transferFail
@@ -67,50 +49,45 @@ const (
 )
 
 // TransferFault defines a named per-Read or per-Write stream fault candidate
-// for [T.WrapConn], [T.WrapListener], and [WithDialStreamOptions].
+// for [T.WrapConn] and [WithDialStreamOptions].
 type TransferFault struct {
 	name   string
-	action wiretest.DropAction
 	kind   transferFaultKind
 	n      int
 	err    error
-	custom func(fc FaultControl, buf []byte, dir wiretest.Direction) (int, error)
+	custom func(c net.Conn, buf []byte, dir wiretest.Direction) (int, error)
 }
 
-// TransferReset drops the transfer and resets the connection via
-// [FaultControl.DropNext] with [wiretest.DropReset] (token: "reset").
+// TransferReset aborts the connection with TCP RST and fails the transfer with
+// [syscall.ECONNRESET] (token: "reset").
 func TransferReset() TransferFault {
 	return TransferFault{
-		name:   "reset",
-		kind:   transferDrop,
-		action: wiretest.DropReset,
+		name: "reset",
+		kind: transferReset,
 	}
 }
 
-// TransferClose drops the transfer and closes the connection via
-// [FaultControl.DropNext] with [wiretest.DropClose] (token: "close").
+// TransferClose closes the connection cleanly and fails the transfer with
+// [net.ErrClosed] (token: "close").
 func TransferClose() TransferFault {
 	return TransferFault{
-		name:   "close",
-		kind:   transferDrop,
-		action: wiretest.DropClose,
+		name: "close",
+		kind: transferClose,
 	}
 }
 
-// TransferDropSilent discards the transfer payload and leaves the connection
-// open via [FaultControl.DropNext] with [wiretest.DropSilent]
-// (token: "drop-silent").
+// TransferDropSilent discards the transfer payload while leaving the connection
+// open (token: "drop-silent").
 func TransferDropSilent() TransferFault {
 	return TransferFault{
-		name:   "drop-silent",
-		kind:   transferDrop,
-		action: wiretest.DropSilent,
+		name: "drop-silent",
+		kind: transferDropSilent,
 	}
 }
 
 // TransferPartialReset transfers at most maxBytes of the buffer, then aborts
-// the connection via [FaultControl.Reset], falling back to [net.Conn.Close] if
-// Reset is unsupported (token: "partial-reset:<n>"). It panics if maxBytes < 0.
+// the connection with TCP RST (token: "partial-reset:<n>"). It panics if
+// maxBytes < 0.
 func TransferPartialReset(maxBytes int) TransferFault {
 	if maxBytes < 0 {
 		panic("explore: negative TransferPartialReset maxBytes")
@@ -122,8 +99,11 @@ func TransferPartialReset(maxBytes int) TransferFault {
 	}
 }
 
-// TransferStall stalls the direction via [FaultControl.Stall] before executing
-// the transfer (token: "stall").
+// TransferStall blocks the selected transfer until the connection closes, a
+// deadline set on the wrapped [*Conn] expires, or the iteration context
+// cancels (token: "stall"). Set read or write deadlines through the [*Conn]
+// returned by [T.WrapConn] or [T.WrapDialContext]; deadlines set directly on
+// the underlying [net.Conn] before wrapping are not observed.
 func TransferStall() TransferFault {
 	return TransferFault{
 		name: "stall",
@@ -131,9 +111,9 @@ func TransferStall() TransferFault {
 	}
 }
 
-// TransferFail injects err via [FaultControl.Fail] on the direction before
-// executing the transfer (token: "err:<name>"). It panics if name is empty or
-// err is nil.
+// TransferFail returns err directly from the transfer without writing or
+// reading the underlying connection (token: "err:<name>"). It panics if name is
+// empty or err is nil.
 func TransferFail(name string, err error) TransferFault {
 	if name == "" {
 		panic("explore: empty TransferFail name")
@@ -153,7 +133,7 @@ func TransferFail(name string, err error) TransferFault {
 // TransferCustom defines a custom named per-transfer stream fault candidate.
 func TransferCustom(
 	name string,
-	fn func(fc FaultControl, buf []byte, dir wiretest.Direction) (int, error),
+	fn func(c net.Conn, buf []byte, dir wiretest.Direction) (int, error),
 ) TransferFault {
 	if fn == nil {
 		panic("explore: nil TransferCustom callback")
@@ -166,86 +146,6 @@ func TransferCustom(
 	}
 }
 
-func sameError(a, b error) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
-	return va.Type() == vb.Type() && va.Comparable() && vb.Comparable() && va.Equal(vb)
-}
-
-func (f TransferFault) eligibleFor(dirSnap streamctl.DirSnapshot) bool {
-	switch f.kind {
-	case transferDrop:
-		return !dirSnap.Failing && dirSnap.PendingDrop == 0
-	case transferFail:
-		return !(dirSnap.Failing && sameError(dirSnap.FailErr, f.err))
-	case transferStall:
-		return !dirSnap.Stalled
-	case transferPartialReset, transferCustom:
-		return true
-	default:
-		return false
-	}
-}
-
-func eligibleTransferNames(faults []TransferFault, dirSnap streamctl.DirSnapshot) []string {
-	var out []string
-	for _, f := range faults {
-		if f.eligibleFor(dirSnap) {
-			out = append(out, f.name)
-		}
-	}
-	return out
-}
-
-func dirOf(isRead bool) wiretest.Direction {
-	if isRead {
-		return wiretest.DirInbound
-	}
-	return wiretest.DirOutbound
-}
-
-func gateDirErr(g *streamctl.Gate, isRead bool) error {
-	snap := g.Inspect(streamctl.Snapshot{})
-	switch snap.Gate {
-	case streamctl.GateClosed:
-		return net.ErrClosed
-	case streamctl.GateDisconnected:
-		return wiretest.ErrDisconnected
-	}
-	if isRead && snap.Read.Closed || !isRead && snap.Write.Closed {
-		return net.ErrClosed
-	}
-	return nil
-}
-
-func (f TransferFault) executeDeferred(c *Conn, isRead bool, dir wiretest.Direction, buf []byte) (int, error) {
-	switch f.kind {
-	case transferPartialReset:
-		var n int
-		var ioErr error
-		if f.n > 0 {
-			n, ioErr = c.rawIO(isRead, buf[:min(f.n, len(buf))])
-		}
-		teardownErr := c.teardownPartialReset()
-		if ioErr != nil {
-			return n, ioErr
-		}
-		if teardownErr != nil {
-			return n, teardownErr
-		}
-		if gateErr := gateDirErr(c.gate, isRead); gateErr != nil {
-			return n, gateErr
-		}
-		return n, wiretest.ErrDisconnected
-	case transferCustom:
-		return f.custom(c.fc, buf, dir)
-	default:
-		panic(fmt.Sprintf("explore: invalid deferred TransferFault kind %d", uint8(f.kind)))
-	}
-}
-
 type streamConfig struct {
 	writeFaults []TransferFault
 	writeNames  []string
@@ -254,6 +154,7 @@ type streamConfig struct {
 	readNames   []string
 	readByName  map[string]TransferFault
 	filter      func(TransferInfo) bool
+	classify    func(TransferInfo) (string, bool)
 }
 
 func newStreamConfig(opts []StreamOption) *streamConfig {
@@ -294,8 +195,7 @@ func newStreamConfig(opts []StreamOption) *streamConfig {
 	return cfg
 }
 
-// StreamOption configures [T.WrapConn], [T.WrapListener], and
-// [WithDialStreamOptions].
+// StreamOption configures [T.WrapConn] and [WithDialStreamOptions].
 type StreamOption struct {
 	apply func(*streamConfig)
 }
@@ -308,7 +208,8 @@ func WithWriteFaults(faults ...TransferFault) StreamOption {
 }
 
 // WithReadFaults enables inbound Read fault interception (default: disabled).
-// Passing zero arguments disables Read fault interception.
+// Passing zero arguments disables Read fault interception. Read fault sites
+// default to "<site>:read" without renaming the Write site ("<site>").
 func WithReadFaults(faults ...TransferFault) StreamOption {
 	cloned := slices.Clone(faults)
 	return StreamOption{apply: func(c *streamConfig) { c.readFaults = cloned }}
@@ -319,269 +220,47 @@ func WithTransferFilter(pred func(TransferInfo) bool) StreamOption {
 	return StreamOption{apply: func(c *streamConfig) { c.filter = pred }}
 }
 
-var errExploreDeferred = errors.New("explore: deferred transfer fault")
-
-type transferCall struct {
-	c        *Conn
-	bufPtr   uintptr
-	bufLen   int
-	done     bool
-	pending  *pendingPoint
-	token    uint64
-	hasDrop  bool
-	deferred *TransferFault
+// WithTransferSite overrides the fault site key for a stream transfer.
+// Returning ok=false or an empty site skips fault exploration for that call.
+func WithTransferSite(classify func(TransferInfo) (site string, ok bool)) StreamOption {
+	if classify == nil {
+		panic("explore: nil WithTransferSite classifier")
+	}
+	return StreamOption{apply: func(c *streamConfig) { c.classify = classify }}
 }
 
-type dirHooks struct {
-	mu    lock.Mutex
-	calls []*transferCall
-}
-
-func (d *dirHooks) register(c *Conn, isRead bool, buf []byte) (call *transferCall, ioBuf []byte, copied bool) {
-	ioBuf = buf
-	for {
-		ptr := reflect.ValueOf(ioBuf).Pointer()
-		end := ptr + uintptr(len(ioBuf))
-
-		d.mu.Lock()
-		overlaps := false
-		for _, existing := range d.calls {
-			eEnd := existing.bufPtr + uintptr(existing.bufLen)
-			if ptr < eEnd && existing.bufPtr < end {
-				overlaps = true
-				break
-			}
-		}
-		if !overlaps {
-			call = &transferCall{
-				c:      c,
-				bufPtr: ptr,
-				bufLen: len(ioBuf),
-			}
-			d.calls = append(d.calls, call)
-			d.mu.Unlock()
-			return call, ioBuf, copied
-		}
-		d.mu.Unlock()
-
-		if isRead {
-			ioBuf = make([]byte, len(buf))
-		} else {
-			ioBuf = bytes.Clone(buf)
-		}
-		copied = true
-	}
-}
-
-func (d *dirHooks) claim(buf []byte) *transferCall {
-	ptr := reflect.ValueOf(buf).Pointer()
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	for _, call := range d.calls {
-		end := call.bufPtr + uintptr(call.bufLen)
-		if ptr >= call.bufPtr && ptr < end {
-			if call.done {
-				return nil
-			}
-			call.done = true
-			return call
-		}
-	}
-	return nil
-}
-
-type gateHooks struct {
-	iter  *iterState
-	gate  *streamctl.Gate
-	key   FaultControl
-	read  dirHooks
-	write dirHooks
-}
-
-func (gh *gateHooks) dir(isRead bool) *dirHooks {
-	if isRead {
-		return &gh.read
-	}
-	return &gh.write
-}
-
-func (gh *gateHooks) preTransfer(isRead bool, buf []byte, snap streamctl.DirSnapshot) (bool, int, error) {
-	if len(buf) == 0 {
-		return false, 0, nil
-	}
-	dh := gh.dir(isRead)
-	call := dh.claim(buf)
-	if call == nil {
-		return false, 0, nil
-	}
-	c := call.c
-
-	if !isRead {
-		if act, ok := c.x.iter.popQueuedConnDrop(c.key); ok {
-			c.x.bumpProgress()
-			token, _ := c.gate.ArmDrop(false, uint8(act))
-			c.gate.ClearDropOnRelease(false, token)
-			dh.mu.Lock()
-			call.token = token
-			call.hasDrop = true
-			dh.mu.Unlock()
-			return false, 0, nil
-		}
-	}
-
-	var (
-		site    string
-		faults  []TransferFault
-		names   []string
-		byName  map[string]TransferFault
-		counter *atomic.Uint64
-		dir     wiretest.Direction
-	)
-	if isRead {
-		site = c.readSite
-		faults = c.cfg.readFaults
-		names = c.cfg.readNames
-		byName = c.cfg.readByName
-		counter = &c.readAt
-		dir = wiretest.DirInbound
-	} else {
-		site = c.writeSite
-		faults = c.cfg.writeFaults
-		names = c.cfg.writeNames
-		byName = c.cfg.writeByName
-		counter = &c.writeAt
-		dir = wiretest.DirOutbound
-	}
-
-	if len(names) == 0 {
-		return false, 0, nil
-	}
-
-	at := counter.Add(1)
-	dirSnap := snap
-	if c.cfg.filter != nil {
-		info := TransferInfo{
-			Site:       site,
-			Dir:        dir,
-			At:         at,
-			BufLen:     len(buf),
-			LocalAddr:  c.fc.LocalAddr(),
-			RemoteAddr: c.fc.RemoteAddr(),
-		}
-		if !isRead {
-			info.Data = slices.Clone(buf)
-		}
-		if !c.cfg.filter(info) {
-			return false, 0, nil
-		}
-		refreshed := c.gate.Inspect(streamctl.Snapshot{})
-		switch refreshed.Gate {
-		case streamctl.GateClosed:
-			return true, 0, net.ErrClosed
-		case streamctl.GateDisconnected:
-			return true, 0, wiretest.ErrDisconnected
-		}
-		if isRead {
-			dirSnap = refreshed.Read
-		} else {
-			dirSnap = refreshed.Write
-		}
-		dirSnap.Deadline = snap.Deadline
-		if dirSnap.Closed {
-			return true, 0, net.ErrClosed
-		}
-		if !dirSnap.Deadline.IsZero() && !time.Now().Before(dirSnap.Deadline) {
-			return true, 0, os.ErrDeadlineExceeded
-		}
-	}
-
-	eligible := eligibleTransferNames(faults, dirSnap)
-	act, pending := c.x.prepareTransferPoint(site, names, eligible, func(name string) bool {
-		return byName[name].kind == transferDrop
-	})
-	if act == "" {
-		return false, 0, nil
-	}
-
-	f := byName[act]
-	switch f.kind {
-	case transferDrop:
-		token, consumed := c.gate.ArmDrop(isRead, uint8(f.action))
-		c.gate.ClearDropOnRelease(isRead, token)
-		if pending != nil {
-			pending.consumed = consumed
-			c.x.iter.registerPendingDrop(pending)
-		}
-		dh.mu.Lock()
-		call.pending = pending
-		call.token = token
-		call.hasDrop = true
-		dh.mu.Unlock()
-		return false, 0, nil
-	case transferStall:
-		c.fc.Stall(dir, true)
-		return false, 0, nil
-	case transferFail:
-		c.fc.Fail(dir, f.err)
-		return false, 0, nil
-	case transferPartialReset:
-		if !isRead && f.n == 0 {
-			token, _ := c.gate.ArmDrop(false, uint8(wiretest.DropReset))
-			c.gate.ClearDropOnRelease(false, token)
-			dh.mu.Lock()
-			call.token = token
-			call.hasDrop = true
-			dh.mu.Unlock()
-			return false, 0, nil
-		}
-		fc := f
-		dh.mu.Lock()
-		call.deferred = &fc
-		dh.mu.Unlock()
-		return true, 0, errExploreDeferred
-	case transferCustom:
-		fc := f
-		dh.mu.Lock()
-		call.deferred = &fc
-		dh.mu.Unlock()
-		return true, 0, errExploreDeferred
-	default:
-		panic(fmt.Sprintf("explore: invalid TransferFault kind %d", uint8(f.kind)))
-	}
-}
-
-func canonicalKey(fc FaultControl, g *streamctl.Gate) FaultControl {
-	if g != nil {
-		if k, ok := g.Key().(FaultControl); ok && k != nil {
-			return k
-		}
-	}
-	return fc
-}
-
-// Conn wraps a [FaultControl] ([*wiretest.StreamConn] or [*wiretest.FaultConn]) to
-// explore per-Write and per-Read faults while implementing [FaultControl].
+// Conn wraps a [net.Conn] to evaluate systematic fault points on Read and Write
+// calls. Unlike [*wiretest.FaultConn], Conn does not expose manual fault
+// controls; it forwards standard [net.Conn] and TCP socket-option methods and
+// implements NetConn for unwrapping.
 type Conn struct {
 	x         *T
-	fc        FaultControl
-	key       FaultControl
-	rawConn   net.Conn
-	gate      *streamctl.Gate
-	hooks     *gateHooks
+	raw       net.Conn
+	cfg       *streamConfig
 	writeSite string
 	readSite  string
-	cfg       *streamConfig
 	writeAt   atomic.Uint64
 	readAt    atomic.Uint64
+
+	mu            lock.Mutex
+	closed        bool
+	readClosed    bool
+	writeClosed   bool
+	closedCh      chan struct{}
+	readDeadline  time.Time
+	writeDeadline time.Time
+	deadlineWake  chan struct{}
 }
 
 var _ net.Conn = (*Conn)(nil)
 
-// WrapConn wraps c to explore per-Write and optional per-Read stream faults
-// under site. If c already implements [FaultControl] (such as
-// [*wiretest.StreamConn] or [*wiretest.FaultConn]) or is a [*Conn], WrapConn reuses it
-// directly without adding another [*wiretest.FaultConn] layer so [T.DropReplyConn] and
-// [T.HookAccept] controls target the same connection.
+// WrapConn wraps c so non-empty Write (and optional Read) calls act as
+// systematic fault points under site (with Read faults under "<site>:read"
+// unless overridden by [WithTransferSite]). Unlike [wiretest.WrapConn], which
+// attaches manual or seeded fault controls to a connection, WrapConn only
+// evaluates exploration fault points and forwards standard [net.Conn] and TCP
+// socket-option methods. Set read or write deadlines on the returned [*Conn]
+// so [TransferStall] can observe them.
 func (x *T) WrapConn(c net.Conn, site string, opts ...StreamOption) *Conn {
 	if c == nil {
 		panic("explore: nil net.Conn in WrapConn")
@@ -590,356 +269,381 @@ func (x *T) WrapConn(c net.Conn, site string, opts ...StreamOption) *Conn {
 		panic("explore: empty site in WrapConn")
 	}
 	cfg := newStreamConfig(opts)
-
-	var (
-		fc      FaultControl
-		rawConn net.Conn
-		g       *streamctl.Gate
-	)
-	switch v := c.(type) {
-	case *Conn:
-		fc = v.fc
-		rawConn = v.rawConn
-		g = v.gate
-	default:
-		if fcFound, isFC := c.(FaultControl); isFC {
-			if found, ok := streamctl.Lookup(c); ok {
-				fc = fcFound
-				g = found
-			}
-		}
-		if g == nil {
-			rawConn = c
-			wrapped := wiretest.WrapConn(c, wiretest.StreamFault{})
-			fc = wrapped
-			var ok bool
-			g, ok = streamctl.Lookup(wrapped)
-			if !ok {
-				panic("explore: unsupported FaultControl in WrapConn")
-			}
-		}
-	}
-	key := canonicalKey(fc, g)
-	gh := x.iter.registerWrappedConn(key, g)
-
-	writeSite := site
-	readSite := site
-	if len(cfg.writeNames) > 0 && len(cfg.readNames) > 0 {
-		writeSite = site + ":write"
-		readSite = site + ":read"
-	}
-
 	return &Conn{
-		x:         x,
-		fc:        fc,
-		key:       key,
-		rawConn:   rawConn,
-		gate:      g,
-		hooks:     gh,
-		writeSite: writeSite,
-		readSite:  readSite,
-		cfg:       cfg,
+		x:            x,
+		raw:          c,
+		cfg:          cfg,
+		writeSite:    site,
+		readSite:     site + ":read",
+		closedCh:     make(chan struct{}),
+		deadlineWake: make(chan struct{}),
 	}
+}
+
+// NetConn returns the underlying [net.Conn] wrapped by c.
+func (c *Conn) NetConn() net.Conn {
+	return c.raw
+}
+
+func (c *Conn) isDirClosed(isRead bool) bool {
+	c.mu.Lock()
+	closed := c.closed || (isRead && c.readClosed) || (!isRead && c.writeClosed)
+	c.mu.Unlock()
+	return closed
+}
+
+// Read reads from the underlying connection, evaluating configured inbound
+// stream fault points on non-empty buffers.
+func (c *Conn) Read(b []byte) (int, error) {
+	if len(b) == 0 || len(c.cfg.readNames) == 0 || c.isDirClosed(true) {
+		return c.raw.Read(b)
+	}
+	return c.transfer(true, b)
+}
+
+// Write writes to the underlying connection, evaluating configured outbound
+// stream fault points on non-empty buffers.
+func (c *Conn) Write(p []byte) (int, error) {
+	if len(p) == 0 || len(c.cfg.writeNames) == 0 || c.isDirClosed(false) {
+		return c.raw.Write(p)
+	}
+	return c.transfer(false, p)
+}
+
+func (c *Conn) transfer(isRead bool, buf []byte) (int, error) {
+	var (
+		dir    wiretest.Direction
+		site   string
+		at     uint64
+		names  []string
+		byName map[string]TransferFault
+		data   []byte
+	)
+	if isRead {
+		dir = wiretest.DirInbound
+		site = c.readSite
+		at = c.readAt.Add(1)
+		names = c.cfg.readNames
+		byName = c.cfg.readByName
+	} else {
+		dir = wiretest.DirOutbound
+		site = c.writeSite
+		at = c.writeAt.Add(1)
+		names = c.cfg.writeNames
+		byName = c.cfg.writeByName
+		data = bytes.Clone(buf)
+	}
+
+	info := TransferInfo{
+		Site:       site,
+		Dir:        dir,
+		At:         at,
+		Data:       data,
+		BufLen:     len(buf),
+		LocalAddr:  c.raw.LocalAddr(),
+		RemoteAddr: c.raw.RemoteAddr(),
+	}
+	if c.cfg.filter != nil && !c.cfg.filter(info) {
+		return c.rawIO(isRead, buf)
+	}
+	if c.cfg.classify != nil {
+		var ok bool
+		site, ok = c.cfg.classify(info)
+		if !ok || site == "" {
+			return c.rawIO(isRead, buf)
+		}
+	}
+
+	var deferPred func(string) bool
+	if isRead {
+		deferPred = func(act string) bool {
+			return byName[act].kind == transferDropSilent
+		}
+	}
+	act, commit := c.x.evalPointMaybeDeferred(site, names, deferPred)
+	if act == "" {
+		return c.rawIO(isRead, buf)
+	}
+	return c.applyFault(byName[act], isRead, dir, buf, commit)
 }
 
 func (c *Conn) rawIO(isRead bool, buf []byte) (int, error) {
 	if isRead {
-		return c.fc.Read(buf)
+		return c.raw.Read(buf)
 	}
-	return c.fc.Write(buf)
+	return c.raw.Write(buf)
 }
 
-func (c *Conn) teardownPartialReset() error {
-	rErr := c.gate.DisconnectReset()
-	if errors.Is(rErr, errors.ErrUnsupported) {
-		c.gate.MarkDisconnected()
-		if c.rawConn != nil {
-			cErr := c.rawConn.Close()
-			if cErr != nil && !errors.Is(cErr, net.ErrClosed) {
-				return cErr
+func (c *Conn) applyFault(f TransferFault, isRead bool, dir wiretest.Direction, buf []byte, commit func(bool)) (int, error) {
+	switch f.kind {
+	case transferReset:
+		c.resetRaw()
+		return 0, c.opErr(isRead, syscall.ECONNRESET)
+
+	case transferClose:
+		_ = c.Close()
+		return 0, c.opErr(isRead, net.ErrClosed)
+
+	case transferDropSilent:
+		if !isRead {
+			return len(buf), nil
+		}
+		n, err := c.raw.Read(buf)
+		if n == 0 {
+			if commit != nil {
+				commit(false)
 			}
-			return nil
+			return 0, err
 		}
-		cErr := c.fc.Close()
-		if cErr != nil && !errors.Is(cErr, net.ErrClosed) {
-			return cErr
+		if commit != nil {
+			commit(true)
 		}
-		return nil
-	}
-	c.gate.MarkDisconnected()
-	if rErr != nil && !errors.Is(rErr, net.ErrClosed) {
-		return rErr
-	}
-	return nil
-}
-
-func (c *Conn) transfer(isRead bool, buf []byte) (int, error) {
-	if len(buf) == 0 {
-		return c.rawIO(isRead, buf)
-	}
-	dh := c.hooks.dir(isRead)
-	call, ioBuf, copied := dh.register(c, isRead, buf)
-	var (
-		hasDrop bool
-		pending *pendingPoint
-		token   uint64
-	)
-	defer func() {
-		if hasDrop {
-			c.x.finishPendingDrop(pending, c.gate, isRead, token)
+		if err != nil {
+			return 0, err
 		}
-	}()
-	defer func() {
-		dh.mu.Lock()
-		hasDrop = call.hasDrop
-		pending = call.pending
-		token = call.token
-		if idx := slices.Index(dh.calls, call); idx >= 0 {
-			dh.calls = slices.Delete(dh.calls, idx, idx+1)
+		return c.raw.Read(buf)
+
+	case transferPartialReset:
+		var n int
+		var ioErr error
+		if f.n > 0 {
+			n, ioErr = c.rawIO(isRead, buf[:min(f.n, len(buf))])
 		}
-		dh.mu.Unlock()
-	}()
-
-	n, err := c.rawIO(isRead, ioBuf)
-	if errors.Is(err, errExploreDeferred) {
-		dh.mu.Lock()
-		df := call.deferred
-		call.deferred = nil
-		dh.mu.Unlock()
-		if df != nil {
-			f := *df
-			n, err = f.executeDeferred(c, isRead, dirOf(isRead), ioBuf)
+		c.resetRaw()
+		if ioErr != nil {
+			return n, ioErr
 		}
-	}
-	if isRead && copied && n > 0 {
-		copy(buf[:n], ioBuf[:n])
-	}
-	return n, err
-}
+		return n, c.opErr(isRead, syscall.ECONNRESET)
 
-// FaultConn returns the underlying [FaultControl] ([*wiretest.StreamConn] or
-// [*wiretest.FaultConn]).
-func (c *Conn) FaultConn() FaultControl {
-	return c.fc
-}
+	case transferStall:
+		return 0, c.waitStall(isRead)
 
-// Read reads data from the underlying [FaultControl], evaluating any configured
-// [WithReadFaults] on non-empty buffers.
-func (c *Conn) Read(b []byte) (int, error) {
-	return c.transfer(true, b)
-}
+	case transferFail:
+		return 0, f.err
 
-// Write writes p to the underlying [FaultControl], evaluating any configured
-// [WithWriteFaults] on non-empty writes unless an armed one-shot
-// [T.DropReplyConn], [T.DropReplyAddr], or [AcceptDropOutbound] drop is already
-// pending on this connection. A queued or migrated reply drop is owned by the
-// next non-empty Write attempt and disarmed if that Write fails before
-// consuming the drop.
-func (c *Conn) Write(p []byte) (int, error) {
-	return c.transfer(false, p)
-}
+	case transferCustom:
+		return f.custom(c.raw, buf, dir)
 
-// Close closes the underlying connection and removes it from live reply-drop tracking.
-func (c *Conn) Close() error {
-	err := c.fc.Close()
-	c.gate.MarkClosed()
-	return err
-}
-
-// Reset aborts the underlying connection with TCP RST and removes it from live
-// reply-drop tracking when supported.
-func (c *Conn) Reset() error {
-	err := c.fc.Reset()
-	if err != nil && errors.Is(err, errors.ErrUnsupported) {
-		return err
-	}
-	c.gate.MarkClosed()
-	return err
-}
-
-// CloseRead half-closes the read side of the underlying [FaultControl].
-func (c *Conn) CloseRead() error {
-	return c.fc.CloseRead()
-}
-
-// CloseWrite half-closes the write side of the underlying [FaultControl].
-func (c *Conn) CloseWrite() error {
-	return c.fc.CloseWrite()
-}
-
-// SetReadBufferSize forwards to [FaultControl.SetReadBufferSize].
-func (c *Conn) SetReadBufferSize(size int) error {
-	return c.fc.SetReadBufferSize(size)
-}
-
-// SetLinger forwards to [FaultControl.SetLinger], or returns
-// [errors.ErrUnsupported] if no underlying [FaultControl] is present.
-func (c *Conn) SetLinger(sec int) error {
-	if c.fc == nil {
-		return errors.ErrUnsupported
-	}
-	return c.fc.SetLinger(sec)
-}
-
-func applyGateDir(dir wiretest.Direction, fn func(isRead bool)) {
-	switch dir {
-	case wiretest.DirBoth:
-		fn(true)
-		fn(false)
-	case wiretest.DirInbound:
-		fn(true)
-	case wiretest.DirOutbound:
-		fn(false)
 	default:
-		panic(fmt.Sprintf("explore: invalid Direction(%d)", uint8(dir)))
+		panic(fmt.Sprintf("explore: invalid TransferFault kind %d", uint8(f.kind)))
 	}
 }
 
-// Fail forwards to [FaultControl.Fail].
-func (c *Conn) Fail(dir wiretest.Direction, err error) {
-	if c.fc != nil {
-		c.fc.Fail(dir, err)
-		return
-	}
-	applyGateDir(dir, func(isRead bool) {
-		if c.gate != nil {
-			c.gate.Fail(isRead, err)
+func (c *Conn) resetRaw() {
+	c.markClosed()
+	if r, ok := c.raw.(interface{ Reset() error }); ok {
+		if err := r.Reset(); err == nil || !errors.Is(err, errors.ErrUnsupported) {
+			return
 		}
-	})
+	}
+	if l, ok := c.raw.(interface{ SetLinger(int) error }); ok {
+		_ = l.SetLinger(0)
+	}
+	_ = c.raw.Close()
 }
 
-// Stall forwards to [FaultControl.Stall].
-func (c *Conn) Stall(dir wiretest.Direction, on bool) {
-	if c.fc != nil {
-		c.fc.Stall(dir, on)
-		return
+func (c *Conn) markClosed() {
+	c.mu.Lock()
+	if !c.closed {
+		c.closed = true
+		close(c.closedCh)
 	}
-	applyGateDir(dir, func(isRead bool) {
-		if c.gate != nil {
-			c.gate.Stall(isRead, on)
+	c.mu.Unlock()
+}
+
+func (c *Conn) waitStall(isRead bool) error {
+	for {
+		c.mu.Lock()
+		if c.closed || (isRead && c.readClosed) || (!isRead && c.writeClosed) {
+			c.mu.Unlock()
+			return c.opErr(isRead, net.ErrClosed)
 		}
-	})
-}
-
-// DropNext forwards to [FaultControl.DropNext].
-func (c *Conn) DropNext(dir wiretest.Direction, action wiretest.DropAction) {
-	if c.fc != nil {
-		c.fc.DropNext(dir, action)
-		return
-	}
-	if action != wiretest.DropNone {
-		_ = dropActionToken(action)
-	}
-	applyGateDir(dir, func(isRead bool) {
-		if c.gate != nil {
-			c.gate.ArmDrop(isRead, uint8(action))
+		dl := c.writeDeadline
+		if isRead {
+			dl = c.readDeadline
 		}
-	})
-}
+		wake := c.deadlineWake
+		c.mu.Unlock()
 
-// LocalAddr forwards to [net.Conn.LocalAddr].
-func (c *Conn) LocalAddr() net.Addr {
-	return c.fc.LocalAddr()
-}
+		var timer *time.Timer
+		var timerC <-chan time.Time
+		if !dl.IsZero() {
+			rem := time.Until(dl)
+			if rem <= 0 {
+				return c.opErr(isRead, os.ErrDeadlineExceeded)
+			}
+			timer = time.NewTimer(rem)
+			timerC = timer.C
+		}
 
-// RemoteAddr forwards to [net.Conn.RemoteAddr].
-func (c *Conn) RemoteAddr() net.Addr {
-	return c.fc.RemoteAddr()
-}
-
-// SetDeadline forwards to [net.Conn.SetDeadline].
-func (c *Conn) SetDeadline(t time.Time) error {
-	return c.fc.SetDeadline(t)
-}
-
-// SetReadDeadline forwards to [net.Conn.SetReadDeadline].
-func (c *Conn) SetReadDeadline(t time.Time) error {
-	return c.fc.SetReadDeadline(t)
-}
-
-// SetWriteDeadline forwards to [net.Conn.SetWriteDeadline].
-func (c *Conn) SetWriteDeadline(t time.Time) error {
-	return c.fc.SetWriteDeadline(t)
-}
-
-type contextDialer interface {
-	DialContext(ctx context.Context, network, address string) (net.Conn, error)
-}
-
-type deadlineListener interface {
-	SetDeadline(t time.Time) error
-}
-
-// Listener wraps a [net.Listener], tracking accepted connections for
-// [T.DropReplyConn] and [T.DropReplyAddr], wrapping them with [T.WrapConn], and
-// forwarding DialContext for virtual listeners.
-type Listener struct {
-	x    *T
-	ln   net.Listener
-	site string
-	opts []StreamOption
-}
-
-var _ net.Listener = (*Listener)(nil)
-
-// WrapListener wraps ln so every accepted connection is tracked in LIFO order
-// for [T.DropReplyConn] and [T.DropReplyAddr] and wrapped with [T.WrapConn].
-func (x *T) WrapListener(ln net.Listener, site string, opts ...StreamOption) *Listener {
-	if ln == nil {
-		panic("explore: nil net.Listener in WrapListener")
-	}
-	if site == "" {
-		panic("explore: empty site in WrapListener")
-	}
-	_ = newStreamConfig(opts)
-	return &Listener{
-		x:    x,
-		ln:   ln,
-		site: site,
-		opts: slices.Clone(opts),
+		select {
+		case <-c.closedCh:
+			if timer != nil {
+				timer.Stop()
+			}
+			return c.opErr(isRead, net.ErrClosed)
+		case <-c.x.Context().Done():
+			if timer != nil {
+				timer.Stop()
+			}
+			return c.x.Context().Err()
+		case <-timerC:
+			return c.opErr(isRead, os.ErrDeadlineExceeded)
+		case <-wake:
+			if timer != nil {
+				timer.Stop()
+			}
+		}
 	}
 }
 
-// Accept waits for and returns the next connection to the listener, tracked for
-// [T.DropReplyConn] and wrapped with [T.WrapConn].
-func (l *Listener) Accept() (net.Conn, error) {
-	raw, err := l.ln.Accept()
-	if err != nil {
-		return nil, err
+func (c *Conn) opErr(isRead bool, err error) error {
+	op := "write"
+	if isRead {
+		op = "read"
 	}
-	wrapped := l.x.WrapConn(raw, l.site, l.opts...)
-	l.x.iter.trackConn(wrapped.RemoteAddr(), wrapped.FaultConn())
-	return wrapped, nil
+	netName := "tcp"
+	if a := c.raw.RemoteAddr(); a != nil && a.Network() != "" {
+		netName = a.Network()
+	}
+	return &net.OpError{
+		Op:     op,
+		Net:    netName,
+		Source: c.raw.LocalAddr(),
+		Addr:   c.raw.RemoteAddr(),
+		Err:    err,
+	}
 }
 
-// Close closes the underlying listener.
-func (l *Listener) Close() error {
-	return l.ln.Close()
+// Close closes the underlying connection and unblocks any stalled transfers.
+func (c *Conn) Close() error {
+	c.markClosed()
+	return c.raw.Close()
 }
 
-// Addr returns the underlying listener's network address.
-func (l *Listener) Addr() net.Addr {
-	return l.ln.Addr()
-}
-
-// SetDeadline forwards to the underlying listener's SetDeadline method when
-// implemented, or returns [errors.ErrUnsupported].
-func (l *Listener) SetDeadline(t time.Time) error {
-	if dl, ok := l.ln.(deadlineListener); ok {
-		return dl.SetDeadline(t)
+// CloseRead forwards CloseRead to the underlying connection when supported,
+// unblocks any stalled reads, or returns [errors.ErrUnsupported].
+func (c *Conn) CloseRead() error {
+	if cr, ok := c.raw.(interface{ CloseRead() error }); ok {
+		err := cr.CloseRead()
+		if err == nil {
+			c.mu.Lock()
+			c.readClosed = true
+			c.notifyWaitersLocked()
+			c.mu.Unlock()
+		}
+		return err
 	}
 	return errors.ErrUnsupported
 }
 
-// DialContext forwards to the underlying listener's DialContext method when
-// implemented (preserving virtual transport auto-detection in dnstest and
-// restconftest), or falls back to [net.Dialer.DialContext].
-func (l *Listener) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	if d, ok := l.ln.(contextDialer); ok {
-		return d.DialContext(ctx, network, address)
+// CloseWrite forwards CloseWrite to the underlying connection when supported,
+// unblocks any stalled writes, or returns [errors.ErrUnsupported].
+func (c *Conn) CloseWrite() error {
+	if cw, ok := c.raw.(interface{ CloseWrite() error }); ok {
+		err := cw.CloseWrite()
+		if err == nil {
+			c.mu.Lock()
+			c.writeClosed = true
+			c.notifyWaitersLocked()
+			c.mu.Unlock()
+		}
+		return err
 	}
-	var d net.Dialer
-	return d.DialContext(ctx, network, address)
+	return errors.ErrUnsupported
+}
+
+// SetLinger forwards SetLinger to the underlying connection when supported, or
+// returns [errors.ErrUnsupported].
+func (c *Conn) SetLinger(sec int) error {
+	if l, ok := c.raw.(interface{ SetLinger(int) error }); ok {
+		return l.SetLinger(sec)
+	}
+	return errors.ErrUnsupported
+}
+
+// SetKeepAlive forwards SetKeepAlive to the underlying connection when
+// supported, or returns [errors.ErrUnsupported].
+func (c *Conn) SetKeepAlive(keepalive bool) error {
+	if ka, ok := c.raw.(interface{ SetKeepAlive(bool) error }); ok {
+		return ka.SetKeepAlive(keepalive)
+	}
+	return errors.ErrUnsupported
+}
+
+// SetKeepAlivePeriod forwards SetKeepAlivePeriod to the underlying connection
+// when supported, or returns [errors.ErrUnsupported].
+func (c *Conn) SetKeepAlivePeriod(d time.Duration) error {
+	if ka, ok := c.raw.(interface{ SetKeepAlivePeriod(time.Duration) error }); ok {
+		return ka.SetKeepAlivePeriod(d)
+	}
+	return errors.ErrUnsupported
+}
+
+// SetKeepAliveConfig forwards SetKeepAliveConfig to the underlying connection
+// when supported, or returns [errors.ErrUnsupported].
+func (c *Conn) SetKeepAliveConfig(cfg net.KeepAliveConfig) error {
+	if ka, ok := c.raw.(interface {
+		SetKeepAliveConfig(net.KeepAliveConfig) error
+	}); ok {
+		return ka.SetKeepAliveConfig(cfg)
+	}
+	return errors.ErrUnsupported
+}
+
+// LocalAddr returns the underlying connection's local address.
+func (c *Conn) LocalAddr() net.Addr {
+	return c.raw.LocalAddr()
+}
+
+// RemoteAddr returns the underlying connection's remote address.
+func (c *Conn) RemoteAddr() net.Addr {
+	return c.raw.RemoteAddr()
+}
+
+// SetDeadline sets both read and write deadlines on the underlying connection.
+func (c *Conn) SetDeadline(t time.Time) error {
+	if err := c.raw.SetDeadline(t); err != nil {
+		return err
+	}
+	c.updateDeadline(true, true, t)
+	return nil
+}
+
+// SetReadDeadline sets the read deadline on the underlying connection.
+func (c *Conn) SetReadDeadline(t time.Time) error {
+	if err := c.raw.SetReadDeadline(t); err != nil {
+		return err
+	}
+	c.updateDeadline(true, false, t)
+	return nil
+}
+
+// SetWriteDeadline sets the write deadline on the underlying connection.
+func (c *Conn) SetWriteDeadline(t time.Time) error {
+	if err := c.raw.SetWriteDeadline(t); err != nil {
+		return err
+	}
+	c.updateDeadline(false, true, t)
+	return nil
+}
+
+func (c *Conn) updateDeadline(read, write bool, t time.Time) {
+	c.mu.Lock()
+	if read {
+		c.readDeadline = t
+	}
+	if write {
+		c.writeDeadline = t
+	}
+	c.notifyWaitersLocked()
+	c.mu.Unlock()
+}
+
+func (c *Conn) notifyWaitersLocked() {
+	old := c.deadlineWake
+	c.deadlineWake = make(chan struct{})
+	close(old)
 }
 
 // DialFunc matches [net.Dialer.DialContext], [wiretest.Net.DialContext], and
@@ -948,7 +652,7 @@ type DialFunc func(ctx context.Context, network, address string) (net.Conn, erro
 
 // DialInfo describes one intercepted client dial attempt in [T.WrapDialContext].
 type DialInfo struct {
-	// Site is the dial fault site identifier passed to T.WrapDialContext.
+	// Site is the default dial fault site identifier passed to T.WrapDialContext.
 	Site string
 	// At is the 1-based dial attempt count on this wrapped DialFunc.
 	At uint64
@@ -997,9 +701,9 @@ func DialRefused() DialFault {
 	}
 }
 
-// DialTimeout fails the dial attempt with a timeout [*net.OpError] matching
-// [net.Error.Timeout], [context.DeadlineExceeded], and [os.ErrDeadlineExceeded]
-// (token: "timeout").
+// DialTimeout fails the dial attempt immediately with a timeout [*net.OpError]
+// matching [net.Error.Timeout], [context.DeadlineExceeded], and
+// [os.ErrDeadlineExceeded] without advancing the clock (token: "timeout").
 func DialTimeout() DialFault {
 	return DialFault{
 		name: "timeout",
@@ -1028,6 +732,7 @@ type dialConfig struct {
 	names         []string
 	byName        map[string]func(context.Context, DialInfo) error
 	filter        func(DialInfo) bool
+	classify      func(DialInfo) (string, bool)
 	hasStreamOpts bool
 	streamOpts    []StreamOption
 }
@@ -1041,17 +746,19 @@ func newDialConfig(opts []DialOption) *dialConfig {
 			opt.apply(cfg)
 		}
 	}
-	names := make([]string, len(cfg.faults))
-	byName := make(map[string]func(context.Context, DialInfo) error, len(cfg.faults))
-	for i, f := range cfg.faults {
-		if f.errFn == nil {
-			panic("explore: DialFault has nil callback")
+	if len(cfg.faults) > 0 {
+		names := make([]string, len(cfg.faults))
+		byName := make(map[string]func(context.Context, DialInfo) error, len(cfg.faults))
+		for i, f := range cfg.faults {
+			if f.errFn == nil {
+				panic("explore: DialFault has nil callback")
+			}
+			names[i] = f.name
+			byName[f.name] = f.errFn
 		}
-		names[i] = f.name
-		byName[f.name] = f.errFn
+		cfg.names = validateCandidateActions(names)
+		cfg.byName = byName
 	}
-	cfg.names = validateCandidateActions(names)
-	cfg.byName = byName
 	if cfg.hasStreamOpts {
 		_ = newStreamConfig(cfg.streamOpts)
 	}
@@ -1064,10 +771,9 @@ type DialOption struct {
 }
 
 // WithDialFaults sets candidate client dial faults (default: [DialRefused]).
+// Passing zero arguments disables dial fault injection while leaving
+// [WithDialStreamOptions] active.
 func WithDialFaults(faults ...DialFault) DialOption {
-	if len(faults) == 0 {
-		panic("explore: WithDialFaults requires at least one DialFault")
-	}
 	cloned := slices.Clone(faults)
 	return DialOption{apply: func(c *dialConfig) { c.faults = cloned }}
 }
@@ -1077,8 +783,18 @@ func WithDialFilter(pred func(DialInfo) bool) DialOption {
 	return DialOption{apply: func(c *dialConfig) { c.filter = pred }}
 }
 
-// WithDialStreamOptions wraps successfully dialed [net.Conn] connections using
-// [T.WrapConn] under "<site>:conn" with opts.
+// WithDialSite overrides the fault site key for a dial attempt. Returning
+// ok=false or an empty site skips dial fault exploration for that attempt.
+func WithDialSite(classify func(DialInfo) (site string, ok bool)) DialOption {
+	if classify == nil {
+		panic("explore: nil WithDialSite classifier")
+	}
+	return DialOption{apply: func(c *dialConfig) { c.classify = classify }}
+}
+
+// WithDialStreamOptions wraps successfully dialed stream [net.Conn] connections
+// using [T.WrapConn] under "<site>:conn" with opts. Connections implementing
+// [net.PacketConn] (such as UDP sockets) are returned unwrapped.
 func WithDialStreamOptions(opts ...StreamOption) DialOption {
 	cloned := slices.Clone(opts)
 	return DialOption{apply: func(c *dialConfig) {
@@ -1088,7 +804,8 @@ func WithDialStreamOptions(opts ...StreamOption) DialOption {
 }
 
 // WrapDialContext wraps dial to explore client dial failures under site and
-// optionally wrap dialed streams when [WithDialStreamOptions] is passed.
+// optionally wrap dialed stream connections when [WithDialStreamOptions] is
+// passed.
 func (x *T) WrapDialContext(dial DialFunc, site string, opts ...DialOption) DialFunc {
 	if dial == nil {
 		panic("explore: nil DialFunc in WrapDialContext")
@@ -1110,13 +827,20 @@ func (x *T) WrapDialContext(dial DialFunc, site string, opts ...DialOption) Dial
 			Network: network,
 			Address: address,
 		}
-		if cfg.filter == nil || cfg.filter(info) {
-			if act := x.Point(site, cfg.names...); act != "" {
-				err := cfg.byName[act](ctx, info)
-				if err == nil {
-					panic(fmt.Sprintf("explore: DialFault %q returned nil error", act))
+		if len(cfg.names) > 0 && (cfg.filter == nil || cfg.filter(info)) {
+			dialSite := site
+			ok := true
+			if cfg.classify != nil {
+				dialSite, ok = cfg.classify(info)
+			}
+			if ok && dialSite != "" {
+				if act := x.Point(dialSite, cfg.names...); act != "" {
+					err := cfg.byName[act](ctx, info)
+					if err == nil {
+						panic(fmt.Sprintf("explore: DialFault %q returned nil error", act))
+					}
+					return nil, err
 				}
-				return nil, err
 			}
 		}
 		conn, err := dial(ctx, network, address)
@@ -1124,7 +848,9 @@ func (x *T) WrapDialContext(dial DialFunc, site string, opts ...DialOption) Dial
 			return nil, err
 		}
 		if cfg.hasStreamOpts {
-			return x.WrapConn(conn, site+":conn", cfg.streamOpts...), nil
+			if _, isPacket := conn.(net.PacketConn); !isPacket {
+				return x.WrapConn(conn, site+":conn", cfg.streamOpts...), nil
+			}
 		}
 		return conn, nil
 	}

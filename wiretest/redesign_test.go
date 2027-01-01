@@ -2537,3 +2537,66 @@ func TestTraceDispatchOrderCompactionPanicAndConnSeq(t *testing.T) {
 		})
 	})
 }
+
+type netConnWrapper struct {
+	net.Conn
+}
+
+func (w *netConnWrapper) NetConn() net.Conn {
+	return w.Conn
+}
+
+type nonComparableNetConnWrapper struct {
+	net.Conn
+	tag []byte
+}
+
+func (w nonComparableNetConnWrapper) NetConn() net.Conn {
+	return w.Conn
+}
+
+func TestTraceKindStringAndConnInfoUnwrap(t *testing.T) {
+	if got := wiretest.TracePacketSent.String(); got != "sent" {
+		t.Fatalf("TracePacketSent.String() = %q, want sent", got)
+	}
+	if got := wiretest.TraceConnReset.String(); got != "rst" {
+		t.Fatalf("TraceConnReset.String() = %q, want rst", got)
+	}
+	if got := wiretest.TraceKind(250).String(); got != "kind-250" {
+		t.Fatalf("TraceKind(250).String() = %q, want kind-250", got)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		vnet := wiretest.NewNet(1)
+		defer vnet.Close()
+		ln := vnet.MustListen("tcp", "10.0.0.1:8080")
+		defer ln.Close()
+
+		cli, err := vnet.Dial("tcp", "10.0.0.1:8080")
+		if err != nil {
+			t.Fatalf("Dial: %v", err)
+		}
+		defer cli.Close()
+		srv, err := ln.Accept()
+		if err != nil {
+			t.Fatalf("Accept: %v", err)
+		}
+		defer srv.Close()
+
+		wrapped := &netConnWrapper{Conn: &netConnWrapper{Conn: cli}}
+		info, ok := vnet.ConnInfo(wrapped)
+		if !ok || info.Seq == 0 {
+			t.Fatalf("ConnInfo(wrapped) = (%+v, %v), want active ConnInfo", info, ok)
+		}
+
+		// Nested non-comparable value wrappers (containing []byte) must not panic.
+		valWrapped := nonComparableNetConnWrapper{
+			Conn: nonComparableNetConnWrapper{Conn: cli, tag: []byte("inner")},
+			tag:  []byte("outer"),
+		}
+		info2, ok2 := vnet.ConnInfo(valWrapped)
+		if !ok2 || info2.Seq != info.Seq {
+			t.Fatalf("ConnInfo(valWrapped) = (%+v, %v), want Seq=%d", info2, ok2, info.Seq)
+		}
+	})
+}
