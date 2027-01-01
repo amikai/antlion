@@ -8,19 +8,40 @@
   <a href="https://pkg.go.dev/github.com/amikai/antlion"><img src="https://img.shields.io/badge/go.dev-reference-007d9c?logo=go&logoColor=white&style=flat-square" alt="go.dev reference"></a>
   <a href="https://github.com/amikai/antlion/releases/latest"><img src="https://img.shields.io/github/v/release/amikai/antlion?style=flat-square" alt="Latest Release"></a>
   <a href="https://github.com/amikai/antlion/actions/workflows/main.yml"><img src="https://img.shields.io/github/actions/workflow/status/amikai/antlion/main.yml?branch=main&style=flat-square&label=build" alt="Build Status"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT License"></a>
 </p>
 
 <p align="center">
-  Deterministic virtual networking and fault injection for Go's <code>testing/synctest</code> (<a href="./wiretest"><code>wiretest</code></a>), plus 11 <code>httptest</code>-style network protocol test doubles. Testing third-party Go clients against it has turned up <a href="#bugs-found-in-real-go-clients">314 bugs across 113 Go repositories</a>.
+  <strong>Test multi-hour network outages, timeouts, and retries in milliseconds with Go's <code>testing/synctest</code>.</strong><br>
+  Zero-dependency virtual networking and fault injection (<a href="./wiretest"><code>wiretest</code></a>), plus 11 <code>httptest</code>-style protocol test doubles. Verified against 113 Go repositories — <a href="#bugs-found-in-real-go-clients">314 bugs found</a> (175 reported, 22 fixed upstream).
 </p>
-
-The root module requires Go 1.26+ and depends only on the Go standard library and `golang.org/x`. `wiretest` has zero external dependencies.
 
 **Why `antlion`?** An antlion larva digs a funnel in dry sand and waits quietly at the bottom for prey to slip down. The logo pairs its pincers with an hourglass: `wiretest` turns Go's `testing/synctest` clock into a deterministic hourglass that skips idle waits in milliseconds, while repeatable faults pull client bugs to the bottom.
 
+## Table of Contents
+
+- [Install](#install)
+- [Bugs found in real Go clients](#bugs-found-in-real-go-clients)
+- [Deterministic virtual network (`wiretest`)](#deterministic-virtual-network-wiretest)
+- [Protocol test doubles](#protocol-test-doubles)
+- [Guides and runnable examples](#guides-and-runnable-examples)
+- [Comparison](#comparison)
+- [Verification](#verification)
+- [License](#license)
+
+---
+
+## Install
+
+Requires Go 1.26+. The root module depends only on the Go standard library and `golang.org/x`; `wiretest` has zero external dependencies.
+
+```sh
+go get github.com/amikai/antlion@latest
+```
+
 ## Bugs found in real Go clients
 
-Running third-party Go clients against `wiretest` and the protocol doubles has turned up **314 bugs across 113 Go repositories** (172 upstream issues/PRs). Every case is tracked in [`BUGS_FOUND.txt`](./BUGS_FOUND.txt) with regression tests in [`test/upstream`](./test/upstream) (open bugs stay skipped unless `ANTLION_UPSTREAM_BUGS=1` is set).
+Testing third-party Go clients against their documented timeout, cancellation, retry, and recovery contracts using `wiretest` and the protocol doubles has turned up **314 bugs across 113 Go repositories** (175 upstream issues/PRs, 22 fixed). Every case is tracked in [`BUGS_FOUND.txt`](./BUGS_FOUND.txt) with regression tests in [`test/upstream`](./test/upstream) (open bugs stay skipped unless `ANTLION_UPSTREAM_BUGS=1` is set).
 
 Representative examples:
 
@@ -31,8 +52,6 @@ Representative examples:
 | `aws/smithy-go` | [#3727](https://github.com/aws/aws-sdk-go-v2/issues/3727) | Event stream cut by a broken connection ends without an error, making partial Bedrock, Kinesis, or S3 Select replies look complete | `wiretest` | [`bedrock_test.go`](./test/upstream/eventstream/bedrock_test.go#L46) |
 | `zmap/zgrab2` | [#811](https://github.com/zmap/zgrab2/issues/811) | `TimeoutConnection.SetDeadline` has no effect; the next `Read` or `Write` replaces the deadline | `wiretest` | [`netconn_test.go`](./test/upstream/netconn/netconn_test.go#L171) ([guide](./docs/nettest.md)) |
 | `scrapli/scrapligo` | [#266](https://github.com/scrapli/scrapligo/issues/266) | NETCONF 1.1 replies containing a `##` line truncate early and panic | `netconftest` | [`scrapligo_test.go`](./test/upstream/netconf/scrapligo_test.go#L22) (fixed) |
-
-More runnable suites: [`test/examples/`](./test/examples) (client fault tests and `rapid`, `kfake`, `promhttp`, `testing/fstest`, and gVisor `netstack` pairings, indexed in [`docs/examples.md`](./docs/examples.md)) and [`test/raft/`](./test/raft) (5-node Raft linearizability checked with Porcupine).
 
 ## Deterministic virtual network (`wiretest`)
 
@@ -185,6 +204,28 @@ synctest.Test(t, func(t *testing.T) {
 	vnet.HealAll()
 })
 ```
+
+## Guides and runnable examples
+
+| Guide / Suite | What it covers |
+| --- | --- |
+| [`docs/examples.md`](./docs/examples.md) (`test/examples/`) | Standalone client fault suites plus pairings with `pgregory.net/rapid`, `franz-go/pkg/kfake`, `prometheus/promhttp`, `testing/fstest`, and gVisor `netstack` |
+| [`docs/explore.md`](./docs/explore.md) | Automated bounded fault-plan exploration, single-line replay, and automatic `failure.pcapng` captures |
+| [`docs/nettest.md`](./docs/nettest.md) | Finding `net.Conn` bugs in `zgrab2`, `bfe`, and `mihomo` with `x/net/nettest` and segmented TCP streams |
+| [`test/raft/`](./test/raft) | 5-node `hashicorp/raft` linearizability testing under 6 network fault shapes checked with Porcupine |
+
+## Comparison
+
+| Tool | `synctest` virtual time | Unmodified Go clients | Extra runtime / deps | Scope |
+| --- | :---: | :---: | --- | --- |
+| `net.Pipe` (stdlib) | Yes | Yes | None | Unbuffered point-to-point only |
+| `Shopify/toxiproxy`, `tc` | No | Yes | External proxy / kernel | Real sockets, wall-clock waits |
+| `gosim`, `go-dst-kit` | Custom | Source translation / rewrite | Custom runtime / primitives | Full DST (scheduler, disk, net) |
+| `hmdsefi/faultline` | Yes | `-toolexec` or node API | `faultline-toolexec` / MPL-2.0 | Network, disk (`fsync`), crashes |
+| `glycerine/gosimnet` | Yes | Yes | `rpc25519` dependency tree | Virtual `net.Conn` simulator |
+| **`antlion/wiretest`** | **Yes** | **Yes (`DialContext`)** | **Zero external deps** | **TCP/UDP/DNS switch, explore, PCAPNG, 11 doubles** |
+
+`wiretest` keeps Go's native nondeterministic goroutine scheduler. It pairs naturally with `pgregory.net/rapid`, `anishathalye/porcupine`, and `gvisor.dev/gvisor` ([examples](./docs/examples.md)).
 
 ## Verification
 
