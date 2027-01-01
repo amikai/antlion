@@ -196,7 +196,10 @@ func WithKeepGoing(maxFailures int) Option {
 // synctest deadlock detection; Run watches wall-clock progress from outside the
 // bubble ([WithStallTimeout], [StallEnvVar], [T.Heartbeat], [T.OnStall]) and
 // fails stalled iterations with [FailureStall] and bubble goroutine stacks.
-func Run(t *testing.T, fn func(x *T), opts ...Option) *Report {
+func Run(t testing.TB, fn func(x *T), opts ...Option) *Report {
+	if t == nil {
+		panic("explore: nil testing.TB")
+	}
 	t.Helper()
 	rep, err := Check(t, fn, opts...)
 	if err != nil {
@@ -214,7 +217,10 @@ func Run(t *testing.T, fn func(x *T), opts ...Option) *Report {
 // Replay executes fn once against plan (parsed via [ParsePlan]) and fails t if
 // fn fails, plan is invalid, or any step in plan goes unfired during a passing
 // run. Replay overrides [ReplayEnvVar].
-func Replay(t *testing.T, plan string, fn func(x *T), opts ...Option) *Report {
+func Replay(t testing.TB, plan string, fn func(x *T), opts ...Option) *Report {
+	if t == nil {
+		panic("explore: nil testing.TB")
+	}
 	t.Helper()
 	all := make([]Option, 0, len(opts)+1)
 	all = append(all, opts...)
@@ -237,12 +243,14 @@ func Replay(t *testing.T, plan string, fn func(x *T), opts ...Option) *Report {
 // fails through [*T], panics, deadlocks, misses a [T.Sometimes] or [T.Goal]
 // assertion, reaches zero fault points, leaves a replay step unfired, or trips
 // the stall watchdog. On failure the returned error has concrete type [*Error].
-func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
-	if t == nil {
-		panic("explore: nil *testing.T")
-	}
+// Passing a nil t runs in headless mode without a test harness.
+func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 	if fn == nil {
 		panic("explore: nil scenario callback")
+	}
+	outerName := ""
+	if t != nil {
+		outerName = t.Name()
 	}
 	entryFrame := externalCallerFrame(nil, false)
 
@@ -270,7 +278,7 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 			Line:    entryFrame.Line,
 		}
 		rep.Sometimes = st.snapshot()
-		return rep, &Error{TestName: t.Name(), Failures: []Failure{fail}}
+		return rep, &Error{TestName: outerName, Failures: []Failure{fail}}
 	}
 
 	if !cfg.hasStallTimeout {
@@ -287,7 +295,7 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 						Line:    entryFrame.Line,
 					}
 					rep.Sometimes = st.snapshot()
-					return rep, &Error{TestName: t.Name(), Failures: []Failure{fail}}
+					return rep, &Error{TestName: outerName, Failures: []Failure{fail}}
 				}
 				cfg.stallTimeout = d
 			}
@@ -306,7 +314,7 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 			Line:    entryFrame.Line,
 		}
 		rep.Sometimes = st.snapshot()
-		return rep, &Error{TestName: t.Name(), Failures: []Failure{fail}}
+		return rep, &Error{TestName: outerName, Failures: []Failure{fail}}
 	}
 
 	var wd *watchdog
@@ -316,10 +324,13 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 	}
 
 	hostGuard := &hostStateGuard{outerT: t}
+	if t == nil {
+		defer hostGuard.cleanup()
+	}
 	var failures []Failure
 
 	if isReplay {
-		res := executeIteration(t, fn, 0, targetPlan, true, &cfg, st, wd, hostGuard)
+		res := executeIteration(t, outerName, fn, 0, targetPlan, true, &cfg, st, wd, hostGuard)
 		rep.Runs = 1
 		if !targetPlan.IsBaseline() {
 			rep.FaultPlans = 1
@@ -362,7 +373,7 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 
 		rep.Sometimes = st.snapshot()
 		if len(failures) > 0 {
-			return rep, &Error{TestName: t.Name(), TotalRuns: rep.Runs, Failures: failures}
+			return rep, &Error{TestName: outerName, TotalRuns: rep.Runs, Failures: failures}
 		}
 		return rep, nil
 	}
@@ -378,7 +389,7 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 			break
 		}
 		runIdx := rep.Runs
-		res := executeIteration(t, fn, runIdx, plan, false, &cfg, st, wd, hostGuard)
+		res := executeIteration(t, outerName, fn, runIdx, plan, false, &cfg, st, wd, hostGuard)
 		rep.Runs++
 		if !plan.IsBaseline() {
 			rep.FaultPlans++
@@ -410,7 +421,7 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 
 		if res.allTargetsFired {
 			st.commit(res.stagedTrue)
-			pl.recordCompleted(plan, res.discovered, res.preFirst)
+			pl.recordObserved(plan, res.observed)
 		}
 	}
 
@@ -441,7 +452,7 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 
 	rep.Sometimes = st.snapshot()
 	if len(failures) > 0 {
-		return rep, &Error{TestName: t.Name(), TotalRuns: rep.Runs, Failures: failures}
+		return rep, &Error{TestName: outerName, TotalRuns: rep.Runs, Failures: failures}
 	}
 	return rep, nil
 }
@@ -548,7 +559,7 @@ const parallelGuardProbeEnv = "__WIRETEST_EXPLORE_PARALLEL_GUARD__"
 
 type hostStateGuard struct {
 	mu           lock.Mutex
-	outerT       *testing.T
+	outerT       testing.TB
 	checkedOnce  bool
 	artifactBase string
 }
@@ -557,10 +568,24 @@ func (g *hostStateGuard) ensureParallelAllowedLocked() {
 	if g.checkedOnce {
 		return
 	}
+	if g.outerT == nil {
+		g.checkedOnce = true
+		return
+	}
 	prev, had := os.LookupEnv(parallelGuardProbeEnv)
 	g.outerT.Setenv(parallelGuardProbeEnv, prev)
 	if !had {
 		_ = os.Unsetenv(parallelGuardProbeEnv)
 	}
 	g.checkedOnce = true
+}
+
+func (g *hostStateGuard) cleanup() {
+	g.mu.Lock()
+	base := g.artifactBase
+	g.artifactBase = ""
+	g.mu.Unlock()
+	if base != "" {
+		_ = os.RemoveAll(base)
+	}
 }

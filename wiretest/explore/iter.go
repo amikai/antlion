@@ -25,6 +25,14 @@ type envRestore struct {
 	unset bool
 }
 
+// ObservedPoint records one fault decision point visited within MaxPerSite.
+type ObservedPoint struct {
+	Site    string
+	At      uint64
+	Actions []string
+	Action  string // "" on pass, or the committed injected action
+}
+
 type iterState struct {
 	mu             lock.Mutex
 	runIdx         int
@@ -35,9 +43,7 @@ type iterState struct {
 	targets        map[stepTarget]string
 	fired          map[stepTarget]bool
 	siteCounts     map[string]uint64
-	discovered     []Step
-	preFirst       []Step
-	preFirstSeen   map[Step]bool
+	observed       []ObservedPoint
 	perSiteCapped  bool
 	faultPoints    uint64
 	seq            int
@@ -76,20 +82,23 @@ func newIterState(runIdx int, plan Plan, isReplay bool, cfg *config) *iterState 
 		targets[stepTarget{site: s.Site, at: s.At}] = s.Action
 	}
 	return &iterState{
-		runIdx:       runIdx,
-		plan:         plan,
-		maxFaults:    cfg.maxFaults,
-		maxPerSite:   cfg.maxPerSite,
-		isReplay:     isReplay,
-		targets:      targets,
-		fired:        make(map[stepTarget]bool, len(plan.steps)),
-		siteCounts:   make(map[string]uint64),
-		preFirstSeen: make(map[Step]bool),
-		helperPCs:    make(map[uintptr]struct{}),
-		stagedTrue:   make(map[string]int),
-		stallCh:      make(chan stallNotification, 1),
-		nets:         make(map[*wiretest.Net]*netBinding),
+		runIdx:     runIdx,
+		plan:       plan,
+		maxFaults:  cfg.maxFaults,
+		maxPerSite: cfg.maxPerSite,
+		isReplay:   isReplay,
+		targets:    targets,
+		fired:      make(map[stepTarget]bool, len(plan.steps)),
+		siteCounts: make(map[string]uint64),
+		helperPCs:  make(map[uintptr]struct{}),
+		stagedTrue: make(map[string]int),
+		stallCh:    make(chan stallNotification, 1),
+		nets:       make(map[*wiretest.Net]*netBinding),
 	}
+}
+
+func (s *iterState) effectivePlanLocked() Plan {
+	return s.plan
 }
 
 func (s *iterState) setBubbleTag(tag string) {
@@ -122,7 +131,7 @@ func (s *iterState) stageSometimesHit(name string) {
 	s.mu.Unlock()
 }
 
-func (s *iterState) recordStall(runIdx int, plan Plan, msg, formattedStacks string, cbDone <-chan struct{}) (Failure, []func(), bool) {
+func (s *iterState) recordStall(runIdx int, msg, formattedStacks string, cbDone <-chan struct{}) (Failure, []func(), bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.finished || s.stallCbDone != nil {
@@ -133,7 +142,7 @@ func (s *iterState) recordStall(runIdx int, plan Plan, msg, formattedStacks stri
 	fail := Failure{
 		Kind:     FailureStall,
 		RunIndex: runIdx,
-		Plan:     plan,
+		Plan:     s.effectivePlanLocked(),
 		Message:  msg,
 		Stack:    formattedStacks,
 		Injected: slices.Clone(s.injected),
@@ -184,7 +193,7 @@ func (s *iterState) recordFailure(kind FailureKind, msg, file string, line int, 
 	s.failures = append(s.failures, Failure{
 		Kind:     kind,
 		RunIndex: s.runIdx,
-		Plan:     s.plan,
+		Plan:     s.effectivePlanLocked(),
 		Message:  msg,
 		File:     file,
 		Line:     line,
@@ -203,7 +212,7 @@ func (s *iterState) ensureFailureRecorded(file string, line int) {
 		s.failures = append(s.failures, Failure{
 			Kind:     FailureAssertion,
 			RunIndex: s.runIdx,
-			Plan:     s.plan,
+			Plan:     s.effectivePlanLocked(),
 			Message:  "test failed via Fail/FailNow",
 			File:     file,
 			Line:     line,
@@ -271,11 +280,11 @@ func (s *iterState) finishHostState(g *hostStateGuard) {
 }
 
 type iterResult struct {
+	plan             Plan
 	failures         []Failure
 	skipped          bool
 	skipReason       string
-	discovered       []Step
-	preFirst         []Step
+	observed         []ObservedPoint
 	perSiteCapped    bool
 	stagedTrue       map[string]int
 	faultPoints      uint64
@@ -288,7 +297,8 @@ type iterResult struct {
 }
 
 func executeIteration(
-	outerT *testing.T,
+	outerT testing.TB,
+	outerName string,
 	fn func(x *T),
 	runIdx int,
 	plan Plan,
@@ -302,7 +312,7 @@ func executeIteration(
 	defer iter.finishHostState(hostGuard)
 
 	if wd != nil {
-		wd.arm(runIdx, plan, iter)
+		wd.arm(runIdx, iter)
 		defer wd.disarm()
 	}
 
@@ -324,7 +334,7 @@ func executeIteration(
 		x := &T{
 			embeddedTB: tb,
 			outerT:     outerT,
-			outerName:  outerT.Name(),
+			outerName:  outerName,
 			runIdx:     runIdx,
 			isReplay:   isReplay,
 			ctx:        ctx,
@@ -372,11 +382,22 @@ func executeIteration(
 			}
 		}()
 		if cfg.realTime {
-			runBody(outerT, outerT.Context())
+			if outerT != nil {
+				runBody(outerT, outerT.Context())
+			} else {
+				runBody(&testing.T{}, context.Background())
+			}
 		} else {
-			synctest.Test(outerT, func(bt *testing.T) {
-				runBody(bt, bt.Context())
-			})
+			if realT, ok := outerT.(*testing.T); ok && realT != nil {
+				synctest.Test(realT, func(bt *testing.T) {
+					runBody(bt, bt.Context())
+				})
+			} else {
+				var synT testing.T
+				synctest.Test(&synT, func(bt *testing.T) {
+					runBody(bt, bt.Context())
+				})
+			}
 		}
 	}()
 
@@ -469,11 +490,11 @@ func collectIterResult(iter *iterState) iterResult {
 	}
 
 	return iterResult{
+		plan:            iter.effectivePlanLocked(),
 		failures:        slices.Clone(iter.failures),
 		skipped:         iter.skipped.Load() && !iter.failed.Load(),
 		skipReason:      iter.skipReason,
-		discovered:      slices.Clone(iter.discovered),
-		preFirst:        slices.Clone(iter.preFirst),
+		observed:        slices.Clone(iter.observed),
 		perSiteCapped:   iter.perSiteCapped,
 		stagedTrue:      maps.Clone(iter.stagedTrue),
 		faultPoints:     iter.faultPoints,
@@ -559,29 +580,17 @@ func (s *iterState) recordPassAtLocked(seq int, target stepTarget, frame runtime
 	}
 }
 
-func (s *iterState) proposeLocked(target stepTarget, actions []string) {
+func (s *iterState) recordObservedLocked(target stepTarget, actions []string, action string, markCapped bool) {
 	if s.maxPerSite > 0 && target.at > s.maxPerSite {
-		if len(s.plan.steps) < s.maxFaults && len(s.fired) == len(s.plan.steps) {
+		if markCapped && len(s.plan.steps) < s.maxFaults && len(s.fired) == len(s.plan.steps) {
 			s.perSiteCapped = true
 		}
 		return
 	}
-	if len(s.fired) == 0 && len(s.plan.steps) == 1 && s.maxFaults >= 2 {
-		for _, act := range actions {
-			step := Step{Site: target.site, At: target.at, Action: act}
-			if !s.preFirstSeen[step] {
-				s.preFirstSeen[step] = true
-				s.preFirst = append(s.preFirst, step)
-			}
-		}
-	}
-	if len(s.plan.steps) < s.maxFaults && len(s.fired) == len(s.plan.steps) {
-		for _, act := range actions {
-			s.discovered = append(s.discovered, Step{
-				Site:   target.site,
-				At:     target.at,
-				Action: act,
-			})
-		}
-	}
+	s.observed = append(s.observed, ObservedPoint{
+		Site:    target.site,
+		At:      target.at,
+		Actions: slices.Clone(actions),
+		Action:  action,
+	})
 }

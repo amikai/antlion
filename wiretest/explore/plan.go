@@ -359,6 +359,45 @@ func (p *planner) enqueue(plan Plan) {
 	p.buckets[d] = append(p.buckets[d], plan)
 }
 
+func (p *planner) recordObserved(plan Plan, observed []ObservedPoint) {
+	k := plan.Len()
+	if k >= p.maxFaults {
+		return
+	}
+	var discovered []Step
+	var preFirst []Step
+	var preFirstSeen map[Step]bool
+	injectedCount := 0
+	for _, pt := range observed {
+		if pt.Action != "" {
+			injectedCount++
+			continue
+		}
+		if injectedCount == 0 && k == 1 && p.maxFaults >= 2 {
+			if preFirstSeen == nil {
+				preFirstSeen = make(map[Step]bool)
+			}
+			for _, act := range pt.Actions {
+				step := Step{Site: pt.Site, At: pt.At, Action: act}
+				if !preFirstSeen[step] {
+					preFirstSeen[step] = true
+					preFirst = append(preFirst, step)
+				}
+			}
+		}
+		if injectedCount == k {
+			for _, act := range pt.Actions {
+				discovered = append(discovered, Step{
+					Site:   pt.Site,
+					At:     pt.At,
+					Action: act,
+				})
+			}
+		}
+	}
+	p.recordCompleted(plan, discovered, preFirst)
+}
+
 func (p *planner) recordCompleted(plan Plan, discovered []Step, preFirst []Step) {
 	k := plan.Len()
 	if k >= p.maxFaults {

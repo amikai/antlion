@@ -32,7 +32,7 @@ var initialWD, _ = os.Getwd()
 // [T.Point]) on T to discover and inject faults during the iteration.
 type T struct {
 	embeddedTB
-	outerT    *testing.T
+	outerT    testing.TB
 	outerName string
 	runIdx    int
 	isReplay  bool
@@ -76,7 +76,10 @@ func (x *T) bumpProgress() {
 
 // Plan returns the fault [Plan] scheduled for the current iteration.
 func (x *T) Plan() Plan {
-	return x.iter.plan
+	x.iter.mu.Lock()
+	p := x.iter.effectivePlanLocked()
+	x.iter.mu.Unlock()
+	return p
 }
 
 // RunIndex returns the 0-based index of the current iteration.
@@ -182,11 +185,12 @@ func (x *T) Point(site string, actions ...string) string {
 			return ""
 		}
 		x.iter.recordInjectedLocked(target, schedAct, frame, elapsed)
+		x.iter.recordObservedLocked(target, validated, schedAct, false)
 		x.iter.mu.Unlock()
 		return schedAct
 	}
 
-	x.iter.proposeLocked(target, validated)
+	x.iter.recordObservedLocked(target, validated, "", true)
 	x.iter.recordPassLocked(target, frame, elapsed)
 	x.iter.mu.Unlock()
 	return ""
@@ -222,6 +226,7 @@ func (x *T) evalPointMaybeDeferred(
 				x.iter.mu.Lock()
 				if applied {
 					x.iter.recordInjectedAtLocked(seq, target, schedAct, frame, elapsed)
+					x.iter.recordObservedLocked(target, validated, schedAct, false)
 				} else {
 					x.iter.recordPassAtLocked(seq, target, frame, elapsed)
 				}
@@ -229,11 +234,12 @@ func (x *T) evalPointMaybeDeferred(
 			}
 		}
 		x.iter.recordInjectedLocked(target, schedAct, frame, elapsed)
+		x.iter.recordObservedLocked(target, validated, schedAct, false)
 		x.iter.mu.Unlock()
 		return schedAct, nil
 	}
 
-	x.iter.proposeLocked(target, validated)
+	x.iter.recordObservedLocked(target, validated, "", true)
 	x.iter.recordPassLocked(target, frame, elapsed)
 	x.iter.mu.Unlock()
 	return "", nil
@@ -270,7 +276,10 @@ func validateCandidateActions(actions []string) []string {
 
 // Name returns the current iteration name.
 func (x *T) Name() string {
-	return fmt.Sprintf("%s/run#%d[%s]", x.outerName, x.runIdx, x.iter.plan.String())
+	x.iter.mu.Lock()
+	planStr := x.iter.effectivePlanLocked().String()
+	x.iter.mu.Unlock()
+	return fmt.Sprintf("%s/run#%d[%s]", x.outerName, x.runIdx, planStr)
 }
 
 // Context returns a per-iteration context canceled immediately before iteration
@@ -505,7 +514,7 @@ func checkArtifactsRoot() error {
 	return nil
 }
 
-func tryOuterArtifactDir(outerT *testing.T) (dir string, ok bool) {
+func tryOuterArtifactDir(outerT testing.TB) (dir string, ok bool) {
 	done := make(chan struct{})
 	var panicVal any
 	go func() {
@@ -526,7 +535,7 @@ func tryOuterArtifactDir(outerT *testing.T) (dir string, ok bool) {
 }
 
 func (g *hostStateGuard) ensureArtifactDir(iter *iterState, checkRetired bool) (dir string, isTemp bool, retired bool, err error) {
-	isTemp = !testingArtifactsEnabled()
+	isTemp = g.outerT == nil || !testingArtifactsEnabled()
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -550,7 +559,7 @@ func (g *hostStateGuard) ensureArtifactDir(iter *iterState, checkRetired bool) (
 			}
 			outerBase, ok := tryOuterArtifactDir(g.outerT)
 			if !ok {
-				return "", isTemp, false, errors.New("outer *testing.T failed to create artifact directory")
+				return "", isTemp, false, errors.New("outer testing.TB failed to create artifact directory")
 			}
 			checkBase, mkErr := os.MkdirTemp(outerBase, "explore-*")
 			if mkErr != nil {
@@ -563,7 +572,9 @@ func (g *hostStateGuard) ensureArtifactDir(iter *iterState, checkRetired bool) (
 			if mkErr != nil {
 				return "", isTemp, false, mkErr
 			}
-			g.outerT.Cleanup(func() { _ = os.RemoveAll(checkBase) })
+			if g.outerT != nil {
+				g.outerT.Cleanup(func() { _ = os.RemoveAll(checkBase) })
+			}
 			g.artifactBase = checkBase
 			base = checkBase
 		}

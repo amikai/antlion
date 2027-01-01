@@ -157,6 +157,7 @@ func (o *OpScope) FailBefore() bool {
 		if o.scheduled == string(OpFailBefore) {
 			o.abortedBefore = true
 			iter.recordInjectedLocked(target, string(OpFailBefore), frame, elapsed)
+			iter.recordObservedLocked(target, []string{string(OpFailBefore)}, string(OpFailBefore), false)
 			iter.mu.Unlock()
 			return true
 		}
@@ -164,7 +165,7 @@ func (o *OpScope) FailBefore() bool {
 		return false
 	}
 
-	iter.proposeLocked(target, []string{string(OpFailBefore)})
+	iter.recordObservedLocked(target, []string{string(OpFailBefore)}, "", true)
 	iter.recordPassLocked(target, frame, elapsed)
 	iter.mu.Unlock()
 	return false
@@ -199,6 +200,7 @@ func (o *OpScope) FailAfter() bool {
 		}
 		if o.scheduled == string(OpFailAfter) {
 			iter.recordInjectedLocked(target, string(OpFailAfter), frame, elapsed)
+			iter.recordObservedLocked(target, []string{string(OpFailAfter)}, string(OpFailAfter), false)
 			iter.mu.Unlock()
 			return true
 		}
@@ -206,7 +208,7 @@ func (o *OpScope) FailAfter() bool {
 		return false
 	}
 
-	iter.proposeLocked(target, []string{string(OpFailAfter)})
+	iter.recordObservedLocked(target, []string{string(OpFailAfter)}, "", true)
 	if !o.beforeCalled {
 		iter.recordPassLocked(target, frame, elapsed)
 	}
