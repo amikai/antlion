@@ -141,7 +141,6 @@ func (o *OpScope) FailBefore() bool {
 	target := stepTarget{site: o.site, at: o.at}
 
 	iter.mu.Lock()
-	iter.resolvePendingDropsLocked()
 	if o.beforeCalled {
 		iter.mu.Unlock()
 		panic("explore: OpScope.FailBefore called more than once")
@@ -181,7 +180,6 @@ func (o *OpScope) FailAfter() bool {
 	target := stepTarget{site: o.site, at: o.at}
 
 	iter.mu.Lock()
-	iter.resolvePendingDropsLocked()
 	if o.abortedBefore {
 		iter.mu.Unlock()
 		panic("explore: OpScope.FailAfter called after FailBefore returned true")
@@ -214,50 +212,4 @@ func (o *OpScope) FailAfter() bool {
 	}
 	iter.mu.Unlock()
 	return false
-}
-
-// FailBefore evaluates a pre-effect hook on site for servers with separate
-// before and after callbacks. FailBefore and [T.FailAfter] match occurrences in
-// FIFO order per site and require every FailBefore call that returns false to
-// reach a matching [T.FailAfter] call on site in the same order. Use
-// [T.BeginOp] when an operation can abort between its pre-effect and
-// post-effect points or when concurrent operations on site can complete out of
-// order.
-func (x *T) FailBefore(site string) bool {
-	x.Helper()
-	scope := x.BeginOp(site)
-	if scope.FailBefore() {
-		return true
-	}
-	x.iter.mu.Lock()
-	x.iter.openBefore[site] = append(x.iter.openBefore[site], scope)
-	x.iter.mu.Unlock()
-	return false
-}
-
-// FailAfter evaluates a post-effect reply-loss hook on site. FailAfter pairs in
-// FIFO order with the oldest unmatched [T.FailBefore] on site that returned
-// false, or advances site's occurrence counter directly when called without a
-// preceding [T.FailBefore]. Every [T.FailBefore] on site that returns false
-// must reach a matching FailAfter in FIFO order. Use [T.BeginOp] when
-// operations can abort before post-effect or complete concurrently out of order.
-func (x *T) FailAfter(site string) bool {
-	x.Helper()
-	x.iter.mu.Lock()
-	queue := x.iter.openBefore[site]
-	var scope *OpScope
-	if len(queue) > 0 {
-		scope = queue[0]
-		if len(queue) == 1 {
-			delete(x.iter.openBefore, site)
-		} else {
-			x.iter.openBefore[site] = queue[1:]
-		}
-	}
-	x.iter.mu.Unlock()
-
-	if scope != nil {
-		return scope.FailAfter()
-	}
-	return x.Point(site, string(OpFailAfter)) == string(OpFailAfter)
 }

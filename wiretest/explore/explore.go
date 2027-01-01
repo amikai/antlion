@@ -3,7 +3,6 @@ package explore
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -60,7 +59,6 @@ type config struct {
 	assertSometimes bool
 	keepGoing       bool
 	maxFailures     int
-	pcapngPath      string
 }
 
 func defaultConfig() config {
@@ -138,7 +136,9 @@ func WithOnStall(fn func()) Option {
 }
 
 // WithRealTime runs each iteration on the real clock without [testing/synctest],
-// for tests that wrap real OS sockets.
+// for tests that wrap real OS sockets. Unless [WithStallTimeout] or
+// [StallEnvVar] is explicitly set, the wall-clock stall watchdog is disabled
+// under WithRealTime.
 func WithRealTime() Option {
 	return Option{apply: func(c *config) { c.realTime = true }}
 }
@@ -203,6 +203,9 @@ func Run(t *testing.T, fn func(x *T), opts ...Option) *Report {
 		t.Fatalf("\n%v", err)
 	}
 	if rep.Runs > 0 && rep.SkippedRuns == rep.Runs {
+		if rep.skipReason != "" {
+			t.Skip(rep.skipReason)
+		}
 		t.SkipNow()
 	}
 	return rep
@@ -221,6 +224,9 @@ func Replay(t *testing.T, plan string, fn func(x *T), opts ...Option) *Report {
 		t.Fatalf("\n%v", err)
 	}
 	if rep.Runs > 0 && rep.SkippedRuns == rep.Runs {
+		if rep.skipReason != "" {
+			t.Skip(rep.skipReason)
+		}
 		t.SkipNow()
 	}
 	return rep
@@ -246,11 +252,6 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 			opt.apply(&cfg)
 		}
 	}
-	if cfg.pcapngPath != "" && !filepath.IsAbs(cfg.pcapngPath) {
-		if abs, err := filepath.Abs(cfg.pcapngPath); err == nil {
-			cfg.pcapngPath = abs
-		}
-	}
 
 	st := newSometimesTable()
 	for _, name := range cfg.sometimesNames {
@@ -259,6 +260,17 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 
 	rep := &Report{
 		Sometimes: make(map[string]SometimesStat),
+	}
+
+	if currentBubbleTag() != "" {
+		fail := Failure{
+			Kind:    FailureAssertion,
+			Message: "explore: Run, Replay, and Check must be called outside testing/synctest.Test",
+			File:    entryFrame.File,
+			Line:    entryFrame.Line,
+		}
+		rep.Sometimes = st.snapshot()
+		return rep, &Error{TestName: t.Name(), Failures: []Failure{fail}}
 	}
 
 	if !cfg.hasStallTimeout {
@@ -279,6 +291,8 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 				}
 				cfg.stallTimeout = d
 			}
+		} else if cfg.realTime {
+			cfg.stallTimeout = 0
 		}
 	}
 
@@ -312,8 +326,8 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 		}
 		if res.skipped {
 			rep.SkippedRuns = 1
+			rep.skipReason = res.skipReason
 		}
-		rep.PCAPNGs = append(rep.PCAPNGs, res.pcapngPaths...)
 		failures = append(failures, res.failures...)
 
 		if len(failures) == 0 && !res.skipped {
@@ -329,9 +343,6 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 					Trace:        res.trace,
 					Logs:         res.logs,
 					UnfiredSteps: res.unfired,
-					PCAPNG:       firstPCAPNGPath(res.pcapngPaths),
-					PCAPNGs:      slices.Clone(res.pcapngPaths),
-					pcapngTemp:   res.pcapngTemp,
 				})
 			} else {
 				st.commit(res.stagedTrue)
@@ -347,17 +358,6 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 					UnreachedSometimes: unreached,
 				})
 			}
-		}
-
-		if res.pcapngErr != nil {
-			failures = append(failures, Failure{
-				Kind:     FailureAssertion,
-				RunIndex: 0,
-				Plan:     targetPlan,
-				Message:  fmt.Sprintf("pcapng: %v", res.pcapngErr),
-				File:     entryFrame.File,
-				Line:     entryFrame.Line,
-			})
 		}
 
 		rep.Sometimes = st.snapshot()
@@ -387,28 +387,22 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 			baselineFaultPoints = res.faultPoints
 			baselineSkipped = res.skipped
 		}
-
-		rep.PCAPNGs = append(rep.PCAPNGs, res.pcapngPaths...)
-		if res.pcapngErr != nil {
-			res.failures = append(res.failures, Failure{
-				Kind:     FailureAssertion,
-				RunIndex: runIdx,
-				Plan:     plan,
-				Message:  fmt.Sprintf("pcapng: %v", res.pcapngErr),
-				File:     entryFrame.File,
-				Line:     entryFrame.Line,
-			})
+		if res.perSiteCapped {
+			rep.PerSiteCapped = true
 		}
 
 		if res.skipped {
 			rep.SkippedRuns++
+			if res.skipReason != "" {
+				rep.skipReason = res.skipReason
+			}
 			continue
 		}
 
 		if len(res.failures) > 0 {
 			failedPlans++
 			failures = append(failures, res.failures...)
-			if !cfg.keepGoing || (cfg.maxFailures > 0 && failedPlans >= cfg.maxFailures) {
+			if res.unrecoveredStall || !cfg.keepGoing || (cfg.maxFailures > 0 && failedPlans >= cfg.maxFailures) {
 				break
 			}
 			continue
@@ -557,7 +551,6 @@ type hostStateGuard struct {
 	outerT       *testing.T
 	checkedOnce  bool
 	artifactBase string
-	pcapngWrites int
 }
 
 func (g *hostStateGuard) ensureParallelAllowedLocked() {

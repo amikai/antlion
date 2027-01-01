@@ -371,6 +371,54 @@ const (
 	TraceHostPaused
 )
 
+// String returns a short machine-readable label for k.
+func (k TraceKind) String() string {
+	switch k {
+	case TracePacketSent:
+		return "sent"
+	case TracePacketDelivered:
+		return "deliver"
+	case TracePacketDropped:
+		return "drop"
+	case TracePacketQueueDropped:
+		return "queue-drop"
+	case TracePacketPartitioned:
+		return "partition"
+	case TracePacketHeld:
+		return "hold"
+	case TracePacketReleased:
+		return "release"
+	case TracePacketModified:
+		return "modify"
+	case TracePacketDuplicated:
+		return "dup"
+	case TraceConnDialed:
+		return "dial"
+	case TraceConnEstablished:
+		return "established"
+	case TraceConnAccepted:
+		return "accept"
+	case TraceConnDisconnected:
+		return "disconnect"
+	case TraceConnReset:
+		return "rst"
+	case TraceConnClosed:
+		return "close"
+	case TraceConnTimedOut:
+		return "timeout"
+	case TracePartitionChanged:
+		return "partition-changed"
+	case TraceHoldChanged:
+		return "hold-changed"
+	case TraceHostCrashed:
+		return "host-crashed"
+	case TraceHostPaused:
+		return "host-paused"
+	default:
+		return fmt.Sprintf("kind-%d", k)
+	}
+}
+
 // TraceEvent is a comparable event header delivered to [Observer.OnEvent].
 type TraceEvent struct {
 	// Seq is a strictly increasing 1-based sequence number across all events emitted by Net.
@@ -389,8 +437,6 @@ type TraceEvent struct {
 	PayloadLen int
 	// SampledDelay is the sampled propagation delay for packet events.
 	SampledDelay time.Duration
-	// SerialDelay is reserved for bandwidth serialization delay (currently 0 on all emitted events).
-	SerialDelay time.Duration
 	// TotalDelay is the total flight delay applied to released or delivered packets.
 	TotalDelay time.Duration
 	// Reason is a short machine-readable tag describing why the event occurred (for example, "drop" or "crash").

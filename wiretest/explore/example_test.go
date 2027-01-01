@@ -12,6 +12,7 @@ import (
 )
 
 func Example_networkFaults() {
+	// Doc-only placeholder: pass the *testing.T from func TestXxx(t *testing.T).
 	var t testing.T
 	rep := explore.Run(&t, func(x *explore.T) {
 		retried := x.Goal("retried-after-packet-fault")
@@ -62,6 +63,7 @@ func Example_networkFaults() {
 }
 
 func Example_operationAndReplay() {
+	// Doc-only placeholder: pass the *testing.T from func TestXxx(t *testing.T).
 	var t testing.T
 	scenario := func(x *explore.T) {
 		recovered := x.Goal("recovered")
@@ -97,6 +99,7 @@ func Example_operationAndReplay() {
 }
 
 func ExampleRun() {
+	// Doc-only placeholder: pass the *testing.T from func TestXxx(t *testing.T).
 	var t testing.T
 	rep := explore.Run(&t, func(x *explore.T) {
 		recovered := x.Goal("recovered-from-fault")
@@ -129,6 +132,7 @@ func ExampleRun() {
 }
 
 func ExampleReplay() {
+	// Doc-only placeholder: pass the *testing.T from func TestXxx(t *testing.T).
 	var t testing.T
 	rep := explore.Replay(&t, "op:write@1=fail-after,op:write@2=fail-before", func(x *explore.T) {
 		commits := 0
@@ -155,6 +159,7 @@ func ExampleReplay() {
 }
 
 func ExampleT_HookPackets() {
+	// Doc-only placeholder: pass the *testing.T from func TestXxx(t *testing.T).
 	var t testing.T
 	rep := explore.Run(&t, func(x *explore.T) {
 		retried := x.Goal("retried-after-packet-loss")
@@ -205,6 +210,7 @@ func ExampleT_HookPackets() {
 }
 
 func ExampleT_WrapDialContext() {
+	// Doc-only placeholder: pass the *testing.T from func TestXxx(t *testing.T).
 	var t testing.T
 	rep := explore.Run(&t, func(x *explore.T) {
 		reconnected := x.Goal("reconnected-after-fault")

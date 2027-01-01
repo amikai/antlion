@@ -1,17 +1,40 @@
 # Exploring multi-fault bugs with `wiretest/explore`
 
+> Experimental: `wiretest/explore` may still change its API before v1.
+
 A hand-written fault test picks one moment to break the network. When a client survives that single drop, the test passes even if a second drop on the fallback path breaks it. [`wiretest/explore`](../wiretest/explore) runs the same scenario inside `testing/synctest` bubbles across the 0-fault baseline and bounded 1- and 2-fault plans shortest-first, then reports the smallest plan that fails.
 
-This page walks through two runnable examples in [`test/examples`](../test/examples):
+This guide walks through two runnable examples in [`test/examples`](../test/examples):
 
-- [`TestExploreSNMPFailover`](../test/examples/explore_snmp_failover_test.go): `gosnmp` + `snmptest` over UDP (`HookPackets`).
-- [`TestExploreMQTTQoS2Reconnect`](../test/examples/explore_mqtt_qos2_test.go): `comqtt` v2 + `paho.golang/packets` over TCP (`AttachNet` + `WrapDialContext`).
+- [`TestExploreSNMPFailover`](../test/examples/explore_snmp_failover_test.go): `gosnmp` and `snmptest` over UDP (`HookPackets`).
+- [`TestExploreMQTTQoS2Reconnect`](../test/examples/explore_mqtt_qos2_test.go): `comqtt` v2 and `paho.golang/packets` over TCP (`WrapDialContext`).
+
+## Quick start
+
+Call `explore.Run` directly from a standard `func TestXxx(t *testing.T)` test (never from inside `synctest.Test`; `explore.Run` creates one isolated bubble per iteration):
+
+```go
+func TestClientRetriesPacketLoss(t *testing.T) {
+	explore.Run(t, func(x *explore.T) {
+		retried := x.Goal("retried-after-loss")
+
+		vnet := wiretest.NewNet(1)
+		x.Cleanup(func() { _ = vnet.Close() })
+
+		srv := vnet.MustListenPacket("udp", "10.0.0.1:9000")
+		x.HookPackets(vnet, explore.WithPacketServers(srv.LocalAddr()))
+
+		// Start your server and run your client against vnet.
+		// Call retried.Reach() inside the recovery branch.
+	})
+}
+```
 
 ## When to use `explore`
 
-Use `explore` when you want to check retry, failover, or reconnect logic against every 1- or 2-fault combination without guessing which packet or write to drop:
+Pick the testing layer that matches the bug class you want to catch:
 
-- **Use `explore`** for bounded, deterministic shortest-first fault search on packet drops, dial failures, accept faults, stream resets, and operation hooks (`Op`, `RunOp`). Every failure yields a single-line plan that replays in one iteration.
+- **Use `explore`** for bounded, deterministic shortest-first fault search on packet drops, dial failures, TCP accept faults, stream transfer resets, and operation hooks (`Op`, `RunOp`, `BeginOp`). Every failure prints a single-line plan that replays in one iteration.
 - **Use hand-written `wiretest` scripts** for topology scenarios that `explore` does not search yet (multi-node partitions, host crashes, link holds, or exact virtual-time sequences like [`TestK8sLeaderElection`](../test/examples/k8s_leaderelection_test.go)).
 - **Use `rapid`** for arbitrary stateful interleavings across concurrent actions and clock advances (like [`TestRapidFencedLeaseSafety`](../test/examples/rapid_fencing_test.go)).
 
@@ -20,15 +43,18 @@ Use `explore` when you want to check retry, failover, or reconnect logic against
 Pick the hook layer that matches the transport you want to fault:
 
 - **UDP datagrams**: `x.HookPackets(vnet, explore.WithPacketServers(primaryAddr, backupAddr))` normalizes ephemeral client ports so retries across fresh sockets share one site key (`udp:<clientIP>-><serverIP:port>`).
-- **TCP accept side**: `x.HookAccept(vnet)` or `x.HookListenerAccept(ln)` faults accepted server connections with resets, closes, or outbound/inbound drops.
-- **TCP client side**: `x.WrapDialContext(host.DialContext, "dial:mqtt", ...)` faults dials and wraps dialed connections with read/write faults (`TransferReset`, `TransferClose`, `TransferDropSilent`).
-- **Trace capture without automatic faults**: `x.AttachNet(vnet)` tracks accepted connections for reply drops and records the `wiretest.Net` trace so a failure flushes `failure.pcapng`.
+- **TCP accept side**: `x.HookAccept(vnet)` faults accepted server connections with resets, closes, inbound drops, cuts, or stalls. Use `explore.WithAcceptFilter` to target a specific listener address when multiple listeners share `vnet`.
+- **TCP client side**: `x.WrapDialContext(host.DialContext, "dial:mqtt", ...)` faults dials and wraps dialed stream connections with read or write faults (`TransferReset`, `TransferClose`, `TransferDropSilent`, `TransferPartialReset`, `TransferStall`, `TransferFail`). Connections that implement `net.PacketConn` (UDP sockets) pass through unwrapped.
+- **Single stream connection**: `x.WrapConn(conn, "stream", ...)` turns `Read` and `Write` calls into systematic fault points. Unlike `wiretest.WrapConn`, it does not expose manual fault controls (`Fail`, `Stall`, `DropNext`).
 
-Register `x.Cleanup(func() { _ = vnet.Close() })` **before** starting servers whose helpers register their own `x.Cleanup(server.Close)`. Cleanups run LIFO, so closing the server before `vnet` avoids spurious `use of closed network connection` errors from receive loops.
+Keep two lifecycle rules in mind:
+
+- Register `x.Cleanup(func() { _ = vnet.Close() })` **before** starting servers whose helpers register their own `x.Cleanup(server.Close)`. Cleanups run LIFO, so closing the server before `vnet` avoids spurious `use of closed network connection` errors from receive loops.
+- Create fresh client and server state inside each `func(x *explore.T)` iteration. Reusing structs that hold a `chan`, `time.Timer`, `sync.WaitGroup`, or mutable request counters across iterations either leaks state between runs or panics across `testing/synctest` bubble boundaries.
 
 ## Reading a minimal counterexample
 
-In [`TestExploreSNMPFailover`](../test/examples/explore_snmp_failover_test.go), a `gosnmp` client queries a primary agent and falls back to a backup agent. With `Retries: 0` on both, any single drop succeeds via the backup. `explore.Check` with `WithMaxFaults(2)` runs shortest-first and stops at the first 2-fault failure (0.01s):
+In [`TestExploreSNMPFailover`](../test/examples/explore_snmp_failover_test.go), a `gosnmp` client queries a primary agent and falls back to a backup agent. With `Retries: 0` on both, any single drop succeeds via the backup. `explore.Check` with `WithMaxFaults(2)` runs shortest-first and stops at the first 2-fault failure:
 
 ```text
 explore: TestExploreSNMPFailover/FindsMinimalTwoFaultCounterexample failed on run 3 [assertion] (plan: udp:10.0.0.10->10.0.1.1:16100@1=drop,udp:10.0.0.10->10.0.1.2:16100@1=drop)
@@ -39,7 +65,6 @@ explore: TestExploreSNMPFailover/FindsMinimalTwoFaultCounterexample failed on ru
   recent fault points (2 shown):
     1. t=+0s udp:10.0.0.10->10.0.1.1:16100@1 -> drop (marshal.go:277) [FAULT 1]
     2. t=+40ms udp:10.0.0.10->10.0.1.2:16100@1 -> drop (marshal.go:277) [FAULT 2]
-  pcapng: /var/folders/.../run-3/failure.pcapng (pass -artifacts to keep)
   replay (CLI):
     WIRETEST_EXPLORE_REPLAY='udp:10.0.0.10->10.0.1.1:16100@1=drop,udp:10.0.0.10->10.0.1.2:16100@1=drop' go test -v -run '^TestExploreSNMPFailover$/^FindsMinimalTwoFaultCounterexample$'
   replay (Go):
@@ -81,32 +106,54 @@ retriedPrimary := x.Goal("retried-on-primary")
 
 For `TestExploreSNMPFailover/PassesWithRetriesAndFailover` (`WithMaxFaults(2), WithMaxPerSite(2)`), the sweep passes across 7 runs (6 fault plans) with `retried=2` and `failover=4`. For `TestExploreMQTTQoS2Reconnect/PassesWithPersistentQoS2Retry` (`WithMaxFaults(1), WithMaxPerSite(8)`), it passes across 9 runs (8 fault plans) with `retried=8` and `resumedPubrel=2`, exercising resets during CONNECT, PUBLISH, and PUBREL without duplicate delivery. If a goal stays unreached in every passing run, `explore.Run` fails with `FailureSometimes`.
 
-## Inspecting `failure.pcapng` in Wireshark
+## Capturing Wireshark PCAPNG traces on replay
 
-Whenever a scenario binds a `*wiretest.Net` through `AttachNet`, `HookPackets`, or `HookAccept`, `explore` buffers trace events in memory (capped at 4 MiB per network per iteration) using [`wiretest/pcapng`](../wiretest/pcapng). Passing iterations during full exploration create no directories and write no files.
+`wiretest/explore` does not attach a `wiretest/pcapng` observer automatically, so full exploration sweeps pay zero trace-encoding overhead. When you want a Wireshark capture for a failing plan, attach [`wiretest/pcapng`](../wiretest/pcapng) directly during `explore.Replay` (or when `x.IsReplay()` is true):
 
-On any failure (assertion, panic, deadlock, stall, or unfired replay step), `explore` flushes the buffer to `failure.pcapng` outside the `testing/synctest` bubble and prints its path:
+```go
+f, err := os.Create(filepath.Join(t.TempDir(), "replay.pcapng"))
+if err != nil {
+	t.Fatal(err)
+}
+defer f.Close()
 
-- Pass `-artifacts` to keep Go's test artifact directory after `go test` exits:
+pw := pcapng.NewWriter(
+	f,
+	pcapng.WithComment("plan: "+pinnedSNMPFailoverPlan),
+	pcapng.WithFilter(func(ev wiretest.TraceEvent) bool {
+		return ev.Kind != wiretest.TracePacketDelivered
+	}),
+)
 
-  ```sh
-  go -C test test -v -artifacts -run TestExploreSNMPFailover ./examples
-  ```
-
-- Pass `explore.WithPCAPNG("path/to/trace.pcapng")` to write to a fixed path on failures and on replays (even when the replay passes). Relative paths resolve before scenarios run, and when multiple networks are active in one iteration, the primary capture stays at the requested path while additional captures use `-1`, `-2`, and so on (listed in `Failure.PCAPNGs` and `Report.PCAPNGs`).
-
-Open the file directly in Wireshark or inspect it with `tshark`:
-
-```sh
-wireshark /path/to/failure.pcapng
-tshark -r /path/to/failure.pcapng -V
+explore.Replay(t, pinnedSNMPFailoverPlan, func(x *explore.T) {
+	vnet := wiretest.NewNet(20261231)
+	x.Cleanup(func() { _ = vnet.Close() })
+	remove := vnet.AddObserver(pw)
+	x.Cleanup(func() {
+		remove()
+		_ = pw.Flush()
+	})
+	// ... rest of scenario
+})
 ```
 
-Every block uses `LINKTYPE_RAW` with nanosecond timestamps and an `opt_comment` recording the `wiretest` event kind, sequence number, delay, and reason tag. UDP blocks carry the actual packet payload (for example, SNMPv2c BER frames), and TCP lifecycle events emit synthetic SYN, SYN+ACK, ACK, FIN, and RST frames.
+Open the capture in Wireshark or inspect it with `tshark`:
+
+```sh
+wireshark /path/to/replay.pcapng
+tshark -r /path/to/replay.pcapng -Y 'frame.comment contains "sent"' -V
+```
+
+Keep `wiretest/pcapng`'s capture scope in mind:
+
+- **UDP blocks** carry the actual datagram payload (for example, SNMPv2c BER frames). Without `WithFilter`, each datagram emits one block per pipeline stage (`sent`, `modify`, `hold`, `release`, `deliver`).
+- **TCP blocks** are 0-byte synthetic connection lifecycle markers (`SYN`, `SYN+ACK`, `ACK`, `FIN+ACK`, `RST`). Application TCP stream payloads and pre-handshake dial failures are not emitted by `wiretest.Net`.
+- **Topology events** (partitions, holds, host crashes, host pauses) are omitted.
 
 ## Current limits
 
 - **No topology fault exploration.** `explore` searches packet, dial, accept, stream transfer, and `Op` faults. It does not automatically explore directed partitions, host crashes, host pauses, or link holds.
-- **Plain BFS with occurrence caps.** Exploration runs breadth-first up to `WithMaxFaults` (default 2), capped per site by `WithMaxPerSite` (default 3) and optionally globally by `WithMaxPlans`. Large multi-connection protocols can hit plan explosion without narrow filters (`WithPacketFilter`, `WithAcceptFilter`, `WithTransferFilter`).
+- **Plain BFS with occurrence caps.** Exploration runs breadth-first up to `WithMaxFaults` (default 2), capped per site by `WithMaxPerSite` (default 3; check `Report.PerSiteCapped`) and optionally globally by `WithMaxPlans` (`Report.Truncated`). Concurrent out-of-order discovery pairs independent sites at `k = 1` (for 2-fault plans) and does not generalize to 3 or more concurrent sites under `WithMaxFaults(>=3)`.
+- **Unrecovered stalls stop `WithKeepGoing`.** When a stalled iteration has no `OnStall` unblocker and fails to exit within the grace window, `Check` stops immediately instead of starting another iteration on top of the live stalled bubble; the wedged goroutine remains blocked until the test process exits.
 - **Stdlib caller resolution on vectored writes.** When a client writes through `net.Buffers.WriteTo` (as `paho.golang/packets` does), injected fault frames report `net.go:858` rather than the caller line in the test or client package.
 - **Goroutine scheduling stays nondeterministic.** `testing/synctest` makes virtual time deterministic, while Go still schedules runnable goroutines in nondeterministic order.

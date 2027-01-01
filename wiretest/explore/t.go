@@ -9,13 +9,14 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/amikai/antlion/wiretest/internal/streamctl"
+	"github.com/amikai/antlion/wiretest"
 )
 
 var initialWD, _ = os.Getwd()
@@ -26,11 +27,9 @@ var initialWD, _ = os.Getwd()
 // buffered logs ([T.Log], [T.Logf], [T.Attr]) emitted only when a run fails.
 //
 // Attach transport hooks ([T.HookPackets] with [WithPacketServers],
-// [T.HookAccept], [T.HookListenerAccept], [T.WrapDialContext] with
-// [WithDialStreamOptions], [T.WrapListener], [T.WrapConn]) or operation and
-// reply-loss hooks ([T.Op], [T.RunOp], [T.BeginOp], [T.DropReplyConn],
-// [T.DropReplyAddr], [T.DropReplyPacket], [T.Fault], [T.Choose]) on T to
-// discover and inject faults during the iteration.
+// [T.HookAccept], [T.WrapDialContext] with [WithDialStreamOptions],
+// [T.WrapConn]) or operation hooks ([T.Op], [T.RunOp], [T.BeginOp], [T.Fault],
+// [T.Point]) on T to discover and inject faults during the iteration.
 type T struct {
 	embeddedTB
 	outerT    *testing.T
@@ -95,7 +94,6 @@ func (x *T) IsReplay() bool {
 // current iteration.
 func (x *T) InjectedFaults() int {
 	x.iter.mu.Lock()
-	x.iter.resolvePendingDropsLocked()
 	n := len(x.iter.fired)
 	x.iter.mu.Unlock()
 	return n
@@ -119,8 +117,9 @@ func (x *T) OnStall(fn func()) {
 
 // Sometimes asserts that cond is true in at least one passing, non-skipped run
 // across a full exploration. During single-plan replay, unsatisfied checks stay
-// non-fatal unless [WithAssertSometimesOnReplay] is passed. It panics if name
-// is empty.
+// non-fatal unless [WithAssertSometimesOnReplay] is passed. Call [T.Goal] at
+// run setup or pass [WithSometimes] for conditional branches that might never
+// be reached on any run. It panics if name is empty.
 func (x *T) Sometimes(name string, cond bool) {
 	if name == "" {
 		panic("explore: empty Sometimes name")
@@ -159,13 +158,6 @@ func (x *T) Fault(site string) bool {
 	return x.Point(site, "fault") == "fault"
 }
 
-// Choose evaluates a multi-action fault point on site, returning "" on the
-// healthy pass path or one of actions when faulting.
-func (x *T) Choose(site string, actions ...string) string {
-	x.Helper()
-	return x.Point(site, actions...)
-}
-
 // Point increments site's 1-based occurrence counter, discovers candidate fault
 // steps when all prefix faults have fired, and returns "" when passing or the
 // scheduled action string when faulting. It panics if site is empty or actions
@@ -179,7 +171,6 @@ func (x *T) Point(site string, actions ...string) string {
 	frame := x.caller(true)
 
 	x.iter.mu.Lock()
-	x.iter.resolvePendingDropsLocked()
 	at, schedAct, isScheduled := x.iter.allocOccurrenceLocked(site)
 	target := stepTarget{site: site, at: at}
 	elapsed := time.Since(x.iter.startTime)
@@ -199,79 +190,6 @@ func (x *T) Point(site string, actions ...string) string {
 	x.iter.recordPassLocked(target, frame, elapsed)
 	x.iter.mu.Unlock()
 	return ""
-}
-
-func (x *T) prepareTransferPoint(
-	site string,
-	allNames []string,
-	eligibleNames []string,
-	shouldDefer func(action string) bool,
-) (string, *pendingPoint) {
-	x.bumpProgress()
-	frame := x.caller(true)
-
-	x.iter.mu.Lock()
-	x.iter.resolvePendingDropsLocked()
-	at := x.iter.siteCounts[site] + 1
-	x.iter.siteCounts[site] = at
-	target := stepTarget{site: site, at: at}
-	schedAct, isScheduled := x.iter.targets[target]
-	if isScheduled || len(eligibleNames) > 0 {
-		x.iter.faultPoints++
-	}
-	elapsed := time.Since(x.iter.startTime)
-
-	if isScheduled {
-		if !slices.Contains(allNames, schedAct) {
-			x.iter.mu.Unlock()
-			x.recordReplayInvalidAction(site, at, schedAct, allNames, frame)
-			return "", nil
-		}
-		if !slices.Contains(eligibleNames, schedAct) {
-			x.iter.recordPassLocked(target, frame, elapsed)
-			x.iter.mu.Unlock()
-			return "", nil
-		}
-		if shouldDefer != nil && shouldDefer(schedAct) {
-			x.iter.mu.Unlock()
-			return schedAct, &pendingPoint{
-				target:  target,
-				action:  schedAct,
-				frame:   frame,
-				elapsed: elapsed,
-			}
-		}
-		x.iter.recordInjectedLocked(target, schedAct, frame, elapsed)
-		x.iter.mu.Unlock()
-		return schedAct, nil
-	}
-
-	if len(eligibleNames) > 0 {
-		x.iter.proposeLocked(target, eligibleNames)
-	}
-	x.iter.recordPassLocked(target, frame, elapsed)
-	x.iter.mu.Unlock()
-	return "", nil
-}
-
-func (x *T) finishPendingDrop(p *pendingPoint, g *streamctl.Gate, isRead bool, token uint64) {
-	g.ClearDropIfToken(isRead, token)
-	if p == nil {
-		return
-	}
-	x.iter.mu.Lock()
-	if !p.resolved {
-		p.resolved = true
-		if idx := slices.Index(x.iter.pendingDrops, p); idx >= 0 {
-			x.iter.pendingDrops = slices.Delete(x.iter.pendingDrops, idx, idx+1)
-		}
-		if p.consumed != nil && p.consumed.Load() {
-			x.iter.recordInjectedLocked(p.target, p.action, p.frame, p.elapsed)
-		} else {
-			x.iter.recordPassLocked(p.target, p.frame, p.elapsed)
-		}
-	}
-	x.iter.mu.Unlock()
 }
 
 func (x *T) recordReplayInvalidAction(site string, at uint64, got string, valid []string, frame runtime.Frame) {
@@ -459,6 +377,9 @@ func (x *T) Skip(args ...any) {
 		frame := x.caller(false)
 		msg := strings.TrimSuffix(fmt.Sprintln(args...), "\n")
 		x.appendLog(frame, msg)
+		x.iter.mu.Lock()
+		x.iter.skipReason = msg
+		x.iter.mu.Unlock()
 	}
 	x.SkipNow()
 }
@@ -469,6 +390,9 @@ func (x *T) Skipf(format string, args ...any) {
 	frame := x.caller(false)
 	msg := strings.TrimSuffix(fmt.Sprintf(format, args...), "\n")
 	x.appendLog(frame, msg)
+	x.iter.mu.Lock()
+	x.iter.skipReason = msg
+	x.iter.mu.Unlock()
 	x.SkipNow()
 }
 
@@ -757,11 +681,13 @@ func stripRangeSuffix(fn string) string {
 	return fn
 }
 
-const (
-	explorePkgPrefix     = "github.com/amikai/antlion/wiretest/explore."
-	wiretestPkgPrefix    = "github.com/amikai/antlion/wiretest."
-	wiretestSubPkgPrefix = "github.com/amikai/antlion/wiretest/"
-	scenarioEntryFunc    = "github.com/amikai/antlion/wiretest/explore.runScenario"
+var (
+	explorePkgPath       = reflect.TypeFor[T]().PkgPath()
+	explorePkgPrefix     = explorePkgPath + "."
+	wiretestPkgPath      = reflect.TypeFor[wiretest.Net]().PkgPath()
+	wiretestPkgPrefix    = wiretestPkgPath + "."
+	wiretestSubPkgPrefix = wiretestPkgPath + "/"
+	scenarioEntryFunc    = explorePkgPrefix + "runScenario"
 )
 
 func externalCallerFrame(helpers map[string]struct{}, forFaultPoint bool) runtime.Frame {

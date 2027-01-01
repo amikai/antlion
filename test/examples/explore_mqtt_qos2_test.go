@@ -3,7 +3,6 @@ package examples_test
 import (
 	"io"
 	"log/slog"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -38,10 +37,6 @@ func TestExploreMQTTQoS2Reconnect(t *testing.T) {
 
 			vnet := wiretest.NewNet(1)
 			x.Cleanup(func() { _ = vnet.Close() })
-			// AttachNet records the wiretest.Net trace for failure.pcapng without
-			// injecting automatic packet/accept faults; WrapDialContext drives
-			// the client-side TCP write resets below.
-			x.AttachNet(vnet)
 
 			broker := comqtt.New(&comqtt.Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 			if err := broker.AddHook(new(auth.AllowHook), nil); err != nil {
@@ -149,12 +144,6 @@ func TestExploreMQTTQoS2Reconnect(t *testing.T) {
 		assert.Equal(t, 1, f.Plan.Len(), "expected minimal 1-fault counterexample, got plan %s", f.Plan)
 		assert.Equal(t, pinnedMQTTPublishResetPlan, f.Plan.String())
 		t.Logf("minimal counterexample:\n%s", expErr.Error())
-
-		require.NotEmpty(t, f.PCAPNG)
-		assert.Equal(t, "failure.pcapng", filepath.Base(f.PCAPNG))
-		parsed, rerr := readPCAPNGBlocks(f.PCAPNG)
-		require.NoError(t, rerr)
-		assert.NotEmpty(t, parsed.epbs)
 	})
 
 	t.Run("ReplayRegression", func(t *testing.T) {

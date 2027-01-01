@@ -13,6 +13,7 @@ import (
 	"github.com/amikai/antlion/snmptest"
 	"github.com/amikai/antlion/wiretest"
 	"github.com/amikai/antlion/wiretest/explore"
+	"github.com/amikai/antlion/wiretest/pcapng"
 	"github.com/gosnmp/gosnmp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,10 +22,6 @@ import (
 const pinnedSNMPFailoverPlan = "udp:10.0.0.10->10.0.1.1:16100@1=drop,udp:10.0.0.10->10.0.1.2:16100@1=drop"
 
 func TestExploreSNMPFailover(t *testing.T) {
-	// Pre-initialize GoSNMP outside synctest bubbles (see snmpNewInitializedGoSNMP).
-	prePrimary := snmpNewInitializedGoSNMP(t, 40*time.Millisecond, 0)
-	preBackup := snmpNewInitializedGoSNMP(t, 40*time.Millisecond, 0)
-
 	startAgent := func(x *explore.T, vnet *wiretest.Net, addr, sysDescr, sysName string) net.Addr {
 		conn := vnet.MustListenPacket("udp", addr)
 		agent := snmptest.NewUnstartedAgent(x)
@@ -43,25 +40,35 @@ func TestExploreSNMPFailover(t *testing.T) {
 		}
 		cli.Context = x.Context()
 		cli.Conn = conn
-		x.Cleanup(func() { _ = conn.Close() })
+		x.Cleanup(func() {
+			_ = conn.Close()
+			cli.Conn = nil
+		})
 		return cli
 	}
 
-	runScenario := func(primaryRetries, backupRetries int) func(x *explore.T) {
+	runScenario := func(t *testing.T, primaryRetries, backupRetries int, obs wiretest.Observer) func(x *explore.T) {
+		t.Helper()
+		// Pre-initialize GoSNMP outside synctest bubbles (see snmpNewInitializedGoSNMP),
+		// isolated per subtest with fixed Retries.
+		prePrimary := snmpNewInitializedGoSNMP(t, 40*time.Millisecond, primaryRetries)
+		preBackup := snmpNewInitializedGoSNMP(t, 40*time.Millisecond, backupRetries)
 		return func(x *explore.T) {
 			failedOver := x.Goal("failed-over-to-backup")
 			retriedPrimary := x.Goal("retried-on-primary")
 
 			vnet := wiretest.NewNet(20261231)
 			x.Cleanup(func() { _ = vnet.Close() })
+			if obs != nil {
+				remove := vnet.AddObserver(obs)
+				x.Cleanup(remove)
+			}
 
 			primaryAddr := startAgent(x, vnet, "10.0.1.1:16100", "primary-router", "primary-agent")
 			backupAddr := startAgent(x, vnet, "10.0.1.2:16100", "backup-router", "backup-agent")
 
 			x.HookPackets(vnet, explore.WithPacketServers(primaryAddr, backupAddr))
 
-			prePrimary.Retries = primaryRetries
-			preBackup.Retries = backupRetries
 			primary := bindClient(x, vnet, prePrimary, "10.0.0.10", primaryAddr.String())
 			backup := bindClient(x, vnet, preBackup, "10.0.0.10", backupAddr.String())
 
@@ -89,7 +96,7 @@ func TestExploreSNMPFailover(t *testing.T) {
 		// With Retries=0 on both primary and backup, the client survives any
 		// single packet loss (a 1-fault check passes) but fails on a 2-fault
 		// combination across primary and backup.
-		_, err := explore.Check(t, runScenario(0, 0), explore.WithMaxFaults(2))
+		_, err := explore.Check(t, runScenario(t, 0, 0, nil), explore.WithMaxFaults(2))
 		require.Error(t, err)
 
 		var expErr *explore.Error
@@ -101,23 +108,30 @@ func TestExploreSNMPFailover(t *testing.T) {
 		assert.Equal(t, 2, f.Plan.Len(), "expected minimal 2-fault counterexample, got plan %s", f.Plan)
 		assert.Equal(t, pinnedSNMPFailoverPlan, f.Plan.String())
 		t.Logf("minimal counterexample:\n%s", expErr.Error())
-
-		// Verify failure.pcapng was flushed automatically with real SNMP UDP bytes.
-		require.NotEmpty(t, f.PCAPNG)
-		assert.Equal(t, "failure.pcapng", filepath.Base(f.PCAPNG))
-		assertValidSNMPPCAPNG(t, f.PCAPNG)
 	})
 
 	t.Run("ReplayRegression", func(t *testing.T) {
 		// Buggy config still fails on the pinned 2-fault plan.
-		_, err := explore.Check(t, runScenario(0, 0), explore.WithReplay(pinnedSNMPFailoverPlan))
+		_, err := explore.Check(t, runScenario(t, 0, 0, nil), explore.WithReplay(pinnedSNMPFailoverPlan))
 		require.Error(t, err)
 
 		// Adding a retry on backup lets both scheduled fault steps fire
 		// (primary@1 drops and fails over; backup@1 drops and retries to
-		// succeed), and WithPCAPNG saves the passing replay capture on demand.
+		// succeed). Attach wiretest/pcapng explicitly to record the replay.
 		replayPCAP := filepath.Join(t.TempDir(), "snmp-replay.pcapng")
-		rep := explore.Replay(t, pinnedSNMPFailoverPlan, runScenario(0, 1), explore.WithPCAPNG(replayPCAP))
+		f, err := os.Create(replayPCAP)
+		require.NoError(t, err)
+		pw := pcapng.NewWriter(
+			f,
+			pcapng.WithComment("plan: "+pinnedSNMPFailoverPlan),
+			pcapng.WithFilter(func(ev wiretest.TraceEvent) bool {
+				return ev.Kind != wiretest.TracePacketDelivered
+			}),
+		)
+
+		rep := explore.Replay(t, pinnedSNMPFailoverPlan, runScenario(t, 0, 1, pw))
+		require.NoError(t, pw.Flush())
+		require.NoError(t, f.Close())
 		assert.True(t, rep.Replay)
 		assert.Equal(t, 1, rep.Runs)
 		assertValidSNMPPCAPNG(t, replayPCAP)
@@ -127,7 +141,7 @@ func TestExploreSNMPFailover(t *testing.T) {
 		// With Retries=1 on both primary and backup, the client survives every
 		// 0-, 1-, and 2-fault packet drop plan while proving both retry and
 		// backup failover branches execute.
-		rep := explore.Run(t, runScenario(1, 1), explore.WithMaxFaults(2), explore.WithMaxPerSite(2))
+		rep := explore.Run(t, runScenario(t, 1, 1, nil), explore.WithMaxFaults(2), explore.WithMaxPerSite(2))
 		assert.Greater(t, rep.FaultPlans, 0)
 		assert.Greater(t, rep.Sometimes["retried-on-primary"].TrueCount, 0)
 		assert.Greater(t, rep.Sometimes["failed-over-to-backup"].TrueCount, 0)

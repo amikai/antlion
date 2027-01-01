@@ -20,10 +20,11 @@
 //     [PacketFault], [FaultConn], [FaultListener], and [FaultPacketConn]).
 //
 // Two subpackages build on these transports. Package
-// [github.com/amikai/antlion/wiretest/explore] searches multi-fault
-// combinations and replays failures from a single-line plan. Package
-// [github.com/amikai/antlion/wiretest/pcapng] exports [Net] traces as Wireshark
-// PCAPNG captures.
+// [github.com/amikai/antlion/wiretest/explore] (experimental) searches
+// multi-fault combinations and replays failures from a single-line plan.
+// Package [github.com/amikai/antlion/wiretest/pcapng] exports [Net] UDP
+// packet payloads and synthetic TCP lifecycle markers as Wireshark PCAPNG
+// captures.
 //
 // # Reproducible event order
 //

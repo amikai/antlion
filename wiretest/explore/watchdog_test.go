@@ -298,10 +298,9 @@ func TestWatchdogUnrecoverableStallAndNativeDeadlockSubprocess(t *testing.T) {
 func TestWatchdogIsolatesPerIterationProgressAndPreventsLateStallBleed(t *testing.T) {
 	base := leaktest.Snapshot()
 
-	t.Run("abandoned_stalled_iteration_heartbeat_does_not_mask_next_stall", func(t *testing.T) {
+	t.Run("abandoned_stalled_iteration_stops_keep_going", func(t *testing.T) {
 		stopAll := make(chan struct{})
-		unblockRun2 := make(chan struct{})
-		var closeRun2Once sync.Once
+		var secondRan atomic.Bool
 		var helperMu sync.Mutex
 		var stopped bool
 		var helperWG sync.WaitGroup
@@ -313,7 +312,6 @@ func TestWatchdogIsolatesPerIterationProgressAndPreventsLateStallBleed(t *testin
 				close(stopAll)
 			}
 			helperMu.Unlock()
-			closeRun2Once.Do(func() { close(unblockRun2) })
 			helperWG.Wait()
 		}
 		defer cleanupAll()
@@ -321,7 +319,7 @@ func TestWatchdogIsolatesPerIterationProgressAndPreventsLateStallBleed(t *testin
 		resCh := make(chan error, 1)
 		go func() {
 			_, err := explore.Check(t, func(x *explore.T) {
-				switch x.Choose("step", "abandon", "stall-second") {
+				switch x.Point("step", "abandon", "stall-second") {
 				case "abandon":
 					var startOnce sync.Once
 					x.OnStall(func() {
@@ -351,10 +349,7 @@ func TestWatchdogIsolatesPerIterationProgressAndPreventsLateStallBleed(t *testin
 					<-stopAll
 
 				case "stall-second":
-					x.OnStall(func() {
-						closeRun2Once.Do(func() { close(unblockRun2) })
-					})
-					<-unblockRun2
+					secondRan.Store(true)
 				}
 			},
 				explore.WithMaxFaults(1),
@@ -368,18 +363,16 @@ func TestWatchdogIsolatesPerIterationProgressAndPreventsLateStallBleed(t *testin
 		case err := <-resCh:
 			cleanupAll()
 			var expErr *explore.Error
-			if !errors.As(err, &expErr) || len(expErr.Failures) != 2 {
-				t.Fatalf("err = %v, want 2 FailureStall records", err)
+			if !errors.As(err, &expErr) || len(expErr.Failures) != 1 || expErr.Failures[0].Kind != explore.FailureStall {
+				t.Fatalf("err = %v, want 1 FailureStall record", err)
 			}
-			for i, f := range expErr.Failures {
-				if f.Kind != explore.FailureStall {
-					t.Fatalf("Failures[%d].Kind = %v, want FailureStall", i, f.Kind)
-				}
+			if secondRan.Load() {
+				t.Fatal("WithKeepGoing unexpectedly started next iteration after unrecovered stall")
 			}
 		case <-time.After(900 * time.Millisecond):
 			cleanupAll()
 			<-resCh
-			t.Fatal("Check hung: abandoned iteration Heartbeat masked second iteration stall")
+			t.Fatal("Check hung after unrecovered stall")
 		}
 	})
 
