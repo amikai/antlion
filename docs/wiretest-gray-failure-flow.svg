@@ -1,204 +1,255 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 724" width="1040" height="724" role="img" aria-labelledby="svg-title svg-desc">
-  <title id="svg-title">wiretest.Net Gray Failure, Hold/Release Microburst, and Partial Heal Flow</title>
-  <desc id="svg-desc">Packet decision pipeline inside wiretest.Net and 3-stage multi-agent failover, microburst, and partial heal scenario inside testing/synctest.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 760" width="1080" height="760" role="img" aria-labelledby="svg-title svg-desc">
+  <title id="svg-title">wiretest.Net — Per-Link Gray Failures, Hold/Release Microbursts &amp; Partial Heal</title>
+  <desc id="svg-desc">PacketEndpoint.WriteTo delivery pipeline in wiretest.Net and a three-phase gosnmp failover, microburst, and partial heal scenario inside testing/synctest.</desc>
   <defs>
     <style>
-      .bg { fill: #FAF9F5; stroke: #DED8CC; stroke-width: 1.5; }
-      .panel { fill: #FFFFFF; stroke: #E4DFD3; stroke-width: 1.25; }
-      .panel-tint { fill: #F5F2EA; stroke: #DFD9CB; stroke-width: 1.25; }
-      .box { fill: #F8F7F3; stroke: #8C887E; stroke-width: 1.25; }
-      .box-blue { fill: #EBF3FF; stroke: #2F6FEB; stroke-width: 1.4; }
-      .box-amber { fill: #FFF5E5; stroke: #C97A10; stroke-width: 1.4; }
-      .box-red { fill: #FDECEC; stroke: #C93B3B; stroke-width: 1.3; }
-      .box-green { fill: #EAF7EE; stroke: #238636; stroke-width: 1.35; }
-      .badge-blue { fill: #DCEAFE; }
-      .badge-amber { fill: #FDE7C4; }
-      .badge-green { fill: #D4F0DC; }
-      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 20px; font-weight: 700; fill: #1F2328; }
-      .subtitle { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; fill: #59636E; }
-      .sec-hdr { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 14px; font-weight: 700; fill: #1F2328; }
-      .lbl { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 12.5px; font-weight: 600; fill: #1F2328; }
-      .sub { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 11px; fill: #59636E; }
-      .mono-sm { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; font-size: 10.2px; fill: #424A53; }
-      .mono-red { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 600; fill: #B3261E; }
-      .mono-amber { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 600; fill: #9A5B00; }
-      .mono-green { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 600; fill: #1A7F37; }
-      .mono-blue { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 600; fill: #1F6FEB; }
-      .arrow { fill: none; stroke: #57606A; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; marker-end: url(#m-gray); }
-      .arrow-blue { fill: none; stroke: #2F6FEB; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; marker-end: url(#m-blue); }
-      .arrow-amber { fill: none; stroke: #C97A10; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; marker-end: url(#m-amber); }
-      .arrow-red { fill: none; stroke: #C93B3B; stroke-width: 1.5; stroke-dasharray: 4 3; stroke-linecap: round; stroke-linejoin: round; marker-end: url(#m-red); }
-      .arrow-green { fill: none; stroke: #238636; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; marker-end: url(#m-green); }
-      .link-ok { fill: none; stroke: #8C959F; stroke-width: 1.25; stroke-dasharray: 3 3; }
+      .canvas { fill: #F4EFE4; stroke: #DFD8C8; stroke-width: 1.5; }
+      .panel { fill: #FFFFFF; stroke: #DFD8C8; stroke-width: 1.25; }
+      .subpanel { fill: #FAF7F0; stroke: #E3DCCD; stroke-width: 1.2; }
+
+      .node-ink { fill: #FAF7F0; stroke: #12151C; stroke-width: 1.3; }
+      .node-vermilion { fill: #FCEEE9; stroke: #D94E2A; stroke-width: 1.4; }
+      .node-ochre { fill: #FDF6E7; stroke: #C98A1A; stroke-width: 1.4; }
+      .node-blue { fill: #EDF3FA; stroke: #1E4D8C; stroke-width: 1.4; }
+      .node-green { fill: #EAF6F0; stroke: #1F7A52; stroke-width: 1.4; }
+
+      .pill-blue { fill: #E4EEF9; }
+      .pill-ochre { fill: #FBECC9; }
+      .pill-green { fill: #DDF2E7; }
+
+      .title { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Helvetica, Arial, sans-serif; font-size: 21px; font-weight: 800; letter-spacing: -0.4px; fill: #12151C; }
+      .subtitle { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 500; fill: #5C5852; }
+      .sec-hdr { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Helvetica, Arial, sans-serif; font-size: 14px; font-weight: 800; letter-spacing: -0.15px; fill: #12151C; }
+      .lbl { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Helvetica, Arial, sans-serif; font-size: 12.5px; font-weight: 700; fill: #12151C; }
+      .sub { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Helvetica, Arial, sans-serif; font-size: 11px; fill: #5C5852; }
+      .note { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Helvetica, Arial, sans-serif; font-size: 11px; fill: #5C5852; }
+
+      .mono { font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace; font-size: 10.5px; fill: #3E3B36; }
+      .mono-xs { font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace; font-size: 9.8px; fill: #4F4B45; }
+      .mono-vermilion { font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 700; fill: #C23E1C; }
+      .mono-ochre { font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 700; fill: #9A6309; }
+      .mono-blue { font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 700; fill: #1E4D8C; }
+      .mono-green { font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 700; fill: #186643; }
+
+      .rule { stroke: #DFD8C8; stroke-width: 1.2; }
+      .arrow { fill: none; stroke: #3E3B36; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; marker-end: url(#m-ink); }
+      .arrow-vermilion { fill: none; stroke: #D94E2A; stroke-width: 1.5; stroke-dasharray: 4 3; stroke-linecap: round; stroke-linejoin: round; marker-end: url(#m-vermilion); }
+      .arrow-ochre { fill: none; stroke: #C98A1A; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; marker-end: url(#m-ochre); }
+      .arrow-blue { fill: none; stroke: #1E4D8C; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; marker-end: url(#m-blue); }
+      .arrow-green { fill: none; stroke: #1F7A52; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; marker-end: url(#m-green); }
     </style>
-    <marker id="m-gray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
-      <path d="M 2 1.5 L 8 5 L 2 8.5" fill="none" stroke="#57606A" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <marker id="m-ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 2 1.5 L 8 5 L 2 8.5" fill="none" stroke="#3E3B36" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
     </marker>
-    <marker id="m-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
-      <path d="M 2 1.5 L 8 5 L 2 8.5" fill="none" stroke="#2F6FEB" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <marker id="m-vermilion" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 2 1.5 L 8 5 L 2 8.5" fill="none" stroke="#D94E2A" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
     </marker>
-    <marker id="m-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
-      <path d="M 2 1.5 L 8 5 L 2 8.5" fill="none" stroke="#C97A10" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <marker id="m-ochre" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 2 1.5 L 8 5 L 2 8.5" fill="none" stroke="#C98A1A" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
     </marker>
-    <marker id="m-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
-      <path d="M 2 1.5 L 8 5 L 2 8.5" fill="none" stroke="#C93B3B" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <marker id="m-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 2 1.5 L 8 5 L 2 8.5" fill="none" stroke="#1E4D8C" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
     </marker>
-    <marker id="m-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
-      <path d="M 2 1.5 L 8 5 L 2 8.5" fill="none" stroke="#238636" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <marker id="m-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 2 1.5 L 8 5 L 2 8.5" fill="none" stroke="#1F7A52" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
     </marker>
   </defs>
 
-  <rect class="bg" x="8" y="8" width="1024" height="708" rx="14"/>
+  <!-- Outer Warm Paper Canvas -->
+  <rect class="canvas" x="8" y="8" width="1064" height="744" rx="14"/>
 
-  <text class="title" x="32" y="42">wiretest.Net — Per-Link Gray Failures, Hold/Release Microbursts &amp; Partial Heal</text>
-  <text class="subtitle" x="32" y="64">UDP delivery and SNMP failover with three virtual agents inside testing/synctest</text>
+  <!-- Brand Header (matching antlion identity card) -->
+  <g transform="translate(26 20) scale(0.098)">
+    <circle cx="256" cy="256" r="192" fill="#E5A93B"/>
+    <g fill="#12151C">
+      <rect x="177" y="149" width="158" height="18" rx="6"/>
+      <rect x="177" y="345" width="158" height="18" rx="6"/>
+    </g>
+    <g fill="none" stroke="#12151C" stroke-width="12" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M192 164 V182 C192 218 238 233 238 256 C238 279 192 294 192 330 V348"/>
+      <path d="M320 164 V182 C320 218 274 233 274 256 C274 279 320 294 320 330 V348"/>
+    </g>
+    <path fill="#12151C" d="M214 205 H298 C286 218 263 233 257 251 C256.5 252.5 255.5 252.5 255 251 C249 233 226 218 214 205 Z"/>
+    <circle cx="256" cy="269" r="4.8" fill="#12151C"/>
+    <circle cx="256" cy="287" r="4.8" fill="#12151C"/>
+    <g fill="#12151C">
+      <path d="M225 346 A31 29 0 0 1 287 346 Z"/>
+      <path d="M234 326 C220 315 219 294 238 280 C235 286 235 290 240 291 C236 296 236 300 241 302 C236 307 237 315 244 322 Z"/>
+      <path d="M278 326 C292 315 293 294 274 280 C277 286 277 290 272 291 C276 296 276 300 271 302 C276 307 275 315 268 322 Z"/>
+    </g>
+    <circle cx="244" cy="332" r="4.8" fill="#E5A93B"/>
+    <circle cx="268" cy="332" r="4.8" fill="#E5A93B"/>
+  </g>
 
-  <rect class="panel" x="28" y="82" width="984" height="250" rx="10"/>
-  <text class="sec-hdr" x="48" y="110">1. PacketEndpoint.WriteTo Decision &amp; Scheduling Pipeline (under Net.mu)</text>
+  <text class="title" x="82" y="45">wiretest.Net — Per-Link Gray Failures, Hold/Release Microbursts &amp; Partial Heal</text>
+  <text class="subtitle" x="82" y="65">UDP delivery pipeline and three-agent SNMP failover inside Go's testing/synctest</text>
+  <rect x="82" y="75" width="76" height="3.5" rx="1.75" fill="#D94E2A"/>
+  <text class="mono" x="1044" y="45" text-anchor="end">github.com/amikai/antlion</text>
 
-  <rect class="box" x="48" y="132" width="124" height="68" rx="8"/>
-  <text class="lbl" x="110" y="156" text-anchor="middle">1. WriteTo</text>
-  <text class="mono-sm" x="110" y="174" text-anchor="middle">Validate dst</text>
-  <text class="sub" x="110" y="190" text-anchor="middle">Sent++</text>
+  <!-- ==================== SECTION 1: PIPELINE ==================== -->
+  <rect class="panel" x="30" y="96" width="1020" height="278" rx="10"/>
+  <text class="sec-hdr" x="50" y="124">1. PacketEndpoint.WriteTo Delivery &amp; Scheduling Pipeline</text>
+  <text class="mono-xs" x="1030" y="124" text-anchor="end">Policies &amp; hooks run unlocked; state mutates under Net.mu</text>
+  <line class="rule" x1="50" y1="136" x2="1030" y2="136"/>
 
-  <line class="arrow" x1="172" y1="166" x2="196" y2="166"/>
+  <!-- Step 1 -->
+  <rect class="node-ink" x="50" y="154" width="142" height="72" rx="8"/>
+  <text class="lbl" x="121" y="177" text-anchor="middle">1. WriteTo &amp; Fanout</text>
+  <text class="mono-xs" x="121" y="195" text-anchor="middle">PreFanout policies</text>
+  <text class="sub" x="121" y="212" text-anchor="middle">unicast / bcast / mcast</text>
 
-  <rect class="box-red" x="200" y="132" width="142" height="68" rx="8"/>
-  <text class="lbl" x="271" y="156" text-anchor="middle">2. Blackhole Gate</text>
-  <text class="mono-sm" x="271" y="174" text-anchor="middle">SetPartition /</text>
-  <text class="mono-sm" x="271" y="189" text-anchor="middle">Isolate check</text>
+  <line class="arrow" x1="192" y1="190" x2="210" y2="190"/>
 
-  <line class="arrow" x1="342" y1="166" x2="354" y2="166"/>
+  <!-- Step 2 -->
+  <rect class="node-vermilion" x="214" y="154" width="146" height="72" rx="8"/>
+  <text class="lbl" x="287" y="177" text-anchor="middle">2. Blackhole Gate</text>
+  <text class="mono-xs" x="287" y="195" text-anchor="middle">SetPartition / Isolate</text>
+  <text class="mono-xs" x="287" y="211" text-anchor="middle">/ Host.Pause check</text>
 
-  <rect class="box-blue" x="358" y="132" width="190" height="68" rx="8"/>
-  <text class="lbl" x="453" y="154" text-anchor="middle">3. Link Config Lookup</text>
-  <text class="mono-sm" x="453" y="172" text-anchor="middle">exact → ep:host →</text>
-  <text class="mono-sm" x="453" y="187" text-anchor="middle">host:ep → host:host → global</text>
+  <line class="arrow" x1="360" y1="190" x2="378" y2="190"/>
 
-  <line class="arrow" x1="548" y1="166" x2="558" y2="166"/>
+  <!-- Step 3 -->
+  <rect class="node-blue" x="382" y="154" width="154" height="72" rx="8"/>
+  <text class="lbl" x="459" y="177" text-anchor="middle">3. Seq &amp; Hooks</text>
+  <text class="mono-xs" x="459" y="195" text-anchor="middle">pktSeq[lk]++ → linkSeq</text>
+  <text class="sub" x="459" y="212" text-anchor="middle">PostFanout / OnPacket</text>
 
-  <rect class="box" x="562" y="132" width="142" height="68" rx="8"/>
-  <text class="lbl" x="633" y="154" text-anchor="middle">4. Seeded faults</text>
-  <text class="mono-sm" x="633" y="172" style="font-size:9.4px" text-anchor="middle">DropRate → TruncateRate</text>
-  <text class="mono-sm" x="633" y="187" text-anchor="middle">CorruptRate → delay</text>
+  <line class="arrow" x1="536" y1="190" x2="554" y2="190"/>
 
-  <line class="arrow" x1="704" y1="166" x2="726" y2="166"/>
+  <!-- Step 4 -->
+  <rect class="node-ink" x="558" y="154" width="168" height="72" rx="8"/>
+  <text class="lbl" x="642" y="176" text-anchor="middle">4. Config &amp; Faults</text>
+  <text class="mono-xs" x="642" y="193" text-anchor="middle">16-way wildcard lookup</text>
+  <text class="mono-xs" x="642" y="209" text-anchor="middle">Burst→Drop→Trunc→Corr</text>
 
-  <rect class="box-amber" x="730" y="132" width="128" height="68" rx="8"/>
-  <text class="lbl" x="794" y="154" text-anchor="middle">5. Hold Gate</text>
-  <text class="mono-sm" x="794" y="172" text-anchor="middle">Hold(src, dst)</text>
-  <text class="sub" x="794" y="188" text-anchor="middle">FIFO on hold</text>
+  <line class="arrow" x1="726" y1="190" x2="744" y2="190"/>
 
-  <line class="arrow-green" x1="858" y1="166" x2="882" y2="166"/>
+  <!-- Step 5 -->
+  <rect class="node-ochre" x="748" y="154" width="132" height="72" rx="8"/>
+  <text class="lbl" x="814" y="177" text-anchor="middle">5. Hold Gate</text>
+  <text class="mono-xs" x="814" y="195" text-anchor="middle">act.hold / Hold()</text>
+  <text class="sub" x="814" y="212" text-anchor="middle">FIFO queue on hold</text>
 
-  <rect class="box-green" x="886" y="132" width="106" height="68" rx="8"/>
-  <text class="lbl" x="939" y="154" text-anchor="middle">6. Schedule</text>
-  <text class="mono-sm" x="939" y="172" text-anchor="middle">now + delay</text>
-  <text class="sub" x="939" y="188" text-anchor="middle">enqueueSeq++</text>
+  <line class="arrow" x1="880" y1="190" x2="898" y2="190"/>
 
-  <text class="sub" x="530" y="221" text-anchor="middle">Surviving packets get linkSeq after the delay draw. DupRate can add a copy.</text>
-  <text class="sub" x="530" y="240" text-anchor="middle">At now + delay, deliverLocked looks up the destination and checks queue capacity.</text>
-  <line class="arrow-red" x1="271" y1="200" x2="271" y2="246"/>
-  <rect class="box-red" x="186" y="250" width="170" height="62" rx="8"/>
-  <text class="mono-red" x="271" y="273" text-anchor="middle">Drop: Partitioned++</text>
-  <text class="sub" x="271" y="291" text-anchor="middle">Precedes Hold at WriteTo</text>
-  <text class="sub" x="271" y="305" text-anchor="middle">and on Release()</text>
+  <!-- Step 6 -->
+  <rect class="node-green" x="902" y="154" width="128" height="72" rx="8"/>
+  <text class="lbl" x="966" y="177" text-anchor="middle">6. Schedule</text>
+  <text class="mono-xs" x="966" y="195" text-anchor="middle">EventHeap.Push</text>
+  <text class="sub" x="966" y="212" text-anchor="middle">ordered by (At, Seq)</text>
 
-  <line class="arrow-amber" x1="794" y1="200" x2="794" y2="246"/>
-  <rect class="box-amber" x="676" y="250" width="236" height="62" rx="8"/>
-  <text class="mono-amber" x="794" y="272" text-anchor="middle">n.held Buffer (Held++)</text>
-  <text class="sub" x="794" y="290" text-anchor="middle">Release / ReleaseAll check the link</text>
-  <text class="sub" x="794" y="304" text-anchor="middle">Open → Released++, now + delay</text>
+  <!-- Pipeline annotations (strictly centered between x=287 and x=814) -->
+  <text class="note" x="550" y="250" text-anchor="middle">Explicit hooks override seeded faults; DupRate adds a delayed copy.</text>
+  <text class="note" x="550" y="267" text-anchor="middle">At now + delay, deliverLocked resolves dst &amp; checks QueueCap.</text>
 
-  <path class="arrow-green" d="M 912 281 L 939 281 L 939 204"/>
-  <path class="arrow-red" d="M 676 281 L 360 281"/>
-  <text class="sub" x="518" y="273" text-anchor="middle">Partitioned at release → discard each copy</text>
+  <!-- Lower Branch: Blackhole Drop -->
+  <line class="arrow-vermilion" x1="287" y1="226" x2="287" y2="282"/>
+  <rect class="node-vermilion" x="184" y="286" width="206" height="68" rx="8"/>
+  <text class="mono-vermilion" x="287" y="308" text-anchor="middle">Drop: Partitioned++</text>
+  <text class="sub" x="287" y="326" text-anchor="middle">Re-checked after hooks</text>
+  <text class="sub" x="287" y="341" text-anchor="middle">and again on Release()</text>
 
-  <rect class="panel" x="28" y="350" width="984" height="346" rx="10"/>
-  <text class="sec-hdr" x="48" y="378">2. End-to-End Scenario: gosnmp Failover, Microburst &amp; VOPR Partial Heal (testing/synctest)</text>
+  <!-- Lower Branch: Hold Buffer -->
+  <line class="arrow-ochre" x1="814" y1="226" x2="814" y2="282"/>
+  <rect class="node-ochre" x="684" y="286" width="260" height="68" rx="8"/>
+  <text class="mono-ochre" x="814" y="308" text-anchor="middle">n.held Buffer (Held++)</text>
+  <text class="sub" x="814" y="326" text-anchor="middle">Release / ReleaseAll re-check link</text>
+  <text class="sub" x="814" y="341" text-anchor="middle">Open → Released++, now + delay</text>
 
-  <text class="mono-sm" x="990" y="378" text-anchor="end">UDP port 16100</text>
-  <rect class="panel-tint" x="48" y="396" width="300" height="282" rx="8"/>
-  <rect class="badge-blue" x="64" y="410" width="74" height="22" rx="11"/>
-  <text class="mono-blue" x="101" y="425" text-anchor="middle">Phase 1</text>
-  <text class="lbl" x="148" y="425">Asymmetric Gray Failure</text>
+  <!-- Release -> Partitioned arrow -->
+  <line class="arrow-vermilion" x1="684" y1="320" x2="394" y2="320"/>
+  <text class="sub" x="539" y="312" text-anchor="middle">Blocked at release → discard each copy</text>
 
-  <rect class="box" x="64" y="454" width="96" height="52" rx="7"/>
-  <text class="lbl" x="112" y="476" text-anchor="middle">gosnmp</text>
-  <text class="mono-sm" x="112" y="493" text-anchor="middle">10.0.0.10</text>
+  <!-- Release -> Schedule arrow -->
+  <path class="arrow-green" d="M 944 320 L 966 320 L 966 230"/>
 
-  <rect class="box-red" x="220" y="444" width="112" height="46" rx="7"/>
-  <text class="lbl" x="276" y="457" text-anchor="middle">Primary</text>
-  <text class="mono-sm" x="276" y="471" text-anchor="middle">10.0.1.1:16100</text>
-  <text class="mono-red" x="276" y="484" text-anchor="middle">DropRate: 1.0</text>
+  <!-- ==================== SECTION 2: END-TO-END SCENARIO ==================== -->
+  <rect class="panel" x="30" y="392" width="1020" height="340" rx="10"/>
+  <text class="sec-hdr" x="50" y="420">2. End-to-End Scenario: gosnmp Failover, Microburst &amp; Partial Heal (testing/synctest)</text>
+  <text class="mono" x="1030" y="420" text-anchor="end">UDP port 16100</text>
+  <line class="rule" x1="50" y1="432" x2="1030" y2="432"/>
 
-  <rect class="box-green" x="220" y="514" width="112" height="46" rx="7"/>
-  <text class="lbl" x="276" y="527" text-anchor="middle">Backup</text>
-  <text class="mono-sm" x="276" y="541" text-anchor="middle">10.0.1.2:16100</text>
-  <text class="mono-green" x="276" y="554" text-anchor="middle">Failover OK</text>
+  <!-- PHASE 1 -->
+  <rect class="subpanel" x="50" y="448" width="314" height="266" rx="8"/>
+  <rect class="pill-blue" x="66" y="462" width="66" height="22" rx="11"/>
+  <text class="mono-blue" x="99" y="477" text-anchor="middle">Phase 1</text>
+  <text class="lbl" x="142" y="477">Asymmetric Gray Failure</text>
 
-  <line class="arrow-red" x1="160" y1="470" x2="216" y2="466"/>
-  <line class="arrow-green" x1="160" y1="492" x2="216" y2="532"/>
-  <line class="link-ok" x1="276" y1="490" x2="276" y2="514"/>
+  <rect class="node-ink" x="66" y="514" width="90" height="48" rx="7"/>
+  <text class="lbl" x="111" y="535" text-anchor="middle">gosnmp</text>
+  <text class="mono-xs" x="111" y="551" text-anchor="middle">10.0.0.10</text>
 
-  <text class="mono-sm" x="64" y="588">DropRate = 1 on client → primary</text>
-  <text class="sub" x="64" y="608">• Client requests to primary time out</text>
-  <text class="sub" x="64" y="626">• Primary host can still query backup</text>
-  <text class="sub" x="64" y="644">• Client fails over to backup</text>
-  <text class="sub" x="64" y="662">• Backup returns "backup-agent"</text>
+  <rect class="node-vermilion" x="218" y="494" width="130" height="54" rx="7"/>
+  <text class="lbl" x="283" y="512" text-anchor="middle">Primary</text>
+  <text class="mono-xs" x="283" y="526" text-anchor="middle">10.0.1.1:16100</text>
+  <text class="mono-vermilion" x="283" y="540" text-anchor="middle">DropRate: 1.0</text>
 
-  <rect class="panel-tint" x="370" y="396" width="300" height="282" rx="8"/>
-  <rect class="badge-amber" x="386" y="410" width="74" height="22" rx="11"/>
-  <text class="mono-amber" x="423" y="425" text-anchor="middle">Phase 2</text>
-  <text class="lbl" x="470" y="425">Hold Stall &amp; Microburst</text>
+  <rect class="node-green" x="218" y="562" width="130" height="54" rx="7"/>
+  <text class="lbl" x="283" y="580" text-anchor="middle">Backup</text>
+  <text class="mono-xs" x="283" y="594" text-anchor="middle">10.0.1.2:16100</text>
+  <text class="mono-green" x="283" y="608" text-anchor="middle">Failover OK</text>
 
-  <rect class="box" x="386" y="468" width="80" height="52" rx="7"/>
-  <text class="lbl" x="426" y="490" text-anchor="middle">gosnmp</text>
-  <text class="mono-sm" x="426" y="507" text-anchor="middle">Get 1, 2</text>
+  <line class="arrow-vermilion" x1="156" y1="530" x2="214" y2="520"/>
+  <line class="arrow-green" x1="156" y1="546" x2="214" y2="584"/>
 
-  <rect class="box-amber" x="490" y="468" width="70" height="52" rx="7"/>
-  <text class="mono-amber" x="525" y="489" text-anchor="middle">Held</text>
-  <text class="sub" x="525" y="506" text-anchor="middle">2 packets</text>
+  <text class="mono" x="66" y="638">DropRate = 1 on client → primary</text>
+  <text class="sub" x="66" y="657">• Client requests to primary time out</text>
+  <text class="sub" x="66" y="674">• Primary host can still query backup</text>
+  <text class="sub" x="66" y="691">• Client fails over and gets "backup-agent"</text>
 
-  <rect class="box-blue" x="584" y="468" width="72" height="52" rx="7"/>
-  <text class="lbl" x="620" y="490" text-anchor="middle">Backup</text>
-  <text class="mono-sm" x="620" y="507" text-anchor="middle">:16100</text>
+  <!-- PHASE 2 -->
+  <rect class="subpanel" x="383" y="448" width="314" height="266" rx="8"/>
+  <rect class="pill-ochre" x="399" y="462" width="66" height="22" rx="11"/>
+  <text class="mono-ochre" x="432" y="477" text-anchor="middle">Phase 2</text>
+  <text class="lbl" x="475" y="477">Hold Stall &amp; Microburst</text>
 
-  <path class="arrow-blue" d="M 426 468 Q 523 434 620 465"/>
-  <line class="arrow-amber" x1="584" y1="496" x2="564" y2="496"/>
-  <line class="arrow-green" x1="490" y1="496" x2="470" y2="496"/>
+  <rect class="node-ink" x="399" y="528" width="84" height="52" rx="7"/>
+  <text class="lbl" x="441" y="550" text-anchor="middle">gosnmp</text>
+  <text class="mono-xs" x="441" y="566" text-anchor="middle">Get 1, 2</text>
 
-  <text class="mono-sm" x="386" y="588">Hold and release backup replies</text>
-  <text class="sub" x="386" y="608">• One reply plus a duplicate wait in the queue</text>
-  <text class="sub" x="386" y="626">• After timeout, release starts both delays</text>
-  <text class="sub" x="386" y="644">• Stale replies arrive after 2–4 ms</text>
-  <text class="sub" x="386" y="662">• Get 2 reaches backup at 5 ms and succeeds</text>
+  <rect class="node-ochre" x="503" y="528" width="76" height="52" rx="7"/>
+  <text class="mono-ochre" x="541" y="550" text-anchor="middle">Held</text>
+  <text class="sub" x="541" y="566" text-anchor="middle">2 packets</text>
 
-  <rect class="panel-tint" x="692" y="396" width="300" height="282" rx="8"/>
-  <rect class="badge-green" x="708" y="410" width="74" height="22" rx="11"/>
-  <text class="mono-green" x="745" y="425" text-anchor="middle">Phase 3</text>
-  <text class="lbl" x="792" y="425">VOPR Partial Heal</text>
+  <rect class="node-blue" x="599" y="528" width="82" height="52" rx="7"/>
+  <text class="lbl" x="640" y="550" text-anchor="middle">Backup</text>
+  <text class="mono-xs" x="640" y="566" text-anchor="middle">:16100</text>
 
-  <rect class="box" x="708" y="468" width="88" height="52" rx="7"/>
-  <text class="lbl" x="752" y="490" text-anchor="middle">gosnmp</text>
-  <text class="mono-sm" x="752" y="507" text-anchor="middle">10.0.0.10</text>
+  <path class="arrow-blue" d="M 441 528 Q 540 492 636 525"/>
+  <line class="arrow-ochre" x1="599" y1="554" x2="583" y2="554"/>
+  <line class="arrow-green" x1="503" y1="554" x2="487" y2="554"/>
 
-  <rect class="box-green" x="858" y="444" width="118" height="46" rx="7"/>
-  <text class="lbl" x="917" y="457" text-anchor="middle">Primary</text>
-  <text class="mono-sm" x="917" y="471" text-anchor="middle">10.0.1.1:16100</text>
-  <text class="mono-green" x="917" y="484" text-anchor="middle">Heal(pri) OK</text>
+  <text class="mono" x="399" y="638">Hold and release backup replies</text>
+  <text class="sub" x="399" y="657">• Reply + duplicate wait in n.held (2 pkts)</text>
+  <text class="sub" x="399" y="674">• Release starts 2–4 ms flight delays</text>
+  <text class="sub" x="399" y="691">• Get 2 at 5 ms succeeds ("backup-agent")</text>
 
-  <rect class="box-red" x="858" y="514" width="118" height="46" rx="7"/>
-  <text class="lbl" x="917" y="527" text-anchor="middle">Witness</text>
-  <text class="mono-sm" x="917" y="541" text-anchor="middle">10.0.1.3:16100</text>
-  <text class="mono-red" x="917" y="554" text-anchor="middle">Still Isolated</text>
+  <!-- PHASE 3 -->
+  <rect class="subpanel" x="716" y="448" width="314" height="266" rx="8"/>
+  <rect class="pill-green" x="732" y="462" width="66" height="22" rx="11"/>
+  <text class="mono-green" x="765" y="477" text-anchor="middle">Phase 3</text>
+  <text class="lbl" x="808" y="477">Partial Heal</text>
 
-  <line class="arrow-green" x1="796" y1="482" x2="854" y2="467"/>
-  <line class="arrow-red" x1="796" y1="504" x2="854" y2="534"/>
+  <rect class="node-ink" x="732" y="514" width="90" height="48" rx="7"/>
+  <text class="lbl" x="777" y="535" text-anchor="middle">gosnmp</text>
+  <text class="mono-xs" x="777" y="551" text-anchor="middle">10.0.0.10</text>
 
-  <text class="mono-sm" x="708" y="588">Heal(primaryAddr)</text>
-  <text class="sub" x="708" y="608">• Client → primary partition clears</text>
-  <text class="sub" x="708" y="626">• Witness stays isolated</text>
-  <text class="sub" x="708" y="644">• Primary returns "primary-agent"</text>
-  <text class="sub" x="708" y="662">• Witness request times out</text>
+  <rect class="node-green" x="884" y="494" width="130" height="54" rx="7"/>
+  <text class="lbl" x="949" y="512" text-anchor="middle">Primary</text>
+  <text class="mono-xs" x="949" y="526" text-anchor="middle">10.0.1.1:16100</text>
+  <text class="mono-green" x="949" y="540" text-anchor="middle">Heal(pri) OK</text>
+
+  <rect class="node-vermilion" x="884" y="562" width="130" height="54" rx="7"/>
+  <text class="lbl" x="949" y="580" text-anchor="middle">Witness</text>
+  <text class="mono-xs" x="949" y="594" text-anchor="middle">10.0.1.3:16100</text>
+  <text class="mono-vermilion" x="949" y="608" text-anchor="middle">Still Isolated</text>
+
+  <line class="arrow-green" x1="822" y1="530" x2="880" y2="520"/>
+  <line class="arrow-vermilion" x1="822" y1="546" x2="880" y2="584"/>
+
+  <text class="mono" x="732" y="638">Heal(primaryAddr)</text>
+  <text class="sub" x="732" y="657">• Client → primary partition clears</text>
+  <text class="sub" x="732" y="674">• Primary returns "primary-agent"</text>
+  <text class="sub" x="732" y="691">• Witness stays isolated &amp; times out</text>
 </svg>
