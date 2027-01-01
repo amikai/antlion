@@ -16,21 +16,21 @@ when supplying the jar locally. The FizzBee checker verifies and downloads pinne
 archives from `FIZZBEE_ARCHIVE` and `FIZZBEE_MBT_ARCHIVE`.
 
 ```sh
+go test -count=1 -vet=all ./.agents/verification
 go run ./.agents/skills/wiretest-synchronization/scripts/check.go --thorough --strict-drift
 go run ./.agents/skills/wiretest-fizzbee-mbt/scripts/check.go --thorough --strict-drift --check-scaffold
 go run ./.agents/skills/netconftest-session-protocol/scripts/check.go --thorough --strict-drift
 go run ./.agents/skills/waitfor-notification/scripts/check.go --thorough --strict-drift
 go test -count=1 -race -vet=all ./wiretest ./netconftest
-go test -tags=tlareplay -race -vet=all -count=1 -v -run '^TestTLAReplay$' ./netconftest
-go test -count=1 -v -timeout=15m ./.agents/verification
-go test -count=1 -v ./.agents/verification -run 'TestMutations/wiretest/notify-close$'
+go test -tags=tlareplay -race -vet=all -count=1 -v ./netconftest
+go test -tags=mutation -count=1 -v -timeout=15m ./.agents/verification
+go test -tags=mutation -count=1 -v ./.agents/verification -run '^TestMutations/wiretest/notify-close$'
+go test -tags=mutation -count=1 -v ./.agents/verification -run '^TestFizzBeeMBTDetectsMutations/cancel-port-leak$'
+go test -tags=mutation -count=1 -v ./.agents/verification -run '^TestFizzBeeModelDetectsInvariantViolation$'
+go test -tags=mutation -count=1 -v ./.agents/verification -run '^TestReplayDetectsMissingRollback$'
 ```
 
-The hidden test package needs an explicit path. Pull requests run the thorough
-checks, replay the NETCONF traces and validate the matrix. The weekly and manual workflow runs the mutation suite.
-Each sweep copies the package and checker to a temporary directory, checks a clean
-baseline with strict digests, then builds each mutant separately. It uses the fast
-configuration with one TLC worker. Only the mutated copies run without strict digests.
+The hidden test package needs an explicit path. Ordinary `go test ./.agents/verification` runs the fast matrix, skill-wiring, and `--drift-only` package AST checks without Java. The `mutation` build tag enables [mutations_test.go](mutations_test.go), which copies the package and checker to a temporary directory, checks a clean baseline with strict digests, and builds each mutant separately. Pull requests run the fast `.agents/verification` check, the thorough model sweeps, and NETCONF trace replay. The weekly and manual workflow runs `-tags=mutation`. When targeting a single mutant with `-run`, confirm the output logs `DETECTED`, `AST REJECTED`, `TEMPORAL COUNTEREXAMPLE`, `MBT MISMATCH`, `MODEL VIOLATION`, or `REPLAY MISMATCH`, because `go test -run` exits 0 when no test matches. Each TLA+ mutant must flip only its target fact and fail its target property across both registration or write paths and teardown or `Close` paths.
 
 - `DETECTED` requires a changed fact and a TLC trace for the expected property.
 - `SURVIVED` means the checker accepted the mutant. Stale edit sites, build errors,

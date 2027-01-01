@@ -1,17 +1,17 @@
 ---
 name: wiretest-synchronization
-description: Formally verifies wiretest's three-layer architecture (wiretest/internal/core, wiretest/internal/streamctl, wiretest Layer 1A switch, and wiretest fault-wrapper teardown) with TLA+ and TLC across lock ordering, lazy scheduling, timer preemption, partition isolation, bounded TCP accept backlog, host crash/pause semantics, shared endpoint gate synchronization, wrapper teardown, and testing/synctest progress. Run whenever editing or reviewing covered files under wiretest/internal/core/, wiretest/internal/streamctl/gate.go, or wiretest/{fault,fault_conn,fault_packet,host,net,net_dial,net_listener,net_packet,net_topology,packet,pipe}.go.
+description: Formally verifies wiretest's three-layer architecture (wiretest/internal/core, wiretest/internal/streamctl, wiretest Layer 1A switch, and wiretest fault-wrapper teardown) with TLA+ and TLC across lock ordering, lazy scheduling, timer preemption, partition isolation, bounded TCP accept backlog, host crash/pause semantics, shared endpoint gate synchronization, wrapper teardown, and testing/synctest progress. Run whenever editing or reviewing synchronization, scheduling, TCP dial queue, host lifecycle, gate, or fault-teardown code under wiretest/.
 ---
 
 # Wiretest three-layer synchronization, scheduler, teardown, dial queue, and gate verification
 
 This skill checks the concurrent synchronization, virtual-clock packet scheduling, underlying connection teardown, multi-dial queueing, and shared endpoint gate protocols of `wiretest` with TLA+ and `TLC` `v1.7.4`. It runs five models — `WiretestSync.tla`, `WiretestScheduler.tla`, `WiretestFaultTeardown.tla`, `WiretestDialQueue.tla`, and `StreamctlGate.tla` — over 61 synchronization facts extracted directly from the Go AST across the three verification layers (`S13`, `D5`, `D7`, `D13`, `D14`, `D15`).
 
-Layer 1B policy and trace files (`wiretest/policy.go`, `wiretest/trace.go`) are intentionally **outside** `coveredFiles` pinned SHA-256 digests (`D5`).
+Layer 1B policy and trace code (`wiretest/policy.go`, `wiretest/trace.go`, `wiretest/types.go`, `wiretest/fault_listener.go`) is intentionally **outside** `coveredScopes` pinned AST digests (`D5`).
 
 ## Coverage and sync record
 
-Pinned LF-normalized SHA-256 digests live solely in `scripts/check.go` (`coveredFiles`), enforced in CI with `--strict-drift`. Advance them only after all five models match the updated Go critical sections and pass `--thorough`. When covered files change without a recheck, run `/maintain-formal-verification-skill`.
+Pinned comment-stripped, declaration-sorted package AST SHA-256 digests live solely in `scripts/check.go` (`coveredScopes`), enforced in `go test ./.agents/verification` via `--drift-only` and in CI with `--strict-drift`. Comment edits and intra-scope declaration moves between files do not alter digests. Advance them only after all five models match the updated Go critical sections and pass `--thorough`. When covered code changes without a recheck, run `/maintain-formal-verification-skill`.
 
 - **Layer 0 Core (`wiretest/internal/core/`):**
   - `notify.go`: `NotifyChan`, `WaitDeadline`, `WaitDeadline7`.
