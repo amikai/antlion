@@ -42,38 +42,55 @@ var unixGOOS = map[string]bool{
 	"solaris":   true,
 }
 
+var knownOS = map[string]bool{
+	"aix":       true,
+	"android":   true,
+	"darwin":    true,
+	"dragonfly": true,
+	"freebsd":   true,
+	"hurd":      true,
+	"illumos":   true,
+	"ios":       true,
+	"js":        true,
+	"linux":     true,
+	"nacl":      true,
+	"netbsd":    true,
+	"openbsd":   true,
+	"plan9":     true,
+	"solaris":   true,
+	"wasip1":    true,
+	"windows":   true,
+	"zos":       true,
+}
+
+var knownArch = map[string]bool{
+	"386":         true,
+	"amd64":       true,
+	"amd64p32":    true,
+	"arm":         true,
+	"armbe":       true,
+	"arm64":       true,
+	"arm64be":     true,
+	"loong64":     true,
+	"mips":        true,
+	"mipsle":      true,
+	"mips64":      true,
+	"mips64le":    true,
+	"mips64p32":   true,
+	"mips64p32le": true,
+	"ppc":         true,
+	"ppc64":       true,
+	"ppc64le":     true,
+	"riscv":       true,
+	"riscv64":     true,
+	"s390":        true,
+	"s390x":       true,
+	"sparc":       true,
+	"sparc64":     true,
+	"wasm":        true,
+}
+
 var standardTags = map[string]bool{
-	"aix":              true,
-	"android":          true,
-	"darwin":           true,
-	"dragonfly":        true,
-	"freebsd":          true,
-	"hurd":             true,
-	"illumos":          true,
-	"ios":              true,
-	"js":               true,
-	"linux":            true,
-	"netbsd":           true,
-	"openbsd":          true,
-	"plan9":            true,
-	"solaris":          true,
-	"wasip1":           true,
-	"windows":          true,
-	"zos":              true,
-	"386":              true,
-	"amd64":            true,
-	"arm":              true,
-	"arm64":            true,
-	"loong64":          true,
-	"mips":             true,
-	"mips64":           true,
-	"mips64le":         true,
-	"mipsle":           true,
-	"ppc64":            true,
-	"ppc64le":          true,
-	"riscv64":          true,
-	"s390x":            true,
-	"wasm":             true,
 	"unix":             true,
 	"cgo":              true,
 	"race":             true,
@@ -233,7 +250,7 @@ func currentBuildEnv() buildEnv {
 }
 
 func isStandardTag(tag string) bool {
-	return standardTags[tag] || strings.HasPrefix(tag, "go1.")
+	return standardTags[tag] || knownOS[tag] || knownArch[tag] || strings.HasPrefix(tag, "go1.")
 }
 
 func discoverModules(repoRoot string, env buildEnv) ([]moduleTarget, error) {
@@ -315,29 +332,8 @@ func detectCustomTags(modDir string, env buildEnv) ([]string, error) {
 			}
 		}
 
-		candidates := filterNonIgnored(nonTest)
-		if len(candidates) == 0 {
-			candidates = filterNonIgnored(testOnly)
-		}
-		if len(candidates) == 0 {
-			return nil
-		}
-
-		for _, ci := range candidates {
-			if !ci.hasExpr || ci.expr.Eval(func(tag string) bool { return env.stdTrue[tag] }) {
-				return nil
-			}
-		}
-
-		for _, ci := range candidates {
-			tags, ok := satisfyCustomTags(ci.expr, env)
-			if !ok {
-				continue
-			}
-			for _, tag := range tags {
-				tagSet[tag] = true
-			}
-		}
+		collectGroupTags(filterNonIgnored(nonTest), env, tagSet)
+		collectGroupTags(filterNonIgnored(testOnly), env, tagSet)
 		return nil
 	})
 	if err != nil {
@@ -357,6 +353,26 @@ func detectCustomTags(modDir string, env buildEnv) ([]string, error) {
 type constraintInfo struct {
 	expr    constraint.Expr
 	hasExpr bool
+}
+
+func collectGroupTags(candidates []constraintInfo, env buildEnv, tagSet map[string]bool) {
+	if len(candidates) == 0 {
+		return
+	}
+	for _, ci := range candidates {
+		if !ci.hasExpr || ci.expr.Eval(func(tag string) bool { return env.stdTrue[tag] }) {
+			return
+		}
+	}
+	for _, ci := range candidates {
+		tags, ok := satisfyCustomTags(ci.expr, env)
+		if !ok {
+			continue
+		}
+		for _, tag := range tags {
+			tagSet[tag] = true
+		}
+	}
 }
 
 func filterNonIgnored(files []constraintInfo) []constraintInfo {
@@ -413,17 +429,62 @@ func parseFileConstraint(path string) (constraint.Expr, bool, error) {
 			}
 		}
 	}
+	var (
+		explicit    constraint.Expr
+		hasExplicit bool
+	)
 	if hasGo {
-		return goBuild, true, nil
+		explicit = goBuild
+		hasExplicit = true
+	} else if len(plus) > 0 {
+		combined := plus[0]
+		for _, next := range plus[1:] {
+			combined = &constraint.AndExpr{X: combined, Y: next}
+		}
+		explicit = combined
+		hasExplicit = true
 	}
-	if len(plus) == 0 {
+	if hasExplicit && isIgnoreExpr(explicit) {
+		return explicit, true, nil
+	}
+
+	implicit, hasImplicit := filenameConstraint(path)
+	switch {
+	case hasExplicit && hasImplicit:
+		return &constraint.AndExpr{X: explicit, Y: implicit}, true, nil
+	case hasExplicit:
+		return explicit, true, nil
+	case hasImplicit:
+		return implicit, true, nil
+	default:
 		return nil, false, nil
 	}
-	combined := plus[0]
-	for _, next := range plus[1:] {
-		combined = &constraint.AndExpr{X: combined, Y: next}
+}
+
+func filenameConstraint(path string) (constraint.Expr, bool) {
+	base := filepath.Base(path)
+	stem, _, _ := strings.Cut(base, ".")
+	i := strings.Index(stem, "_")
+	if i < 0 {
+		return nil, false
 	}
-	return combined, true, nil
+	stem = stem[i:]
+
+	l := strings.Split(stem, "_")
+	if n := len(l); n > 0 && l[n-1] == "test" {
+		l = l[:n-1]
+	}
+	n := len(l)
+	if n >= 2 && knownOS[l[n-2]] && knownArch[l[n-1]] {
+		return &constraint.AndExpr{
+			X: &constraint.TagExpr{Tag: l[n-2]},
+			Y: &constraint.TagExpr{Tag: l[n-1]},
+		}, true
+	}
+	if n >= 1 && (knownOS[l[n-1]] || knownArch[l[n-1]]) {
+		return &constraint.TagExpr{Tag: l[n-1]}, true
+	}
+	return nil, false
 }
 
 func satisfyCustomTags(expr constraint.Expr, env buildEnv) ([]string, bool) {
@@ -512,7 +573,15 @@ func checkModule(ctx context.Context, mod moduleTarget, cfg config) moduleResult
 		testArgs = append(testArgs, "-tags="+strings.Join(mod.tags, ","))
 	}
 	if cfg.compileOnly {
-		testArgs = append(testArgs, "-run=^$", "-vet=all", "./...")
+		outDir, err := os.MkdirTemp("", "antlion-upstreamcheck-*")
+		if err != nil {
+			return moduleResult{
+				target: mod,
+				err:    fmt.Errorf("create temp dir for test binaries: %w", err),
+			}
+		}
+		defer os.RemoveAll(outDir)
+		testArgs = append(testArgs, "-c", "-vet=all", "-o", outDir+string(filepath.Separator), "./...")
 	} else {
 		testArgs = append(testArgs, "-vet=all", "-count=1", "./...")
 	}
