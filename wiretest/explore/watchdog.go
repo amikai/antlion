@@ -17,6 +17,7 @@ type stallNotification struct {
 
 type watchdog struct {
 	timeout       time.Duration
+	poll          time.Duration
 	globalOnStall []func()
 
 	mu          lock.Mutex
@@ -33,8 +34,10 @@ type watchdog struct {
 }
 
 func newWatchdog(timeout time.Duration, globalOnStall []func()) *watchdog {
+	poll := min(max(timeout/4, time.Millisecond), 25*time.Millisecond)
 	return &watchdog{
 		timeout:       timeout,
+		poll:          poll,
 		globalOnStall: slices.Clone(globalOnStall),
 	}
 }
@@ -55,7 +58,7 @@ func (w *watchdog) arm(runIdx int, iter *iterState) {
 	w.lastSeq = seq
 	w.lastAdvance = now
 	w.inFlight++
-	w.timer = time.AfterFunc(w.timeout, func() { w.check(gen, iter) })
+	w.timer = time.AfterFunc(min(w.poll, w.timeout), func() { w.check(gen, iter) })
 	w.mu.Unlock()
 }
 
@@ -119,13 +122,13 @@ func (w *watchdog) check(gen uint64, iter *iterState) {
 	if seq != w.lastSeq {
 		w.lastSeq = seq
 		w.lastAdvance = now
-		w.timer = time.AfterFunc(w.timeout, func() { w.check(gen, iter) })
+		w.timer = time.AfterFunc(min(w.poll, w.timeout), func() { w.check(gen, iter) })
 		w.mu.Unlock()
 		return
 	}
 	elapsed := now.Sub(w.lastAdvance)
 	if elapsed < w.timeout {
-		w.timer = time.AfterFunc(max(w.timeout-elapsed, time.Millisecond), func() { w.check(gen, iter) })
+		w.timer = time.AfterFunc(max(min(w.poll, w.timeout-elapsed), time.Millisecond), func() { w.check(gen, iter) })
 		w.mu.Unlock()
 		return
 	}

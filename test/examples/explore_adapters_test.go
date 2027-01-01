@@ -56,14 +56,20 @@ func deepConcurrentQuorumScenario(x *explore.T) {
 	}
 }
 
-// Adapter 1: pgregory.net/rapid Choice-Tape Chooser.
+// Adapter 1: pgregory.net/rapid Choice-Tape Chooser (pre-draws decisions on
+// the main goroutine so rapid's overrun panic during shrinking cannot fire on
+// worker goroutines).
 func rapidChooser(rt *rapid.T) explore.Chooser {
+	choices := rapid.SliceOfN(rapid.IntRange(0, 4), 0, 12).Draw(rt, "faults")
+	i := 0
 	return func(cp explore.ChoicePoint) string {
-		idx := rapid.IntRange(0, len(cp.Actions)).Draw(rt, cp.Site)
-		if idx == 0 {
+		if i >= len(choices) || choices[i] == 0 {
+			i++
 			return ""
 		}
-		return cp.Actions[idx-1]
+		pick := cp.Actions[(choices[i]-1)%len(cp.Actions)]
+		i++
+		return pick
 	}
 }
 
@@ -132,45 +138,43 @@ func (s *goptunaStrategy) Observe(out explore.Outcome) {
 
 // Adapter 4: github.com/alextanhongpin/go-bandit UCB1 Strategy.
 type banditStrategy struct {
-	maxFaults int
-	steps     []explore.Step
-	counts    []int
-	rewards   []float64
-	lastArms  []int
-	seenSig   map[string]bool
+	maxFaults        int
+	steps            []explore.Step
+	counts, lastArms []int
+	rewards          []float64
+	seenSig          map[string]bool
 }
 
 func (s *banditStrategy) Next() (explore.Attempt, bool) {
-	s.lastArms = nil
-	if len(s.steps) == 0 {
+	if s.lastArms = nil; len(s.steps) == 0 || s.maxFaults == 0 {
 		return explore.Attempt{}, true
 	}
 	c, r, chosen := slices.Clone(s.counts), slices.Clone(s.rewards), make([]explore.Step, 0, s.maxFaults)
-	for range min(len(s.steps), s.maxFaults) {
+	for i := 0; i < len(s.steps) && len(chosen) < s.maxFaults; i++ {
 		ucb, _ := bandit.NewUCB(c, r)
 		arm := ucb.SelectArm(0)
 		c[arm], r[arm] = 1<<30, -1e9
-		s.lastArms, chosen = append(s.lastArms, arm), append(chosen, s.steps[arm])
+		if st := s.steps[arm]; !slices.ContainsFunc(chosen, func(x explore.Step) bool { return x.Site == st.Site && x.At == st.At }) {
+			s.lastArms, chosen = append(s.lastArms, arm), append(chosen, st)
+		}
 	}
 	return explore.Attempt{Plan: explore.MustPlan(chosen...)}, true
 }
 
 func (s *banditStrategy) Observe(out explore.Outcome) {
-	var sig strings.Builder
+	sig, reward := "", float64(len(out.ReachedGoals))
 	for _, pt := range out.Observed {
-		fmt.Fprintf(&sig, "%s@%d=%s;", pt.Site, pt.At, pt.Action)
+		sig += fmt.Sprintf("%s@%d=%s;", pt.Site, pt.At, pt.Action)
 		for _, act := range pt.Actions {
 			if st := (explore.Step{Site: pt.Site, At: pt.At, Action: act}); !slices.Contains(s.steps, st) {
 				s.steps, s.counts, s.rewards = append(s.steps, st), append(s.counts, 0), append(s.rewards, 0)
 			}
 		}
 	}
-	reward := float64(len(out.ReachedGoals))
 	if out.Failed {
 		reward = 10
-	} else if !s.seenSig[sig.String()] {
-		s.seenSig[sig.String()] = true
-		reward++
+	} else if !s.seenSig[sig] {
+		s.seenSig[sig], reward = true, reward+1
 	}
 	ucb, _ := bandit.NewUCB(s.counts, s.rewards)
 	for _, arm := range s.lastArms {

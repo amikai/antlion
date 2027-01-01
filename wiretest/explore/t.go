@@ -608,7 +608,16 @@ func (g *hostStateGuard) ensureArtifactDir(iter *iterState, checkRetired bool) (
 		}
 	}
 
-	sub := filepath.Join(base, fmt.Sprintf("run-%d", iter.runIdx))
+	if g.usedRunDirs == nil {
+		g.usedRunDirs = make(map[int]int)
+	}
+	dupCount := g.usedRunDirs[iter.runIdx]
+	g.usedRunDirs[iter.runIdx] = dupCount + 1
+	name := fmt.Sprintf("run-%d", iter.runIdx)
+	if dupCount > 0 {
+		name = fmt.Sprintf("run-%d-%d", iter.runIdx, dupCount)
+	}
+	sub := filepath.Join(base, name)
 	if mkErr := os.MkdirAll(sub, 0o755); mkErr != nil {
 		return "", isTemp, false, mkErr
 	}

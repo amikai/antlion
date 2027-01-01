@@ -134,6 +134,30 @@ func TestWatchdogDetectsUnbubbledChanAndSyncMutexStallsCleanly(t *testing.T) {
 		}, explore.WithStallTimeout(40*time.Millisecond))
 	})
 
+	t.Run("stall_fires_near_timeout_not_2x", func(t *testing.T) {
+		unblock := make(chan struct{})
+		var closeOnce sync.Once
+		start := time.Now()
+		_, err := explore.Check(t, func(x *explore.T) {
+			if x.Fault("op:stall-timing") {
+				<-unblock
+			}
+		},
+			explore.WithStallTimeout(30*time.Millisecond),
+			explore.WithOnStall(func() {
+				closeOnce.Do(func() { close(unblock) })
+			}),
+		)
+		elapsed := time.Since(start)
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 || expErr.Failures[0].Kind != explore.FailureStall {
+			t.Fatalf("err = %v, want FailureStall", err)
+		}
+		if elapsed >= 55*time.Millisecond {
+			t.Fatalf("stall timeout took %s, want < 55ms for 30ms timeout", elapsed)
+		}
+	})
+
 	if leaked := leaktest.Check(base); leaked != "" {
 		t.Fatalf("leaked goroutines after watchdog tests:\n%s", leaked)
 	}

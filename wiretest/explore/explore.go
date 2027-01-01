@@ -405,9 +405,7 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 		}
 		iterFailures := res.failures
 		if cfg.shrink && !res.unrecoveredStall && len(iterFailures) > 0 && iterFailures[0].Plan.Len() > 1 && isShrinkableKind(iterFailures[0].Kind) {
-			shrunk, _ := shrinkFailure(t, outerName, fn, &cfg, wd, hostGuard, iterFailures[0])
-			iterFailures = slices.Clone(iterFailures)
-			iterFailures[0] = shrunk
+			iterFailures, _ = shrinkFailure(t, outerName, fn, &cfg, wd, hostGuard, iterFailures)
 		}
 		failures = append(failures, iterFailures...)
 		if len(failures) == 0 && !res.skipped {
@@ -506,10 +504,7 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 			iterFailures := res.failures
 			shrinkStalled := false
 			if cfg.shrink && !res.unrecoveredStall && iterFailures[0].Plan.Len() > 1 && isShrinkableKind(iterFailures[0].Kind) {
-				shrunk, stalled := shrinkFailure(t, outerName, fn, &cfg, wd, hostGuard, iterFailures[0])
-				shrinkStalled = stalled
-				iterFailures = slices.Clone(iterFailures)
-				iterFailures[0] = shrunk
+				iterFailures, shrinkStalled = shrinkFailure(t, outerName, fn, &cfg, wd, hostGuard, iterFailures)
 			}
 			failures = append(failures, iterFailures...)
 			if res.unrecoveredStall || shrinkStalled || !cfg.keepGoing || (cfg.maxFailures > 0 && failedPlans >= cfg.maxFailures) {
@@ -662,6 +657,7 @@ type hostStateGuard struct {
 	outerT       testing.TB
 	checkedOnce  bool
 	artifactBase string
+	usedRunDirs  map[int]int
 }
 
 func (g *hostStateGuard) ensureParallelAllowedLocked() {

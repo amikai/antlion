@@ -51,6 +51,19 @@ func TestChooserAndTBGuardsPanic(t *testing.T) {
 			return "pass"
 		}))
 	})
+	mustPanic(t, "Chooser invalid action swallowed by child recover", func() {
+		_, _ = explore.Check(t, func(x *explore.T) {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer func() { _ = recover() }()
+				_ = x.Point("op:child", "fail")
+			}()
+			<-done
+		}, explore.WithChooser(func(explore.ChoicePoint) string {
+			return "bogus"
+		}))
+	})
 }
 
 func TestChooserShortCircuitsBudgetAndPerSite(t *testing.T) {
@@ -132,6 +145,27 @@ func TestChooserShortCircuitsBudgetAndPerSite(t *testing.T) {
 		}
 		if !rep.PerSiteCapped {
 			t.Fatal("expected PerSiteCapped=true")
+		}
+	})
+
+	t.Run("max_per_site_and_budget_full_does_not_set_capped", func(t *testing.T) {
+		var calls int
+		rep, err := explore.Check(t, func(x *explore.T) {
+			for range 3 {
+				_ = x.Fault("op:poll")
+			}
+		}, explore.WithMaxFaults(2), explore.WithMaxPerSite(2), explore.WithChooser(func(explore.ChoicePoint) string {
+			calls++
+			return "fault"
+		}))
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if calls != 2 {
+			t.Fatalf("calls = %d, want 2", calls)
+		}
+		if rep.PerSiteCapped {
+			t.Fatal("expected PerSiteCapped=false when budget is already full at cap site")
 		}
 	})
 }

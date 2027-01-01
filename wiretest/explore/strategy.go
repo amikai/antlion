@@ -10,24 +10,38 @@ import (
 // When Chooser is non-nil, the iteration runs dynamically and reconstructs Plan
 // from committed injections. Otherwise it executes static Plan.
 type Attempt struct {
-	Plan    Plan
+	// Plan is the static fault plan executed when Chooser is nil.
+	Plan Plan
+	// Chooser dynamically chooses fault actions when non-nil.
 	Chooser Chooser
 }
 
 // Outcome summarizes one completed iteration for a [Strategy].
 type Outcome struct {
-	RunIndex         int
-	Plan             Plan
-	Skipped          bool
-	Failed           bool
-	Failures         []Failure
+	// RunIndex is the 0-based iteration index.
+	RunIndex int
+	// Plan is the executed static Plan or the Plan reconstructed from dynamic injections.
+	Plan Plan
+	// Skipped reports whether the iteration was skipped via T.Skip, T.Skipf, or T.SkipNow.
+	Skipped bool
+	// Failed reports whether the iteration recorded one or more failures.
+	Failed bool
+	// Failures lists every failure recorded during the iteration.
+	Failures []Failure
+	// UnrecoveredStall reports whether a stalled iteration failed to exit within the grace window.
 	UnrecoveredStall bool
-	AllTargetsFired  bool // static Plan mode: all scheduled steps fired; Chooser mode: true
-	FaultPoints      uint64
-	PerSiteCapped    bool
-	Observed         []ObservedPoint
-	Trace            []PointEvent
-	ReachedGoals     []string // Sometimes/Goal names hit on a passing, non-skipped run
+	// AllTargetsFired reports whether every scheduled step fired in static Plan mode (always true in Chooser mode).
+	AllTargetsFired bool
+	// FaultPoints is the total number of fault decision points visited in the iteration.
+	FaultPoints uint64
+	// PerSiteCapped reports whether MaxPerSite omitted at least one site occurrence.
+	PerSiteCapped bool
+	// Observed lists decision points visited within MaxPerSite in evaluation order.
+	Observed []ObservedPoint
+	// Trace lists recent pass and injected fault points for the iteration.
+	Trace []PointEvent
+	// ReachedGoals lists Sometimes or Goal names satisfied on a passing, non-skipped run.
+	ReachedGoals []string
 }
 
 // Strategy drives multi-iteration exploration in [Run] and [Check].
@@ -144,9 +158,10 @@ func isShrinkableKind(kind FailureKind) bool {
 	}
 }
 
-// shrinkFailure performs ddmin delta-debugging on orig.Plan to produce a
-// 1-minimal reproducing plan of the same FailureKind. It returns true as its
-// second value if any shrink attempt encountered an unrecovered stall.
+// shrinkFailure performs ddmin delta-debugging on origFailures[0].Plan to
+// produce a 1-minimal reproducing failure set of the same FailureKind. It
+// returns true as its second value if any shrink attempt encountered an
+// unrecovered stall.
 func shrinkFailure(
 	outerT testing.TB,
 	outerName string,
@@ -154,11 +169,12 @@ func shrinkFailure(
 	cfg *config,
 	wd *watchdog,
 	hostGuard *hostStateGuard,
-	orig Failure,
-) (Failure, bool) {
+	origFailures []Failure,
+) ([]Failure, bool) {
+	orig := origFailures[0]
 	steps := orig.Plan.Steps()
 	if len(steps) <= 1 || !isShrinkableKind(orig.Kind) {
-		return orig, false
+		return origFailures, false
 	}
 
 	shrinkST := newSometimesTable()
@@ -168,7 +184,7 @@ func shrinkFailure(
 
 	maxRuns := max(64, 4*len(steps)*len(steps))
 	runs := 0
-	best := orig
+	best := origFailures
 	n := 2
 
 	const (
@@ -178,20 +194,30 @@ func shrinkFailure(
 		candStall
 	)
 
-	tryCandidate := func(candSteps []Step) (Failure, int) {
+	tryCandidate := func(candSteps []Step) ([]Failure, int) {
 		if runs >= maxRuns {
-			return Failure{}, candBudget
+			return nil, candBudget
 		}
 		runs++
 		candPlan := Plan{steps: slices.Clone(candSteps)}
-		res := executeIteration(outerT, outerName, fn, best.RunIndex, candPlan, nil, false, cfg, shrinkST, wd, hostGuard)
+		res := executeIteration(outerT, outerName, fn, best[0].RunIndex, candPlan, nil, false, cfg, shrinkST, wd, hostGuard)
 		if res.unrecoveredStall {
-			return Failure{}, candStall
+			return nil, candStall
 		}
 		if len(res.failures) > 0 && res.failures[0].Kind == orig.Kind {
-			return res.failures[0], candAccept
+			return res.failures, candAccept
 		}
-		return Failure{}, candReject
+		return nil, candReject
+	}
+
+	// Check the 0-fault baseline first so bugs that need no faults shrink to "none".
+	switch f, status := tryCandidate(nil); status {
+	case candAccept:
+		return f, false
+	case candStall:
+		return best, true
+	case candBudget:
+		return best, false
 	}
 
 	type span struct{ start, end int }

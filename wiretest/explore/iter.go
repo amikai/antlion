@@ -27,10 +27,14 @@ type envRestore struct {
 
 // ObservedPoint records one fault decision point visited within MaxPerSite.
 type ObservedPoint struct {
-	Site    string
-	At      uint64
+	// Site is the fault site identifier.
+	Site string
+	// At is the 1-based occurrence count of Site within the iteration.
+	At uint64
+	// Actions lists the candidate fault actions evaluated at this point.
 	Actions []string
-	Action  string // "" on pass, or the committed injected action
+	// Action is "" on pass, or the committed injected fault action.
+	Action string
 }
 
 type iterState struct {
@@ -75,6 +79,7 @@ type iterState struct {
 	stagedTrue     map[string]int
 	startTime      time.Time
 	progressSeq    atomic.Uint64
+	contractPanic  atomic.Pointer[string]
 	stallCh        chan stallNotification
 	failed         atomic.Bool
 	skipped        atomic.Bool
@@ -136,9 +141,9 @@ func (s *iterState) decideChooser(
 	cappedBySite := s.maxPerSite > 0 && target.at > s.maxPerSite
 	budgetFull := s.maxFaults == 0 || len(s.fired)+s.pendingFaults >= s.maxFaults
 	if cappedBySite || budgetFull {
-		if cappedBySite {
+		if cappedBySite && !budgetFull {
 			s.perSiteCapped = true
-		} else {
+		} else if !cappedBySite {
 			s.recordObservedLocked(target, actions, "", false)
 		}
 		if recordPass {
@@ -157,11 +162,11 @@ func (s *iterState) decideChooser(
 	chosen = s.chooser(cp)
 	s.mu.Lock()
 	if chosen != "" && !slices.Contains(actions, chosen) {
+		msg := fmt.Sprintf("explore: Chooser returned invalid action %q for site %s@%d (valid actions: %s)",
+			chosen, target.site, target.at, strings.Join(actions, ", "))
+		s.contractPanic.CompareAndSwap(nil, &msg)
 		s.mu.Unlock()
-		panic(chooserContractPanic{
-			msg: fmt.Sprintf("explore: Chooser returned invalid action %q for site %s@%d (valid actions: %s)",
-				chosen, target.site, target.at, strings.Join(actions, ", ")),
-		})
+		panic(chooserContractPanic{msg: msg})
 	}
 	return chosen, false
 }
@@ -386,7 +391,6 @@ func executeIteration(
 	var runnerPanic any
 	var runnerStack string
 	var deadlockStacks string
-	var contractPanic atomic.Pointer[string]
 
 	runBody := func(tb testing.TB, parentCtx context.Context) {
 		if chooser != nil {
@@ -422,7 +426,7 @@ func executeIteration(
 				if r := recover(); r != nil {
 					if cp, ok := r.(chooserContractPanic); ok {
 						msg := cp.msg
-						contractPanic.Store(&msg)
+						iter.contractPanic.CompareAndSwap(nil, &msg)
 						return
 					}
 					frame := x.caller(false)
@@ -547,7 +551,7 @@ func executeIteration(
 	}
 
 	iter.finishHostState(hostGuard)
-	if msg := contractPanic.Load(); msg != nil {
+	if msg := iter.contractPanic.Load(); msg != nil {
 		panic(*msg)
 	}
 	return collectIterResult(iter)

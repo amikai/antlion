@@ -2,6 +2,8 @@ package explore_test
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -353,6 +355,63 @@ func TestWithShrinkMinimizesPlanAndRespectsGuards(t *testing.T) {
 			cleanupAll()
 			<-resCh
 			t.Fatal("Check hung after unrecovered shrink stall")
+		}
+	})
+
+	t.Run("artifact_dirs_are_distinct_and_clean_across_shrink_candidates", func(t *testing.T) {
+		seen := make(map[string]bool)
+		_, err := explore.Check(t, func(x *explore.T) {
+			dir := x.ArtifactDir()
+			if seen[dir] {
+				x.Fatalf("reused ArtifactDir %q across shrink candidates", dir)
+			}
+			seen[dir] = true
+			marker := filepath.Join(dir, "marker.txt")
+			if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+				x.Fatalf("ArtifactDir %q already contains marker.txt: %v", dir, statErr)
+			}
+			if writeErr := os.WriteFile(marker, []byte("x"), 0o644); writeErr != nil {
+				x.Fatalf("WriteFile: %v", writeErr)
+			}
+			a := x.Fault("op:a")
+			b := x.Fault("op:b")
+			c := x.Fault("op:c")
+			if a && b && c {
+				x.Fatal("triple bug")
+			}
+		},
+			explore.WithMaxFaults(3),
+			explore.WithChooser(func(cp explore.ChoicePoint) string { return cp.Actions[0] }),
+			explore.WithShrink(),
+		)
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 {
+			t.Fatalf("err = %v, want 1 Failure", err)
+		}
+		if len(seen) < 3 {
+			t.Fatalf("distinct ArtifactDirs = %d, want >= 3", len(seen))
+		}
+	})
+
+	t.Run("baseline_reproducible_bug_shrinks_to_none", func(t *testing.T) {
+		_, err := explore.Check(t, func(x *explore.T) {
+			_ = x.Fault("op:a")
+			_ = x.Fault("op:b")
+			x.Error("first")
+			x.Error("second")
+		},
+			explore.WithMaxFaults(2),
+			explore.WithChooser(func(cp explore.ChoicePoint) string { return cp.Actions[0] }),
+			explore.WithShrink(),
+		)
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) != 2 {
+			t.Fatalf("err = %v, want 2 Failures", err)
+		}
+		for i, f := range expErr.Failures {
+			if got := f.Plan.String(); got != "none" {
+				t.Fatalf("failure[%d].Plan = %q, want none", i, got)
+			}
 		}
 	})
 
