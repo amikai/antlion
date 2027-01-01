@@ -13,7 +13,7 @@
 
 <p align="center">
   <strong>Test multi-hour network outages, timeouts, and retries in milliseconds with Go's <code>testing/synctest</code>.</strong><br>
-  Zero-dependency virtual networking and fault injection (<a href="./wiretest"><code>wiretest</code></a>), plus 11 <code>httptest</code>-style protocol test doubles. Verified against 113 Go repositories — <a href="#bugs-found-in-real-go-clients">314 bugs found</a> (175 reported, 22 fixed upstream).
+  Zero-dependency virtual networking and fault injection (<a href="./wiretest"><code>wiretest</code></a>), plus 11 <code>httptest</code>-style protocol test doubles. Verified against 113 Go repositories — <a href="#bugs-found-in-real-go-clients">314 bugs found</a> (172 upstream issues/PRs, 26 fixed).
 </p>
 
 **Why `antlion`?** An antlion larva digs a funnel in dry sand and waits quietly at the bottom for prey to slip down. The logo pairs its pincers with an hourglass: `wiretest` turns Go's `testing/synctest` clock into a deterministic hourglass that skips idle waits in milliseconds, while repeatable faults pull client bugs to the bottom.
@@ -41,16 +41,17 @@ go get github.com/amikai/antlion@latest
 
 ## Bugs found in real Go clients
 
-Testing third-party Go clients against their documented timeout, cancellation, retry, and recovery contracts using `wiretest` and the protocol doubles has turned up **314 bugs across 113 Go repositories** (175 upstream issues/PRs, 22 fixed). Every case is tracked in [`BUGS_FOUND.txt`](./BUGS_FOUND.txt) with regression tests in [`test/upstream`](./test/upstream) (open bugs stay skipped unless `ANTLION_UPSTREAM_BUGS=1` is set).
+Testing third-party Go clients against their documented timeout, cancellation, retry, and recovery contracts using `wiretest` and the protocol doubles has turned up **314 bugs across 113 Go repositories** (172 upstream issues/PRs, 26 fixed). Every case is tracked in [`BUGS_FOUND.txt`](./BUGS_FOUND.txt) with regression tests in [`test/upstream`](./test/upstream) (open bugs stay skipped unless `ANTLION_UPSTREAM_BUGS=1` is set).
 
-Representative examples:
+Representative fixed examples:
 
 | Project | Issue | Failure caught | Package | Repro |
 | --- | --- | --- | --- | --- |
-| `kubernetes/client-go` | [#145409](https://github.com/kubernetes/kubernetes/issues/145409) | Partitioned leader with `ReleaseOnCancel` stops only after its lease expires, allowing two leaders at once | `wiretest` | [`clientgo_test.go`](./test/upstream/kubernetes/clientgo_test.go#L150) |
-| `hashicorp/raft` | [#779](https://github.com/hashicorp/raft/issues/779) | Follower reading a snapshot from a silent leader blocks without a deadline and cannot vote, breaking 3-node quorum | `wiretest` | [`raft_test.go`](./test/upstream/raft/raft_test.go#L135) |
-| `aws/smithy-go` | [#3727](https://github.com/aws/aws-sdk-go-v2/issues/3727) | Event stream cut by a broken connection ends without an error, making partial Bedrock, Kinesis, or S3 Select replies look complete | `wiretest` | [`bedrock_test.go`](./test/upstream/eventstream/bedrock_test.go#L46) |
-| `zmap/zgrab2` | [#811](https://github.com/zmap/zgrab2/issues/811) | `TimeoutConnection.SetDeadline` has no effect; the next `Read` or `Write` replaces the deadline | `wiretest` | [`netconn_test.go`](./test/upstream/netconn/netconn_test.go#L171) ([guide](./docs/nettest.md)) |
+| `seaweedfs/seaweedfs` | [#14992](https://github.com/seaweedfs/seaweedfs/issues/14992) | Two concurrent updates of one file ID both succeed and leave replicas permanently divergent (`Hold`/`ReleaseAll`) | `wiretest` | [`replica_test.go`](./test/upstream/seaweedfs/replica_test.go#L193) (fixed) |
+| `aws/aws-sdk-go-v2` | [#3736](https://github.com/aws/aws-sdk-go-v2/issues/3736) | One unanswered STS request blocks `CredentialsCache` refresh forever across virtual-time expiry | `wiretest` | [`sts_test.go`](./test/upstream/credentials/sts_test.go#L53) (fixed) |
+| `aws/smithy-go` | [#3727](https://github.com/aws/aws-sdk-go-v2/issues/3727) | Event stream cut by a broken connection ends without an error, making partial Bedrock, Kinesis, or S3 Select replies look complete | `wiretest` | [`bedrock_test.go`](./test/upstream/eventstream/bedrock_test.go#L46) (fixed) |
+| `fatedier/frp` | [#5810](https://github.com/fatedier/frp/issues/5810) | One server plugin call that times out leaves the proxy dead until `frpc` restarts | `wiretest` | [`frp_test.go`](./test/upstream/frp/frp_test.go#L328) (fixed) |
+| `twmb/franz-go` | [#1682](https://github.com/twmb/franz-go/issues/1682) | `GroupTransactSession` skips `OnPartitionsRevoked`/`OnPartitionsLost` after the first rebalance until the next `End` | `wiretest` | [`franzgo_test.go`](./test/upstream/kafka/franzgo_test.go#L64) (fixed) |
 | `scrapli/scrapligo` | [#266](https://github.com/scrapli/scrapligo/issues/266) | NETCONF 1.1 replies containing a `##` line truncate early and panic | `netconftest` | [`scrapligo_test.go`](./test/upstream/netconf/scrapligo_test.go#L22) (fixed) |
 
 ## Deterministic virtual network (`wiretest`)
