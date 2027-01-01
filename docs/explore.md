@@ -32,7 +32,7 @@ In [`TestExploreSNMPFailover`](../test/examples/explore_snmp_failover_test.go), 
 
 ```text
 explore: TestExploreSNMPFailover/FindsMinimalTwoFaultCounterexample failed on run 3 [assertion] (plan: udp:10.0.0.10->10.0.1.1:16100@1=drop,udp:10.0.0.10->10.0.1.2:16100@1=drop)
-  assertion failed at explore_snmp_failover_test.go:68: failover query failed (primaryRetries=0 backupRetries=0): request timeout (after 0 retries): max retries exceeded
+  assertion failed at explore_snmp_failover_test.go:70: failover query failed (primaryRetries=0 backupRetries=0): request timeout (after 0 retries): max retries exceeded
   injected faults (2/2 fired):
     [1] t=+0s udp:10.0.0.10->10.0.1.1:16100@1=drop at marshal.go:277 (github.com/gosnmp/gosnmp.(*GoSNMP).sendOneRequest)
     [2] t=+40ms udp:10.0.0.10->10.0.1.2:16100@1=drop at marshal.go:277 (github.com/gosnmp/gosnmp.(*GoSNMP).sendOneRequest)
@@ -50,11 +50,11 @@ In [`TestExploreMQTTQoS2Reconnect`](../test/examples/explore_mqtt_qos2_test.go),
 
 ```text
 explore: TestExploreMQTTQoS2Reconnect/FindsMinimalOneFaultCounterexample failed on run 4 [assertion] (plan: dial:mqtt:conn@3=reset)
-  assertion failed at explore_mqtt_qos2_test.go:91: QoS 2 publish did not complete
+  assertion failed at explore_mqtt_qos2_test.go:129: QoS 2 publish did not complete
   injected faults (1/1 fired):
     [1] t=+0s dial:mqtt:conn@3=reset at net.go:858 (net.(*Buffers).WriteTo)
   recent fault points (4 shown):
-    1. t=+0s dial:mqtt@1 -> pass (explore_mqtt_qos2_test.go:67)
+    1. t=+0s dial:mqtt@1 -> pass (explore_mqtt_qos2_test.go:85)
     2. t=+0s dial:mqtt:conn@1 -> pass (net.go:858)
     3. t=+0s dial:mqtt:conn@2 -> pass (net.go:858)
     4. t=+0s dial:mqtt:conn@3 -> reset (net.go:858) [FAULT 1]
@@ -79,7 +79,7 @@ failedOver := x.Goal("failed-over-to-backup")
 retriedPrimary := x.Goal("retried-on-primary")
 ```
 
-For `TestExploreSNMPFailover/PassesWithRetriesAndFailover` (`WithMaxFaults(2), WithMaxPerSite(2)`), the sweep passes across 7 runs (6 fault plans) with `retried=2` and `failover=4`. For `TestExploreMQTTQoS2Reconnect/PassesWithPersistentQoS2Retry` (`WithMaxFaults(1), WithMaxPerSite(4)`), it passes across 6 runs (5 fault plans) with `retried=5`. If a goal stays unreached in every passing run, `explore.Run` fails with `FailureSometimes`.
+For `TestExploreSNMPFailover/PassesWithRetriesAndFailover` (`WithMaxFaults(2), WithMaxPerSite(2)`), the sweep passes across 7 runs (6 fault plans) with `retried=2` and `failover=4`. For `TestExploreMQTTQoS2Reconnect/PassesWithPersistentQoS2Retry` (`WithMaxFaults(1), WithMaxPerSite(8)`), it passes across 9 runs (8 fault plans) with `retried=8` and `resumedPubrel=2`, exercising resets during CONNECT, PUBLISH, and PUBREL without duplicate delivery. If a goal stays unreached in every passing run, `explore.Run` fails with `FailureSometimes`.
 
 ## Inspecting `failure.pcapng` in Wireshark
 
@@ -93,7 +93,7 @@ On any failure (assertion, panic, deadlock, stall, or unfired replay step), `exp
   go -C test test -v -artifacts -run TestExploreSNMPFailover ./examples
   ```
 
-- Pass `explore.WithPCAPNG("path/to/trace.pcapng")` to write to a fixed path on failures and on replays (even when the replay passes).
+- Pass `explore.WithPCAPNG("path/to/trace.pcapng")` to write to a fixed path on failures and on replays (even when the replay passes). Relative paths resolve before scenarios run, and when multiple networks are active in one iteration, the primary capture stays at the requested path while additional captures use `-1`, `-2`, and so on (listed in `Failure.PCAPNGs` and `Report.PCAPNGs`).
 
 Open the file directly in Wireshark or inspect it with `tshark`:
 

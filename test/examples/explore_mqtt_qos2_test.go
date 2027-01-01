@@ -17,10 +17,24 @@ import (
 	"github.com/wind-c/comqtt/v2/mqtt/listeners"
 )
 
+const (
+	pinnedMQTTPublishResetPlan = "dial:mqtt:conn@3=reset"
+	pinnedMQTTPubrelResetPlan  = "dial:mqtt:conn@6=reset"
+)
+
+type mqttQoS2Phase uint8
+
+const (
+	mqttQoS2SendPublish mqttQoS2Phase = iota
+	mqttQoS2SendPubrel
+	mqttQoS2Complete
+)
+
 func TestExploreMQTTQoS2Reconnect(t *testing.T) {
 	runScenario := func(resendOnReset bool) func(x *explore.T) {
 		return func(x *explore.T) {
 			retriedPublish := x.Goal("retried-after-disconnect")
+			resumedPubrel := x.Goal("resumed-pubrel")
 
 			vnet := wiretest.NewNet(1)
 			x.Cleanup(func() { _ = vnet.Close() })
@@ -62,32 +76,56 @@ func TestExploreMQTTQoS2Reconnect(t *testing.T) {
 			)
 
 			// Publish one QoS 2 message with persistent session (3600s).
-			published := false
+			// Retain packet ID and handshake phase across reconnects so a reset
+			// after PUBREC resumes with PUBREL instead of resending PUBLISH.
+			const packetID uint16 = 1
+			phase := mqttQoS2SendPublish
+			sentPublish := false
 			for attempt := range 4 {
 				conn, err := dial(x.Context(), "tcp", "10.0.0.1:1883")
 				if err != nil {
 					continue
 				}
-				if err := mqttTryConnectV5(conn, "publisher", 3600); err != nil {
+				sessionPresent, err := mqttTryConnectV5(conn, "publisher", 3600)
+				if err != nil {
 					_ = conn.Close()
 					continue
 				}
-				err = mqttPublishQoS2(conn, "home", "alarm", 1, attempt > 0 && resendOnReset)
-				_ = conn.Close()
-				if err == nil {
-					published = true
-					if attempt > 0 {
-						retriedPublish.Reach()
+				if phase == mqttQoS2SendPubrel && !sessionPresent {
+					_ = conn.Close()
+					x.Fatal("broker did not preserve persistent session after PUBREC")
+				}
+				if phase == mqttQoS2SendPublish {
+					dup := sentPublish && sessionPresent && resendOnReset
+					sentPublish = true
+					if err := mqttSendPublishWaitPubrec(conn, "home", "alarm", packetID, dup); err != nil {
+						_ = conn.Close()
+						if !resendOnReset {
+							// Buggy publisher stops retrying after a mid-handshake reset.
+							break
+						}
+						continue
 					}
-					break
+					phase = mqttQoS2SendPubrel
+				} else if attempt > 0 {
+					resumedPubrel.Reach()
 				}
-				if !resendOnReset {
-					// Buggy publisher stops retrying after a mid-handshake reset.
-					break
+				if err := mqttSendPubrelWaitPubcomp(conn, packetID); err != nil {
+					_ = conn.Close()
+					if !resendOnReset {
+						break
+					}
+					continue
 				}
+				_ = conn.Close()
+				phase = mqttQoS2Complete
+				if attempt > 0 {
+					retriedPublish.Reach()
+				}
+				break
 			}
 
-			if !published {
+			if phase != mqttQoS2Complete {
 				x.Fatal("QoS 2 publish did not complete")
 			}
 
@@ -97,8 +135,6 @@ func TestExploreMQTTQoS2Reconnect(t *testing.T) {
 			}
 		}
 	}
-
-	var discoveredPlan string
 
 	t.Run("FindsMinimalOneFaultCounterexample", func(t *testing.T) {
 		_, err := explore.Check(t, runScenario(false), explore.WithMaxFaults(1))
@@ -111,7 +147,7 @@ func TestExploreMQTTQoS2Reconnect(t *testing.T) {
 		f := expErr.Failures[0]
 		assert.Equal(t, explore.FailureAssertion, f.Kind)
 		assert.Equal(t, 1, f.Plan.Len(), "expected minimal 1-fault counterexample, got plan %s", f.Plan)
-		discoveredPlan = f.Plan.String()
+		assert.Equal(t, pinnedMQTTPublishResetPlan, f.Plan.String())
 		t.Logf("minimal counterexample:\n%s", expErr.Error())
 
 		require.NotEmpty(t, f.PCAPNG)
@@ -122,25 +158,35 @@ func TestExploreMQTTQoS2Reconnect(t *testing.T) {
 	})
 
 	t.Run("ReplayRegression", func(t *testing.T) {
-		require.NotEmpty(t, discoveredPlan)
-
-		_, err := explore.Check(t, runScenario(false), explore.WithReplay(discoveredPlan))
+		_, err := explore.Check(t, runScenario(false), explore.WithReplay(pinnedMQTTPublishResetPlan))
 		require.Error(t, err)
 
-		rep := explore.Replay(t, discoveredPlan, runScenario(true))
+		rep := explore.Replay(t, pinnedMQTTPublishResetPlan, runScenario(true))
 		assert.True(t, rep.Replay)
 		assert.Equal(t, 1, rep.Runs)
+		assert.Greater(t, rep.Sometimes["retried-after-disconnect"].TrueCount, 0)
+
+		// Reset on the first PUBREL write after PUBREC must resume with PUBREL
+		// on the persistent session without delivering a duplicate message.
+		repPubrel := explore.Replay(t, pinnedMQTTPubrelResetPlan, runScenario(true), explore.WithAssertSometimesOnReplay())
+		assert.True(t, repPubrel.Replay)
+		assert.Equal(t, 1, repPubrel.Runs)
+		assert.Greater(t, repPubrel.Sometimes["resumed-pubrel"].TrueCount, 0)
 	})
 
 	t.Run("PassesWithPersistentQoS2Retry", func(t *testing.T) {
-		rep := explore.Run(t, runScenario(true), explore.WithMaxFaults(1), explore.WithMaxPerSite(4))
+		// Cover every baseline write across CONNECT (1-2), PUBLISH (3-5), and
+		// PUBREL (6-7) so mid-handshake resets in every phase are exercised.
+		rep := explore.Run(t, runScenario(true), explore.WithMaxFaults(1), explore.WithMaxPerSite(8))
 		assert.Greater(t, rep.FaultPlans, 0)
 		assert.Greater(t, rep.Sometimes["retried-after-disconnect"].TrueCount, 0)
-		t.Logf("explored runs=%d faultPlans=%d discovered=%d retried=%d",
+		assert.Greater(t, rep.Sometimes["resumed-pubrel"].TrueCount, 0)
+		t.Logf("explored runs=%d faultPlans=%d discovered=%d retried=%d resumedPubrel=%d",
 			rep.Runs,
 			rep.FaultPlans,
 			rep.DiscoveredPlans,
 			rep.Sometimes["retried-after-disconnect"].TrueCount,
+			rep.Sometimes["resumed-pubrel"].TrueCount,
 		)
 	})
 }
@@ -162,7 +208,7 @@ func mqttWritePacket(conn io.Writer, typ byte, content v5.Packet) error {
 func mqttTryConnectV5(conn interface {
 	io.ReadWriter
 	SetReadDeadline(time.Time) error
-}, clientID string, expiry uint32) error {
+}, clientID string, expiry uint32) (bool, error) {
 	err := mqttWritePacket(conn, v5.CONNECT, &v5.Connect{
 		ProtocolName:    "MQTT",
 		ProtocolVersion: 5,
@@ -172,25 +218,25 @@ func mqttTryConnectV5(conn interface {
 		Properties:      mqttSessionProps(expiry),
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	pkt, err := v5.ReadPacket(conn)
 	if err != nil {
-		return err
+		return false, err
 	}
 	ack, ok := pkt.Content.(*v5.Connack)
 	if !ok || ack.ReasonCode != 0 {
-		return io.ErrUnexpectedEOF
+		return false, io.ErrUnexpectedEOF
 	}
-	return nil
+	return ack.SessionPresent, nil
 }
 
 func mqttConnectV5(x *explore.T, conn interface {
 	io.ReadWriter
 	SetReadDeadline(time.Time) error
 }, clientID string, expiry uint32) {
-	if err := mqttTryConnectV5(conn, clientID, expiry); err != nil {
+	if _, err := mqttTryConnectV5(conn, clientID, expiry); err != nil {
 		x.Fatalf("connect %s: %v", clientID, err)
 	}
 }
@@ -217,7 +263,7 @@ func mqttSubscribeV5(x *explore.T, conn interface {
 	}
 }
 
-func mqttPublishQoS2(conn interface {
+func mqttSendPublishWaitPubrec(conn interface {
 	io.ReadWriter
 	SetReadDeadline(time.Time) error
 }, topic, payload string, packetID uint16, dup bool) error {
@@ -237,10 +283,18 @@ func mqttPublishQoS2(conn interface {
 	if err != nil {
 		return err
 	}
-	if _, ok := pkt.Content.(*v5.Pubrec); !ok {
+	rec, ok := pkt.Content.(*v5.Pubrec)
+	if !ok || rec.PacketID != packetID || rec.ReasonCode >= 0x80 {
 		return io.ErrUnexpectedEOF
 	}
-	err = mqttWritePacket(conn, v5.PUBREL, &v5.Pubrel{
+	return nil
+}
+
+func mqttSendPubrelWaitPubcomp(conn interface {
+	io.ReadWriter
+	SetReadDeadline(time.Time) error
+}, packetID uint16) error {
+	err := mqttWritePacket(conn, v5.PUBREL, &v5.Pubrel{
 		PacketID:   packetID,
 		Properties: &v5.Properties{},
 	})
@@ -248,14 +302,28 @@ func mqttPublishQoS2(conn interface {
 		return err
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	pkt, err = v5.ReadPacket(conn)
-	if err != nil {
-		return err
+	for {
+		pkt, err := v5.ReadPacket(conn)
+		if err != nil {
+			return err
+		}
+		switch p := pkt.Content.(type) {
+		case *v5.Pubrec:
+			// On session resume, comqtt resends unacknowledged PUBREC before
+			// processing the client's PUBREL; skip duplicates for this PacketID.
+			if p.PacketID == packetID && p.ReasonCode < 0x80 {
+				continue
+			}
+			return io.ErrUnexpectedEOF
+		case *v5.Pubcomp:
+			if p.PacketID != packetID || p.ReasonCode >= 0x80 {
+				return io.ErrUnexpectedEOF
+			}
+			return nil
+		default:
+			return io.ErrUnexpectedEOF
+		}
 	}
-	if _, ok := pkt.Content.(*v5.Pubcomp); !ok {
-		return io.ErrUnexpectedEOF
-	}
-	return nil
 }
 
 func mqttReceiveV5(conn interface {

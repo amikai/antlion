@@ -3,6 +3,7 @@ package explore
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -245,6 +246,11 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 			opt.apply(&cfg)
 		}
 	}
+	if cfg.pcapngPath != "" && !filepath.IsAbs(cfg.pcapngPath) {
+		if abs, err := filepath.Abs(cfg.pcapngPath); err == nil {
+			cfg.pcapngPath = abs
+		}
+	}
 
 	st := newSometimesTable()
 	for _, name := range cfg.sometimesNames {
@@ -307,6 +313,7 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 		if res.skipped {
 			rep.SkippedRuns = 1
 		}
+		rep.PCAPNGs = append(rep.PCAPNGs, res.pcapngPaths...)
 		failures = append(failures, res.failures...)
 
 		if len(failures) == 0 && !res.skipped {
@@ -322,7 +329,8 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 					Trace:        res.trace,
 					Logs:         res.logs,
 					UnfiredSteps: res.unfired,
-					PCAPNG:       res.pcapngPath,
+					PCAPNG:       firstPCAPNGPath(res.pcapngPaths),
+					PCAPNGs:      slices.Clone(res.pcapngPaths),
 					pcapngTemp:   res.pcapngTemp,
 				})
 			} else {
@@ -339,6 +347,17 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 					UnreachedSometimes: unreached,
 				})
 			}
+		}
+
+		if res.pcapngErr != nil {
+			failures = append(failures, Failure{
+				Kind:     FailureAssertion,
+				RunIndex: 0,
+				Plan:     targetPlan,
+				Message:  fmt.Sprintf("pcapng: %v", res.pcapngErr),
+				File:     entryFrame.File,
+				Line:     entryFrame.Line,
+			})
 		}
 
 		rep.Sometimes = st.snapshot()
@@ -367,6 +386,18 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 		if plan.IsBaseline() {
 			baselineFaultPoints = res.faultPoints
 			baselineSkipped = res.skipped
+		}
+
+		rep.PCAPNGs = append(rep.PCAPNGs, res.pcapngPaths...)
+		if res.pcapngErr != nil {
+			res.failures = append(res.failures, Failure{
+				Kind:     FailureAssertion,
+				RunIndex: runIdx,
+				Plan:     plan,
+				Message:  fmt.Sprintf("pcapng: %v", res.pcapngErr),
+				File:     entryFrame.File,
+				Line:     entryFrame.Line,
+			})
 		}
 
 		if res.skipped {

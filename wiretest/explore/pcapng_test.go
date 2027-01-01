@@ -2,9 +2,11 @@ package explore_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -41,23 +43,32 @@ func parsePCAPNG(t *testing.T, data []byte) parsedPCAPNG {
 		}
 		switch blockType {
 		case 0x0A0D0D0A:
+			if blockLen < 28 {
+				t.Fatalf("truncated SHB blockLen %d at offset %d", blockLen, off)
+			}
 			magic := binary.LittleEndian.Uint32(data[off+8 : off+12])
 			if magic != 0x1A2B3C4D {
 				t.Fatalf("unexpected SHB byte-order magic: 0x%08x", magic)
 			}
 			out.hasSHB = true
 		case 0x00000001:
+			if blockLen < 20 {
+				t.Fatalf("truncated IDB blockLen %d at offset %d", blockLen, off)
+			}
 			linkType := binary.LittleEndian.Uint16(data[off+8 : off+10])
 			if linkType != 101 {
 				t.Fatalf("unexpected IDB linkType: %d, want 101 (LINKTYPE_RAW)", linkType)
 			}
 			out.hasIDB = true
 		case 0x00000006:
-			capLen := int(binary.LittleEndian.Uint32(data[off+20 : off+24]))
-			if 28+capLen > blockLen-4 {
+			if blockLen < 32 {
+				t.Fatalf("truncated EPB blockLen %d at offset %d", blockLen, off)
+			}
+			capLen := binary.LittleEndian.Uint32(data[off+20 : off+24])
+			if uint64(capLen) > uint64(blockLen-32) {
 				t.Fatalf("invalid EPB capLen %d in blockLen %d", capLen, blockLen)
 			}
-			out.epbs = append(out.epbs, data[off+28:off+28+capLen])
+			out.epbs = append(out.epbs, data[off+28:off+28+int(capLen)])
 		}
 		off += blockLen
 	}
@@ -323,5 +334,254 @@ func TestPCAPNGFlushesOnStall(t *testing.T) {
 	parsed := parsePCAPNG(t, data)
 	if len(parsed.epbs) == 0 {
 		t.Fatal("expected EPB blocks in stall.pcapng")
+	}
+}
+
+func TestPCAPNGPreservesFailureWhenArtifactsRootIsRegularFile(t *testing.T) {
+	if os.Getenv("WIRETEST_EXPLORE_PCAPNG_ARTIFACTS_FILE_HELPER") == "1" {
+		_, err := explore.Check(t, func(x *explore.T) {
+			vnet := wiretest.NewNet(1)
+			defer vnet.Close()
+			x.AttachNet(vnet)
+			srv := vnet.MustListenPacket("udp", "10.0.0.1:9000")
+			cli := vnet.MustListenPacket("udp", "10.0.0.2:40000")
+			_, _ = cli.WriteTo([]byte("boom"), srv.LocalAddr())
+			x.Fatal("original-scenario-failure")
+		}, explore.WithMaxFaults(0))
+
+		var expErr *explore.Error
+		if t.Failed() {
+			t.Fatalf("outer t was marked failed by artifact creation")
+		}
+		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 || expErr.Failures[0].Message != "original-scenario-failure" {
+			t.Fatalf("unexpected Check err = %v", err)
+		}
+		t.Log("ORIGINAL_FAILURE_PRESERVED")
+		return
+	}
+
+	outDir := t.TempDir()
+	artifactsFile := filepath.Join(outDir, "_artifacts")
+	if err := os.WriteFile(artifactsFile, []byte("not-a-dir"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, os.Args[0],
+		"-test.v",
+		"-test.artifacts",
+		"-test.outputdir="+outDir,
+		"-test.run=^TestPCAPNGPreservesFailureWhenArtifactsRootIsRegularFile$",
+	)
+	cmd.Env = append(os.Environ(), "WIRETEST_EXPLORE_PCAPNG_ARTIFACTS_FILE_HELPER=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("subprocess failed (%v):\n%s", err, string(out))
+	}
+	if !strings.Contains(string(out), "ORIGINAL_FAILURE_PRESERVED") {
+		t.Fatalf("subprocess did not preserve original failure:\n%s", string(out))
+	}
+}
+
+func TestPCAPNGPreservesReplayDiagnosticsOnWriteFailure(t *testing.T) {
+	dirAsFile := t.TempDir()
+	_, err := explore.Check(t, func(x *explore.T) {
+		vnet := wiretest.NewNet(1)
+		defer vnet.Close()
+		x.AttachNet(vnet)
+		srv := vnet.MustListenPacket("udp", "10.0.0.1:9000")
+		cli := vnet.MustListenPacket("udp", "10.0.0.2:40000")
+		_, _ = cli.WriteTo([]byte("hi"), srv.LocalAddr())
+	}, explore.WithReplay("missing@1=fault"), explore.WithPCAPNG(dirAsFile))
+	if err == nil {
+		t.Fatal("expected error for unfired replay step and pcapng write error")
+	}
+
+	var expErr *explore.Error
+	if !errors.As(err, &expErr) {
+		t.Fatalf("err = %T, want *explore.Error", err)
+	}
+	if len(expErr.Failures) < 2 {
+		t.Fatalf("expected FailureReplay + pcapng write error, got %d failures:\n%s", len(expErr.Failures), expErr.Error())
+	}
+	if expErr.Failures[0].Kind != explore.FailureReplay {
+		t.Fatalf("Failures[0].Kind = %v, want FailureReplay", expErr.Failures[0].Kind)
+	}
+	if len(expErr.Failures[0].UnfiredSteps) != 1 || expErr.Failures[0].UnfiredSteps[0].String() != "missing@1=fault" {
+		t.Fatalf("UnfiredSteps = %v, want [missing@1=fault]", expErr.Failures[0].UnfiredSteps)
+	}
+	if !strings.Contains(expErr.Failures[1].Message, "pcapng:") {
+		t.Fatalf("Failures[1].Message = %q, want pcapng I/O error", expErr.Failures[1].Message)
+	}
+}
+
+func TestPCAPNGResolvesRelativePathBeforeScenarioChdir(t *testing.T) {
+	callerDir := t.TempDir()
+	t.Chdir(callerDir)
+
+	_, err := explore.Check(t, func(x *explore.T) {
+		x.Chdir(x.TempDir())
+		vnet := wiretest.NewNet(1)
+		defer vnet.Close()
+		x.AttachNet(vnet)
+		srv := vnet.MustListenPacket("udp", "10.0.0.1:9000")
+		cli := vnet.MustListenPacket("udp", "10.0.0.2:40000")
+		_, _ = cli.WriteTo([]byte("relative-path"), srv.LocalAddr())
+		x.Fatal("trigger capture")
+	}, explore.WithMaxFaults(0), explore.WithPCAPNG("trace.pcapng"))
+	if err == nil {
+		t.Fatal("expected failure")
+	}
+
+	var expErr *explore.Error
+	if !errors.As(err, &expErr) || len(expErr.Failures) != 1 {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	wantPath := filepath.Join(callerDir, "trace.pcapng")
+	if evalWant, werr := filepath.EvalSymlinks(callerDir); werr == nil {
+		if evalGot, gerr := filepath.EvalSymlinks(filepath.Dir(expErr.Failures[0].PCAPNG)); gerr == nil {
+			if evalGot != evalWant || filepath.Base(expErr.Failures[0].PCAPNG) != "trace.pcapng" {
+				t.Fatalf("Failure.PCAPNG = %q, want %q", expErr.Failures[0].PCAPNG, wantPath)
+			}
+		}
+	}
+	data, rerr := os.ReadFile(expErr.Failures[0].PCAPNG)
+	if rerr != nil {
+		t.Fatalf("ReadFile(%q): %v", expErr.Failures[0].PCAPNG, rerr)
+	}
+	parsed := parsePCAPNG(t, data)
+	if len(parsed.epbs) == 0 {
+		t.Fatal("expected EPB blocks in relative trace.pcapng")
+	}
+}
+
+func TestPCAPNGHeaderOnlyAndMultiNetworkPaths(t *testing.T) {
+	t.Run("header_only_before_traffic", func(t *testing.T) {
+		outPath := filepath.Join(t.TempDir(), "header-only.pcapng")
+		_, err := explore.Check(t, func(x *explore.T) {
+			vnet := wiretest.NewNet(1)
+			defer vnet.Close()
+			x.AttachNet(vnet)
+			x.Fatal("failed before traffic")
+		}, explore.WithMaxFaults(0), explore.WithPCAPNG(outPath))
+		if err == nil {
+			t.Fatal("expected failure")
+		}
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if expErr.Failures[0].PCAPNG != outPath {
+			t.Fatalf("Failure.PCAPNG = %q, want %q", expErr.Failures[0].PCAPNG, outPath)
+		}
+		data, rerr := os.ReadFile(outPath)
+		if rerr != nil {
+			t.Fatalf("ReadFile(%q): %v", outPath, rerr)
+		}
+		parsed := parsePCAPNG(t, data)
+		if len(parsed.epbs) != 0 {
+			t.Fatalf("expected 0 EPBs in header-only capture, got %d", len(parsed.epbs))
+		}
+	})
+
+	t.Run("two_active_networks_keep_primary_path", func(t *testing.T) {
+		dir := t.TempDir()
+		outPath := filepath.Join(dir, "trace.pcapng")
+		wantSecond := filepath.Join(dir, "trace-1.pcapng")
+
+		rep, err := explore.Check(t, func(x *explore.T) {
+			net1 := wiretest.NewNet(1)
+			defer net1.Close()
+			x.AttachNet(net1)
+			s1 := net1.MustListenPacket("udp", "10.0.1.1:9000")
+			c1 := net1.MustListenPacket("udp", "10.0.1.2:40000")
+			_, _ = c1.WriteTo([]byte("net-one"), s1.LocalAddr())
+
+			net2 := wiretest.NewNet(2)
+			defer net2.Close()
+			x.AttachNet(net2)
+			s2 := net2.MustListenPacket("udp", "10.0.2.1:9000")
+			c2 := net2.MustListenPacket("udp", "10.0.2.2:40000")
+			_, _ = c2.WriteTo([]byte("net-two"), s2.LocalAddr())
+
+			x.Fatal("multi-net failure")
+		}, explore.WithMaxFaults(0), explore.WithPCAPNG(outPath))
+		if err == nil {
+			t.Fatal("expected failure")
+		}
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		f := expErr.Failures[0]
+		if f.PCAPNG != outPath {
+			t.Fatalf("Failure.PCAPNG = %q, want %q", f.PCAPNG, outPath)
+		}
+		if len(f.PCAPNGs) != 2 || f.PCAPNGs[0] != outPath || f.PCAPNGs[1] != wantSecond {
+			t.Fatalf("Failure.PCAPNGs = %v, want [%q %q]", f.PCAPNGs, outPath, wantSecond)
+		}
+		if len(rep.PCAPNGs) != 2 || rep.PCAPNGs[0] != outPath || rep.PCAPNGs[1] != wantSecond {
+			t.Fatalf("Report.PCAPNGs = %v, want [%q %q]", rep.PCAPNGs, outPath, wantSecond)
+		}
+		if !strings.Contains(expErr.Error(), "pcapng: "+outPath) || !strings.Contains(expErr.Error(), "pcapng: "+wantSecond) {
+			t.Fatalf("Error() missing capture paths:\n%s", expErr.Error())
+		}
+
+		for idx, wantPayload := range []string{"net-one", "net-two"} {
+			data, rerr := os.ReadFile(f.PCAPNGs[idx])
+			if rerr != nil {
+				t.Fatalf("ReadFile(%q): %v", f.PCAPNGs[idx], rerr)
+			}
+			parsed := parsePCAPNG(t, data)
+			found := false
+			for _, pkt := range parsed.epbs {
+				if bytes.Contains(pkt, []byte(wantPayload)) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("%q missing payload %q", f.PCAPNGs[idx], wantPayload)
+			}
+		}
+	})
+}
+
+func TestPCAPNGEnforcesFourMiBLimit(t *testing.T) {
+	const limit = 4 << 20
+	outPath := filepath.Join(t.TempDir(), "capped.pcapng")
+	payload := bytes.Repeat([]byte("A"), 64000)
+
+	_, err := explore.Check(t, func(x *explore.T) {
+		vnet := wiretest.NewNet(1)
+		defer vnet.Close()
+		x.AttachNet(vnet)
+		srv := vnet.MustListenPacket("udp", "10.0.0.1:9000")
+		cli := vnet.MustListenPacket("udp", "10.0.0.2:40000")
+		for range 80 {
+			_, _ = cli.WriteTo(payload, srv.LocalAddr())
+		}
+		x.Fatal("check cap")
+	}, explore.WithMaxFaults(0), explore.WithPCAPNG(outPath))
+	if err == nil {
+		t.Fatal("expected failure")
+	}
+
+	data, rerr := os.ReadFile(outPath)
+	if rerr != nil {
+		t.Fatalf("ReadFile(%q): %v", outPath, rerr)
+	}
+	if len(data) > limit {
+		t.Fatalf("capture size = %d bytes, exceeds 4 MiB limit (%d)", len(data), limit)
+	}
+	parsed := parsePCAPNG(t, data)
+	if len(parsed.epbs) == 0 {
+		t.Fatal("expected complete EPB blocks under the 4 MiB cap")
+	}
+	// Each 64,000-byte payload produces a ~64,100-byte EPB; 4 MiB fits ~65 blocks.
+	if len(parsed.epbs) < 60 {
+		t.Fatalf("unexpectedly few EPB blocks (%d) for 4 MiB cap (size=%d)", len(parsed.epbs), len(data))
 	}
 }

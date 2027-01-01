@@ -18,6 +18,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const pinnedSNMPFailoverPlan = "udp:10.0.0.10->10.0.1.1:16100@1=drop,udp:10.0.0.10->10.0.1.2:16100@1=drop"
+
 func TestExploreSNMPFailover(t *testing.T) {
 	// Pre-initialize GoSNMP outside synctest bubbles (see snmpNewInitializedGoSNMP).
 	prePrimary := snmpNewInitializedGoSNMP(t, 40*time.Millisecond, 0)
@@ -83,8 +85,6 @@ func TestExploreSNMPFailover(t *testing.T) {
 		}
 	}
 
-	var discoveredPlan string
-
 	t.Run("FindsMinimalTwoFaultCounterexample", func(t *testing.T) {
 		// With Retries=0 on both primary and backup, the client survives any
 		// single packet loss (a 1-fault check passes) but fails on a 2-fault
@@ -99,7 +99,7 @@ func TestExploreSNMPFailover(t *testing.T) {
 		f := expErr.Failures[0]
 		assert.Equal(t, explore.FailureAssertion, f.Kind)
 		assert.Equal(t, 2, f.Plan.Len(), "expected minimal 2-fault counterexample, got plan %s", f.Plan)
-		discoveredPlan = f.Plan.String()
+		assert.Equal(t, pinnedSNMPFailoverPlan, f.Plan.String())
 		t.Logf("minimal counterexample:\n%s", expErr.Error())
 
 		// Verify failure.pcapng was flushed automatically with real SNMP UDP bytes.
@@ -109,17 +109,15 @@ func TestExploreSNMPFailover(t *testing.T) {
 	})
 
 	t.Run("ReplayRegression", func(t *testing.T) {
-		require.NotEmpty(t, discoveredPlan)
-
 		// Buggy config still fails on the pinned 2-fault plan.
-		_, err := explore.Check(t, runScenario(0, 0), explore.WithReplay(discoveredPlan))
+		_, err := explore.Check(t, runScenario(0, 0), explore.WithReplay(pinnedSNMPFailoverPlan))
 		require.Error(t, err)
 
 		// Adding a retry on backup lets both scheduled fault steps fire
 		// (primary@1 drops and fails over; backup@1 drops and retries to
 		// succeed), and WithPCAPNG saves the passing replay capture on demand.
 		replayPCAP := filepath.Join(t.TempDir(), "snmp-replay.pcapng")
-		rep := explore.Replay(t, discoveredPlan, runScenario(0, 1), explore.WithPCAPNG(replayPCAP))
+		rep := explore.Replay(t, pinnedSNMPFailoverPlan, runScenario(0, 1), explore.WithPCAPNG(replayPCAP))
 		assert.True(t, rep.Replay)
 		assert.Equal(t, 1, rep.Runs)
 		assertValidSNMPPCAPNG(t, replayPCAP)
@@ -204,12 +202,24 @@ func readPCAPNGBlocks(path string) (examplePCAPNG, error) {
 		}
 		switch blockType {
 		case 0x0A0D0D0A:
+			if blockLen < 28 {
+				return examplePCAPNG{}, errors.New("truncated SHB block")
+			}
 			hasSHB = true
 		case 0x00000001:
+			if blockLen < 20 {
+				return examplePCAPNG{}, errors.New("truncated IDB block")
+			}
 			hasIDB = true
 		case 0x00000006:
-			capLen := int(binary.LittleEndian.Uint32(raw[off+20 : off+24]))
-			out.epbs = append(out.epbs, raw[off+28:off+28+capLen])
+			if blockLen < 32 {
+				return examplePCAPNG{}, errors.New("truncated EPB block")
+			}
+			capLen := binary.LittleEndian.Uint32(raw[off+20 : off+24])
+			if uint64(capLen) > uint64(blockLen-32) {
+				return examplePCAPNG{}, errors.New("EPB capture length exceeds block bounds")
+			}
+			out.epbs = append(out.epbs, raw[off+28:off+28+int(capLen)])
 		}
 		off += blockLen
 	}

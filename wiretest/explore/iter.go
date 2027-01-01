@@ -312,8 +312,9 @@ type iterResult struct {
 	injected        []TraceEvent
 	trace           []TraceEvent
 	logs            []string
-	pcapngPath      string
+	pcapngPaths     []string
 	pcapngTemp      bool
+	pcapngErr       error
 }
 
 func executeIteration(
@@ -455,13 +456,14 @@ func executeIteration(
 			}
 			graceTimer.Stop()
 			if !doneClosed {
+				iter.finishHostState(hostGuard)
 				res := iterResult{
 					failures: []Failure{stallFail},
 					injected: stallFail.Injected,
 					trace:    stallFail.Trace,
 					logs:     stallFail.Logs,
 				}
-				applyPCAPNGCapture(outerT, iter, cfg, hostGuard, &res, isReplay)
+				applyPCAPNGCapture(iter, cfg, hostGuard, &res, isReplay)
 				return res
 			}
 		}
@@ -478,8 +480,9 @@ func executeIteration(
 		iter.recordFailure(kind, msg, "", 0, stack)
 	}
 
+	iter.finishHostState(hostGuard)
 	res := collectIterResult(iter)
-	applyPCAPNGCapture(outerT, iter, cfg, hostGuard, &res, isReplay)
+	applyPCAPNGCapture(iter, cfg, hostGuard, &res, isReplay)
 	return res
 }
 

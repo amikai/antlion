@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
-	"testing"
 
 	"github.com/amikai/antlion/internal/lock"
 	"github.com/amikai/antlion/wiretest"
@@ -20,6 +20,11 @@ const defaultMaxPCAPNGBytes = 4 << 20
 // [WithReplay], [WithReplayPlan], or [ReplayEnvVar]) even when the replay
 // passes. Passing iterations during full exploration do not write to disk.
 //
+// Relative paths are resolved against the caller's working directory before
+// scenarios run, so scenario [T.Chdir] calls cannot redirect or delete output.
+// When multiple bound networks produce captures in one iteration, the primary
+// capture uses path and additional captures use "<stem>-1<ext>", "<stem>-2<ext>",
+// and so on (reported in [Failure.PCAPNGs] and [Report.PCAPNGs]).
 // When [WithKeepGoing] records multiple failing iterations, the first failure
 // writes to path and later failures write to "<stem>-run-<idx><ext>".
 // It panics if path is empty.
@@ -37,6 +42,7 @@ type pcapngCapture struct {
 	buf      bytes.Buffer
 	pw       *pcapng.Writer
 	maxBytes int
+	count    uint64
 	capped   bool
 }
 
@@ -54,26 +60,52 @@ func (c *pcapngCapture) OnEvent(ev wiretest.TraceEvent, payload []byte) {
 	if c.capped {
 		return
 	}
-	if c.buf.Len() >= c.maxBytes {
+	if c.buf.Len() == 0 {
+		if err := c.pw.Flush(); err != nil {
+			return
+		}
+		if c.buf.Len() > c.maxBytes {
+			c.buf.Reset()
+			c.capped = true
+			return
+		}
+	}
+	prevLen := c.buf.Len()
+	prevCount := c.pw.Count()
+	c.pw.OnEvent(ev, payload)
+	if c.pw.Count() == prevCount {
+		return
+	}
+	if err := c.pw.Flush(); err != nil {
+		c.buf.Truncate(prevLen)
+		return
+	}
+	if c.buf.Len() > c.maxBytes {
+		c.buf.Truncate(prevLen)
 		c.capped = true
 		return
 	}
-	c.pw.OnEvent(ev, payload)
+	c.count++
 }
 
 func (c *pcapngCapture) snapshot() (data []byte, count uint64, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	count = c.pw.Count()
-	if err := c.pw.Flush(); err != nil {
-		return nil, count, err
+	if !c.capped && c.buf.Len() == 0 {
+		if err := c.pw.Flush(); err != nil {
+			return nil, 0, err
+		}
+		if c.buf.Len() > c.maxBytes {
+			c.buf.Reset()
+			return nil, 0, nil
+		}
 	}
 	if c.buf.Len() == 0 {
-		return nil, count, nil
+		return nil, c.count, nil
 	}
 	out := make([]byte, c.buf.Len())
 	copy(out, c.buf.Bytes())
-	return out, count, nil
+	return out, c.count, nil
 }
 
 func (x *T) attachPCAPNG(vnet *wiretest.Net) {
@@ -87,13 +119,12 @@ func (x *T) attachPCAPNG(vnet *wiretest.Net) {
 }
 
 type pcapngWriteResult struct {
-	path string
-	temp bool
-	err  error
+	paths []string
+	temp  bool
+	err   error
 }
 
 func (s *iterState) flushPCAPNG(
-	outerT *testing.T,
 	cfg *config,
 	hostGuard *hostStateGuard,
 	failed bool,
@@ -117,7 +148,8 @@ func (s *iterState) flushPCAPNG(
 		data  []byte
 		count uint64
 	}
-	var nonEmpty []encoded
+	var active []encoded
+	var fallback *encoded
 	var firstErr error
 	for _, c := range caps {
 		data, count, err := c.snapshot()
@@ -127,11 +159,21 @@ func (s *iterState) flushPCAPNG(
 			}
 			continue
 		}
-		if count > 0 || (explicit && isReplay && len(caps) == 1) {
-			nonEmpty = append(nonEmpty, encoded{data: data, count: count})
+		if len(data) == 0 {
+			continue
+		}
+		enc := encoded{data: data, count: count}
+		if count > 0 {
+			active = append(active, enc)
+		} else if fallback == nil {
+			fallback = &enc
 		}
 	}
-	if len(nonEmpty) == 0 {
+	selected := active
+	if len(selected) == 0 && fallback != nil {
+		selected = []encoded{*fallback}
+	}
+	if len(selected) == 0 {
 		return pcapngWriteResult{err: firstErr}
 	}
 
@@ -141,45 +183,43 @@ func (s *iterState) flushPCAPNG(
 		hostGuard.pcapngWrites++
 		hostGuard.mu.Unlock()
 
-		var primary string
-		for i, enc := range nonEmpty {
-			target := cfg.pcapngPath
-			if writeIdx > 0 {
-				target = suffixPath(target, fmt.Sprintf("-run-%d", s.runIdx))
-			}
-			if len(nonEmpty) > 1 {
-				target = suffixPath(target, fmt.Sprintf("-%d", i))
+		baseTarget := cfg.pcapngPath
+		if writeIdx > 0 {
+			baseTarget = suffixPath(baseTarget, fmt.Sprintf("-run-%d", s.runIdx))
+		}
+
+		paths := make([]string, 0, len(selected))
+		for i, enc := range selected {
+			target := baseTarget
+			if i > 0 {
+				target = suffixPath(baseTarget, fmt.Sprintf("-%d", i))
 			}
 			if err := writePCAPNGFile(target, enc.data); err != nil {
-				return pcapngWriteResult{err: err}
+				return pcapngWriteResult{paths: paths, err: err}
 			}
-			if i == 0 {
-				primary = target
-			}
+			paths = append(paths, target)
 		}
-		return pcapngWriteResult{path: primary}
+		return pcapngWriteResult{paths: paths}
 	}
 
-	dir, isTemp, err := ensureFailureArtifactDir(outerT, s, hostGuard)
+	dir, isTemp, _, err := hostGuard.ensureArtifactDir(s, false)
 	if err != nil {
 		return pcapngWriteResult{}
 	}
 
-	var primary string
-	for i, enc := range nonEmpty {
+	paths := make([]string, 0, len(selected))
+	for i, enc := range selected {
 		name := "failure.pcapng"
-		if len(nonEmpty) > 1 {
+		if i > 0 {
 			name = fmt.Sprintf("failure-%d.pcapng", i)
 		}
 		target := filepath.Join(dir, name)
 		if err := writePCAPNGFile(target, enc.data); err != nil {
-			return pcapngWriteResult{}
+			return pcapngWriteResult{paths: paths, temp: isTemp}
 		}
-		if i == 0 {
-			primary = target
-		}
+		paths = append(paths, target)
 	}
-	return pcapngWriteResult{path: primary, temp: isTemp}
+	return pcapngWriteResult{paths: paths, temp: isTemp}
 }
 
 func suffixPath(path, suffix string) string {
@@ -197,75 +237,32 @@ func writePCAPNGFile(path string, data []byte) error {
 	return os.WriteFile(path, data, 0o644)
 }
 
-func ensureFailureArtifactDir(outerT *testing.T, iter *iterState, hostGuard *hostStateGuard) (dir string, isTemp bool, err error) {
-	isTemp = !testingArtifactsEnabled()
-
-	hostGuard.mu.Lock()
-	defer hostGuard.mu.Unlock()
-
-	iter.mu.Lock()
-	cached := iter.artifactDir
-	iter.mu.Unlock()
-	if cached != "" {
-		return cached, isTemp, nil
+func firstPCAPNGPath(paths []string) string {
+	if len(paths) == 0 {
+		return ""
 	}
-
-	base := hostGuard.artifactBase
-	if base == "" {
-		if !isTemp {
-			outerBase := outerT.ArtifactDir()
-			checkBase, mkErr := os.MkdirTemp(outerBase, "explore-*")
-			if mkErr != nil {
-				return "", isTemp, mkErr
-			}
-			hostGuard.artifactBase = checkBase
-			base = checkBase
-		} else {
-			checkBase, mkErr := os.MkdirTemp(os.Getenv("GOTMPDIR"), "wiretest-explore-artifact-*")
-			if mkErr != nil {
-				return "", isTemp, mkErr
-			}
-			outerT.Cleanup(func() { _ = os.RemoveAll(checkBase) })
-			hostGuard.artifactBase = checkBase
-			base = checkBase
-		}
-	}
-
-	sub := filepath.Join(base, fmt.Sprintf("run-%d", iter.runIdx))
-	if mkErr := os.MkdirAll(sub, 0o755); mkErr != nil {
-		return "", isTemp, mkErr
-	}
-	iter.mu.Lock()
-	iter.artifactDir = sub
-	iter.mu.Unlock()
-	return sub, isTemp, nil
+	return paths[0]
 }
 
 func applyPCAPNGCapture(
-	outerT *testing.T,
 	iter *iterState,
 	cfg *config,
 	hostGuard *hostStateGuard,
 	res *iterResult,
 	isReplay bool,
 ) {
-	failed := len(res.failures) > 0 || (isReplay && len(res.unfired) > 0)
-	wr := iter.flushPCAPNG(outerT, cfg, hostGuard, failed, isReplay)
-	if wr.err != nil {
-		res.failures = append(res.failures, Failure{
-			Kind:     FailureAssertion,
-			RunIndex: iter.runIdx,
-			Plan:     iter.plan,
-			Message:  fmt.Sprintf("pcapng: %v", wr.err),
-		})
-		return
-	}
-	if wr.path != "" {
-		res.pcapngPath = wr.path
+	failed := len(res.failures) > 0 || (isReplay && !res.skipped && len(res.unfired) > 0)
+	wr := iter.flushPCAPNG(cfg, hostGuard, failed, isReplay)
+	if len(wr.paths) > 0 {
+		res.pcapngPaths = wr.paths
 		res.pcapngTemp = wr.temp
 		for i := range res.failures {
-			res.failures[i].PCAPNG = wr.path
+			res.failures[i].PCAPNG = wr.paths[0]
+			res.failures[i].PCAPNGs = slices.Clone(wr.paths)
 			res.failures[i].pcapngTemp = wr.temp
 		}
+	}
+	if wr.err != nil {
+		res.pcapngErr = wr.err
 	}
 }

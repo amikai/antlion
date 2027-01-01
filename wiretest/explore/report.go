@@ -113,9 +113,12 @@ type Failure struct {
 	UnreachedSometimes []SometimesStat
 	// UnfiredSteps lists scheduled replay steps that did not fire for FailureReplay.
 	UnfiredSteps []Step
-	// PCAPNG is the path to the flushed PCAPNG capture for a failing iteration
-	// that bound a *wiretest.Net, when available.
-	PCAPNG     string
+	// PCAPNG is the primary path to the flushed PCAPNG capture for a failing
+	// iteration that bound a *wiretest.Net, when available.
+	PCAPNG string
+	// PCAPNGs lists all flushed PCAPNG capture paths for a failing iteration
+	// in network binding order; when non-empty, PCAPNGs[0] equals PCAPNG.
+	PCAPNGs    []string
 	pcapngTemp bool
 }
 
@@ -234,11 +237,15 @@ func formatFailure(b *strings.Builder, testName string, f Failure) {
 		}
 	}
 
-	if f.PCAPNG != "" {
-		if f.pcapngTemp {
-			fmt.Fprintf(b, "  pcapng: %s (pass -artifacts to keep)\n", f.PCAPNG)
+	pcapPaths := f.PCAPNGs
+	if len(pcapPaths) == 0 && f.PCAPNG != "" {
+		pcapPaths = []string{f.PCAPNG}
+	}
+	for i, p := range pcapPaths {
+		if i == 0 && f.pcapngTemp {
+			fmt.Fprintf(b, "  pcapng: %s (pass -artifacts to keep)\n", p)
 		} else {
-			fmt.Fprintf(b, "  pcapng: %s\n", f.PCAPNG)
+			fmt.Fprintf(b, "  pcapng: %s\n", p)
 		}
 	}
 
@@ -284,4 +291,6 @@ type Report struct {
 	Replay bool
 	// Sometimes maps each registered Sometimes or Goal name to its summary counts.
 	Sometimes map[string]SometimesStat
+	// PCAPNGs lists all PCAPNG capture paths written during the run.
+	PCAPNGs []string
 }
