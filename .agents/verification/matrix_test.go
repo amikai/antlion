@@ -1,7 +1,13 @@
 package verification
 
 import (
+	"bytes"
+	"go/ast"
+	"go/format"
+	"go/parser"
+	"go/token"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -33,7 +39,6 @@ func matrixRows(t *testing.T, doc, heading string, columns int) map[string][]str
 	return rows
 }
 
-// Check all configurations without launching Java on the pull request path.
 func TestVerificationMatrix(t *testing.T) {
 	read := func(path string) string {
 		t.Helper()
@@ -150,7 +155,6 @@ func TestVerificationMatrix(t *testing.T) {
 			want = append(want, "SPECIFICATION GateSpec")
 			want = append(want, checkProgress("Streamctl gate liveness", gateControls)...)
 		case "NetconfTimeout":
-			// These two invariants share the session model's documented rows.
 			want = append(want, "SPECIFICATION TimeoutSpec", "INVARIANT ConfirmedCommitSafety", "INVARIANT RunningLockExcludesForeignConfirmedCommit", "INVARIANT CandidateLockAndRollbackSafety")
 			kind = "PROPERTY "
 		case "WaitForNotification":
@@ -285,5 +289,205 @@ func TestVerificationMatrix(t *testing.T) {
 		if !documentedFizzMutations[id] {
 			t.Errorf("undocumented FizzBee mutant wiretest/%s", id)
 		}
+	}
+}
+
+func TestSkillWiringAndDrift(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	skillsDir := filepath.Join(repoRoot, ".agents", "skills")
+	entries, err := os.ReadDir(skillsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matrixSrcBytes, err := os.ReadFile("matrix_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainWorkflowBytes, err := os.ReadFile(filepath.Join(repoRoot, ".github", "workflows", "main.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	matrixSrc := string(matrixSrcBytes)
+	mainWorkflow := string(mainWorkflowBytes)
+
+	var formalSkills []string
+	for _, ent := range entries {
+		if !ent.IsDir() || strings.HasPrefix(ent.Name(), ".") {
+			continue
+		}
+		name := ent.Name()
+		skillMD := filepath.Join(skillsDir, name, "SKILL.md")
+		checkGo := filepath.Join(skillsDir, name, "scripts", "check.go")
+		if _, err := os.Stat(skillMD); err != nil {
+			continue
+		}
+		if _, err := os.Stat(checkGo); err != nil {
+			continue
+		}
+		formalSkills = append(formalSkills, name)
+
+		if !strings.Contains(matrixSrc, `"`+name+`"`) {
+			t.Errorf("formal verification skill %s is missing from .agents/verification/matrix_test.go", name)
+		}
+		relCheck := "./.agents/skills/" + name + "/scripts/check.go"
+		if !strings.Contains(mainWorkflow, relCheck) {
+			t.Errorf("formal verification skill %s is not invoked in .github/workflows/main.yml (want %s)", name, relCheck)
+		}
+	}
+	if len(formalSkills) < 4 {
+		t.Fatalf("discovered %d formal verification skills, want at least 4", len(formalSkills))
+	}
+
+	for _, skill := range formalSkills {
+		t.Run(skill, func(t *testing.T) {
+			t.Parallel()
+			script := filepath.Join(".agents", "skills", skill, "scripts", "check.go")
+			cmd := exec.CommandContext(t.Context(), "go", "run", script, "--drift-only")
+			cmd.Dir = repoRoot
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s failed --drift-only; load .agents/skills/%s/SKILL.md and run go run ./.agents/skills/%s/scripts/check.go --thorough:\n%s",
+					skill, skill, skill, out)
+			}
+		})
+	}
+}
+
+func TestASTDigestInvarianceAndSensitivity(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sandbox := t.TempDir()
+	for _, rel := range []string{
+		"internal",
+		"netconftest",
+		filepath.Join(".agents", "skills", "netconftest-session-protocol"),
+	} {
+		dst := filepath.Join(sandbox, rel)
+		if err := os.MkdirAll(dst, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.CopyFS(dst, os.DirFS(filepath.Join(repoRoot, rel))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"go.mod", "go.sum"} {
+		data, err := os.ReadFile(filepath.Join(repoRoot, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sandbox, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	checker := filepath.Join(t.TempDir(), "netconf-check")
+	buildCmd := exec.CommandContext(t.Context(), "go", "build", "-o", checker,
+		filepath.Join(".agents", "skills", "netconftest-session-protocol", "scripts", "check.go"))
+	buildCmd.Dir = sandbox
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("build checker: %v\n%s", err, out)
+	}
+	runDrift := func() (string, error) {
+		cmd := exec.CommandContext(t.Context(), checker, "--drift-only")
+		cmd.Dir = sandbox
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	pkgDir := filepath.Join(sandbox, "netconftest")
+	entries, err := os.ReadDir(pkgDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var targetPath string
+	var targetAST *ast.File
+	fset := token.NewFileSet()
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") ||
+			name == "framing.go" || name == "message.go" {
+			continue
+		}
+		full := filepath.Join(pkgDir, name)
+		af, err := parser.ParseFile(fset, full, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		funcCount := 0
+		for _, d := range af.Decls {
+			if _, ok := d.(*ast.FuncDecl); ok {
+				funcCount++
+			}
+		}
+		if funcCount >= 2 {
+			targetPath = full
+			targetAST = af
+			break
+		}
+	}
+	if targetPath == "" {
+		t.Fatal("found no covered netconftest file with >= 2 functions")
+	}
+	origBytes, err := os.ReadFile(targetPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	commented := "// Package-level doc comment edit.\n" + string(origBytes) + "\n// Trailing comment edit.\n"
+	if err := os.WriteFile(targetPath, []byte(commented), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runDrift(); err != nil {
+		t.Fatalf("comment-only edit triggered drift: %v\n%s", err, out)
+	}
+
+	var movedFunc *ast.FuncDecl
+	var keptDecls []ast.Decl
+	var importDecls []ast.Decl
+	for i := len(targetAST.Decls) - 1; i >= 0; i-- {
+		if fn, ok := targetAST.Decls[i].(*ast.FuncDecl); ok && movedFunc == nil {
+			movedFunc = fn
+			continue
+		}
+		keptDecls = append(keptDecls, targetAST.Decls[i])
+	}
+	slices.Reverse(keptDecls)
+	for _, d := range targetAST.Decls {
+		if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.IMPORT {
+			importDecls = append(importDecls, gd)
+		}
+	}
+	trimmedAST := &ast.File{Name: targetAST.Name, Decls: keptDecls}
+	splitAST := &ast.File{Name: ast.NewIdent(targetAST.Name.Name), Decls: append(importDecls, movedFunc)}
+
+	var trimmedBuf, splitBuf bytes.Buffer
+	if err := format.Node(&trimmedBuf, fset, trimmedAST); err != nil {
+		t.Fatal(err)
+	}
+	if err := format.Node(&splitBuf, fset, splitAST); err != nil {
+		t.Fatal(err)
+	}
+	splitPath := filepath.Join(pkgDir, "zz_split_invariance.go")
+	if err := os.WriteFile(targetPath, trimmedBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(splitPath, splitBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runDrift(); err != nil {
+		t.Fatalf("intra-package file split triggered drift: %v\n%s", err, out)
+	}
+
+	codeChange := splitBuf.String() + "\nvar unexpectedDriftSentinel = 1\n"
+	if err := os.WriteFile(splitPath, []byte(codeChange), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runDrift(); err == nil {
+		t.Fatalf("expected code change to fail --drift-only, got pass:\n%s", out)
 	}
 }

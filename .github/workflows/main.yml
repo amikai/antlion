@@ -85,9 +85,28 @@ jobs:
         env:
           CHECKS: SA*,U1000,-SA1019,-SA4000,-SA6005
         run: |
-          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -checks "$CHECKS" ./... ./.agents/verification
+          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -checks "$CHECKS" -tags "mutation,tlareplay" ./... ./.agents/verification
           (cd test && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -checks "$CHECKS" ./...)
           (cd .agents/skills/wiretest-fizzbee-mbt/mbt && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -checks "$CHECKS" ./...)
+
+  upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Install golang
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: |
+            go.sum
+            test/go.sum
+            test/upstream/*/go.sum
+
+      - name: Compile, vet, and lint nested upstream modules
+        run: |
+          go -C test run ./cmd/upstreamcheck -compile-only -staticcheck
 
   models:
     runs-on: ubuntu-latest
@@ -115,15 +134,15 @@ jobs:
           path: ~/.cache/antlion-fizzbee
           key: fizzbee-v0.6.1-mbt-v0.2.0-${{ runner.os }}-${{ runner.arch }}
 
-      - name: Check verification matrix
-        run: go test -count=1 -vet=all -run '^TestVerificationMatrix$' ./.agents/verification
+      - name: Check verification matrix, skill wiring, and drift
+        run: go test -count=1 -vet=all ./.agents/verification
 
       - name: Verify NETCONF TLA+ session protocol model
         run: |
           go run ./.agents/skills/netconftest-session-protocol/scripts/check.go --thorough --strict-drift
 
       - name: Replay NETCONF model traces against Go
-        run: go test -tags=tlareplay -race -vet=all -count=1 -v -run '^TestTLAReplay$' ./netconftest
+        run: go test -tags=tlareplay -race -vet=all -count=1 -v ./netconftest
 
       - name: Verify wiretest TLA+ synchronization model
         run: |
@@ -157,5 +176,5 @@ jobs:
         run: |
           go version
           go test -count=1 -race -vet=all ./...
-          go test -count=1 -vet=all -run '^TestVerificationMatrix$' ./.agents/verification
+          go test -count=1 -vet=all ./.agents/verification
           (cd .agents/skills/wiretest-fizzbee-mbt/mbt && go test -c -o /dev/null .)
