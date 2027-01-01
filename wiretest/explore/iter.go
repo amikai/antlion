@@ -1,6 +1,7 @@
 package explore
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -166,23 +167,13 @@ func (s *iterState) compactTraceLocked() []PointEvent {
 		return nil
 	}
 	out := make([]PointEvent, 0, nInj+nPass)
-	i, j := 0, 0
-	for i < nInj && j < nPass {
-		passEv := s.recentPass[(s.recentPassHead+j)%nPass]
-		if s.injected[i].Seq < passEv.Seq {
-			out = append(out, s.injected[i])
-			i++
-		} else {
-			out = append(out, passEv)
-			j++
-		}
-	}
-	if i < nInj {
-		out = append(out, s.injected[i:]...)
-	}
-	for ; j < nPass; j++ {
+	out = append(out, s.injected...)
+	for j := range nPass {
 		out = append(out, s.recentPass[(s.recentPassHead+j)%nPass])
 	}
+	slices.SortFunc(out, func(a, b PointEvent) int {
+		return cmp.Compare(a.Seq, b.Seq)
+	})
 	return out
 }
 
@@ -502,11 +493,19 @@ func (s *iterState) allocOccurrenceLocked(site string) (uint64, string, bool) {
 	return at, sched, hasSched
 }
 
-func (s *iterState) recordInjectedLocked(target stepTarget, action string, frame runtime.Frame, elapsed time.Duration) {
-	s.fired[target] = true
+func (s *iterState) reserveSeqLocked() int {
 	s.seq++
+	return s.seq
+}
+
+func (s *iterState) recordInjectedLocked(target stepTarget, action string, frame runtime.Frame, elapsed time.Duration) {
+	s.recordInjectedAtLocked(s.reserveSeqLocked(), target, action, frame, elapsed)
+}
+
+func (s *iterState) recordInjectedAtLocked(seq int, target stepTarget, action string, frame runtime.Frame, elapsed time.Duration) {
+	s.fired[target] = true
 	ev := PointEvent{
-		Seq:      s.seq,
+		Seq:      seq,
 		Elapsed:  elapsed,
 		Site:     target.site,
 		At:       target.at,
@@ -516,13 +515,20 @@ func (s *iterState) recordInjectedLocked(target stepTarget, action string, frame
 		Line:     frame.Line,
 		Func:     frame.Function,
 	}
-	s.injected = append(s.injected, ev)
+	i := len(s.injected)
+	for i > 0 && s.injected[i-1].Seq > seq {
+		i--
+	}
+	s.injected = slices.Insert(s.injected, i, ev)
 }
 
 func (s *iterState) recordPassLocked(target stepTarget, frame runtime.Frame, elapsed time.Duration) {
-	s.seq++
+	s.recordPassAtLocked(s.reserveSeqLocked(), target, frame, elapsed)
+}
+
+func (s *iterState) recordPassAtLocked(seq int, target stepTarget, frame runtime.Frame, elapsed time.Duration) {
 	ev := PointEvent{
-		Seq:      s.seq,
+		Seq:      seq,
 		Elapsed:  elapsed,
 		Site:     target.site,
 		At:       target.at,
@@ -536,8 +542,21 @@ func (s *iterState) recordPassLocked(target stepTarget, frame runtime.Frame, ela
 		s.recentPass = append(s.recentPass, ev)
 		return
 	}
-	s.recentPass[s.recentPassHead] = ev
-	s.recentPassHead = (s.recentPassHead + 1) % maxRecentPassTrace
+	minIdx := s.recentPassHead
+	minSeq := s.recentPass[minIdx].Seq
+	for idx := range s.recentPass {
+		if s.recentPass[idx].Seq < minSeq {
+			minSeq = s.recentPass[idx].Seq
+			minIdx = idx
+		}
+	}
+	if seq < minSeq {
+		return
+	}
+	s.recentPass[minIdx] = ev
+	if minIdx == s.recentPassHead {
+		s.recentPassHead = (s.recentPassHead + 1) % maxRecentPassTrace
+	}
 }
 
 func (s *iterState) proposeLocked(target stepTarget, actions []string) {

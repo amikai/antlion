@@ -99,12 +99,11 @@ func TransferPartialReset(maxBytes int) TransferFault {
 	}
 }
 
-// TransferStall blocks the transfer until the connection closes, its deadline
-// expires, or the iteration context cancels (token: "stall"). On
-// [*wiretest.StreamConn] and [*wiretest.FaultConn], TransferStall delegates to
-// Stall so deadlines set before [T.WrapConn] are preserved. On other [net.Conn]
-// implementations (which expose no deadline getter), set deadlines on the
-// wrapped [*Conn].
+// TransferStall blocks the selected transfer until the connection closes, a
+// deadline set on the wrapped [*Conn] expires, or the iteration context
+// cancels (token: "stall"). Set read or write deadlines through the [*Conn]
+// returned by [T.WrapConn] or [T.WrapDialContext]; deadlines set directly on
+// the underlying [net.Conn] before wrapping are not observed.
 func TransferStall() TransferFault {
 	return TransferFault{
 		name: "stall",
@@ -260,7 +259,8 @@ var _ net.Conn = (*Conn)(nil)
 // unless overridden by [WithTransferSite]). Unlike [wiretest.WrapConn], which
 // attaches manual or seeded fault controls to a connection, WrapConn only
 // evaluates exploration fault points and forwards standard [net.Conn] and TCP
-// socket-option methods.
+// socket-option methods. Set read or write deadlines on the returned [*Conn]
+// so [TransferStall] can observe them.
 func (x *T) WrapConn(c net.Conn, site string, opts ...StreamOption) *Conn {
 	if c == nil {
 		panic("explore: nil net.Conn in WrapConn")
@@ -416,12 +416,6 @@ func (c *Conn) applyFault(f TransferFault, isRead bool, dir wiretest.Direction, 
 		return n, c.opErr(isRead, syscall.ECONNRESET)
 
 	case transferStall:
-		if s, ok := c.raw.(interface {
-			Stall(wiretest.Direction, bool)
-		}); ok {
-			s.Stall(dir, true)
-			return c.rawIO(isRead, buf)
-		}
 		return 0, c.waitStall(isRead)
 
 	case transferFail:

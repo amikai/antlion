@@ -9,6 +9,8 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -2050,36 +2052,6 @@ func TestWriterCrossBubbleAndOptions(t *testing.T) {
 		}
 	})
 
-	t.Run("concurrent-count-and-flush-do-not-stall-synctest-during-blocking-write", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			bw := &blockingWriteObserver{entered: make(chan struct{})}
-			w := pcapng.NewWriter(bw, pcapng.WithRawIP())
-			payload := make([]byte, 8192)
-			payload[0] = 0x45
-
-			done := make(chan struct{})
-			go func() {
-				w.OnEvent(wiretest.TraceEvent{Seq: 1, Kind: wiretest.TracePacketSent}, payload)
-				close(done)
-			}()
-
-			<-bw.entered
-			_ = w.Count()
-			_ = w.Err()
-
-			// Concurrent OnEvent hands off without blocking, and concurrent Flush
-			// waits durably until the active writer finishes.
-			w.OnEvent(wiretest.TraceEvent{Seq: 2, Kind: wiretest.TracePacketSent}, payload)
-			if err := w.Flush(); err != nil {
-				t.Fatalf("Flush during blocking write: %v", err)
-			}
-			<-done
-			if got := w.Count(); got != 2 {
-				t.Fatalf("Count() = %d, want 2", got)
-			}
-		})
-	})
-
 	t.Run("reset-close-suppression-bounded-by-512-flow-history", func(t *testing.T) {
 		srv := netip.MustParseAddrPort("10.0.0.1:8080")
 		cli := netip.MustParseAddrPort("10.0.0.2:40000")
@@ -2117,15 +2089,73 @@ func TestWriterCrossBubbleAndOptions(t *testing.T) {
 	})
 }
 
-type blockingWriteObserver struct {
+type gatedWriter struct {
 	entered chan struct{}
+	release chan struct{}
 	once    sync.Once
+	mu      sync.Mutex
+	buf     bytes.Buffer
 }
 
-func (w *blockingWriteObserver) Write(p []byte) (int, error) {
-	w.once.Do(func() { close(w.entered) })
-	time.Sleep(time.Millisecond)
-	return len(p), nil
+func (g *gatedWriter) Write(p []byte) (int, error) {
+	g.once.Do(func() {
+		close(g.entered)
+		<-g.release
+	})
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.buf.Write(p)
+}
+
+func (g *gatedWriter) Bytes() []byte {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return bytes.Clone(g.buf.Bytes())
+}
+
+func TestWriterCrossBubbleConcurrentFlushSubprocess(t *testing.T) {
+	if os.Getenv("PCAPNG_CROSS_BUBBLE_HELPER") == "1" {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		sink := &gatedWriter{entered: entered, release: release}
+		w := pcapng.NewWriter(sink, pcapng.WithRawIP())
+		payload := make([]byte, 8192)
+		payload[0] = 0x45
+
+		outsideDone := make(chan struct{})
+		go func() {
+			defer close(outsideDone)
+			w.OnEvent(wiretest.TraceEvent{Seq: 1, Kind: wiretest.TracePacketSent}, payload)
+		}()
+		<-entered
+
+		go func() {
+			time.Sleep(10 * time.Millisecond)
+			close(release)
+		}()
+
+		synctest.Test(t, func(t *testing.T) {
+			if err := w.Flush(); err != nil {
+				t.Fatalf("Flush inside bubble: %v", err)
+			}
+		})
+		<-outsideDone
+
+		if got := w.Count(); got != 1 {
+			t.Fatalf("Count() = %d, want 1", got)
+		}
+		if blocks := parseBlocks(t, sink.Bytes()); len(blocks) != 3 {
+			t.Fatalf("blocks = %d, want 3 (SHB + IDB + 1 EPB)", len(blocks))
+		}
+		return
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWriterCrossBubbleConcurrentFlushSubprocess$")
+	cmd.Env = append(os.Environ(), "PCAPNG_CROSS_BUBBLE_HELPER=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("cross-bubble concurrent Flush subprocess failed: %v\n%s", err, out)
+	}
 }
 
 func TestWriterSampledDelayComment(t *testing.T) {

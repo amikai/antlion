@@ -1047,19 +1047,26 @@ func TestWrapConnPR141Regressions(t *testing.T) {
 					fc := wiretest.WrapConn(a, wiretest.StreamFault{})
 					ec := x.WrapConn(fc, "s", explore.WithWriteFaults(tc.fault))
 
-					peerCh := make(chan []byte, 1)
+					type peerResult struct {
+						data []byte
+						err  error
+					}
+					peerCh := make(chan peerResult, 1)
 					go func() {
 						_ = b.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
-						got, _ := io.ReadAll(b)
-						peerCh <- got
+						got, err := io.ReadAll(b)
+						peerCh <- peerResult{data: got, err: err}
 					}()
 
 					if _, err := ec.Write([]byte("ABCD")); !errors.Is(err, syscall.ECONNRESET) {
 						x.Fatalf("Write err = %v, want ECONNRESET", err)
 					}
-					got := <-peerCh
-					if string(got) != tc.wantPeer {
-						x.Fatalf("peer got %q, want %q", string(got), tc.wantPeer)
+					res := <-peerCh
+					if res.err != nil {
+						x.Fatalf("peer ReadAll err = %v, want nil (got %q)", res.err, string(res.data))
+					}
+					if string(res.data) != tc.wantPeer {
+						x.Fatalf("peer got %q, want %q", string(res.data), tc.wantPeer)
 					}
 				})
 			})
@@ -1137,26 +1144,150 @@ func TestWrapConnPR141Regressions(t *testing.T) {
 		}
 	})
 
-	t.Run("stall_preserves_deadline_set_before_wrap_conn", func(t *testing.T) {
+	t.Run("stall_is_scoped_to_selected_transfer_and_preserves_healthy_retry", func(t *testing.T) {
 		explore.Replay(t, "s@1=stall", func(x *explore.T) {
 			a, b := wiretest.NewPipePair()
 			x.Cleanup(func() {
 				_ = a.Close()
 				_ = b.Close()
 			})
-			if err := a.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
-				x.Fatalf("SetWriteDeadline before wrap: %v", err)
-			}
 			ec := x.WrapConn(a, "s", explore.WithWriteFaults(explore.TransferStall()))
-			start := time.Now()
-			n, err := ec.Write([]byte("hello"))
-			elapsed := time.Since(start)
-			if n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
-				x.Fatalf("stalled Write = (%d, %v), want (0, os.ErrDeadlineExceeded)", n, err)
+			if err := ec.SetWriteDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+				x.Fatalf("SetWriteDeadline: %v", err)
 			}
-			if elapsed < time.Second || elapsed > 1500*time.Millisecond {
-				x.Fatalf("stalled Write elapsed = %v, want ~1s", elapsed)
+			n, err := ec.Write([]byte("first"))
+			if n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+				x.Fatalf("first stalled Write = (%d, %v), want (0, os.ErrDeadlineExceeded)", n, err)
+			}
+
+			// Renew deadline and retry: s@2 must pass and deliver to the peer.
+			if err := ec.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+				x.Fatalf("renew SetWriteDeadline: %v", err)
+			}
+			peerCh := make(chan string, 1)
+			go func() {
+				var buf [16]byte
+				rn, rErr := b.Read(buf[:])
+				if rErr != nil {
+					peerCh <- "ERR:" + rErr.Error()
+					return
+				}
+				peerCh <- string(buf[:rn])
+			}()
+
+			n, err = ec.Write([]byte("retry"))
+			if n != 5 || err != nil {
+				x.Fatalf("healthy retry Write = (%d, %v), want (5, nil)", n, err)
+			}
+			if got := <-peerCh; got != "retry" {
+				x.Fatalf("peer read %q, want %q", got, "retry")
 			}
 		})
+
+		// Pre-existing StreamConn.Stall state on the underlying connection must
+		// remain intact after explore's TransferStall finishes.
+		explore.Replay(t, "s@1=stall", func(x *explore.T) {
+			a, b := wiretest.NewPipePair()
+			x.Cleanup(func() {
+				_ = a.Close()
+				_ = b.Close()
+			})
+			a.Stall(wiretest.DirOutbound, true)
+			ec := x.WrapConn(a, "s", explore.WithWriteFaults(explore.TransferStall()))
+
+			_ = ec.SetWriteDeadline(time.Now().Add(20 * time.Millisecond))
+			if n, err := ec.Write([]byte("first")); n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+				x.Fatalf("s@1 stall Write = (%d, %v), want (0, os.ErrDeadlineExceeded)", n, err)
+			}
+
+			// s@2 passes through to a, which must still be stalled by the caller's gate.
+			_ = ec.SetWriteDeadline(time.Now().Add(20 * time.Millisecond))
+			if n, err := ec.Write([]byte("still-stalled")); n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+				x.Fatalf("s@2 with caller Stall armed = (%d, %v), want (0, os.ErrDeadlineExceeded)", n, err)
+			}
+		})
+	})
+
+	t.Run("stall_without_deadline_unblocks_on_iteration_context_cancel", func(t *testing.T) {
+		explore.Replay(t, "s@1=stall", func(x *explore.T) {
+			a, b := wiretest.NewPipePair()
+			// Registered first (runs last in LIFO) so cleanup joins the writer
+			// before closing the underlying pipe.
+			x.Cleanup(func() {
+				_ = a.Close()
+				_ = b.Close()
+			})
+			ec := x.WrapConn(a, "s", explore.WithWriteFaults(explore.TransferStall()))
+
+			errCh := make(chan error, 1)
+			go func() {
+				_, wErr := ec.Write([]byte("blocked"))
+				errCh <- wErr
+			}()
+			x.Cleanup(func() {
+				if wErr := <-errCh; !errors.Is(wErr, context.Canceled) {
+					x.Errorf("stalled Write after context cancel = %v, want context.Canceled", wErr)
+				}
+			})
+
+			time.Sleep(10 * time.Millisecond)
+		})
+	})
+
+	t.Run("deferred_read_drop_silent_preserves_trace_order", func(t *testing.T) {
+		_, err := explore.Check(t, func(x *explore.T) {
+			a, b := wiretest.NewPipePair()
+			x.Cleanup(func() {
+				_ = a.Close()
+				_ = b.Close()
+			})
+			ec := x.WrapConn(a, "s",
+				explore.WithWriteFaults(),
+				explore.WithReadFaults(explore.TransferDropSilent()),
+			)
+
+			readDone := make(chan string, 1)
+			go func() {
+				var buf [4]byte
+				rn, rErr := ec.Read(buf[:])
+				if rErr != nil {
+					readDone <- "ERR:" + rErr.Error()
+					return
+				}
+				readDone <- string(buf[:rn])
+			}()
+
+			time.Sleep(time.Second)
+			_ = x.Point("later", "fail")
+
+			if _, wErr := b.Write([]byte("DROP")); wErr != nil {
+				x.Fatalf("write DROP: %v", wErr)
+			}
+			if _, wErr := b.Write([]byte("KEEP")); wErr != nil {
+				x.Fatalf("write KEEP: %v", wErr)
+			}
+			if got := <-readDone; got != "KEEP" {
+				x.Fatalf("Read after drop-silent = %q, want %q", got, "KEEP")
+			}
+			x.Fatalf("inspect trace order")
+		}, explore.WithReplay("s:read@1=drop-silent"))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 {
+			t.Fatalf("Check err = %v, want single FailureAssertion", err)
+		}
+		trace := expErr.Failures[0].Trace
+		if len(trace) != 2 {
+			t.Fatalf("Trace len = %d (%v), want 2", len(trace), trace)
+		}
+		if trace[0].Seq != 1 || trace[0].Site != "s:read" || trace[0].Action != "drop-silent" {
+			t.Fatalf("Trace[0] = %+v, want Seq=1 Site=s:read Action=drop-silent", trace[0])
+		}
+		if trace[1].Seq != 2 || trace[1].Site != "later" || trace[1].Action != "pass" {
+			t.Fatalf("Trace[1] = %+v, want Seq=2 Site=later Action=pass", trace[1])
+		}
+		if trace[0].Elapsed >= trace[1].Elapsed {
+			t.Fatalf("Trace elapsed out of order: %v >= %v", trace[0].Elapsed, trace[1].Elapsed)
+		}
 	})
 }

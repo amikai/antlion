@@ -216,13 +216,14 @@ func (x *T) evalPointMaybeDeferred(
 			return "", nil
 		}
 		if shouldDefer != nil && shouldDefer(schedAct) {
+			seq := x.iter.reserveSeqLocked()
 			x.iter.mu.Unlock()
 			return schedAct, func(applied bool) {
 				x.iter.mu.Lock()
 				if applied {
-					x.iter.recordInjectedLocked(target, schedAct, frame, elapsed)
+					x.iter.recordInjectedAtLocked(seq, target, schedAct, frame, elapsed)
 				} else {
-					x.iter.recordPassLocked(target, frame, elapsed)
+					x.iter.recordPassAtLocked(seq, target, frame, elapsed)
 				}
 				x.iter.mu.Unlock()
 			}
