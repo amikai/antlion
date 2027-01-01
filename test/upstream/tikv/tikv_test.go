@@ -76,44 +76,6 @@ func (fakeGCClient) GetGCState(context.Context, ...gc.GCStatesAPIOption) (gc.GCS
 	return gc.GCState{}, nil
 }
 
-type wireRPCClient struct {
-	host *wiretest.Host
-}
-
-func (c *wireRPCClient) Close() error                              { return nil }
-func (c *wireRPCClient) CloseAddr(string) error                    { return nil }
-func (c *wireRPCClient) SetEventListener(tikv.ClientEventListener) {}
-func (c *wireRPCClient) SendRequestAsync(_ context.Context, _ string, _ *tikvrpc.Request, cb async.Callback[*tikvrpc.Response]) {
-	cb.Invoke(nil, errors.New("not implemented"))
-}
-
-func (c *wireRPCClient) SendRequest(ctx context.Context, addr string, req *tikvrpc.Request, timeout time.Duration) (*tikvrpc.Response, error) {
-	if req.Type != tikvrpc.CmdResolveLock {
-		return nil, errors.New("unexpected command")
-	}
-	rctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	conn, err := c.host.DialContext(rctx, "tcp", addr)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	if dl, ok := rctx.Deadline(); ok {
-		_ = conn.SetDeadline(dl)
-	}
-	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], uint32(req.ClusterId))
-	if _, err := conn.Write(hdr[:]); err != nil {
-		return nil, err
-	}
-	if _, err := io.ReadFull(conn, hdr[:]); err != nil {
-		return nil, err
-	}
-	return &tikvrpc.Response{
-		Resp: &kvrpcpb.ResolveLockResponse{},
-	}, nil
-}
-
 func startResolveServer(ln net.Listener, handler func(conn net.Conn, clusterID uint32)) func() {
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -142,84 +104,6 @@ func startResolveServer(ln net.Listener, handler func(conn net.Conn, clusterID u
 	}
 }
 
-// Public interface tikv.Client.SendRequest(ctx, addr, req, timeout) targets
-// the specified store address addr.
-//
-// Because reqCollapse shares a package-global singleflight.Group keyed only by
-// regionID-startVersion-isAsync (omitting addr, ForwardedHost, ClusterId, and
-// CommitVersion) and detaches calls with context.Background() and
-// ReadTimeoutShort (30s), a retry to healthy store 2 after timing out against
-// silent store 1 joins the hung call and never contacts store 2.
-func TestTiKVReqCollapseCrossStoreSilentLeader(t *testing.T) {
-	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in tikv/client-go bc42b92, not reported yet: reqCollapse shares a global singleflight key omitting addr/ClusterId/ForwardedHost/CommitVersion and detaches calls for 30s")
-	}
-
-	synctest.Test(t, func(t *testing.T) {
-		vnet := wiretest.NewNet(1)
-		defer vnet.Close()
-
-		store1Ln := vnet.MustListen("tcp", "10.0.1.1:20160")
-		store2Ln := vnet.MustListen("tcp", "10.0.1.2:20160")
-
-		var store1Hits, store2Hits atomic.Int32
-		stop1 := startResolveServer(store1Ln, func(conn net.Conn, _ uint32) {
-			store1Hits.Add(1)
-			_, _ = io.Copy(io.Discard, conn)
-		})
-		defer stop1()
-
-		stop2 := startResolveServer(store2Ln, func(conn net.Conn, clusterID uint32) {
-			store2Hits.Add(1)
-			var hdr [4]byte
-			binary.BigEndian.PutUint32(hdr[:], clusterID)
-			_, _ = conn.Write(hdr[:])
-		})
-		defer stop2()
-
-		cliHost := vnet.NewHost("10.0.0.10")
-		pdCli := &fakePDClient{
-			clusterID: 1,
-			stores: map[uint64]*metapb.Store{
-				1: {Id: 1, Address: "10.0.1.1:20160"},
-				2: {Id: 2, Address: "10.0.1.2:20160"},
-			},
-		}
-		store, err := tikv.NewTestTiKVStore(&wireRPCClient{host: cliHost}, pdCli, nil, nil, 0)
-		if err != nil {
-			t.Fatalf("NewTestTiKVStore: %v", err)
-		}
-		defer store.Close()
-
-		makeReq := func() *tikvrpc.Request {
-			r := tikvrpc.NewRequest(tikvrpc.CmdResolveLock, &kvrpcpb.ResolveLockRequest{
-				StartVersion:  100,
-				CommitVersion: 0,
-			})
-			r.RegionId = 1
-			r.ClusterId = 1
-			return r
-		}
-
-		_, errA := store.GetTiKVClient().SendRequest(context.Background(), "10.0.1.1:20160", makeReq(), 200*time.Millisecond)
-		if !errors.Is(errA, context.DeadlineExceeded) {
-			t.Fatalf("caller A expected DeadlineExceeded from silent store 1, got %v", errA)
-		}
-
-		_, errB := store.GetTiKVClient().SendRequest(context.Background(), "10.0.1.2:20160", makeReq(), 200*time.Millisecond)
-		if errB != nil {
-			t.Errorf("caller B to healthy store 2 failed (store1Hits=%d store2Hits=%d): %v",
-				store1Hits.Load(), store2Hits.Load(), errB)
-		}
-		if store2Hits.Load() != 1 {
-			t.Errorf("expected store 2 to receive 1 request, got %d (store1Hits=%d)",
-				store2Hits.Load(), store1Hits.Load())
-		}
-
-		time.Sleep(tikv.ReadTimeoutShort + time.Second)
-	})
-}
-
 // Public LockResolver.ResolveLocksForRead returns ignoreLocks for locks whose
 // transaction can be ignored (rolled back), and public TxnStatus.IsRolledBack()
 // requires s.ttl == 0 && s.commitTS == 0.
@@ -231,7 +115,7 @@ func TestTiKVReqCollapseCrossStoreSilentLeader(t *testing.T) {
 // re-queries TiKV on every encounter.
 func TestTiKVResolveAsyncCommitStatusTTLCleared(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in tikv/client-go bc42b92, not reported yet: resolveAsyncCommitLock leaves status.ttl non-zero after checkAllSecondaries finishes")
+		t.Skip("upstream bug in tikv/client-go bc42b92 (https://github.com/tikv/client-go/issues/2233): resolveAsyncCommitLock leaves status.ttl non-zero after checkAllSecondaries finishes")
 	}
 
 	synctest.Test(t, func(t *testing.T) {

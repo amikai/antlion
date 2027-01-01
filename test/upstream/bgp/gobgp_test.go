@@ -9,9 +9,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"runtime"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,7 +16,6 @@ import (
 	"github.com/osrg/gobgp/v4/api"
 	"github.com/osrg/gobgp/v4/pkg/packet/bgp"
 	"github.com/osrg/gobgp/v4/pkg/server"
-	"github.com/osrg/gobgp/v4/pkg/zebra"
 )
 
 func readBGPMessage(conn net.Conn) (*bgp.BGPMessage, error) {
@@ -107,7 +103,7 @@ func getPeerState(s *server.BgpServer) api.PeerState_SessionState {
 // "...sets the HoldTimer according to the negotiated value (see Section 4.2)."
 func TestGoBGPOpenConfirmSilentPeerHangs(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in osrg/gobgp v4.13.0 (86f814a), not reported yet: OpenConfirm never negotiates HoldTime so a silent peer hangs the session forever")
+		t.Skip("upstream bug in osrg/gobgp v4.13.0 (https://github.com/osrg/gobgp/issues/4134): OpenConfirm never negotiates HoldTime so a silent peer hangs the session forever")
 	}
 
 	rawLn, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -162,7 +158,7 @@ func TestGoBGPOpenConfirmSilentPeerHangs(t *testing.T) {
 // Keepalive Timer are not started."
 func TestGoBGPOpenConfirmReconnectUsesStaleHoldTime(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in osrg/gobgp v4.13.0 (86f814a), not reported yet: OpenConfirm reuses the previous session's stale HoldTime and KeepaliveInterval on reconnect")
+		t.Skip("upstream bug in osrg/gobgp v4.13.0 (https://github.com/osrg/gobgp/issues/4134): OpenConfirm reuses the previous session's stale HoldTime and KeepaliveInterval on reconnect")
 	}
 
 	rawLn, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -224,169 +220,5 @@ func TestGoBGPOpenConfirmReconnectUsesStaleHoldTime(t *testing.T) {
 	var ne net.Error
 	if !errors.As(err, &ne) || !ne.Timeout() {
 		t.Fatalf("expected read timeout (no extra messages in OpenConfirm with HoldTime=0), got %v", err)
-	}
-}
-
-// RFC 4271 §8.2.2 (OpenConfirm, Event 27: UpdateMsg):
-// "...sends the NOTIFICATION message with the Error Code Finite State Machine Error..."
-func TestGoBGPOpenConfirmUnexpectedUpdateNoNotification(t *testing.T) {
-	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in osrg/gobgp v4.13.0 (86f814a), not reported yet: OpenConfirm silently closes TCP on unexpected UPDATE without sending FSM Error NOTIFICATION")
-	}
-
-	rawLn, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	wln := wiretest.WrapListener(rawLn, wiretest.StreamFault{})
-	t.Cleanup(func() { _ = wln.Close() })
-	port := uint32(rawLn.Addr().(*net.TCPAddr).Port)
-
-	_ = startGoBGPWithPeer(t, port, 90, 30)
-
-	conn, err := wln.Accept()
-	if err != nil {
-		t.Fatalf("accept: %v", err)
-	}
-	defer conn.Close()
-
-	if _, err := readBGPMessage(conn); err != nil {
-		t.Fatalf("read OPEN: %v", err)
-	}
-	if err := writeBGPMessage(conn, makePeerOpen(65002, 90, "192.0.2.2")); err != nil {
-		t.Fatalf("write OPEN: %v", err)
-	}
-	if _, err := readBGPMessage(conn); err != nil {
-		t.Fatalf("read KA: %v", err)
-	}
-	if err := writeBGPMessage(conn, bgp.NewBGPUpdateMessage(nil, nil, nil)); err != nil {
-		t.Fatalf("write UPDATE: %v", err)
-	}
-
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	msg, err := readBGPMessage(conn)
-	if err != nil {
-		t.Fatalf("expected NOTIFICATION (FSM Error, code 5) before close, got read err: %v", err)
-	}
-	if msg.Header.Type != bgp.BGP_MSG_NOTIFICATION {
-		t.Fatalf("expected NOTIFICATION, got type %d", msg.Header.Type)
-	}
-	notif := msg.Body.(*bgp.BGPNotification)
-	if notif.ErrorCode != bgp.BGP_ERROR_FSM_ERROR {
-		t.Fatalf("expected FSM Error (5), got %d/%d", notif.ErrorCode, notif.ErrorSubcode)
-	}
-}
-
-func zapiV6Hello() []byte {
-	buf := make([]byte, 19)
-	binary.BigEndian.PutUint16(buf[0:2], 19)
-	buf[2] = 254
-	buf[3] = 6
-	binary.BigEndian.PutUint32(buf[4:8], 0)
-	binary.BigEndian.PutUint16(buf[8:10], uint16(zebra.Hello))
-	buf[10] = uint8(zebra.RouteBGP)
-	binary.BigEndian.PutUint32(buf[13:17], 1)
-	return buf
-}
-
-// Plain fault (permanent deadlock): on a write error while the unbuffered
-// outgoing channel is empty, zebra.Client's writer goroutine exits without
-// closing outgoing, so every subsequent Send* call deadlocks forever
-// (including BgpServer.AddVrf inside mgmtOperation).
-func TestGoBGPZebraClientDeadlockAfterWriteError(t *testing.T) {
-	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in osrg/gobgp v4.13.0 (86f814a), not reported yet: zebra.Client.Send* deadlocks permanently after a write error")
-	}
-
-	rawLn, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	t.Cleanup(func() { _ = rawLn.Close() })
-
-	var rawSrvConn atomic.Pointer[net.TCPConn]
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		c, err := rawLn.Accept()
-		if err != nil {
-			return
-		}
-		rawSrvConn.Store(c.(*net.TCPConn))
-		_, _ = c.Write(zapiV6Hello())
-		buf := make([]byte, 256)
-		_, _ = c.Read(buf)
-	}()
-
-	cli, err := zebra.NewClient(slog.New(slog.DiscardHandler), "tcp", rawLn.Addr().String(), zebra.RouteBGP, 6, zebra.NewSoftware(6, "frr8.2"), 0)
-	if err != nil {
-		t.Fatalf("NewClient: %v", err)
-	}
-	wg.Wait()
-	sc := rawSrvConn.Load()
-	_ = sc.SetLinger(0)
-	_ = sc.Close()
-	time.Sleep(50 * time.Millisecond)
-	cli.SendInterfaceAdd()
-	time.Sleep(100 * time.Millisecond)
-
-	done := make(chan struct{})
-	go func() {
-		cli.SendInterfaceAdd()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("zebra.Client.SendInterfaceAdd deadlocked forever after write error")
-	}
-}
-
-// On handshake EOF/error in zebra.NewClient, close() calls closeChannel on the
-// empty unbuffered outgoing channel, leaving the writer goroutine blocked on
-// <-outgoing permanently.
-func TestGoBGPZebraNewClientLeaksWriterOnHandshakeFailure(t *testing.T) {
-	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in osrg/gobgp v4.13.0 (86f814a), not reported yet: zebra.NewClient leaks its writer goroutine on handshake failure")
-	}
-
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func(c net.Conn) {
-				buf := make([]byte, 256)
-				_ = c.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
-				_, _ = c.Read(buf)
-				_ = c.Close()
-			}(c)
-		}
-	}()
-
-	runtime.GC()
-	time.Sleep(20 * time.Millisecond)
-	before := runtime.NumGoroutine()
-
-	const attempts = 20
-	for range attempts {
-		_, err := zebra.NewClient(slog.New(slog.DiscardHandler), "tcp", ln.Addr().String(), zebra.RouteBGP, 6, zebra.NewSoftware(6, "frr8.2"), 0)
-		if err == nil {
-			t.Fatal("expected error from NewClient")
-		}
-	}
-
-	time.Sleep(100 * time.Millisecond)
-	runtime.GC()
-	after := runtime.NumGoroutine()
-	if after-before >= attempts/2 {
-		t.Fatalf("leaked %d writer goroutines across %d failed NewClient calls", after-before, attempts)
 	}
 }

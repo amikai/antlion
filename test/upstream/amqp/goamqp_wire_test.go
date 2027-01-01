@@ -9,27 +9,21 @@ import (
 
 const (
 	goamqpFrameTypeAMQP byte = 0x00
-	goamqpFrameTypeSASL byte = 0x01
 
-	goamqpDescOpen           byte = 0x10
-	goamqpDescBegin          byte = 0x11
-	goamqpDescAttach         byte = 0x12
-	goamqpDescFlow           byte = 0x13
-	goamqpDescTransfer       byte = 0x14
-	goamqpDescDisposition    byte = 0x15
-	goamqpDescDetach         byte = 0x16
-	goamqpDescEnd            byte = 0x17
-	goamqpDescClose          byte = 0x18
-	goamqpDescAccepted       byte = 0x24
-	goamqpDescTarget         byte = 0x29
-	goamqpDescSASLMechanisms byte = 0x40
-	goamqpDescSASLOutcome    byte = 0x44
+	goamqpDescOpen        byte = 0x10
+	goamqpDescBegin       byte = 0x11
+	goamqpDescAttach      byte = 0x12
+	goamqpDescFlow        byte = 0x13
+	goamqpDescTransfer    byte = 0x14
+	goamqpDescDisposition byte = 0x15
+	goamqpDescDetach      byte = 0x16
+	goamqpDescEnd         byte = 0x17
+	goamqpDescClose       byte = 0x18
+	goamqpDescAccepted    byte = 0x24
+	goamqpDescTarget      byte = 0x29
 )
 
-var (
-	goamqpProtoHeader     = []byte{'A', 'M', 'Q', 'P', 0x00, 0x01, 0x00, 0x00}
-	goamqpSASLProtoHeader = []byte{'A', 'M', 'Q', 'P', 0x03, 0x01, 0x00, 0x00}
-)
+var goamqpProtoHeader = []byte{'A', 'M', 'Q', 'P', 0x00, 0x01, 0x00, 0x00}
 
 func goamqpEncNull() []byte { return []byte{0x40} }
 func goamqpEncBool(v bool) []byte {
@@ -38,7 +32,6 @@ func goamqpEncBool(v bool) []byte {
 	}
 	return []byte{0x42}
 }
-func goamqpEncUbyte(v byte) []byte { return []byte{0x50, v} }
 func goamqpEncUshort(v uint16) []byte {
 	return []byte{0x60, byte(v >> 8), byte(v)}
 }
@@ -61,12 +54,6 @@ func goamqpEncStr(s string) []byte {
 	out[0] = 0xa1
 	out[1] = byte(len(s))
 	copy(out[2:], s)
-	return out
-}
-func goamqpEncSymArray1(s string) []byte {
-	out := make([]byte, 0, 5+len(s))
-	out = append(out, 0xe0, byte(3+len(s)), 1, 0xa3, byte(len(s)))
-	out = append(out, s...)
 	return out
 }
 func goamqpEncList(fields ...[]byte) []byte {
@@ -174,14 +161,6 @@ func goamqpFrameEnd(channel uint16) []byte {
 
 func goamqpFrameClose() []byte {
 	return goamqpEncFrame(goamqpFrameTypeAMQP, 0, goamqpEncDescribed(goamqpDescClose))
-}
-
-func goamqpFrameSASLMechanisms(mech string) []byte {
-	return goamqpEncFrame(goamqpFrameTypeSASL, 0, goamqpEncDescribed(goamqpDescSASLMechanisms, goamqpEncSymArray1(mech)))
-}
-
-func goamqpFrameSASLOutcomeOK() []byte {
-	return goamqpEncFrame(goamqpFrameTypeSASL, 0, goamqpEncDescribed(goamqpDescSASLOutcome, goamqpEncUbyte(0)))
 }
 
 type goamqpRawFrame struct {

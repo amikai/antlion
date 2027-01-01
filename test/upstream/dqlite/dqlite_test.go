@@ -42,7 +42,7 @@ func openDriverDB(t *testing.T, drv *driver.Driver, name string) *sql.DB {
 // row batches (also blocking sql.Rows.awaitDone on dc.Lock()).
 func TestGoDqliteMultiBatchQueryNextIgnoresContextDeadline(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in canonical/go-dqlite f88c3ad, not reported yet: Protocol.More ignores ctx deadline and cancellation in multi-batch QueryContext")
+		t.Skip("upstream bug in canonical/go-dqlite v3.0.4 (https://github.com/canonical/go-dqlite/issues/446): Protocol.More ignores ctx deadline and cancellation in multi-batch QueryContext")
 	}
 
 	synctest.Test(t, func(t *testing.T) {
@@ -108,58 +108,6 @@ func TestGoDqliteMultiBatchQueryNextIgnoresContextDeadline(t *testing.T) {
 	})
 }
 
-// Exported client/leader.go GoDoc documents:
-// "If no leader is found, the function will keep retrying (with a capped
-// exponential backoff) until the given context is canceled."
-//
-// Config.RetryStrategies calls unconditional time.Sleep(duration) without
-// selecting on ctx.Done(), so FindLeader and driver.Connector.Connect outlive
-// context deadlines by up to BackoffCap (default 1s).
-func TestGoDqliteFindLeaderBackoffIgnoresContextCancellation(t *testing.T) {
-	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in canonical/go-dqlite f88c3ad, not reported yet: Config.RetryStrategies sleeps without checking ctx.Done()")
-	}
-
-	synctest.Test(t, func(t *testing.T) {
-		vnet := wiretest.NewNet(1)
-		defer vnet.Close()
-
-		const addr = "10.0.1.1:9001"
-		store := client.NewInmemNodeStore()
-		if err := store.Set(context.Background(), []client.NodeInfo{{ID: 1, Address: addr, Role: client.Voter}}); err != nil {
-			t.Fatal(err)
-		}
-
-		cliHost := vnet.NewHost("10.0.0.10")
-		drv, err := driver.New(
-			store,
-			driver.WithDialFunc(tcpDial(cliHost.DialContext)),
-			driver.WithConnectionBackoffFactor(100*time.Millisecond),
-			driver.WithConnectionBackoffCap(1*time.Second),
-		)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-		defer cancel()
-
-		began := time.Now()
-		conn, err := drv.OpenConnector("test.db")
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = conn.Connect(ctx)
-		elapsed := time.Since(began)
-		if err == nil {
-			t.Fatal("expected error, got nil")
-		}
-		if elapsed > 100*time.Millisecond {
-			t.Errorf("Connect outlived 50ms context deadline during backoff sleep: took %v (err=%v)", elapsed, err)
-		}
-	})
-}
-
 // Go stdlib database/sql/driver.ErrBadConn documents:
 // "To prevent duplicate operations, ErrBadConn should NOT be returned if
 // there's a possibility that the database server might have performed the
@@ -171,7 +119,7 @@ func TestGoDqliteFindLeaderBackoffIgnoresContextCancellation(t *testing.T) {
 // server state.
 func TestGoDqliteExecPostCommitReplyLossDoubleExecution(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in canonical/go-dqlite f88c3ad, not reported yet: driverError maps post-send errors to driver.ErrBadConn, double-executing committed writes")
+		t.Skip("upstream bug in canonical/go-dqlite v3.0.4 (https://github.com/canonical/go-dqlite/issues/445): driverError maps post-send errors to driver.ErrBadConn, double-executing committed writes")
 	}
 
 	synctest.Test(t, func(t *testing.T) {

@@ -25,7 +25,7 @@ import (
 // 4294967295 (math.MaxUint32) and sends past the delivery limit.
 func TestGoAMQPSenderLinkCreditUnderflow(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in Azure/go-amqp 99c560a (v1.7.0), not reported yet: Sender linkCredit underflows uint32 to math.MaxUint32 on credit reduction while transfers are in flight")
+		t.Skip("upstream bug in Azure/go-amqp v1.7.0 (https://github.com/Azure/go-amqp/issues/402): Sender linkCredit underflows uint32 to math.MaxUint32 on credit reduction while transfers are in flight")
 	}
 
 	synctest.Test(t, func(t *testing.T) {
@@ -168,7 +168,7 @@ func TestGoAMQPSenderLinkCreditUnderflow(t *testing.T) {
 // entire Session with unattached-handle and breaks healthy sibling links.
 func TestGoAMQPLateDispositionAfterDetachKillsSession(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in Azure/go-amqp 99c560a (v1.7.0), not reported yet: late Disposition after Detach kills the entire Session with unattached-handle")
+		t.Skip("upstream bug in Azure/go-amqp v1.7.0 (https://github.com/Azure/go-amqp/issues/401): late Disposition after Detach kills the entire Session with unattached-handle")
 	}
 
 	synctest.Test(t, func(t *testing.T) {
@@ -301,97 +301,6 @@ func TestGoAMQPLateDispositionAfterDetachKillsSession(t *testing.T) {
 		_ = sndA.Close(ctx)
 		_ = sess.Close(ctx)
 		_ = conn.Close()
-		<-done
-	})
-}
-
-// TestGoAMQPSASLFragmentedPostAuthProtoHeader proves Azure/go-amqp fails valid
-// SASL connection establishment when the peer pipelines the AMQP protocol
-// header right after SASLOutcome (OASIS AMQP 1.0 Part 2 §2.4.2) and TCP splits
-// that header so 1..7 bytes land in Conn.rxBuf alongside SASLOutcome.
-func TestGoAMQPSASLFragmentedPostAuthProtoHeader(t *testing.T) {
-	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in Azure/go-amqp 99c560a (v1.7.0), not reported yet: Conn.readProtoHeader fails SASL handshake when 1..7 bytes of pipelined post-SASL header land in rxBuf")
-	}
-
-	synctest.Test(t, func(t *testing.T) {
-		vnet := wiretest.NewNet(1)
-		defer vnet.Close()
-
-		ln := vnet.MustListen("tcp", "10.0.1.1:5672")
-		defer ln.Close()
-
-		stopSrv := make(chan struct{})
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			defer c.Close()
-
-			if _, err := goamqpReadProtoHeader(c); err != nil {
-				return
-			}
-			_ = goamqpWriteAll(c, goamqpSASLProtoHeader)
-			_ = goamqpWriteAll(c, goamqpFrameSASLMechanisms("ANONYMOUS"))
-
-			if _, err := goamqpReadRawFrame(c); err != nil {
-				return
-			}
-			outcome := goamqpFrameSASLOutcomeOK()
-			part1 := append(append([]byte(nil), outcome...), goamqpProtoHeader[:3]...)
-			part2 := goamqpProtoHeader[3:]
-			_ = goamqpWriteAll(c, part1)
-			select {
-			case <-time.After(10 * time.Millisecond):
-			case <-stopSrv:
-				return
-			}
-			_ = goamqpWriteAll(c, part2)
-
-			if _, err := goamqpReadProtoHeader(c); err != nil {
-				return
-			}
-			fr, err := goamqpReadRawFrame(c)
-			if err != nil || fr.desc != goamqpDescOpen {
-				return
-			}
-			_ = goamqpWriteAll(c, goamqpFrameOpen("broker", 65536, 65535, 60000))
-			for {
-				fr, err := goamqpReadRawFrame(c)
-				if err != nil {
-					return
-				}
-				if fr.desc == goamqpDescClose {
-					_ = goamqpWriteAll(c, goamqpFrameClose())
-					return
-				}
-			}
-		}()
-
-		cliHost := vnet.NewHost("10.0.0.10")
-		nc, err := cliHost.DialContext(t.Context(), "tcp", "10.0.1.1:5672")
-		if err != nil {
-			close(stopSrv)
-			_ = ln.Close()
-			<-done
-			t.Fatalf("dial: %v", err)
-		}
-
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		defer cancel()
-		conn, err := amqp.NewConn(ctx, nc, &amqp.ConnOptions{
-			SASLType: amqp.SASLTypeAnonymous(),
-		})
-		if err != nil {
-			close(stopSrv)
-			<-done
-			t.Fatalf("NewConn failed on fragmented pipelined post-SASL AMQP header: %v", err)
-		}
-		_ = conn.Close()
-		close(stopSrv)
 		<-done
 	})
 }

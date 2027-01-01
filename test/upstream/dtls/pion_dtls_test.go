@@ -64,7 +64,7 @@ func mustSelfSigned(t *testing.T) tls.Certificate {
 // This avoids deadlock conditions if the last flight gets lost."
 func TestPionDTLS12ResumeRetransmitsFlight5b(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in pion/dtls v4.0.5 (74cbaba), not reported yet: DTLS 1.2 client never retransmits Flight 5b in a resumed handshake")
+		t.Skip("upstream bug in pion/dtls v4.0.5 (https://github.com/pion/dtls/issues/1330): DTLS 1.2 client never retransmits Flight 5b in a resumed handshake")
 	}
 
 	cert := mustSelfSigned(t)
@@ -195,7 +195,7 @@ func (y *yieldingPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 // clearing the deadline while Read keeps working.
 func TestPionDTLS13WriteDeadlineDoesNotKillPostHandshakeFSM(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in pion/dtls v4.0.5 (74cbaba), not reported yet: expired SetWriteDeadline kills DTLS 1.3 post-handshake fsm13 via contextWithClose")
+		t.Skip("upstream bug in pion/dtls v4.0.5 (https://github.com/pion/dtls/issues/1329): expired SetWriteDeadline kills DTLS 1.3 post-handshake fsm13 via contextWithClose")
 	}
 
 	cert := mustSelfSigned(t)

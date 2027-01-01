@@ -101,7 +101,7 @@ func handleNomadConn(conn net.Conn, register func(*rpc.Server)) {
 // don't accumulate as we run the health check fairly frequently."
 func TestNomadStatsFetcherInflightDeletedOnContextCancel(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in hashicorp/nomad v2.1.1 (d7d6b9c), not reported yet: StatsFetcher.Fetch deletes inflight entry on ctx cancellation while RPC goroutine is still running")
+		t.Skip("upstream bug in hashicorp/nomad v2.1.1 (https://github.com/hashicorp/nomad/issues/28908): StatsFetcher.Fetch deletes inflight entry on ctx cancellation while RPC goroutine is still running")
 	}
 
 	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
@@ -229,7 +229,7 @@ func (f *fakeNodeRPC) snapshotMaxQueryTimes() []time.Duration {
 // QueryOptions.TimeToBlock() to DefaultBlockingRPCQueryTime (300s).
 func TestNomadClientRPCBlockingQueryDeadlineExtendsForever(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in hashicorp/nomad v2.1.1 (d7d6b9c), not reported yet: Client.rpc recursive blocking-query retry extends deadline indefinitely and SetTimeToBlock(0) resets to 300s")
+		t.Skip("upstream bug in hashicorp/nomad v2.1.1 (https://github.com/hashicorp/nomad/issues/28910): Client.rpc recursive blocking-query retry extends deadline indefinitely and SetTimeToBlock(0) resets to 300s")
 	}
 
 	t.Run("no_leader_grows_deadline_and_block_time", func(t *testing.T) {
@@ -374,7 +374,7 @@ func TestNomadClientRPCBlockingQueryDeadlineExtendsForever(t *testing.T) {
 // connections to peer servers. Defaults to 10s."
 func TestNomadConnPoolGetNewConnSilentTLSHangsPastDialTimeout(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in hashicorp/nomad v2.1.1 (d7d6b9c), not reported yet: ConnPool.getNewConn ignores dialTimeout during TLS handshake and multiplex write")
+		t.Skip("upstream bug in hashicorp/nomad v2.1.1 (https://github.com/hashicorp/nomad/issues/28909): ConnPool.getNewConn ignores dialTimeout during TLS handshake and multiplex write")
 	}
 
 	rawLn, err := net.Listen("tcp", "127.0.0.1:0")

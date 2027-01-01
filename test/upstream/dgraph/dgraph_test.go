@@ -428,7 +428,7 @@ func waitForClusterSize(t *testing.T, leader *zeroProc, want int, timeout time.D
 //     T_commit^{Tx_i} < T_start^{Tx_j}."
 func TestDgraphZeroFailoverStaleLeaseDuplicateUID(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in dgraph-io/dgraph v25.5.2 (6c1f2b6), not reported yet: Zero calls updateLeases before prior-term Raft entries apply, reissuing UIDs on failover")
+		t.Skip("upstream bug in dgraph-io/dgraph v25.5.2 (https://github.com/dgraph-io/dgraph/issues/9942): Zero calls updateLeases before prior-term Raft entries apply, reissuing UIDs on failover")
 	}
 
 	z1 := startZeroProc(t, 1, "", true)
@@ -496,7 +496,7 @@ func TestDgraphZeroFailoverStaleLeaseDuplicateUID(t *testing.T) {
 
 func TestDgraphZeroFailoverStaleLeaseDuplicateTsAndStaleStartTs(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in dgraph-io/dgraph v25.5.2 (6c1f2b6), not reported yet: Zero calls updateLeases before prior-term Raft entries apply, reissuing timestamps and accepting stale StartTs")
+		t.Skip("upstream bug in dgraph-io/dgraph v25.5.2 (https://github.com/dgraph-io/dgraph/issues/9942): Zero calls updateLeases before prior-term Raft entries apply, reissuing timestamps and accepting stale StartTs")
 	}
 
 	z1 := startZeroProc(t, 1, "", true)
@@ -662,7 +662,7 @@ func (fw *fakeWorker) lastDelete() *pb.MovePredicatePayload {
 // mode."
 func TestDgraphZeroCommitAfterMoveTsNotAborted(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in dgraph-io/dgraph v25.5.2 (6c1f2b6), not reported yet: checkPreds/lease TOCTOU lets MoveTablet silently drop committed txns with CommitTs > MoveTs")
+		t.Skip("upstream bug in dgraph-io/dgraph v25.5.2 (https://github.com/dgraph-io/dgraph/issues/9943): checkPreds/lease TOCTOU lets MoveTablet silently drop committed txns with CommitTs > MoveTs")
 	}
 
 	z1 := startZeroProc(t, 1, "", true)
@@ -790,7 +790,7 @@ func TestDgraphZeroCommitAfterMoveTsNotAborted(t *testing.T) {
 // Raft proposal application mutating s.state.Groups under s.Lock().
 func TestDgraphZeroRemoveNodeDataRace(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in dgraph-io/dgraph v25.5.2 (6c1f2b6), not reported yet: Zero.RemoveNode reads s.state.Groups without RLock, racing with applyProposal")
+		t.Skip("upstream bug in dgraph-io/dgraph v25.5.2 (https://github.com/dgraph-io/dgraph/issues/9944): Zero.RemoveNode reads s.state.Groups without RLock, racing with applyProposal")
 	}
 
 	z1 := startZeroProc(t, 1, "", false)
