@@ -288,3 +288,35 @@ func TestWriterResetAndTimeoutMoveActiveFlowsToClosedCache(t *testing.T) {
 		t.Fatalf("len(closedFlows) = %d, exceeds cap %d", closedLen, maxRecentClosedFlows)
 	}
 }
+
+func TestWriterFilterSuppressingCloseDoesNotLeakTCPFlows(t *testing.T) {
+	var buf bytes.Buffer
+	w := NewWriter(&buf, WithFilter(func(ev wiretest.TraceEvent) bool {
+		return ev.Kind == wiretest.TraceConnEstablished
+	}))
+	srv := netip.MustParseAddrPort("10.0.0.1:8080")
+	const total = 10000
+	for i := range total {
+		cli := netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 0, 3, 1}), uint16(10000+(i%50000)))
+		connSeq := uint64(i + 1)
+		w.OnEvent(wiretest.TraceEvent{Seq: uint64(i*2 + 1), ConnSeq: connSeq, Kind: wiretest.TraceConnEstablished, From: cli, To: srv}, nil)
+		w.OnEvent(wiretest.TraceEvent{Seq: uint64(i*2 + 2), ConnSeq: connSeq, Kind: wiretest.TraceConnClosed, From: cli, To: srv, Reason: "closed"}, nil)
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if got := w.Count(); got != total {
+		t.Fatalf("Count() = %d, want %d", got, total)
+	}
+
+	w.mu.Lock()
+	active := len(w.tcpFlows)
+	closedLen := len(w.closedFlows)
+	w.mu.Unlock()
+	if active != 0 {
+		t.Fatalf("len(tcpFlows) = %d after %d filtered establish/close pairs, want 0", active, total)
+	}
+	if closedLen > maxRecentClosedFlows {
+		t.Fatalf("len(closedFlows) = %d, exceeds cap %d", closedLen, maxRecentClosedFlows)
+	}
+}

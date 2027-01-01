@@ -101,11 +101,7 @@ func unwrapStreamConn(c net.Conn) *StreamConn {
 		if !ok {
 			return nil
 		}
-		next := u.NetConn()
-		if next == c {
-			return nil
-		}
-		c = next
+		c = u.NetConn()
 	}
 	return nil
 }

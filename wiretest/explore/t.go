@@ -192,6 +192,52 @@ func (x *T) Point(site string, actions ...string) string {
 	return ""
 }
 
+func (x *T) evalPointMaybeDeferred(
+	site string,
+	actions []string,
+	shouldDefer func(action string) bool,
+) (string, func(applied bool)) {
+	if site == "" {
+		panic("explore: empty fault site")
+	}
+	validated := validateCandidateActions(actions)
+	x.bumpProgress()
+	frame := x.caller(true)
+
+	x.iter.mu.Lock()
+	at, schedAct, isScheduled := x.iter.allocOccurrenceLocked(site)
+	target := stepTarget{site: site, at: at}
+	elapsed := time.Since(x.iter.startTime)
+
+	if isScheduled {
+		if !slices.Contains(validated, schedAct) {
+			x.iter.mu.Unlock()
+			x.recordReplayInvalidAction(site, at, schedAct, validated, frame)
+			return "", nil
+		}
+		if shouldDefer != nil && shouldDefer(schedAct) {
+			x.iter.mu.Unlock()
+			return schedAct, func(applied bool) {
+				x.iter.mu.Lock()
+				if applied {
+					x.iter.recordInjectedLocked(target, schedAct, frame, elapsed)
+				} else {
+					x.iter.recordPassLocked(target, frame, elapsed)
+				}
+				x.iter.mu.Unlock()
+			}
+		}
+		x.iter.recordInjectedLocked(target, schedAct, frame, elapsed)
+		x.iter.mu.Unlock()
+		return schedAct, nil
+	}
+
+	x.iter.proposeLocked(target, validated)
+	x.iter.recordPassLocked(target, frame, elapsed)
+	x.iter.mu.Unlock()
+	return "", nil
+}
+
 func (x *T) recordReplayInvalidAction(site string, at uint64, got string, valid []string, frame runtime.Frame) {
 	msg := fmt.Sprintf("unknown action %q for site %s@%d (valid actions: %s)",
 		got, site, at, strings.Join(valid, ", "))

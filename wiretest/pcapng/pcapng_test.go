@@ -2049,6 +2049,83 @@ func TestWriterCrossBubbleAndOptions(t *testing.T) {
 			t.Fatalf("blocks = %d, want 2 (SHB + IDB only)", len(blocks))
 		}
 	})
+
+	t.Run("concurrent-count-and-flush-do-not-stall-synctest-during-blocking-write", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			bw := &blockingWriteObserver{entered: make(chan struct{})}
+			w := pcapng.NewWriter(bw, pcapng.WithRawIP())
+			payload := make([]byte, 8192)
+			payload[0] = 0x45
+
+			done := make(chan struct{})
+			go func() {
+				w.OnEvent(wiretest.TraceEvent{Seq: 1, Kind: wiretest.TracePacketSent}, payload)
+				close(done)
+			}()
+
+			<-bw.entered
+			_ = w.Count()
+			_ = w.Err()
+
+			// Concurrent OnEvent hands off without blocking, and concurrent Flush
+			// waits durably until the active writer finishes.
+			w.OnEvent(wiretest.TraceEvent{Seq: 2, Kind: wiretest.TracePacketSent}, payload)
+			if err := w.Flush(); err != nil {
+				t.Fatalf("Flush during blocking write: %v", err)
+			}
+			<-done
+			if got := w.Count(); got != 2 {
+				t.Fatalf("Count() = %d, want 2", got)
+			}
+		})
+	})
+
+	t.Run("reset-close-suppression-bounded-by-512-flow-history", func(t *testing.T) {
+		srv := netip.MustParseAddrPort("10.0.0.1:8080")
+		cli := netip.MustParseAddrPort("10.0.0.2:40000")
+
+		// Within the 512-flow history window, closing flow 1 after RST emits no FIN.
+		var within bytes.Buffer
+		w1 := pcapng.NewWriter(&within)
+		for i := range 512 {
+			seq := uint64(i + 1)
+			w1.OnEvent(wiretest.TraceEvent{Seq: seq, ConnSeq: seq, Kind: wiretest.TraceConnReset, From: srv, To: cli}, nil)
+		}
+		w1.OnEvent(wiretest.TraceEvent{Seq: 1000, ConnSeq: 1, Kind: wiretest.TraceConnClosed, From: cli, To: srv, Reason: "closed"}, nil)
+		if err := w1.Flush(); err != nil {
+			t.Fatalf("Flush within 512: %v", err)
+		}
+		if got := w1.Count(); got != 512 {
+			t.Fatalf("within 512 Count() = %d, want 512 (close suppressed)", got)
+		}
+
+		// After 513 distinct resets, flow 1 is evicted from the bounded 512-slot
+		// history ring, so a late close is treated as an orphan close.
+		var evicted bytes.Buffer
+		w2 := pcapng.NewWriter(&evicted)
+		for i := range 513 {
+			seq := uint64(i + 1)
+			w2.OnEvent(wiretest.TraceEvent{Seq: seq, ConnSeq: seq, Kind: wiretest.TraceConnReset, From: srv, To: cli}, nil)
+		}
+		w2.OnEvent(wiretest.TraceEvent{Seq: 1000, ConnSeq: 1, Kind: wiretest.TraceConnClosed, From: cli, To: srv, Reason: "closed"}, nil)
+		if err := w2.Flush(); err != nil {
+			t.Fatalf("Flush after 513: %v", err)
+		}
+		if got := w2.Count(); got != 514 {
+			t.Fatalf("after 513 Count() = %d, want 514 (evicted flow emits orphan close)", got)
+		}
+	})
+}
+
+type blockingWriteObserver struct {
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (w *blockingWriteObserver) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.entered) })
+	time.Sleep(time.Millisecond)
+	return len(p), nil
 }
 
 func TestWriterSampledDelayComment(t *testing.T) {

@@ -2546,6 +2546,15 @@ func (w *netConnWrapper) NetConn() net.Conn {
 	return w.Conn
 }
 
+type nonComparableNetConnWrapper struct {
+	net.Conn
+	tag []byte
+}
+
+func (w nonComparableNetConnWrapper) NetConn() net.Conn {
+	return w.Conn
+}
+
 func TestTraceKindStringAndConnInfoUnwrap(t *testing.T) {
 	if got := wiretest.TracePacketSent.String(); got != "sent" {
 		t.Fatalf("TracePacketSent.String() = %q, want sent", got)
@@ -2578,6 +2587,16 @@ func TestTraceKindStringAndConnInfoUnwrap(t *testing.T) {
 		info, ok := vnet.ConnInfo(wrapped)
 		if !ok || info.Seq == 0 {
 			t.Fatalf("ConnInfo(wrapped) = (%+v, %v), want active ConnInfo", info, ok)
+		}
+
+		// Nested non-comparable value wrappers (containing []byte) must not panic.
+		valWrapped := nonComparableNetConnWrapper{
+			Conn: nonComparableNetConnWrapper{Conn: cli, tag: []byte("inner")},
+			tag:  []byte("outer"),
+		}
+		info2, ok2 := vnet.ConnInfo(valWrapped)
+		if !ok2 || info2.Seq != info.Seq {
+			t.Fatalf("ConnInfo(valWrapped) = (%+v, %v), want Seq=%d", info2, ok2, info.Seq)
 		}
 	})
 }

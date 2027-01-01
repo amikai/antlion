@@ -132,7 +132,8 @@ func WithInterfaceName(name string) Option {
 //     flags and per-flow sequence and acknowledgment tracking keyed by
 //     [wiretest.TraceEvent.ConnSeq] when non-zero (or by normalized endpoint
 //     tuple when zero). Trailing [wiretest.TraceConnClosed] events after a flow
-//     has emitted RST are suppressed.
+//     has emitted RST are suppressed while that flow remains in the bounded
+//     512-flow recent-close history.
 //   - With [WithRawIP], non-empty packet event payloads are written verbatim as
 //     LINKTYPE_RAW blocks without synthetic IP or UDP wrappers, and TCP
 //     connection lifecycle events are skipped.
@@ -152,6 +153,9 @@ type Writer struct {
 	comment     string
 	ifName      string
 	wroteHeader bool
+	writing     bool
+	pending     []pendingBlock
+	waiters     []chan struct{}
 	err         error
 	count       uint64
 	tcpFlows    map[tcpFlowKey]*tcpFlowState
@@ -161,6 +165,11 @@ type Writer struct {
 	closedGen   uint64
 	pktBuf      []byte
 	optBuf      []byte
+}
+
+type pendingBlock struct {
+	data  []byte
+	isEPB bool
 }
 
 type tcpFlowKey struct {
@@ -224,44 +233,147 @@ func NewWriter(w io.Writer, opts ...Option) *Writer {
 // Topology and unknown events are skipped; writers configured with [WithRawIP]
 // also skip TCP connection lifecycle events and empty payloads.
 func (w *Writer) OnEvent(ev wiretest.TraceEvent, payload []byte) {
+	isTCP := false
+	emit := true
 	if w.rawIP {
 		if !isPacketEvent(ev.Kind) || len(payload) == 0 {
 			return
 		}
-	} else if !isPacketEvent(ev.Kind) && !isTCPEvent(ev.Kind) {
+		if w.filter != nil && !w.filter(ev) {
+			return
+		}
+	} else if isPacketEvent(ev.Kind) {
+		if w.filter != nil && !w.filter(ev) {
+			return
+		}
+	} else if isTCPEvent(ev.Kind) {
+		isTCP = true
+		if w.filter != nil && !w.filter(ev) {
+			emit = false
+		}
+	} else {
 		return
 	}
-	if w.filter != nil && !w.filter(ev) {
-		return
-	}
+
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.err != nil {
+		w.mu.Unlock()
 		return
 	}
-	if err := w.handleEventLocked(ev, payload); err != nil {
-		w.err = err
+	w.handleEventLocked(ev, payload, isTCP, emit)
+	if w.writing || len(w.pending) == 0 {
+		w.mu.Unlock()
 		return
 	}
+	w.writing = true
+	w.mu.Unlock()
+
+	_ = w.drain(false)
 }
 
 // Flush ensures the PCAPNG header has been emitted and flushes buffered bytes
 // to the underlying writer. Returns the first write error encountered, if any.
 func (w *Writer) Flush() error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.err != nil {
-		return w.err
+	for {
+		w.mu.Lock()
+		if w.err != nil {
+			err := w.err
+			w.mu.Unlock()
+			return err
+		}
+		if w.writing {
+			ch := make(chan struct{})
+			w.waiters = append(w.waiters, ch)
+			w.mu.Unlock()
+			<-ch
+			continue
+		}
+		w.ensureHeaderLocked()
+		w.writing = true
+		w.mu.Unlock()
+		return w.drain(true)
 	}
-	if err := w.ensureHeaderLocked(); err != nil {
-		w.err = err
-		return err
+}
+
+func (w *Writer) finishWritingLocked() {
+	w.writing = false
+	for _, ch := range w.waiters {
+		close(ch)
 	}
-	if err := w.bw.Flush(); err != nil {
-		w.err = err
-		return err
+	w.waiters = nil
+}
+
+func (w *Writer) drain(flush bool) error {
+	finished := false
+	defer func() {
+		if !finished {
+			w.mu.Lock()
+			w.finishWritingLocked()
+			w.mu.Unlock()
+		}
+	}()
+
+	for {
+		w.mu.Lock()
+		if w.err != nil {
+			err := w.err
+			clear(w.pending)
+			w.pending = nil
+			w.finishWritingLocked()
+			finished = true
+			w.mu.Unlock()
+			return err
+		}
+		if len(w.pending) == 0 {
+			if !flush {
+				w.finishWritingLocked()
+				finished = true
+				w.mu.Unlock()
+				return nil
+			}
+			w.mu.Unlock()
+
+			err := w.bw.Flush()
+			w.mu.Lock()
+			if err != nil && w.err == nil {
+				w.err = err
+			}
+			retErr := w.err
+			if retErr == nil && len(w.pending) > 0 {
+				w.mu.Unlock()
+				continue
+			}
+			w.finishWritingLocked()
+			finished = true
+			w.mu.Unlock()
+			return retErr
+		}
+		blk := w.pending[0]
+		w.pending[0] = pendingBlock{}
+		w.pending = w.pending[1:]
+		if len(w.pending) == 0 {
+			w.pending = w.pending[:0]
+		}
+		w.mu.Unlock()
+
+		_, err := w.bw.Write(blk.data)
+		w.mu.Lock()
+		if err != nil {
+			if w.err == nil {
+				w.err = err
+			}
+			clear(w.pending)
+			w.pending = nil
+			w.finishWritingLocked()
+			finished = true
+			w.mu.Unlock()
+			return err
+		}
+		if blk.isEPB {
+			w.count++
+		}
+		w.mu.Unlock()
 	}
-	return nil
 }
 
 // Err returns the first write error encountered by the writer, if any.
@@ -278,21 +390,16 @@ func (w *Writer) Count() uint64 {
 	return w.count
 }
 
-func (w *Writer) ensureHeaderLocked() error {
+func (w *Writer) ensureHeaderLocked() {
 	if w.wroteHeader {
-		return nil
+		return
 	}
-	if err := w.writeSHBLocked(); err != nil {
-		return err
-	}
-	if err := w.writeIDBLocked(); err != nil {
-		return err
-	}
+	w.queueSHBLocked()
+	w.queueIDBLocked()
 	w.wroteHeader = true
-	return nil
 }
 
-func (w *Writer) writeSHBLocked() error {
+func (w *Writer) queueSHBLocked() {
 	w.optBuf = w.optBuf[:0]
 	if w.comment != "" {
 		w.optBuf = appendOption(w.optBuf, optComment, []byte(w.comment))
@@ -309,10 +416,10 @@ func (w *Writer) writeSHBLocked() error {
 	binary.LittleEndian.PutUint16(hdr[14:16], pcapngMinor)
 	binary.LittleEndian.PutUint64(hdr[16:24], sectionLenUnspecified)
 
-	return w.writeBlockLocked(hdr[:], nil, w.optBuf, totalLen)
+	w.queueBlockLocked(hdr[:], nil, w.optBuf, totalLen, false)
 }
 
-func (w *Writer) writeIDBLocked() error {
+func (w *Writer) queueIDBLocked() {
 	w.optBuf = w.optBuf[:0]
 	if w.ifName != "" {
 		w.optBuf = appendOption(w.optBuf, optIFName, []byte(w.ifName))
@@ -327,36 +434,39 @@ func (w *Writer) writeIDBLocked() error {
 	binary.LittleEndian.PutUint16(hdr[8:10], linkTypeRaw)
 	binary.LittleEndian.PutUint32(hdr[12:16], snapLenUnlimited)
 
-	return w.writeBlockLocked(hdr[:], nil, w.optBuf, totalLen)
+	w.queueBlockLocked(hdr[:], nil, w.optBuf, totalLen, false)
 }
 
-func (w *Writer) handleEventLocked(ev wiretest.TraceEvent, payload []byte) error {
+func (w *Writer) handleEventLocked(ev wiretest.TraceEvent, payload []byte, isTCP, emit bool) {
 	if w.rawIP {
 		origLen := clampedOrigLen(0, len(payload), ev.PayloadLen)
 		pkt := payload
 		if len(pkt) > maxRawIPPacket {
 			pkt = pkt[:maxRawIPPacket]
 		}
-		return w.writePacketEPBLocked(ev, pkt, origLen)
+		w.queuePacketEPBLocked(ev, pkt, origLen)
+		return
 	}
-	if isTCPEvent(ev.Kind) {
-		return w.handleTCPEventLocked(ev, payload)
+	if isTCP {
+		w.handleTCPEventLocked(ev, payload, emit)
+		return
 	}
 	pkt, origLen := buildIPUDP(w.pktBuf[:0], ev, payload)
 	w.pktBuf = pkt
-	return w.writePacketEPBLocked(ev, pkt, origLen)
+	w.queuePacketEPBLocked(ev, pkt, origLen)
 }
 
-func (w *Writer) writeTCPSegmentLocked(ev wiretest.TraceEvent, seg tcpSegment, payload []byte) error {
+func (w *Writer) queueTCPSegmentLocked(ev wiretest.TraceEvent, seg tcpSegment, payload []byte, emit bool) {
+	if !emit {
+		return
+	}
 	pkt, origLen := buildIPTCP(w.pktBuf[:0], ev, seg, payload)
 	w.pktBuf = pkt
-	return w.writePacketEPBLocked(ev, pkt, origLen)
+	w.queuePacketEPBLocked(ev, pkt, origLen)
 }
 
-func (w *Writer) writePacketEPBLocked(ev wiretest.TraceEvent, pkt []byte, origLen uint32) error {
-	if err := w.ensureHeaderLocked(); err != nil {
-		return err
-	}
+func (w *Writer) queuePacketEPBLocked(ev wiretest.TraceEvent, pkt []byte, origLen uint32) {
+	w.ensureHeaderLocked()
 
 	comment := formatEventComment(ev)
 	w.optBuf = appendOption(w.optBuf[:0], optComment, []byte(comment))
@@ -375,37 +485,26 @@ func (w *Writer) writePacketEPBLocked(ev wiretest.TraceEvent, pkt []byte, origLe
 	binary.LittleEndian.PutUint32(hdr[20:24], uint32(len(pkt)))
 	binary.LittleEndian.PutUint32(hdr[24:28], origLen)
 
-	if err := w.writeBlockLocked(hdr[:], pkt, w.optBuf, totalLen); err != nil {
-		return err
-	}
-	w.count++
-	return nil
+	w.queueBlockLocked(hdr[:], pkt, w.optBuf, totalLen, true)
 }
 
-func (w *Writer) writeBlockLocked(hdr, pkt, opts []byte, totalLen uint32) error {
-	if _, err := w.bw.Write(hdr); err != nil {
-		return err
-	}
+func (w *Writer) queueBlockLocked(hdr, pkt, opts []byte, totalLen uint32, isEPB bool) {
+	block := make([]byte, 0, totalLen)
+	block = append(block, hdr...)
 	if len(pkt) > 0 {
-		if _, err := w.bw.Write(pkt); err != nil {
-			return err
-		}
+		block = append(block, pkt...)
 		if pad := pad4(len(pkt)) - len(pkt); pad > 0 {
 			var zeros [4]byte
-			if _, err := w.bw.Write(zeros[:pad]); err != nil {
-				return err
-			}
+			block = append(block, zeros[:pad]...)
 		}
 	}
 	if len(opts) > 0 {
-		if _, err := w.bw.Write(opts); err != nil {
-			return err
-		}
+		block = append(block, opts...)
 	}
 	var tail [4]byte
 	binary.LittleEndian.PutUint32(tail[:], totalLen)
-	_, err := w.bw.Write(tail[:])
-	return err
+	block = append(block, tail[:]...)
+	w.pending = append(w.pending, pendingBlock{data: block, isEPB: isEPB})
 }
 
 func isPacketEvent(k wiretest.TraceKind) bool {
@@ -522,7 +621,7 @@ func closeSegment(st *tcpFlowState, ev wiretest.TraceEvent, fromNorm netip.AddrP
 	return seg
 }
 
-func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) error {
+func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte, emit bool) {
 	fromNorm := normalizeAddrPort(ev.From)
 	key := makeTCPFlowKey(ev)
 
@@ -539,7 +638,7 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 			seq:   initialTCPSeq,
 			ack:   0,
 		}
-		return w.writeTCPSegmentLocked(ev, seg, payload)
+		w.queueTCPSegmentLocked(ev, seg, payload, emit)
 
 	case wiretest.TraceConnEstablished:
 		if ev.ConnSeq == 0 {
@@ -564,7 +663,7 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 			ack:   f.cliSeq,
 		}
 		f.srvSeq++
-		return w.writeTCPSegmentLocked(ev, seg, payload)
+		w.queueTCPSegmentLocked(ev, seg, payload, emit)
 
 	case wiretest.TraceConnAccepted:
 		if f := w.tcpFlows[key]; f != nil {
@@ -576,7 +675,8 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 				seq:   f.cliSeq,
 				ack:   f.srvSeq,
 			}
-			return w.writeTCPSegmentLocked(ev, seg, payload)
+			w.queueTCPSegmentLocked(ev, seg, payload, emit)
+			return
 		}
 		if entry, ok := w.closedFlows[key]; ok {
 			entry.st.accepted = true
@@ -588,7 +688,8 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 				seq:   entry.st.cliSeq,
 				ack:   entry.st.srvSeq,
 			}
-			return w.writeTCPSegmentLocked(ev, seg, payload)
+			w.queueTCPSegmentLocked(ev, seg, payload, emit)
+			return
 		}
 		seg := tcpSegment{
 			from:  ev.From,
@@ -597,17 +698,19 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 			seq:   initialTCPSeq + 1,
 			ack:   initialTCPSeq + 1,
 		}
-		return w.writeTCPSegmentLocked(ev, seg, payload)
+		w.queueTCPSegmentLocked(ev, seg, payload, emit)
 
 	case wiretest.TraceConnDisconnected:
 		if f := w.tcpFlows[key]; f != nil {
 			seg := closeSegment(f, ev, fromNorm)
-			return w.writeTCPSegmentLocked(ev, seg, payload)
+			w.queueTCPSegmentLocked(ev, seg, payload, emit)
+			return
 		}
 		if entry, ok := w.closedFlows[key]; ok {
 			seg := closeSegment(&entry.st, ev, fromNorm)
 			w.closedFlows[key] = entry
-			return w.writeTCPSegmentLocked(ev, seg, payload)
+			w.queueTCPSegmentLocked(ev, seg, payload, emit)
+			return
 		}
 		st := tcpFlowState{
 			cli:     ev.From,
@@ -618,22 +721,24 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 		}
 		seg := closeSegment(&st, ev, fromNorm)
 		w.recordClosedFlowLocked(key, st)
-		return w.writeTCPSegmentLocked(ev, seg, payload)
+		w.queueTCPSegmentLocked(ev, seg, payload, emit)
 
 	case wiretest.TraceConnClosed:
 		if f := w.tcpFlows[key]; f != nil {
 			seg := closeSegment(f, ev, fromNorm)
 			delete(w.tcpFlows, key)
 			w.recordClosedFlowLocked(key, *f)
-			return w.writeTCPSegmentLocked(ev, seg, payload)
+			w.queueTCPSegmentLocked(ev, seg, payload, emit)
+			return
 		}
 		if entry, ok := w.closedFlows[key]; ok {
 			if entry.st.reset {
-				return nil
+				return
 			}
 			seg := closeSegment(&entry.st, ev, fromNorm)
 			w.closedFlows[key] = entry
-			return w.writeTCPSegmentLocked(ev, seg, payload)
+			w.queueTCPSegmentLocked(ev, seg, payload, emit)
+			return
 		}
 		st := tcpFlowState{
 			cli:     ev.From,
@@ -644,7 +749,7 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 		}
 		seg := closeSegment(&st, ev, fromNorm)
 		w.recordClosedFlowLocked(key, st)
-		return w.writeTCPSegmentLocked(ev, seg, payload)
+		w.queueTCPSegmentLocked(ev, seg, payload, emit)
 
 	case wiretest.TraceConnReset, wiretest.TraceConnTimedOut:
 		seq := initialTCPSeq
@@ -682,10 +787,7 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 			seq:   seq,
 			ack:   0,
 		}
-		return w.writeTCPSegmentLocked(ev, seg, payload)
-
-	default:
-		return nil
+		w.queueTCPSegmentLocked(ev, seg, payload, emit)
 	}
 }
 

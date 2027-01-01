@@ -100,7 +100,11 @@ func TransferPartialReset(maxBytes int) TransferFault {
 }
 
 // TransferStall blocks the transfer until the connection closes, its deadline
-// expires, or the iteration context cancels (token: "stall").
+// expires, or the iteration context cancels (token: "stall"). On
+// [*wiretest.StreamConn] and [*wiretest.FaultConn], TransferStall delegates to
+// Stall so deadlines set before [T.WrapConn] are preserved. On other [net.Conn]
+// implementations (which expose no deadline getter), set deadlines on the
+// wrapped [*Conn].
 func TransferStall() TransferFault {
 	return TransferFault{
 		name: "stall",
@@ -241,6 +245,8 @@ type Conn struct {
 
 	mu            lock.Mutex
 	closed        bool
+	readClosed    bool
+	writeClosed   bool
 	closedCh      chan struct{}
 	readDeadline  time.Time
 	writeDeadline time.Time
@@ -279,10 +285,17 @@ func (c *Conn) NetConn() net.Conn {
 	return c.raw
 }
 
+func (c *Conn) isDirClosed(isRead bool) bool {
+	c.mu.Lock()
+	closed := c.closed || (isRead && c.readClosed) || (!isRead && c.writeClosed)
+	c.mu.Unlock()
+	return closed
+}
+
 // Read reads from the underlying connection, evaluating configured inbound
 // stream fault points on non-empty buffers.
 func (c *Conn) Read(b []byte) (int, error) {
-	if len(b) == 0 || len(c.cfg.readNames) == 0 {
+	if len(b) == 0 || len(c.cfg.readNames) == 0 || c.isDirClosed(true) {
 		return c.raw.Read(b)
 	}
 	return c.transfer(true, b)
@@ -291,7 +304,7 @@ func (c *Conn) Read(b []byte) (int, error) {
 // Write writes to the underlying connection, evaluating configured outbound
 // stream fault points on non-empty buffers.
 func (c *Conn) Write(p []byte) (int, error) {
-	if len(p) == 0 || len(c.cfg.writeNames) == 0 {
+	if len(p) == 0 || len(c.cfg.writeNames) == 0 || c.isDirClosed(false) {
 		return c.raw.Write(p)
 	}
 	return c.transfer(false, p)
@@ -341,11 +354,17 @@ func (c *Conn) transfer(isRead bool, buf []byte) (int, error) {
 		}
 	}
 
-	act := c.x.Point(site, names...)
+	var deferPred func(string) bool
+	if isRead {
+		deferPred = func(act string) bool {
+			return byName[act].kind == transferDropSilent
+		}
+	}
+	act, commit := c.x.evalPointMaybeDeferred(site, names, deferPred)
 	if act == "" {
 		return c.rawIO(isRead, buf)
 	}
-	return c.applyFault(byName[act], isRead, dir, buf)
+	return c.applyFault(byName[act], isRead, dir, buf, commit)
 }
 
 func (c *Conn) rawIO(isRead bool, buf []byte) (int, error) {
@@ -355,7 +374,7 @@ func (c *Conn) rawIO(isRead bool, buf []byte) (int, error) {
 	return c.raw.Write(buf)
 }
 
-func (c *Conn) applyFault(f TransferFault, isRead bool, dir wiretest.Direction, buf []byte) (int, error) {
+func (c *Conn) applyFault(f TransferFault, isRead bool, dir wiretest.Direction, buf []byte, commit func(bool)) (int, error) {
 	switch f.kind {
 	case transferReset:
 		c.resetRaw()
@@ -369,7 +388,17 @@ func (c *Conn) applyFault(f TransferFault, isRead bool, dir wiretest.Direction, 
 		if !isRead {
 			return len(buf), nil
 		}
-		if _, err := c.raw.Read(buf); err != nil {
+		n, err := c.raw.Read(buf)
+		if n == 0 {
+			if commit != nil {
+				commit(false)
+			}
+			return 0, err
+		}
+		if commit != nil {
+			commit(true)
+		}
+		if err != nil {
 			return 0, err
 		}
 		return c.raw.Read(buf)
@@ -387,6 +416,12 @@ func (c *Conn) applyFault(f TransferFault, isRead bool, dir wiretest.Direction, 
 		return n, c.opErr(isRead, syscall.ECONNRESET)
 
 	case transferStall:
+		if s, ok := c.raw.(interface {
+			Stall(wiretest.Direction, bool)
+		}); ok {
+			s.Stall(dir, true)
+			return c.rawIO(isRead, buf)
+		}
 		return 0, c.waitStall(isRead)
 
 	case transferFail:
@@ -403,8 +438,9 @@ func (c *Conn) applyFault(f TransferFault, isRead bool, dir wiretest.Direction, 
 func (c *Conn) resetRaw() {
 	c.markClosed()
 	if r, ok := c.raw.(interface{ Reset() error }); ok {
-		_ = r.Reset()
-		return
+		if err := r.Reset(); err == nil || !errors.Is(err, errors.ErrUnsupported) {
+			return
+		}
 	}
 	if l, ok := c.raw.(interface{ SetLinger(int) error }); ok {
 		_ = l.SetLinger(0)
@@ -495,7 +531,13 @@ func (c *Conn) Close() error {
 // returns [errors.ErrUnsupported].
 func (c *Conn) CloseRead() error {
 	if cr, ok := c.raw.(interface{ CloseRead() error }); ok {
-		return cr.CloseRead()
+		err := cr.CloseRead()
+		if err == nil {
+			c.mu.Lock()
+			c.readClosed = true
+			c.mu.Unlock()
+		}
+		return err
 	}
 	return errors.ErrUnsupported
 }
@@ -504,7 +546,13 @@ func (c *Conn) CloseRead() error {
 // returns [errors.ErrUnsupported].
 func (c *Conn) CloseWrite() error {
 	if cw, ok := c.raw.(interface{ CloseWrite() error }); ok {
-		return cw.CloseWrite()
+		err := cw.CloseWrite()
+		if err == nil {
+			c.mu.Lock()
+			c.writeClosed = true
+			c.mu.Unlock()
+		}
+		return err
 	}
 	return errors.ErrUnsupported
 }
