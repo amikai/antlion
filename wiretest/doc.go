@@ -19,12 +19,9 @@
 //     segmentation, packet loss, truncation, or disconnects ([StreamFault],
 //     [PacketFault], [FaultConn], [FaultListener], and [FaultPacketConn]).
 //
-// Two subpackages build on these transports. Package
-// [github.com/amikai/antlion/wiretest/explore] (experimental) searches
-// multi-fault combinations and replays failures from a single-line plan.
-// Package [github.com/amikai/antlion/wiretest/pcapng] exports [Net] UDP
-// packet payloads and synthetic TCP lifecycle markers as Wireshark PCAPNG
-// captures.
+// Package [github.com/amikai/antlion/wiretest/explore] (experimental) builds
+// on these transports to search multi-fault combinations and replay failures
+// from a single-line plan.
 //
 // # Reproducible event order
 //

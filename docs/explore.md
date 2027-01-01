@@ -106,50 +106,6 @@ retriedPrimary := x.Goal("retried-on-primary")
 
 For `TestExploreSNMPFailover/PassesWithRetriesAndFailover` (`WithMaxFaults(2), WithMaxPerSite(2)`), the sweep passes across 7 runs (6 fault plans) with `retried=2` and `failover=4`. For `TestExploreMQTTQoS2Reconnect/PassesWithPersistentQoS2Retry` (`WithMaxFaults(1), WithMaxPerSite(8)`), it passes across 9 runs (8 fault plans) with `retried=8` and `resumedPubrel=2`, exercising resets during CONNECT, PUBLISH, and PUBREL without duplicate delivery. If a goal stays unreached in every passing run, `explore.Run` fails with `FailureSometimes`.
 
-## Capturing Wireshark PCAPNG traces on replay
-
-`wiretest/explore` does not attach a `wiretest/pcapng` observer automatically, so full exploration sweeps pay zero trace-encoding overhead. When you want a Wireshark capture for a failing plan, attach [`wiretest/pcapng`](../wiretest/pcapng) directly during `explore.Replay` (or when `x.IsReplay()` is true):
-
-```go
-f, err := os.Create(filepath.Join(t.TempDir(), "replay.pcapng"))
-if err != nil {
-	t.Fatal(err)
-}
-defer f.Close()
-
-pw := pcapng.NewWriter(
-	f,
-	pcapng.WithComment("plan: "+pinnedSNMPFailoverPlan),
-	pcapng.WithFilter(func(ev wiretest.TraceEvent) bool {
-		return ev.Kind != wiretest.TracePacketDelivered
-	}),
-)
-
-explore.Replay(t, pinnedSNMPFailoverPlan, func(x *explore.T) {
-	vnet := wiretest.NewNet(20261231)
-	x.Cleanup(func() { _ = vnet.Close() })
-	remove := vnet.AddObserver(pw)
-	x.Cleanup(func() {
-		remove()
-		_ = pw.Flush()
-	})
-	// ... rest of scenario
-})
-```
-
-Open the capture in Wireshark or inspect it with `tshark`:
-
-```sh
-wireshark /path/to/replay.pcapng
-tshark -r /path/to/replay.pcapng -Y 'frame.comment contains "sent"' -V
-```
-
-Keep `wiretest/pcapng`'s capture scope in mind:
-
-- **UDP blocks** carry the actual datagram payload (for example, SNMPv2c BER frames). Without `WithFilter`, each datagram emits one block per pipeline stage (`sent`, `modify`, `hold`, `release`, `deliver`).
-- **TCP blocks** are 0-byte synthetic connection lifecycle markers (`SYN`, `SYN+ACK`, `ACK`, `FIN+ACK`, `RST`). Application TCP stream payloads and pre-handshake dial failures are not emitted by `wiretest.Net`.
-- **Topology events** (partitions, holds, host crashes, host pauses) are omitted.
-
 ## Current limits
 
 - **No topology fault exploration.** `explore` searches packet, dial, accept, stream transfer, and `Op` faults. It does not automatically explore directed partitions, host crashes, host pauses, or link holds.
