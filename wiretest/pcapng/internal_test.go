@@ -196,3 +196,44 @@ func TestWriterOrphanAcceptFlushesAndClearsFlow(t *testing.T) {
 		t.Fatalf("len(tcpFlows) = %d after flushing orphan accept, want 0", active)
 	}
 }
+
+func TestWriterOnAcceptCloseDoesNotRetainPendingFlowsBeforeFlush(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		vnet := wiretest.NewNet(1)
+		defer vnet.Close()
+
+		var buf bytes.Buffer
+		w := NewWriter(&buf)
+		detach := vnet.AddObserver(w)
+		defer detach()
+
+		ln := vnet.MustListen("tcp", "10.0.0.1:8080")
+		defer ln.Close()
+		ln.AddConnHook(wiretest.ConnHook{
+			OnAccept: func(info wiretest.ConnInfo) {
+				_ = info.Conn.Close()
+			},
+		})
+
+		for i := range 100 {
+			cli, err := vnet.Dial("tcp", "10.0.0.1:8080")
+			if err != nil {
+				t.Fatalf("dial %d: %v", i, err)
+			}
+			_ = cli.Close()
+			srv, err := ln.Accept()
+			if err != nil {
+				t.Fatalf("accept %d: %v", i, err)
+			}
+			_ = srv.Close()
+		}
+
+		// Verify before Flush that closed-before-accept connections leave no pending active flows.
+		w.mu.Lock()
+		active := len(w.tcpFlows)
+		w.mu.Unlock()
+		if active != 0 {
+			t.Fatalf("len(tcpFlows) = %d before Flush after 100 OnAccept-closed conns, want 0", active)
+		}
+	})
+}

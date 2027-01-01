@@ -108,11 +108,16 @@ type tcpFlowKey struct {
 }
 
 type tcpFlowState struct {
-	cli    netip.AddrPort
-	cliSeq uint32
-	srvSeq uint32
-	cliFIN bool
-	srvFIN bool
+	cli            netip.AddrPort
+	srv            netip.AddrPort
+	cliNorm        netip.AddrPort
+	startSeq       uint64
+	cliSeq         uint32
+	srvSeq         uint32
+	accepted       bool
+	cliFIN         bool
+	srvFIN         bool
+	lastFINFromCli bool
 }
 
 type pendingTCPEvent struct {
@@ -123,8 +128,8 @@ type pendingTCPEvent struct {
 
 type tcpFlow struct {
 	tcpFlowState
-	established   bool
-	pendingAccept *pendingTCPEvent
+	established bool
+	pending     []pendingTCPEvent
 }
 
 type tcpSegment struct {
@@ -192,7 +197,7 @@ func (w *Writer) Flush() error {
 		w.err = err
 		return err
 	}
-	if err := w.flushPendingAcceptsLocked(); err != nil {
+	if err := w.flushPendingLocked(); err != nil {
 		w.err = err
 		return err
 	}
@@ -437,41 +442,65 @@ func (w *Writer) deleteClosedFlowLocked(key tcpFlowKey) {
 	}
 }
 
-func (w *Writer) flushPendingAcceptLocked(f *tcpFlow) error {
-	pending := f.pendingAccept
-	if pending == nil {
-		return nil
-	}
-	f.pendingAccept = nil
-	seg := tcpSegment{
-		from:  pending.ev.From,
-		to:    pending.ev.To,
-		flags: tcpFlagACK,
-		seq:   f.cliSeq,
-		ack:   f.srvSeq,
-	}
-	return w.writeTCPSegmentLocked(pending.ev, seg, pending.payload)
+func sortPendingEvents(events []pendingTCPEvent) {
+	slices.SortFunc(events, func(a, b pendingTCPEvent) int {
+		if a.ev.Seq != 0 && b.ev.Seq != 0 && a.ev.Seq != b.ev.Seq {
+			if a.ev.Seq < b.ev.Seq {
+				return -1
+			}
+			return 1
+		}
+		if a.order < b.order {
+			return -1
+		}
+		if a.order > b.order {
+			return 1
+		}
+		return 0
+	})
 }
 
-func (w *Writer) flushPendingAcceptsLocked() error {
+func (w *Writer) enqueuePendingLocked(f *tcpFlow, ev wiretest.TraceEvent, payload []byte) {
+	w.nextOrder++
+	f.pending = append(f.pending, pendingTCPEvent{
+		ev:      ev,
+		payload: clonePayload(payload),
+		order:   w.nextOrder,
+	})
+}
+
+func (w *Writer) drainPendingEventsLocked(key tcpFlowKey, events []pendingTCPEvent) error {
+	if len(events) == 0 {
+		return nil
+	}
+	sortPendingEvents(events)
+	for _, p := range events {
+		if err := w.handleEstablishedTCPEventLocked(key, p.ev, p.payload); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *Writer) flushPendingLocked() error {
 	if len(w.tcpFlows) == 0 {
 		return nil
 	}
-	type pendingEntry struct {
+	type pendingFlow struct {
 		key   tcpFlowKey
 		flow  *tcpFlow
 		order uint64
 	}
-	var pending []pendingEntry
+	var pending []pendingFlow
 	for k, f := range w.tcpFlows {
-		if f.pendingAccept != nil {
-			pending = append(pending, pendingEntry{key: k, flow: f, order: f.pendingAccept.order})
+		if len(f.pending) > 0 {
+			pending = append(pending, pendingFlow{key: k, flow: f, order: f.pending[0].order})
 		}
 	}
 	if len(pending) == 0 {
 		return nil
 	}
-	slices.SortFunc(pending, func(a, b pendingEntry) int {
+	slices.SortFunc(pending, func(a, b pendingFlow) int {
 		if a.order < b.order {
 			return -1
 		}
@@ -481,10 +510,14 @@ func (w *Writer) flushPendingAcceptsLocked() error {
 		return 0
 	})
 	for _, entry := range pending {
-		if err := w.flushPendingAcceptLocked(entry.flow); err != nil {
+		wasUnestablished := !entry.flow.established
+		events := entry.flow.pending
+		entry.flow.pending = nil
+		entry.flow.established = true
+		if err := w.drainPendingEventsLocked(entry.key, events); err != nil {
 			return err
 		}
-		if !entry.flow.established {
+		if wasUnestablished {
 			delete(w.tcpFlows, entry.key)
 		}
 	}
@@ -493,13 +526,13 @@ func (w *Writer) flushPendingAcceptsLocked() error {
 
 func closeSegment(st *tcpFlowState, ev wiretest.TraceEvent, fromNorm netip.AddrPort) tcpSegment {
 	from, to := ev.From, ev.To
-	isCli := fromNorm == st.cli
+	isCli := fromNorm == st.cliNorm
 
 	if st.cliFIN && st.srvFIN {
-		if isCli {
-			return tcpSegment{from: from, to: to, flags: tcpFlagACK, seq: st.cliSeq, ack: st.srvSeq}
+		if st.lastFINFromCli {
+			return tcpSegment{from: st.srv, to: st.cli, flags: tcpFlagACK, seq: st.srvSeq, ack: st.cliSeq}
 		}
-		return tcpSegment{from: from, to: to, flags: tcpFlagACK, seq: st.srvSeq, ack: st.cliSeq}
+		return tcpSegment{from: st.cli, to: st.srv, flags: tcpFlagACK, seq: st.cliSeq, ack: st.srvSeq}
 	}
 
 	if isCli && st.cliFIN && !st.srvFIN {
@@ -520,6 +553,7 @@ func closeSegment(st *tcpFlowState, ev wiretest.TraceEvent, fromNorm netip.AddrP
 		}
 		st.cliSeq++
 		st.cliFIN = true
+		st.lastFINFromCli = true
 		return seg
 	}
 	seg := tcpSegment{
@@ -531,7 +565,169 @@ func closeSegment(st *tcpFlowState, ev wiretest.TraceEvent, fromNorm netip.AddrP
 	}
 	st.srvSeq++
 	st.srvFIN = true
+	st.lastFINFromCli = false
 	return seg
+}
+
+func splitPredatingEvents(events []pendingTCPEvent, seq uint64) (before, current []pendingTCPEvent) {
+	if seq == 0 {
+		return nil, events
+	}
+	for _, p := range events {
+		if p.ev.Seq != 0 && p.ev.Seq < seq {
+			before = append(before, p)
+		} else {
+			current = append(current, p)
+		}
+	}
+	return before, current
+}
+
+func (w *Writer) emitOrphanEventsLocked(base tcpFlowState, events []pendingTCPEvent) error {
+	if len(events) == 0 {
+		return nil
+	}
+	sortPendingEvents(events)
+	st := base
+	for _, p := range events {
+		fromNorm := normalizeAddrPort(p.ev.From)
+		switch p.ev.Kind {
+		case wiretest.TraceConnAccepted:
+			st.accepted = true
+			seg := tcpSegment{from: p.ev.From, to: p.ev.To, flags: tcpFlagACK, seq: st.cliSeq, ack: st.srvSeq}
+			if err := w.writeTCPSegmentLocked(p.ev, seg, p.payload); err != nil {
+				return err
+			}
+		case wiretest.TraceConnClosed:
+			seg := closeSegment(&st, p.ev, fromNorm)
+			if err := w.writeTCPSegmentLocked(p.ev, seg, p.payload); err != nil {
+				return err
+			}
+		case wiretest.TraceConnReset, wiretest.TraceConnTimedOut:
+			seq := st.srvSeq
+			if fromNorm == st.cliNorm {
+				seq = st.cliSeq
+			}
+			seg := tcpSegment{from: p.ev.From, to: p.ev.To, flags: tcpFlagRST, seq: seq, ack: 0}
+			if err := w.writeTCPSegmentLocked(p.ev, seg, p.payload); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (w *Writer) handleEstablishedTCPEventLocked(key tcpFlowKey, ev wiretest.TraceEvent, payload []byte) error {
+	fromNorm := normalizeAddrPort(ev.From)
+
+	switch ev.Kind {
+	case wiretest.TraceConnAccepted:
+		if f := w.tcpFlows[key]; f != nil && f.established {
+			if ev.Seq != 0 && f.startSeq != 0 && ev.Seq < f.startSeq {
+				seg := tcpSegment{
+					from:  ev.From,
+					to:    ev.To,
+					flags: tcpFlagACK,
+					seq:   initialTCPSeq + 1,
+					ack:   initialTCPSeq + 1,
+				}
+				return w.writeTCPSegmentLocked(ev, seg, payload)
+			}
+			f.accepted = true
+			seg := tcpSegment{
+				from:  ev.From,
+				to:    ev.To,
+				flags: tcpFlagACK,
+				seq:   f.cliSeq,
+				ack:   f.srvSeq,
+			}
+			return w.writeTCPSegmentLocked(ev, seg, payload)
+		}
+		if st, ok := w.closedFlows[key]; ok {
+			st.accepted = true
+			w.closedFlows[key] = st
+			seg := tcpSegment{
+				from:  ev.From,
+				to:    ev.To,
+				flags: tcpFlagACK,
+				seq:   st.cliSeq,
+				ack:   st.srvSeq,
+			}
+			return w.writeTCPSegmentLocked(ev, seg, payload)
+		}
+		seg := tcpSegment{
+			from:  ev.From,
+			to:    ev.To,
+			flags: tcpFlagACK,
+			seq:   initialTCPSeq + 1,
+			ack:   initialTCPSeq + 1,
+		}
+		return w.writeTCPSegmentLocked(ev, seg, payload)
+
+	case wiretest.TraceConnClosed:
+		if f := w.tcpFlows[key]; f != nil && f.established {
+			if ev.Seq != 0 && f.startSeq != 0 && ev.Seq < f.startSeq {
+				seg := tcpSegment{
+					from:  ev.From,
+					to:    ev.To,
+					flags: tcpFlagFIN | tcpFlagACK,
+					seq:   initialTCPSeq + 1,
+					ack:   initialTCPSeq + 1,
+				}
+				return w.writeTCPSegmentLocked(ev, seg, payload)
+			}
+			seg := closeSegment(&f.tcpFlowState, ev, fromNorm)
+			if ev.Reason == "closed" {
+				delete(w.tcpFlows, key)
+				w.recordClosedFlowLocked(key, f.tcpFlowState)
+			}
+			return w.writeTCPSegmentLocked(ev, seg, payload)
+		}
+		if st, ok := w.closedFlows[key]; ok {
+			seg := closeSegment(&st, ev, fromNorm)
+			w.closedFlows[key] = st
+			return w.writeTCPSegmentLocked(ev, seg, payload)
+		}
+		st := tcpFlowState{
+			cli:     ev.From,
+			srv:     ev.To,
+			cliNorm: fromNorm,
+			cliSeq:  initialTCPSeq,
+			srvSeq:  initialTCPSeq,
+		}
+		seg := closeSegment(&st, ev, fromNorm)
+		w.recordClosedFlowLocked(key, st)
+		return w.writeTCPSegmentLocked(ev, seg, payload)
+
+	case wiretest.TraceConnReset, wiretest.TraceConnTimedOut:
+		seq := initialTCPSeq
+		if f := w.tcpFlows[key]; f != nil && f.established {
+			if ev.Seq != 0 && f.startSeq != 0 && ev.Seq < f.startSeq {
+				seq = initialTCPSeq + 1
+			} else if fromNorm == f.cliNorm {
+				seq = f.cliSeq
+			} else {
+				seq = f.srvSeq
+			}
+		} else if st, ok := w.closedFlows[key]; ok {
+			if fromNorm == st.cliNorm {
+				seq = st.cliSeq
+			} else {
+				seq = st.srvSeq
+			}
+		}
+		seg := tcpSegment{
+			from:  ev.From,
+			to:    ev.To,
+			flags: tcpFlagRST,
+			seq:   seq,
+			ack:   0,
+		}
+		return w.writeTCPSegmentLocked(ev, seg, payload)
+
+	default:
+		return nil
+	}
 }
 
 func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) error {
@@ -542,13 +738,25 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 	case wiretest.TraceConnDialed:
 		w.deleteClosedFlowLocked(key)
 		if f := w.tcpFlows[key]; f != nil {
-			if f.pendingAccept != nil {
-				f.tcpFlowState = tcpFlowState{
-					cli:    fromNorm,
-					cliSeq: initialTCPSeq + 1,
-					srvSeq: initialTCPSeq,
+			if !f.established && len(f.pending) > 0 {
+				before, current := splitPredatingEvents(f.pending, ev.Seq)
+				f.pending = nil
+				if err := w.emitOrphanEventsLocked(f.tcpFlowState, before); err != nil {
+					return err
 				}
-				f.established = false
+				if len(current) > 0 {
+					f.tcpFlowState = tcpFlowState{
+						cli:     ev.From,
+						srv:     ev.To,
+						cliNorm: fromNorm,
+						cliSeq:  initialTCPSeq + 1,
+						srvSeq:  initialTCPSeq,
+					}
+					f.established = false
+					f.pending = current
+				} else {
+					delete(w.tcpFlows, key)
+				}
 			} else {
 				delete(w.tcpFlows, key)
 			}
@@ -567,24 +775,30 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 		if w.tcpFlows == nil {
 			w.tcpFlows = make(map[tcpFlowKey]*tcpFlow)
 		}
+		var pending []pendingTCPEvent
 		f := w.tcpFlows[key]
-		if f == nil {
+		if f != nil && !f.established && len(f.pending) > 0 {
+			before, current := splitPredatingEvents(f.pending, ev.Seq)
+			f.pending = nil
+			if err := w.emitOrphanEventsLocked(f.tcpFlowState, before); err != nil {
+				return err
+			}
+			pending = current
+		}
+		if f == nil || !f.established {
 			f = &tcpFlow{
 				tcpFlowState: tcpFlowState{
-					cli:    fromNorm,
-					cliSeq: initialTCPSeq + 1,
-					srvSeq: initialTCPSeq,
+					cli:      ev.From,
+					srv:      ev.To,
+					cliNorm:  fromNorm,
+					startSeq: ev.Seq,
+					cliSeq:   initialTCPSeq + 1,
+					srvSeq:   initialTCPSeq,
 				},
+				established: true,
 			}
 			w.tcpFlows[key] = f
-		} else if !f.established {
-			f.tcpFlowState = tcpFlowState{
-				cli:    fromNorm,
-				cliSeq: initialTCPSeq + 1,
-				srvSeq: initialTCPSeq,
-			}
 		}
-		f.established = true
 		seg := tcpSegment{
 			from:  ev.To,
 			to:    ev.From,
@@ -596,18 +810,25 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 		if err := w.writeTCPSegmentLocked(ev, seg, payload); err != nil {
 			return err
 		}
-		return w.flushPendingAcceptLocked(f)
+		return w.drainPendingEventsLocked(key, pending)
 
 	case wiretest.TraceConnAccepted:
 		if f := w.tcpFlows[key]; f != nil && f.established {
-			seg := tcpSegment{
-				from:  ev.From,
-				to:    ev.To,
-				flags: tcpFlagACK,
-				seq:   f.cliSeq,
-				ack:   f.srvSeq,
+			return w.handleEstablishedTCPEventLocked(key, ev, payload)
+		}
+		if w.tcpFlows[key] == nil {
+			if st, ok := w.closedFlows[key]; ok && !st.accepted {
+				st.accepted = true
+				w.closedFlows[key] = st
+				seg := tcpSegment{
+					from:  ev.From,
+					to:    ev.To,
+					flags: tcpFlagACK,
+					seq:   st.cliSeq,
+					ack:   st.srvSeq,
+				}
+				return w.writeTCPSegmentLocked(ev, seg, payload)
 			}
-			return w.writeTCPSegmentLocked(ev, seg, payload)
 		}
 		if w.tcpFlows == nil {
 			w.tcpFlows = make(map[tcpFlowKey]*tcpFlow)
@@ -616,77 +837,26 @@ func (w *Writer) handleTCPEventLocked(ev wiretest.TraceEvent, payload []byte) er
 		if f == nil {
 			f = &tcpFlow{
 				tcpFlowState: tcpFlowState{
-					cli:    fromNorm,
-					cliSeq: initialTCPSeq + 1,
-					srvSeq: initialTCPSeq + 1,
+					cli:     ev.From,
+					srv:     ev.To,
+					cliNorm: fromNorm,
+					cliSeq:  initialTCPSeq + 1,
+					srvSeq:  initialTCPSeq + 1,
 				},
 			}
 			w.tcpFlows[key] = f
-		} else if f.pendingAccept != nil {
-			if err := w.flushPendingAcceptLocked(f); err != nil {
-				return err
-			}
 		}
-		w.nextOrder++
-		f.pendingAccept = &pendingTCPEvent{
-			ev:      ev,
-			payload: clonePayload(payload),
-			order:   w.nextOrder,
-		}
+		w.enqueuePendingLocked(f, ev, payload)
 		return nil
 
-	case wiretest.TraceConnClosed:
-		if f := w.tcpFlows[key]; f != nil {
-			if err := w.flushPendingAcceptLocked(f); err != nil {
-				return err
-			}
-			seg := closeSegment(&f.tcpFlowState, ev, fromNorm)
-			if ev.Reason == "closed" {
-				delete(w.tcpFlows, key)
-				w.recordClosedFlowLocked(key, f.tcpFlowState)
-			}
-			return w.writeTCPSegmentLocked(ev, seg, payload)
-		}
-		if st, ok := w.closedFlows[key]; ok {
-			seg := closeSegment(&st, ev, fromNorm)
-			w.closedFlows[key] = st
-			return w.writeTCPSegmentLocked(ev, seg, payload)
-		}
-		st := tcpFlowState{
-			cli:    fromNorm,
-			cliSeq: initialTCPSeq,
-			srvSeq: initialTCPSeq,
-		}
-		seg := closeSegment(&st, ev, fromNorm)
-		w.recordClosedFlowLocked(key, st)
-		return w.writeTCPSegmentLocked(ev, seg, payload)
-
-	case wiretest.TraceConnReset, wiretest.TraceConnTimedOut:
-		seq := initialTCPSeq
-		if f := w.tcpFlows[key]; f != nil {
-			if err := w.flushPendingAcceptLocked(f); err != nil {
-				return err
-			}
-			if fromNorm == f.cli {
-				seq = f.cliSeq
-			} else {
-				seq = f.srvSeq
-			}
-		} else if st, ok := w.closedFlows[key]; ok {
-			if fromNorm == st.cli {
-				seq = st.cliSeq
-			} else {
-				seq = st.srvSeq
+	case wiretest.TraceConnClosed, wiretest.TraceConnReset, wiretest.TraceConnTimedOut:
+		if f := w.tcpFlows[key]; f != nil && !f.established {
+			if ev.Seq == 0 || len(f.pending) == 0 || f.pending[0].ev.Seq == 0 || ev.Seq >= f.pending[0].ev.Seq {
+				w.enqueuePendingLocked(f, ev, payload)
+				return nil
 			}
 		}
-		seg := tcpSegment{
-			from:  ev.From,
-			to:    ev.To,
-			flags: tcpFlagRST,
-			seq:   seq,
-			ack:   0,
-		}
-		return w.writeTCPSegmentLocked(ev, seg, payload)
+		return w.handleEstablishedTCPEventLocked(key, ev, payload)
 
 	default:
 		return nil
