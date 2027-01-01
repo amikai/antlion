@@ -115,7 +115,7 @@ For `TestExploreSNMPFailover/PassesWithRetriesAndFailover` (`WithMaxFaults(2), W
 - **Post-failure plan shrinking (`WithShrink`, `WithShrinkMatch`)**: Pair `WithShrink()` with any non-shortest-first chooser or strategy to delta-debug a multi-fault counterexample down to a 1-minimal `Plan` of the same `FailureKind`, or use `WithShrinkMatch(func(orig, cand Failure) bool)` to preserve a specific failure signature.
 - **Reachability checks on replay (`WithAssertSometimes`)**: Pair `WithAssertSometimes()` with `Replay`, `WithReplay`, or `WithChooser` to enforce registered `T.Sometimes` and `T.Goal` assertions outside full exploration.
 
-See [`test/examples/explore_adapters_test.go`](../test/examples/explore_adapters_test.go) for runnable adapters covering `testing.F`, `rapid`, `homun`, `goptuna`, and `go-bandit` against both the SNMP failover scenario and a 3-fault concurrent quorum scenario that passes default `MaxFaults=2` BFS.
+See [`test/examples/explore_adapters_test.go`](../test/examples/explore_adapters_test.go) for runnable adapters covering `testing.F`, `rapid`, `homun`, `goptuna`, and `go-bandit` against both the SNMP failover scenario and a 3-fault concurrent quorum scenario that passes default `MaxFaults=2` BFS. For the design rationale, runtime invariants, non-goals, and future extension boundaries behind these seams, see [docs/explore-architecture.md](explore-architecture.md).
 
 ## Current limits
 
