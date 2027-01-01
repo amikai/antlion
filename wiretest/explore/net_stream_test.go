@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/amikai/antlion/dnstest"
@@ -1276,7 +1277,11 @@ func TestWrapConnPR141Regressions(t *testing.T) {
 		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 {
 			t.Fatalf("Check err = %v, want single FailureAssertion", err)
 		}
-		trace := expErr.Failures[0].Trace
+		f := expErr.Failures[0]
+		if f.Kind != explore.FailureAssertion || f.Message != "inspect trace order" {
+			t.Fatalf("failure = (%s, %q), want (%s, %q)", f.Kind, f.Message, explore.FailureAssertion, "inspect trace order")
+		}
+		trace := f.Trace
 		if len(trace) != 2 {
 			t.Fatalf("Trace len = %d (%v), want 2", len(trace), trace)
 		}
@@ -1290,4 +1295,125 @@ func TestWrapConnPR141Regressions(t *testing.T) {
 			t.Fatalf("Trace elapsed out of order: %v >= %v", trace[0].Elapsed, trace[1].Elapsed)
 		}
 	})
+
+	t.Run("half_close_unblocks_matching_stall_and_preserves_other_direction", func(t *testing.T) {
+		t.Run("close_write", func(t *testing.T) {
+			explore.Replay(t, "s@1=stall", func(x *explore.T) {
+				a, b := wiretest.NewPipePair()
+				x.Cleanup(func() {
+					_ = a.Close()
+					_ = b.Close()
+				})
+				ec := x.WrapConn(a, "s", explore.WithWriteFaults(explore.TransferStall()))
+
+				errCh := make(chan error, 1)
+				go func() {
+					_, wErr := ec.Write([]byte("blocked"))
+					errCh <- wErr
+				}()
+				synctest.Wait()
+
+				if err := ec.CloseWrite(); err != nil {
+					x.Fatalf("CloseWrite: %v", err)
+				}
+				if wErr := <-errCh; !errors.Is(wErr, net.ErrClosed) {
+					x.Fatalf("stalled Write after CloseWrite = %v, want net.ErrClosed", wErr)
+				}
+
+				// Read direction must remain usable after CloseWrite.
+				go func() {
+					_, _ = b.Write([]byte("still-open"))
+				}()
+				var buf [16]byte
+				n, rErr := ec.Read(buf[:])
+				if rErr != nil || string(buf[:n]) != "still-open" {
+					x.Fatalf("Read after CloseWrite = (%q, %v), want (\"still-open\", nil)", buf[:n], rErr)
+				}
+			})
+		})
+
+		t.Run("close_read", func(t *testing.T) {
+			explore.Replay(t, "s:read@1=stall", func(x *explore.T) {
+				a, b := wiretest.NewPipePair()
+				x.Cleanup(func() {
+					_ = a.Close()
+					_ = b.Close()
+				})
+				ec := x.WrapConn(a, "s",
+					explore.WithWriteFaults(),
+					explore.WithReadFaults(explore.TransferStall()),
+				)
+
+				errCh := make(chan error, 1)
+				go func() {
+					var buf [8]byte
+					_, rErr := ec.Read(buf[:])
+					errCh <- rErr
+				}()
+				synctest.Wait()
+
+				if err := ec.CloseRead(); err != nil {
+					x.Fatalf("CloseRead: %v", err)
+				}
+				if rErr := <-errCh; !errors.Is(rErr, net.ErrClosed) {
+					x.Fatalf("stalled Read after CloseRead = %v, want net.ErrClosed", rErr)
+				}
+
+				// Write direction must remain usable after CloseRead.
+				peerCh := make(chan string, 1)
+				go func() {
+					var buf [16]byte
+					n, err := b.Read(buf[:])
+					if err != nil {
+						peerCh <- "ERR:" + err.Error()
+						return
+					}
+					peerCh <- string(buf[:n])
+				}()
+				if n, wErr := ec.Write([]byte("still-open")); wErr != nil || n != 10 {
+					x.Fatalf("Write after CloseRead = (%d, %v), want (10, nil)", n, wErr)
+				}
+				if got := <-peerCh; got != "still-open" {
+					x.Fatalf("peer Read after CloseRead = %q, want %q", got, "still-open")
+				}
+			})
+		})
+	})
+
+	t.Run("rejected_deadline_does_not_overwrite_stall_timeout", func(t *testing.T) {
+		explore.Replay(t, "s@1=stall", func(x *explore.T) {
+			a, b := net.Pipe()
+			x.Cleanup(func() {
+				_ = a.Close()
+				_ = b.Close()
+			})
+			fc := wiretest.WrapConn(rejectWriteDeadlineConn{Conn: a}, wiretest.StreamFault{})
+			ec := x.WrapConn(fc, "s", explore.WithWriteFaults(explore.TransferStall()))
+
+			if err := ec.SetDeadline(time.Now().Add(time.Second)); err != nil {
+				x.Fatalf("SetDeadline(+1s): %v", err)
+			}
+			if err := ec.SetWriteDeadline(time.Now().Add(10 * time.Millisecond)); !errors.Is(err, errors.ErrUnsupported) {
+				x.Fatalf("SetWriteDeadline(+10ms) err = %v, want errors.ErrUnsupported", err)
+			}
+
+			start := time.Now()
+			n, err := ec.Write([]byte("x"))
+			elapsed := time.Since(start)
+			if n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+				x.Fatalf("stalled Write = (%d, %v), want (0, os.ErrDeadlineExceeded)", n, err)
+			}
+			if elapsed < time.Second {
+				x.Fatalf("stalled Write elapsed = %v, want >= 1s (rejected 10ms deadline must not apply)", elapsed)
+			}
+		})
+	})
+}
+
+type rejectWriteDeadlineConn struct {
+	net.Conn
+}
+
+func (rejectWriteDeadlineConn) SetWriteDeadline(time.Time) error {
+	return errors.ErrUnsupported
 }

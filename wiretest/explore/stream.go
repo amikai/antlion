@@ -454,7 +454,7 @@ func (c *Conn) markClosed() {
 func (c *Conn) waitStall(isRead bool) error {
 	for {
 		c.mu.Lock()
-		if c.closed {
+		if c.closed || (isRead && c.readClosed) || (!isRead && c.writeClosed) {
 			c.mu.Unlock()
 			return c.opErr(isRead, net.ErrClosed)
 		}
@@ -521,14 +521,15 @@ func (c *Conn) Close() error {
 	return c.raw.Close()
 }
 
-// CloseRead forwards CloseRead to the underlying connection when supported, or
-// returns [errors.ErrUnsupported].
+// CloseRead forwards CloseRead to the underlying connection when supported,
+// unblocks any stalled reads, or returns [errors.ErrUnsupported].
 func (c *Conn) CloseRead() error {
 	if cr, ok := c.raw.(interface{ CloseRead() error }); ok {
 		err := cr.CloseRead()
 		if err == nil {
 			c.mu.Lock()
 			c.readClosed = true
+			c.notifyWaitersLocked()
 			c.mu.Unlock()
 		}
 		return err
@@ -536,14 +537,15 @@ func (c *Conn) CloseRead() error {
 	return errors.ErrUnsupported
 }
 
-// CloseWrite forwards CloseWrite to the underlying connection when supported, or
-// returns [errors.ErrUnsupported].
+// CloseWrite forwards CloseWrite to the underlying connection when supported,
+// unblocks any stalled writes, or returns [errors.ErrUnsupported].
 func (c *Conn) CloseWrite() error {
 	if cw, ok := c.raw.(interface{ CloseWrite() error }); ok {
 		err := cw.CloseWrite()
 		if err == nil {
 			c.mu.Lock()
 			c.writeClosed = true
+			c.notifyWaitersLocked()
 			c.mu.Unlock()
 		}
 		return err
@@ -601,20 +603,29 @@ func (c *Conn) RemoteAddr() net.Addr {
 
 // SetDeadline sets both read and write deadlines on the underlying connection.
 func (c *Conn) SetDeadline(t time.Time) error {
+	if err := c.raw.SetDeadline(t); err != nil {
+		return err
+	}
 	c.updateDeadline(true, true, t)
-	return c.raw.SetDeadline(t)
+	return nil
 }
 
 // SetReadDeadline sets the read deadline on the underlying connection.
 func (c *Conn) SetReadDeadline(t time.Time) error {
+	if err := c.raw.SetReadDeadline(t); err != nil {
+		return err
+	}
 	c.updateDeadline(true, false, t)
-	return c.raw.SetReadDeadline(t)
+	return nil
 }
 
 // SetWriteDeadline sets the write deadline on the underlying connection.
 func (c *Conn) SetWriteDeadline(t time.Time) error {
+	if err := c.raw.SetWriteDeadline(t); err != nil {
+		return err
+	}
 	c.updateDeadline(false, true, t)
-	return c.raw.SetWriteDeadline(t)
+	return nil
 }
 
 func (c *Conn) updateDeadline(read, write bool, t time.Time) {
@@ -625,10 +636,14 @@ func (c *Conn) updateDeadline(read, write bool, t time.Time) {
 	if write {
 		c.writeDeadline = t
 	}
+	c.notifyWaitersLocked()
+	c.mu.Unlock()
+}
+
+func (c *Conn) notifyWaitersLocked() {
 	old := c.deadlineWake
 	c.deadlineWake = make(chan struct{})
 	close(old)
-	c.mu.Unlock()
 }
 
 // DialFunc matches [net.Dialer.DialContext], [wiretest.Net.DialContext], and
