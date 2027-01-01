@@ -58,7 +58,7 @@ In [`TestExploreSNMPFailover`](../test/examples/explore_snmp_failover_test.go), 
 
 ```text
 explore: TestExploreSNMPFailover/FindsMinimalTwoFaultCounterexample failed on run 3 [assertion] (plan: udp:10.0.0.10->10.0.1.1:16100@1=drop,udp:10.0.0.10->10.0.1.2:16100@1=drop)
-  assertion failed at explore_snmp_failover_test.go:70: failover query failed (primaryRetries=0 backupRetries=0): request timeout (after 0 retries): max retries exceeded
+  assertion failed at explore_snmp_failover_test.go:67: failover query failed (primaryRetries=0 backupRetries=0): request timeout (after 0 retries): max retries exceeded
   injected faults (2/2 fired):
     [1] t=+0s udp:10.0.0.10->10.0.1.1:16100@1=drop at marshal.go:277 (github.com/gosnmp/gosnmp.(*GoSNMP).sendOneRequest)
     [2] t=+40ms udp:10.0.0.10->10.0.1.2:16100@1=drop at marshal.go:277 (github.com/gosnmp/gosnmp.(*GoSNMP).sendOneRequest)
@@ -106,10 +106,21 @@ retriedPrimary := x.Goal("retried-on-primary")
 
 For `TestExploreSNMPFailover/PassesWithRetriesAndFailover` (`WithMaxFaults(2), WithMaxPerSite(2)`), the sweep passes across 7 runs (6 fault plans) with `retried=2` and `failover=4`. For `TestExploreMQTTQoS2Reconnect/PassesWithPersistentQoS2Retry` (`WithMaxFaults(1), WithMaxPerSite(8)`), it passes across 9 runs (8 fault plans) with `retried=8` and `resumedPubrel=2`, exercising resets during CONNECT, PUBLISH, and PUBREL without duplicate delivery. If a goal stays unreached in every passing run, `explore.Run` fails with `FailureSometimes`.
 
+## Pluggable strategies and external drivers
+
+`Run`, `Replay`, and `Check` accept any `testing.TB`, and `Check(nil, ...)` runs headless without a test harness (for example inside `rapid.MakeFuzz` or a standalone tool). Two orthogonal extension points plug external engines into the same scenario callback without adding dependencies to the root module:
+
+- **Single-run dynamic chooser (`WithChooser`, `ByteChooser`)**: For inversion-of-control frameworks that own the outer loop and shrinking (`testing.F`, `rapid`, `homun`), pass `explore.WithChooser(c)`. `explore` serializes concurrent calls to `c`, reconstructs the replayable `Plan` from committed injections (including stalls and deadlocks), and ships `explore.ByteChooser` for sparse `(skip, action)` fuzz slices. When pairing Choice-Tape frameworks (`rapid`, `homun`) with scenarios that call `recover()` internally (such as `gosnmp`) or hit fault points from background goroutines (such as `snmptest`), pre-draw the decision slice on the main goroutine so tape-overrun panics are neither swallowed nor raised off-goroutine.
+- **Ask-tell search strategy (`WithStrategy`, `SearchConfig`, `NewBFSStrategy`)**: For search loops driven by `explore.Run` or `explore.Check` (TPE optimizers, bandits, coverage-guided mutators), pass a factory `func(explore.SearchConfig) explore.Strategy` implementing `Next() (Attempt, bool)` and `Observe(Outcome)`. The factory receives resolved `MaxFaults`, `MaxPerSite`, and `MaxPlans` bounds once per call. The built-in shortest-first BFS is exposed as `explore.NewBFSStrategy`.
+- **Post-failure plan shrinking (`WithShrink`, `WithShrinkMatch`)**: Pair `WithShrink()` with any non-shortest-first chooser or strategy to delta-debug a multi-fault counterexample down to a 1-minimal `Plan` of the same `FailureKind`, or use `WithShrinkMatch(func(orig, cand Failure) bool)` to preserve a specific failure signature.
+- **Reachability checks on replay (`WithAssertSometimes`)**: Pair `WithAssertSometimes()` with `Replay`, `WithReplay`, or `WithChooser` to enforce registered `T.Sometimes` and `T.Goal` assertions outside full exploration.
+
+See [`test/examples/explore_adapters_test.go`](../test/examples/explore_adapters_test.go) for runnable adapters covering `testing.F`, `rapid`, `homun`, `goptuna`, and `go-bandit` against both the SNMP failover scenario and a 3-fault concurrent quorum scenario that passes default `MaxFaults=2` BFS. For the design rationale, runtime invariants, non-goals, and future extension boundaries behind these seams, see [docs/explore-architecture.md](explore-architecture.md).
+
 ## Current limits
 
 - **No topology fault exploration.** `explore` searches packet, dial, accept, stream transfer, and `Op` faults. It does not automatically explore directed partitions, host crashes, host pauses, or link holds.
-- **Plain BFS with occurrence caps.** Exploration runs breadth-first up to `WithMaxFaults` (default 2), capped per site by `WithMaxPerSite` (default 3; check `Report.PerSiteCapped`) and optionally globally by `WithMaxPlans` (`Report.Truncated`). Concurrent out-of-order discovery pairs independent sites at `k = 1` (for 2-fault plans) and does not generalize to 3 or more concurrent sites under `WithMaxFaults(>=3)`.
+- **Default BFS has occurrence caps.** The default `NewBFSStrategy` runs breadth-first up to `WithMaxFaults` (default 2), capped per site by `WithMaxPerSite` (default 3; check `Report.PerSiteCapped`) and optionally globally by `WithMaxPlans` (`Report.Truncated`). Concurrent out-of-order discovery pairs independent sites at `k = 1` (for 2-fault plans) and does not generalize to 3 or more concurrent sites under `WithMaxFaults(>=3)`; use `WithChooser` or `WithStrategy` (plus `WithShrink`) to search deeper concurrent combinations.
 - **Unrecovered stalls stop `WithKeepGoing`.** When a stalled iteration has no `OnStall` unblocker and fails to exit within the grace window, `Check` stops immediately instead of starting another iteration on top of the live stalled bubble; the wedged goroutine remains blocked until the test process exits.
 - **Stdlib caller resolution on vectored writes.** When a client writes through `net.Buffers.WriteTo` (as `paho.golang/packets` does), injected fault frames report `net.go:858` rather than the caller line in the test or client package.
 - **Goroutine scheduling stays nondeterministic.** `testing/synctest` makes virtual time deterministic, while Go still schedules runnable goroutines in nondeterministic order.

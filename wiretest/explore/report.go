@@ -117,7 +117,7 @@ type Failure struct {
 
 // Error is the concrete error returned by [Check] when exploration or replay fails.
 type Error struct {
-	// TestName is the outer *testing.T name.
+	// TestName is the outer testing.TB name (empty in headless mode).
 	TestName string
 	// TotalRuns is the number of iterations executed before Check returned.
 	TotalRuns int
@@ -138,10 +138,14 @@ func (e *Error) Error() string {
 }
 
 func formatFailure(b *strings.Builder, testName string, f Failure) {
+	label := testName
+	if label == "" {
+		label = "headless"
+	}
 	switch f.Kind {
 	case FailureSometimes:
 		fmt.Fprintf(b, "explore: %s failed reachability check (%d unreached Sometimes/Goal assertions)\n",
-			testName, len(f.UnreachedSometimes))
+			label, len(f.UnreachedSometimes))
 		for _, st := range f.UnreachedSometimes {
 			loc := formatShortLoc(st.File, st.Line)
 			if loc != "" {
@@ -160,16 +164,16 @@ func formatFailure(b *strings.Builder, testName string, f Failure) {
 	case FailureNoFaults:
 		loc := formatShortLoc(f.File, f.Line)
 		if loc != "" {
-			fmt.Fprintf(b, "explore: %s reached zero fault points at %s: %s\n", testName, loc, f.Message)
+			fmt.Fprintf(b, "explore: %s reached zero fault points at %s: %s\n", label, loc, f.Message)
 		} else {
-			fmt.Fprintf(b, "explore: %s reached zero fault points: %s\n", testName, f.Message)
+			fmt.Fprintf(b, "explore: %s reached zero fault points: %s\n", label, f.Message)
 		}
 		return
 	}
 
 	planStr := f.Plan.String()
 	fmt.Fprintf(b, "explore: %s failed on run %d [%s] (plan: %s)\n",
-		testName, f.RunIndex, f.Kind, planStr)
+		label, f.RunIndex, f.Kind, planStr)
 
 	loc := formatShortLoc(f.File, f.Line)
 	if loc != "" {
@@ -231,8 +235,13 @@ func formatFailure(b *strings.Builder, testName string, f Failure) {
 	}
 
 	if f.Kind != FailureReplay || len(f.UnfiredSteps) > 0 {
-		fmt.Fprintf(b, "  replay (CLI):\n    %s=%s go test -v -run %s\n",
-			ReplayEnvVar, shellQuote(planStr), shellQuote(formatRunPattern(testName)))
+		if testName == "" {
+			fmt.Fprintf(b, "  replay (CLI):\n    %s=%s go test -v\n",
+				ReplayEnvVar, shellQuote(planStr))
+		} else {
+			fmt.Fprintf(b, "  replay (CLI):\n    %s=%s go test -v -run %s\n",
+				ReplayEnvVar, shellQuote(planStr), shellQuote(formatRunPattern(testName)))
+		}
 		fmt.Fprintf(b, "  replay (Go):\n    explore.Replay(t, %q, fn)\n", planStr)
 	}
 }
@@ -263,6 +272,7 @@ type Report struct {
 	// FaultPlans is the number of non-baseline fault plans executed.
 	FaultPlans int
 	// DiscoveredPlans is the total number of distinct non-baseline fault plans discovered.
+	// Custom [Strategy] implementations may optionally implement DiscoveredPlans() int to populate this field.
 	DiscoveredPlans int
 	// SkippedRuns is the number of iterations skipped via T.Skip, T.Skipf, or T.SkipNow.
 	SkippedRuns int

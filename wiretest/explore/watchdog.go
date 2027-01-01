@@ -16,184 +16,160 @@ type stallNotification struct {
 }
 
 type watchdog struct {
-	timeout time.Duration
-
-	mu            lock.Mutex
-	active        bool
-	fired         bool
-	runIdx        int
-	plan          Plan
-	iter          *iterState
+	timeout       time.Duration
+	poll          time.Duration
 	globalOnStall []func()
 
-	wakeCh chan struct{}
-	stopCh chan struct{}
-	doneCh chan struct{}
+	mu          lock.Mutex
+	active      bool
+	fired       bool
+	gen         uint64
+	runIdx      int
+	iter        *iterState
+	lastSeq     uint64
+	lastAdvance time.Time
+	timer       *time.Timer
+	inFlight    int
+	idleCh      chan struct{}
 }
 
 func newWatchdog(timeout time.Duration, globalOnStall []func()) *watchdog {
-	w := &watchdog{
+	poll := min(max(timeout/4, time.Millisecond), 25*time.Millisecond)
+	return &watchdog{
 		timeout:       timeout,
+		poll:          poll,
 		globalOnStall: slices.Clone(globalOnStall),
-		wakeCh:        make(chan struct{}, 1),
-		stopCh:        make(chan struct{}),
-		doneCh:        make(chan struct{}),
 	}
-	go w.loop()
-	return w
 }
 
-func (w *watchdog) arm(runIdx int, plan Plan, iter *iterState) {
+func (w *watchdog) arm(runIdx int, iter *iterState) {
 	iter.progressSeq.Add(1)
+	seq := iter.progressSeq.Load()
+	now := time.Now()
+
 	w.mu.Lock()
+	w.stopTimerLocked()
+	w.gen++
+	gen := w.gen
 	w.active = true
 	w.fired = false
 	w.runIdx = runIdx
-	w.plan = plan
 	w.iter = iter
+	w.lastSeq = seq
+	w.lastAdvance = now
+	w.inFlight++
+	w.timer = time.AfterFunc(min(w.poll, w.timeout), func() { w.check(gen, iter) })
 	w.mu.Unlock()
-
-	select {
-	case w.wakeCh <- struct{}{}:
-	default:
-	}
 }
 
 func (w *watchdog) disarm() {
 	w.mu.Lock()
+	w.gen++
 	w.active = false
 	w.iter = nil
+	w.stopTimerLocked()
 	w.mu.Unlock()
+}
 
-	select {
-	case w.wakeCh <- struct{}{}:
-	default:
+func (w *watchdog) stopTimerLocked() {
+	if w.timer == nil {
+		return
+	}
+	t := w.timer
+	w.timer = nil
+	if t.Stop() {
+		w.releaseInFlightLocked()
+	}
+}
+
+func (w *watchdog) releaseInFlightLocked() {
+	w.inFlight--
+	if w.inFlight == 0 && w.idleCh != nil {
+		close(w.idleCh)
+		w.idleCh = nil
 	}
 }
 
 func (w *watchdog) stop() {
-	close(w.stopCh)
-	<-w.doneCh
+	w.mu.Lock()
+	w.gen++
+	w.active = false
+	w.iter = nil
+	w.stopTimerLocked()
+	if w.inFlight == 0 {
+		w.mu.Unlock()
+		return
+	}
+	ch := w.idleCh
+	if ch == nil {
+		ch = make(chan struct{})
+		w.idleCh = ch
+	}
+	w.mu.Unlock()
+	<-ch
 }
 
-func (w *watchdog) loop() {
-	defer close(w.doneCh)
+func (w *watchdog) check(gen uint64, iter *iterState) {
+	seq := iter.progressSeq.Load()
+	now := time.Now()
 
-	poll := min(max(w.timeout/4, time.Millisecond), 25*time.Millisecond)
-	timer := time.NewTimer(poll)
-	if !timer.Stop() {
-		select {
-		case <-timer.C:
-		default:
-		}
-	}
-	timerRunning := false
-
-	stopTimer := func() {
-		if timerRunning {
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			timerRunning = false
-		}
-	}
-
-	resetTimer := func(d time.Duration) {
-		stopTimer()
-		timer.Reset(max(d, time.Millisecond))
-		timerRunning = true
-	}
-
-	defer stopTimer()
-
-	var (
-		wasActive   bool
-		trackedIter *iterState
-		lastSeq     uint64
-		lastAdvance time.Time
-	)
-
-	for {
-		w.mu.Lock()
-		active := w.active
-		fired := w.fired
-		runIdx := w.runIdx
-		plan := w.plan
-		iter := w.iter
+	w.mu.Lock()
+	if w.gen != gen || !w.active || w.fired || w.iter != iter {
+		w.releaseInFlightLocked()
 		w.mu.Unlock()
+		return
+	}
+	if seq != w.lastSeq {
+		w.lastSeq = seq
+		w.lastAdvance = now
+		w.timer = time.AfterFunc(min(w.poll, w.timeout), func() { w.check(gen, iter) })
+		w.mu.Unlock()
+		return
+	}
+	elapsed := now.Sub(w.lastAdvance)
+	if elapsed < w.timeout {
+		w.timer = time.AfterFunc(max(min(w.poll, w.timeout-elapsed), time.Millisecond), func() { w.check(gen, iter) })
+		w.mu.Unlock()
+		return
+	}
+	w.fired = true
+	w.timer = nil
+	runIdx := w.runIdx
+	globalHooks := w.globalOnStall
+	w.mu.Unlock()
 
-		if !active || fired || iter == nil {
-			wasActive = false
-			trackedIter = nil
-			stopTimer()
-			select {
-			case <-w.stopCh:
-				return
-			case <-w.wakeCh:
-				continue
-			}
+	defer func() {
+		w.mu.Lock()
+		w.releaseInFlightLocked()
+		w.mu.Unlock()
+	}()
+
+	bubbleTag := iter.currentBubbleTag()
+	rawStacks := captureAllStacks()
+	formattedStacks := formatStallStacks(rawStacks, bubbleTag)
+	msg := fmt.Sprintf(
+		"iteration stalled with no progress for %s real wall-clock time (%s)",
+		elapsed.Round(time.Millisecond),
+		w.timeout,
+	)
+	cbDone := make(chan struct{})
+	fail, iterOnStall, ok := iter.recordStall(runIdx, msg, formattedStacks, cbDone)
+	if !ok {
+		return
+	}
+	go func() {
+		defer close(cbDone)
+		for _, fn := range globalHooks {
+			fn()
 		}
-
-		seq := iter.progressSeq.Load()
-		now := time.Now()
-		if !wasActive || iter != trackedIter || seq != lastSeq {
-			wasActive = true
-			trackedIter = iter
-			lastSeq = seq
-			lastAdvance = now
-			resetTimer(min(poll, w.timeout))
-		} else if elapsed := now.Sub(lastAdvance); elapsed >= w.timeout {
-			w.mu.Lock()
-			stillCurrent := w.active && !w.fired && w.iter == iter
-			if stillCurrent {
-				w.fired = true
-			}
-			w.mu.Unlock()
-
-			if stillCurrent {
-				bubbleTag := iter.currentBubbleTag()
-				rawStacks := captureAllStacks()
-				formattedStacks := formatStallStacks(rawStacks, bubbleTag)
-				msg := fmt.Sprintf(
-					"iteration stalled with no progress for %s real wall-clock time (%s)",
-					elapsed.Round(time.Millisecond),
-					w.timeout,
-				)
-				cbDone := make(chan struct{})
-				fail, iterOnStall, ok := iter.recordStall(runIdx, plan, msg, formattedStacks, cbDone)
-				if ok {
-					globalHooks := w.globalOnStall
-					go func() {
-						defer close(cbDone)
-						for _, fn := range globalHooks {
-							fn()
-						}
-						for _, fn := range iterOnStall {
-							fn()
-						}
-					}()
-
-					select {
-					case iter.stallCh <- stallNotification{fail: fail, cbDone: cbDone}:
-					default:
-					}
-				}
-			}
-			stopTimer()
-		} else {
-			resetTimer(min(poll, w.timeout-elapsed))
+		for _, fn := range iterOnStall {
+			fn()
 		}
+	}()
 
-		select {
-		case <-w.stopCh:
-			return
-		case <-w.wakeCh:
-		case <-timer.C:
-			timerRunning = false
-		}
+	select {
+	case iter.stallCh <- stallNotification{fail: fail, cbDone: cbDone}:
+	default:
 	}
 }
 
@@ -262,7 +238,7 @@ func formatStallStacks(allStacks, bubbleTag string) string {
 			continue
 		}
 
-		if !strings.Contains(block, "explore.(*watchdog).loop") &&
+		if !strings.Contains(block, "explore.(*watchdog).check") &&
 			!strings.Contains(block, "explore.captureAllStacks") {
 			fallback = append(fallback, block)
 		}

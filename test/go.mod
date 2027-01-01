@@ -14,6 +14,7 @@ require (
 	github.com/IBM/sarama v1.62.0
 	github.com/Juniper/go-netconf v0.3.1
 	github.com/RackSec/srslog v0.0.0-20180709174129-a4725f04ec91
+	github.com/alextanhongpin/go-bandit v0.0.0-20191125130111-30de60d69bae
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/amikai/antlion v0.0.0-00010101000000-000000000000
 	github.com/anishathalye/porcupine v1.3.1
@@ -30,6 +31,7 @@ require (
 	github.com/beevik/ntp v1.6.0
 	github.com/bluenviron/gortsplib/v5 v5.8.1-0.20261229180037-e6753c83274b
 	github.com/bradfitz/gomemcache v0.0.0-20260422231931-4d751bb6e37c
+	github.com/c-bata/goptuna v0.9.0
 	github.com/coder/websocket v1.8.17
 	github.com/crewjam/rfc5424 v0.1.0
 	github.com/domodwyer/mailyak/v3 v3.6.2
@@ -67,6 +69,7 @@ require (
 	github.com/hashicorp/serf v0.11.0
 	github.com/hashicorp/yamux v0.1.2
 	github.com/hibiken/asynq v0.26.0
+	github.com/ironpark/homun v0.17.0
 	github.com/jlaffaye/ftp v0.2.4
 	github.com/jordan-wright/email v4.0.1-0.20210109023952-943e75fe5223+incompatible
 	github.com/k-sone/snmpgo v3.2.0+incompatible
@@ -365,6 +368,7 @@ require (
 	golang.org/x/term v0.49.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
+	gonum.org/v1/gonum v0.17.0 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20261110000943-09e21b237f2c // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261110000943-09e21b237f2c // indirect
 	gopkg.in/alexcesaro/quotedprintable.v3 v3.0.0-20150716171945-2caba252f4dc // indirect

@@ -32,7 +32,7 @@ var initialWD, _ = os.Getwd()
 // [T.Point]) on T to discover and inject faults during the iteration.
 type T struct {
 	embeddedTB
-	outerT    *testing.T
+	outerT    testing.TB
 	outerName string
 	runIdx    int
 	isReplay  bool
@@ -76,7 +76,10 @@ func (x *T) bumpProgress() {
 
 // Plan returns the fault [Plan] scheduled for the current iteration.
 func (x *T) Plan() Plan {
-	return x.iter.plan
+	x.iter.mu.Lock()
+	p := x.iter.effectivePlanLocked()
+	x.iter.mu.Unlock()
+	return p
 }
 
 // RunIndex returns the 0-based index of the current iteration.
@@ -116,10 +119,11 @@ func (x *T) OnStall(fn func()) {
 }
 
 // Sometimes asserts that cond is true in at least one passing, non-skipped run
-// across a full exploration. During single-plan replay, unsatisfied checks stay
-// non-fatal unless [WithAssertSometimesOnReplay] is passed. Call [T.Goal] at
-// run setup or pass [WithSometimes] for conditional branches that might never
-// be reached on any run. It panics if name is empty.
+// across a full exploration. During single-plan replay or single-run
+// [WithChooser] mode, unsatisfied checks stay non-fatal unless
+// [WithAssertSometimes] is passed. Call [T.Goal] at run setup or pass
+// [WithSometimes] for conditional branches that might never be reached on any
+// run. It panics if name is empty.
 func (x *T) Sometimes(name string, cond bool) {
 	if name == "" {
 		panic("explore: empty Sometimes name")
@@ -134,9 +138,9 @@ func (x *T) Sometimes(name string, cond bool) {
 
 // Goal registers name unconditionally during run setup and returns a [*Goal]
 // whose [Goal.Reach] and [Goal.ReachIf] methods may be called from conditional
-// branches or concurrent callbacks. During single-plan replay, unsatisfied
-// goals stay non-fatal unless [WithAssertSometimesOnReplay] is passed. It
-// panics if name is empty.
+// branches or concurrent callbacks. During single-plan replay or single-run
+// [WithChooser] mode, unsatisfied goals stay non-fatal unless
+// [WithAssertSometimes] is passed. It panics if name is empty.
 func (x *T) Goal(name string) *Goal {
 	if name == "" {
 		panic("explore: empty Goal name")
@@ -163,33 +167,9 @@ func (x *T) Fault(site string) bool {
 // scheduled action string when faulting. It panics if site is empty or actions
 // is empty or invalid.
 func (x *T) Point(site string, actions ...string) string {
-	if site == "" {
-		panic("explore: empty fault site")
-	}
-	validated := validateCandidateActions(actions)
-	x.bumpProgress()
-	frame := x.caller(true)
-
-	x.iter.mu.Lock()
-	at, schedAct, isScheduled := x.iter.allocOccurrenceLocked(site)
-	target := stepTarget{site: site, at: at}
-	elapsed := time.Since(x.iter.startTime)
-
-	if isScheduled {
-		if !slices.Contains(validated, schedAct) {
-			x.iter.mu.Unlock()
-			x.recordReplayInvalidAction(site, at, schedAct, validated, frame)
-			return ""
-		}
-		x.iter.recordInjectedLocked(target, schedAct, frame, elapsed)
-		x.iter.mu.Unlock()
-		return schedAct
-	}
-
-	x.iter.proposeLocked(target, validated)
-	x.iter.recordPassLocked(target, frame, elapsed)
-	x.iter.mu.Unlock()
-	return ""
+	x.Helper()
+	act, _ := x.evalPointMaybeDeferred(site, actions, nil)
+	return act
 }
 
 func (x *T) evalPointMaybeDeferred(
@@ -203,6 +183,10 @@ func (x *T) evalPointMaybeDeferred(
 	validated := validateCandidateActions(actions)
 	x.bumpProgress()
 	frame := x.caller(true)
+
+	if x.iter.chooser != nil {
+		return x.evalPointChooser(site, validated, frame, shouldDefer)
+	}
 
 	x.iter.mu.Lock()
 	at, schedAct, isScheduled := x.iter.allocOccurrenceLocked(site)
@@ -222,6 +206,7 @@ func (x *T) evalPointMaybeDeferred(
 				x.iter.mu.Lock()
 				if applied {
 					x.iter.recordInjectedAtLocked(seq, target, schedAct, frame, elapsed)
+					x.iter.recordObservedLocked(target, validated, schedAct, false)
 				} else {
 					x.iter.recordPassAtLocked(seq, target, frame, elapsed)
 				}
@@ -229,14 +214,64 @@ func (x *T) evalPointMaybeDeferred(
 			}
 		}
 		x.iter.recordInjectedLocked(target, schedAct, frame, elapsed)
+		x.iter.recordObservedLocked(target, validated, schedAct, false)
 		x.iter.mu.Unlock()
 		return schedAct, nil
 	}
 
-	x.iter.proposeLocked(target, validated)
+	x.iter.recordObservedLocked(target, validated, "", true)
 	x.iter.recordPassLocked(target, frame, elapsed)
 	x.iter.mu.Unlock()
 	return "", nil
+}
+
+func (x *T) evalPointChooser(
+	site string,
+	validated []string,
+	frame runtime.Frame,
+	shouldDefer func(action string) bool,
+) (string, func(applied bool)) {
+	iter := x.iter
+	iter.chooserMu.Lock()
+	defer iter.chooserMu.Unlock()
+
+	iter.mu.Lock()
+	at, _, _ := iter.allocOccurrenceLocked(site)
+	target := stepTarget{site: site, at: at}
+	elapsed := time.Since(iter.startTime)
+
+	chosen, shortCircuited := iter.decideChooser(target, validated, frame, elapsed, true)
+	if shortCircuited {
+		iter.mu.Unlock()
+		return "", nil
+	}
+	if chosen == "" {
+		iter.recordObservedLocked(target, validated, "", false)
+		iter.recordPassLocked(target, frame, elapsed)
+		iter.mu.Unlock()
+		return "", nil
+	}
+	if shouldDefer != nil && shouldDefer(chosen) {
+		iter.pendingFaults++
+		seq := iter.reserveSeqLocked()
+		iter.mu.Unlock()
+		return chosen, func(applied bool) {
+			iter.mu.Lock()
+			iter.pendingFaults--
+			if applied {
+				iter.recordInjectedAtLocked(seq, target, chosen, frame, elapsed)
+				iter.recordObservedLocked(target, validated, chosen, false)
+			} else {
+				iter.recordPassAtLocked(seq, target, frame, elapsed)
+				iter.recordObservedLocked(target, validated, "", false)
+			}
+			iter.mu.Unlock()
+		}
+	}
+	iter.recordInjectedLocked(target, chosen, frame, elapsed)
+	iter.recordObservedLocked(target, validated, chosen, false)
+	iter.mu.Unlock()
+	return chosen, nil
 }
 
 func (x *T) recordReplayInvalidAction(site string, at uint64, got string, valid []string, frame runtime.Frame) {
@@ -270,7 +305,14 @@ func validateCandidateActions(actions []string) []string {
 
 // Name returns the current iteration name.
 func (x *T) Name() string {
-	return fmt.Sprintf("%s/run#%d[%s]", x.outerName, x.runIdx, x.iter.plan.String())
+	x.iter.mu.Lock()
+	planStr := x.iter.effectivePlanLocked().String()
+	x.iter.mu.Unlock()
+	outer := x.outerName
+	if outer == "" {
+		outer = "headless"
+	}
+	return fmt.Sprintf("%s/run#%d[%s]", outer, x.runIdx, planStr)
 }
 
 // Context returns a per-iteration context canceled immediately before iteration
@@ -505,7 +547,7 @@ func checkArtifactsRoot() error {
 	return nil
 }
 
-func tryOuterArtifactDir(outerT *testing.T) (dir string, ok bool) {
+func tryOuterArtifactDir(outerT testing.TB) (dir string, ok bool) {
 	done := make(chan struct{})
 	var panicVal any
 	go func() {
@@ -526,7 +568,7 @@ func tryOuterArtifactDir(outerT *testing.T) (dir string, ok bool) {
 }
 
 func (g *hostStateGuard) ensureArtifactDir(iter *iterState, checkRetired bool) (dir string, isTemp bool, retired bool, err error) {
-	isTemp = !testingArtifactsEnabled()
+	isTemp = g.outerT == nil || !testingArtifactsEnabled()
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -550,7 +592,7 @@ func (g *hostStateGuard) ensureArtifactDir(iter *iterState, checkRetired bool) (
 			}
 			outerBase, ok := tryOuterArtifactDir(g.outerT)
 			if !ok {
-				return "", isTemp, false, errors.New("outer *testing.T failed to create artifact directory")
+				return "", isTemp, false, errors.New("outer testing.TB failed to create artifact directory")
 			}
 			checkBase, mkErr := os.MkdirTemp(outerBase, "explore-*")
 			if mkErr != nil {
@@ -563,13 +605,24 @@ func (g *hostStateGuard) ensureArtifactDir(iter *iterState, checkRetired bool) (
 			if mkErr != nil {
 				return "", isTemp, false, mkErr
 			}
-			g.outerT.Cleanup(func() { _ = os.RemoveAll(checkBase) })
+			if g.outerT != nil {
+				g.outerT.Cleanup(func() { _ = os.RemoveAll(checkBase) })
+			}
 			g.artifactBase = checkBase
 			base = checkBase
 		}
 	}
 
-	sub := filepath.Join(base, fmt.Sprintf("run-%d", iter.runIdx))
+	if g.usedRunDirs == nil {
+		g.usedRunDirs = make(map[int]int)
+	}
+	dupCount := g.usedRunDirs[iter.runIdx]
+	g.usedRunDirs[iter.runIdx] = dupCount + 1
+	name := fmt.Sprintf("run-%d", iter.runIdx)
+	if dupCount > 0 {
+		name = fmt.Sprintf("run-%d-%d", iter.runIdx, dupCount)
+	}
+	sub := filepath.Join(base, name)
 	if mkErr := os.MkdirAll(sub, 0o755); mkErr != nil {
 		return "", isTemp, false, mkErr
 	}

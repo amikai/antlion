@@ -3,6 +3,7 @@ package explore
 import (
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -43,6 +44,14 @@ const (
 	replayParsed
 )
 
+type exploreMode uint8
+
+const (
+	exploreDefault exploreMode = iota
+	exploreChooser
+	exploreStrategy
+)
+
 type config struct {
 	maxFaults       int
 	maxPerSite      uint64
@@ -50,6 +59,11 @@ type config struct {
 	replayMode      replayKind
 	replayRaw       string
 	replayPlan      Plan
+	exploreMode     exploreMode
+	chooser         Chooser
+	newStrategy     func(SearchConfig) Strategy
+	shrink          bool
+	shrinkMatch     func(orig, cand Failure) bool
 	stallTimeout    time.Duration
 	hasStallTimeout bool
 	onStall         []func()
@@ -80,7 +94,9 @@ func WithMaxFaults(n int) Option {
 	if n < 0 {
 		panic("explore: negative MaxFaults")
 	}
-	return Option{apply: func(c *config) { c.maxFaults = n }}
+	return Option{apply: func(c *config) {
+		c.maxFaults = n
+	}}
 }
 
 // WithMaxPerSite caps discovered occurrences per site key in one run (default 3;
@@ -164,9 +180,10 @@ func WithSometimes(names ...string) Option {
 	}}
 }
 
-// WithAssertSometimesOnReplay enforces registered [T.Sometimes] and [T.Goal]
-// checks during single-plan replay in addition to full exploration.
-func WithAssertSometimesOnReplay() Option {
+// WithAssertSometimes enforces registered [T.Sometimes] and [T.Goal] checks
+// during single-plan replay and single-run [WithChooser] mode in addition to
+// full exploration.
+func WithAssertSometimes() Option {
 	return Option{apply: func(c *config) { c.assertSometimes = true }}
 }
 
@@ -177,6 +194,17 @@ func WithKeepGoing(maxFailures int) Option {
 		c.keepGoing = true
 		c.maxFailures = maxFailures
 	}}
+}
+
+func normalizeTB(t testing.TB) testing.TB {
+	if t == nil {
+		return nil
+	}
+	rv := reflect.ValueOf(t)
+	if rv.Kind() == reflect.Pointer && rv.IsNil() {
+		return nil
+	}
+	return t
 }
 
 // Run systematically runs fn across bounded fault plans (or replays one
@@ -196,7 +224,11 @@ func WithKeepGoing(maxFailures int) Option {
 // synctest deadlock detection; Run watches wall-clock progress from outside the
 // bubble ([WithStallTimeout], [StallEnvVar], [T.Heartbeat], [T.OnStall]) and
 // fails stalled iterations with [FailureStall] and bubble goroutine stacks.
-func Run(t *testing.T, fn func(x *T), opts ...Option) *Report {
+func Run(t testing.TB, fn func(x *T), opts ...Option) *Report {
+	t = normalizeTB(t)
+	if t == nil {
+		panic("explore: nil testing.TB")
+	}
 	t.Helper()
 	rep, err := Check(t, fn, opts...)
 	if err != nil {
@@ -214,7 +246,11 @@ func Run(t *testing.T, fn func(x *T), opts ...Option) *Report {
 // Replay executes fn once against plan (parsed via [ParsePlan]) and fails t if
 // fn fails, plan is invalid, or any step in plan goes unfired during a passing
 // run. Replay overrides [ReplayEnvVar].
-func Replay(t *testing.T, plan string, fn func(x *T), opts ...Option) *Report {
+func Replay(t testing.TB, plan string, fn func(x *T), opts ...Option) *Report {
+	t = normalizeTB(t)
+	if t == nil {
+		panic("explore: nil testing.TB")
+	}
 	t.Helper()
 	all := make([]Option, 0, len(opts)+1)
 	all = append(all, opts...)
@@ -237,12 +273,15 @@ func Replay(t *testing.T, plan string, fn func(x *T), opts ...Option) *Report {
 // fails through [*T], panics, deadlocks, misses a [T.Sometimes] or [T.Goal]
 // assertion, reaches zero fault points, leaves a replay step unfired, or trips
 // the stall watchdog. On failure the returned error has concrete type [*Error].
-func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
-	if t == nil {
-		panic("explore: nil *testing.T")
-	}
+// Passing a nil t runs in headless mode without a test harness.
+func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 	if fn == nil {
 		panic("explore: nil scenario callback")
+	}
+	t = normalizeTB(t)
+	outerName := ""
+	if t != nil {
+		outerName = t.Name()
 	}
 	entryFrame := externalCallerFrame(nil, false)
 
@@ -270,7 +309,7 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 			Line:    entryFrame.Line,
 		}
 		rep.Sometimes = st.snapshot()
-		return rep, &Error{TestName: t.Name(), Failures: []Failure{fail}}
+		return rep, &Error{TestName: outerName, Failures: []Failure{fail}}
 	}
 
 	if !cfg.hasStallTimeout {
@@ -287,7 +326,7 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 						Line:    entryFrame.Line,
 					}
 					rep.Sometimes = st.snapshot()
-					return rep, &Error{TestName: t.Name(), Failures: []Failure{fail}}
+					return rep, &Error{TestName: outerName, Failures: []Failure{fail}}
 				}
 				cfg.stallTimeout = d
 			}
@@ -306,7 +345,7 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 			Line:    entryFrame.Line,
 		}
 		rep.Sometimes = st.snapshot()
-		return rep, &Error{TestName: t.Name(), Failures: []Failure{fail}}
+		return rep, &Error{TestName: outerName, Failures: []Failure{fail}}
 	}
 
 	var wd *watchdog
@@ -316,10 +355,13 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 	}
 
 	hostGuard := &hostStateGuard{outerT: t}
+	if t == nil {
+		defer hostGuard.cleanup()
+	}
 	var failures []Failure
 
 	if isReplay {
-		res := executeIteration(t, fn, 0, targetPlan, true, &cfg, st, wd, hostGuard)
+		res := executeIteration(t, outerName, fn, 0, targetPlan, nil, true, &cfg, st, wd, hostGuard)
 		rep.Runs = 1
 		if !targetPlan.IsBaseline() {
 			rep.FaultPlans = 1
@@ -362,30 +404,97 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 
 		rep.Sometimes = st.snapshot()
 		if len(failures) > 0 {
-			return rep, &Error{TestName: t.Name(), TotalRuns: rep.Runs, Failures: failures}
+			return rep, &Error{TestName: outerName, TotalRuns: rep.Runs, Failures: failures}
 		}
 		return rep, nil
 	}
 
-	pl := newPlanner(cfg.maxFaults, cfg.maxPerSite, cfg.maxPlans)
+	if cfg.exploreMode == exploreChooser {
+		res := executeIteration(t, outerName, fn, 0, Plan{}, cfg.chooser, false, &cfg, st, wd, hostGuard)
+		rep.Runs = 1
+		if !res.plan.IsBaseline() {
+			rep.FaultPlans = 1
+		}
+		if res.perSiteCapped {
+			rep.PerSiteCapped = true
+		}
+		if res.skipped {
+			rep.SkippedRuns = 1
+			rep.skipReason = res.skipReason
+		}
+		iterFailures := res.failures
+		if cfg.shrink && !res.unrecoveredStall && len(iterFailures) > 0 && iterFailures[0].Plan.Len() > 1 && isShrinkableKind(iterFailures[0].Kind) {
+			iterFailures, _ = shrinkFailure(t, outerName, fn, &cfg, wd, hostGuard, iterFailures)
+		}
+		failures = append(failures, iterFailures...)
+		if len(failures) == 0 && !res.skipped {
+			st.commit(res.stagedTrue)
+		}
+		if len(failures) == 0 && cfg.assertSometimes {
+			if unreached := st.unreached(); len(unreached) > 0 {
+				failures = append(failures, Failure{
+					Kind:               FailureSometimes,
+					RunIndex:           0,
+					Plan:               res.plan,
+					UnreachedSometimes: unreached,
+				})
+			}
+		}
+		rep.Sometimes = st.snapshot()
+		if len(failures) > 0 {
+			return rep, &Error{TestName: outerName, TotalRuns: rep.Runs, Failures: failures}
+		}
+		return rep, nil
+	}
+
+	newStrat := cfg.newStrategy
+	if newStrat == nil {
+		newStrat = NewBFSStrategy
+	}
+	strat := newStrat(SearchConfig{
+		MaxFaults:  cfg.maxFaults,
+		MaxPerSite: cfg.maxPerSite,
+		MaxPlans:   cfg.maxPlans,
+	})
+	if strat == nil {
+		panic("explore: WithStrategy factory returned nil Strategy")
+	}
+	var sawBaseline bool
 	var baselineFaultPoints uint64
 	var baselineSkipped bool
+	var nonSkippedRuns int
+	var totalFaultPoints uint64
+	executedNonBaseline := 0
 	failedPlans := 0
 
 	for {
-		plan, ok := pl.next()
+		attempt, ok := strat.Next()
 		if !ok {
 			break
 		}
+		isNonBaseline := attempt.Chooser != nil || !attempt.Plan.IsBaseline() || sawBaseline
+		if isNonBaseline && cfg.maxPlans > 0 && executedNonBaseline >= cfg.maxPlans {
+			rep.Truncated = true
+			break
+		}
+		if isNonBaseline {
+			executedNonBaseline++
+		}
+
 		runIdx := rep.Runs
-		res := executeIteration(t, fn, runIdx, plan, false, &cfg, st, wd, hostGuard)
+		res := executeIteration(t, outerName, fn, runIdx, attempt.Plan, attempt.Chooser, false, &cfg, st, wd, hostGuard)
 		rep.Runs++
-		if !plan.IsBaseline() {
+		if !res.plan.IsBaseline() {
 			rep.FaultPlans++
 		}
-		if plan.IsBaseline() {
+		if !sawBaseline && attempt.Chooser == nil && attempt.Plan.IsBaseline() {
+			sawBaseline = true
 			baselineFaultPoints = res.faultPoints
 			baselineSkipped = res.skipped
+		}
+		if !res.skipped {
+			nonSkippedRuns++
+			totalFaultPoints += res.faultPoints
 		}
 		if res.perSiteCapped {
 			rep.PerSiteCapped = true
@@ -396,40 +505,76 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 			if res.skipReason != "" {
 				rep.skipReason = res.skipReason
 			}
+		}
+
+		var goals []string
+		if !res.skipped && len(res.failures) == 0 && res.allTargetsFired {
+			st.commit(res.stagedTrue)
+			goals = reachedGoals(res.stagedTrue)
+		}
+
+		strat.Observe(Outcome{
+			RunIndex:         runIdx,
+			Plan:             res.plan,
+			Skipped:          res.skipped,
+			Failed:           len(res.failures) > 0,
+			Failures:         slices.Clone(res.failures),
+			UnrecoveredStall: res.unrecoveredStall,
+			AllTargetsFired:  res.allTargetsFired,
+			FaultPoints:      res.faultPoints,
+			PerSiteCapped:    res.perSiteCapped,
+			Observed:         res.observed,
+			Trace:            res.trace,
+			ReachedGoals:     goals,
+		})
+
+		if res.skipped {
 			continue
 		}
 
 		if len(res.failures) > 0 {
 			failedPlans++
-			failures = append(failures, res.failures...)
-			if res.unrecoveredStall || !cfg.keepGoing || (cfg.maxFailures > 0 && failedPlans >= cfg.maxFailures) {
+			iterFailures := res.failures
+			shrinkStalled := false
+			if cfg.shrink && !res.unrecoveredStall && iterFailures[0].Plan.Len() > 1 && isShrinkableKind(iterFailures[0].Kind) {
+				iterFailures, shrinkStalled = shrinkFailure(t, outerName, fn, &cfg, wd, hostGuard, iterFailures)
+			}
+			failures = append(failures, iterFailures...)
+			if res.unrecoveredStall || shrinkStalled || !cfg.keepGoing || (cfg.maxFailures > 0 && failedPlans >= cfg.maxFailures) {
 				break
 			}
 			continue
 		}
-
-		if res.allTargetsFired {
-			st.commit(res.stagedTrue)
-			pl.recordCompleted(plan, res.discovered, res.preFirst)
-		}
 	}
 
-	rep.DiscoveredPlans = pl.discoveredPlans
-	rep.Truncated = pl.truncated
+	if dp, ok := strat.(interface{ DiscoveredPlans() int }); ok {
+		rep.DiscoveredPlans = dp.DiscoveredPlans()
+	}
 
 	if len(failures) == 0 {
-		if !baselineSkipped && cfg.maxFaults > 0 && !cfg.allowNoFaults && baselineFaultPoints == 0 && rep.DiscoveredPlans == 0 {
+		noFaultsBaseline := sawBaseline && !baselineSkipped && baselineFaultPoints == 0
+		noFaultsCustom := !sawBaseline && nonSkippedRuns > 0 && totalFaultPoints == 0
+		if (noFaultsBaseline || noFaultsCustom) && cfg.maxFaults > 0 && !cfg.allowNoFaults && rep.DiscoveredPlans == 0 && rep.FaultPlans == 0 {
+			msg := "baseline run reached 0 fault sites while MaxFaults > 0 (attach explorer hooks or pass WithAllowNoFaults)"
+			if !sawBaseline {
+				msg = "strategy runs reached 0 fault sites while MaxFaults > 0 (attach explorer hooks or pass WithAllowNoFaults)"
+			}
 			failures = append(failures, Failure{
 				Kind:    FailureNoFaults,
-				Message: "baseline run reached 0 fault sites while MaxFaults > 0 (attach explorer hooks or pass WithAllowNoFaults)",
+				Message: msg,
 				File:    entryFrame.File,
 				Line:    entryFrame.Line,
 			})
 		} else if unreached := st.unreached(); len(unreached) > 0 {
 			var note string
 			if rep.Truncated {
-				note = fmt.Sprintf("exploration truncated by WithMaxPlans(%d) after %d discovered fault plans",
-					cfg.maxPlans, rep.DiscoveredPlans)
+				if rep.DiscoveredPlans > 0 {
+					note = fmt.Sprintf("exploration truncated by WithMaxPlans(%d) after %d discovered fault plans",
+						cfg.maxPlans, rep.DiscoveredPlans)
+				} else {
+					note = fmt.Sprintf("exploration truncated by WithMaxPlans(%d) after %d executed runs",
+						cfg.maxPlans, rep.Runs)
+				}
 			}
 			failures = append(failures, Failure{
 				Kind:               FailureSometimes,
@@ -441,7 +586,7 @@ func Check(t *testing.T, fn func(x *T), opts ...Option) (*Report, error) {
 
 	rep.Sometimes = st.snapshot()
 	if len(failures) > 0 {
-		return rep, &Error{TestName: t.Name(), TotalRuns: rep.Runs, Failures: failures}
+		return rep, &Error{TestName: outerName, TotalRuns: rep.Runs, Failures: failures}
 	}
 	return rep, nil
 }
@@ -548,13 +693,18 @@ const parallelGuardProbeEnv = "__WIRETEST_EXPLORE_PARALLEL_GUARD__"
 
 type hostStateGuard struct {
 	mu           lock.Mutex
-	outerT       *testing.T
+	outerT       testing.TB
 	checkedOnce  bool
 	artifactBase string
+	usedRunDirs  map[int]int
 }
 
 func (g *hostStateGuard) ensureParallelAllowedLocked() {
 	if g.checkedOnce {
+		return
+	}
+	if g.outerT == nil {
+		g.checkedOnce = true
 		return
 	}
 	prev, had := os.LookupEnv(parallelGuardProbeEnv)
@@ -563,4 +713,14 @@ func (g *hostStateGuard) ensureParallelAllowedLocked() {
 		_ = os.Unsetenv(parallelGuardProbeEnv)
 	}
 	g.checkedOnce = true
+}
+
+func (g *hostStateGuard) cleanup() {
+	g.mu.Lock()
+	base := g.artifactBase
+	g.artifactBase = ""
+	g.mu.Unlock()
+	if base != "" {
+		_ = os.RemoveAll(base)
+	}
 }
