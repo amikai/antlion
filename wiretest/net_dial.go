@@ -409,7 +409,6 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 	ctxDone := parentCtx.Done()
 	blockedDone := ctx.Done()
 
-	var post []traceDispatch
 	n.mu.Lock()
 	if n.closed {
 		n.mu.Unlock()
@@ -639,12 +638,13 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 		Conn:       srvConn,
 	}
 	hooks := n.snapshotConnHooksLocked(ln)
-	n.recordTraceLocked(&post, TraceEvent{
-		At:     time.Now(),
-		Kind:   TraceConnDialed,
-		From:   srcAP,
-		To:     dstAP,
-		Reason: "dial",
+	n.recordTraceLocked(TraceEvent{
+		ConnSeq: seq,
+		At:      time.Now(),
+		Kind:    TraceConnDialed,
+		From:    srcAP,
+		To:      dstAP,
+		Reason:  "dial",
 	}, nil)
 	n.mu.Unlock()
 
@@ -663,6 +663,7 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 			_ = srvConn.abortPeer(syscall.ECONNRESET, false)
 			srvConn.gate.MarkClosed()
 			_ = cliConn.Close()
+			n.dispatchTrace()
 		}()
 		var c2sPol, s2cPol StreamOutboundPolicy
 		if factory != nil {
@@ -700,7 +701,7 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 		_ = srvConn.abortPeer(syscall.ECONNRESET, false)
 		srvConn.gate.MarkClosed()
 		_ = cliConn.Close()
-		n.dispatchTrace(post)
+		n.dispatchTrace()
 		return nil, n.dialFailure(ctx, srcAP, dstAP, cerr)
 	}
 	n.streamStats.Dialed++
@@ -719,15 +720,16 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 	ln.mu.Unlock()
 	ln.pending = append(ln.pending, pd)
 	core.NotifyChan(&ln.acceptWake)
-	n.recordTraceLocked(&post, TraceEvent{
-		At:     time.Now(),
-		Kind:   TraceConnEstablished,
-		From:   srcAP,
-		To:     dstAP,
-		Reason: "handshake",
+	n.recordTraceLocked(TraceEvent{
+		ConnSeq: seq,
+		At:      time.Now(),
+		Kind:    TraceConnEstablished,
+		From:    srcAP,
+		To:      dstAP,
+		Reason:  "handshake",
 	}, nil)
 	n.mu.Unlock()
-	n.dispatchTrace(post)
+	n.dispatchTrace()
 	return cliConn, nil
 }
 

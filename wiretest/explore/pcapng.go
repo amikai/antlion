@@ -51,7 +51,22 @@ var _ wiretest.Observer = (*pcapngCapture)(nil)
 func newPCAPNGCapture(maxBytes int) *pcapngCapture {
 	c := &pcapngCapture{maxBytes: maxBytes}
 	c.pw = pcapng.NewWriter(&c.buf)
+	_ = c.ensureHeaderLocked()
 	return c
+}
+
+func (c *pcapngCapture) ensureHeaderLocked() error {
+	if c.capped || c.buf.Len() > 0 {
+		return nil
+	}
+	if err := c.pw.Flush(); err != nil {
+		return err
+	}
+	if c.buf.Len() > c.maxBytes {
+		c.buf.Reset()
+		c.capped = true
+	}
+	return nil
 }
 
 func (c *pcapngCapture) OnEvent(ev wiretest.TraceEvent, payload []byte) {
@@ -60,15 +75,8 @@ func (c *pcapngCapture) OnEvent(ev wiretest.TraceEvent, payload []byte) {
 	if c.capped {
 		return
 	}
-	if c.buf.Len() == 0 {
-		if err := c.pw.Flush(); err != nil {
-			return
-		}
-		if c.buf.Len() > c.maxBytes {
-			c.buf.Reset()
-			c.capped = true
-			return
-		}
+	if err := c.ensureHeaderLocked(); err != nil || c.capped {
+		return
 	}
 	prevLen := c.buf.Len()
 	prevCount := c.pw.Count()
@@ -91,15 +99,6 @@ func (c *pcapngCapture) OnEvent(ev wiretest.TraceEvent, payload []byte) {
 func (c *pcapngCapture) snapshot() (data []byte, count uint64, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.capped && c.buf.Len() == 0 {
-		if err := c.pw.Flush(); err != nil {
-			return nil, 0, err
-		}
-		if c.buf.Len() > c.maxBytes {
-			c.buf.Reset()
-			return nil, 0, nil
-		}
-	}
 	if c.buf.Len() == 0 {
 		return nil, c.count, nil
 	}

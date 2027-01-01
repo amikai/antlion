@@ -719,8 +719,29 @@ func TestS62S63S64AndTraceBufferConnInfo(t *testing.T) {
 			if obs.events[i].Seq <= obs.events[i-1].Seq {
 				t.Fatalf("TraceEvent Seq not strictly monotonic: %d -> %d", obs.events[i-1].Seq, obs.events[i].Seq)
 			}
+			if obs.events[i].At.Before(obs.events[i-1].At) {
+				t.Fatalf("TraceEvent At went backwards: seq %d (%v) -> seq %d (%v)", obs.events[i-1].Seq, obs.events[i-1].At, obs.events[i].Seq, obs.events[i].At)
+			}
 			// TraceEvent must be comparable.
 			_ = obs.events[i] == obs.events[i-1]
+		}
+		for _, ev := range obs.events {
+			switch ev.Kind {
+			case wiretest.TraceConnDialed,
+				wiretest.TraceConnEstablished,
+				wiretest.TraceConnAccepted,
+				wiretest.TraceConnDisconnected,
+				wiretest.TraceConnClosed,
+				wiretest.TraceConnReset,
+				wiretest.TraceConnTimedOut:
+				if ev.ConnSeq != info.Seq {
+					t.Fatalf("conn event %+v has ConnSeq=%d, want %d", ev, ev.ConnSeq, info.Seq)
+				}
+			default:
+				if ev.ConnSeq != 0 {
+					t.Fatalf("non-conn event %+v has ConnSeq=%d, want 0", ev, ev.ConnSeq)
+				}
+			}
 		}
 		buffered := tb.Events()
 		if len(buffered) != 3 {
@@ -2198,7 +2219,11 @@ func TestWave2Regressions(t *testing.T) {
 				t.Fatalf("trace order dialIdx=%d estIdx=%d, want 0 <= dialIdx < estIdx", dialIdx, estIdx)
 			}
 
-			// Server clean CutAfterBytes emits TraceConnClosed with Reason="disconnect" and From=srv, To=cli.
+			// Server clean CutAfterBytes emits TraceConnDisconnected with Reason="disconnect", From=srv, To=cli, and matching ConnSeq.
+			srvInfo, ok := vnet.ConnInfo(srv)
+			if !ok || srvInfo.Seq == 0 {
+				t.Fatalf("ConnInfo(srv) = (%+v, %v), want non-zero Seq", srvInfo, ok)
+			}
 			tb.Reset()
 			srv.(*wiretest.StreamConn).CutAfterBytes(wiretest.DirOutbound, 2, false)
 			_, _ = srv.Write([]byte("abcd"))
@@ -2206,12 +2231,12 @@ func TestWave2Regressions(t *testing.T) {
 			cliAP := netip.MustParseAddrPort(cli.LocalAddr().String())
 			var foundCleanDisc bool
 			for _, ev := range tb.Events() {
-				if ev.Kind == wiretest.TraceConnClosed && ev.Reason == "disconnect" && ev.From == srvAP && ev.To == cliAP {
+				if ev.Kind == wiretest.TraceConnDisconnected && ev.Reason == "disconnect" && ev.From == srvAP && ev.To == cliAP && ev.ConnSeq == srvInfo.Seq {
 					foundCleanDisc = true
 				}
 			}
 			if !foundCleanDisc {
-				t.Fatalf("missing server TraceConnClosed(disconnect) From=%v To=%v in %+v", srvAP, cliAP, tb.Events())
+				t.Fatalf("missing server TraceConnDisconnected(disconnect, ConnSeq=%d) From=%v To=%v in %+v", srvInfo.Seq, srvAP, cliAP, tb.Events())
 			}
 
 			// Pause and Crash populate From with hs.ips[0]:0.

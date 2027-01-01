@@ -355,7 +355,9 @@ const (
 	TraceConnAccepted
 	// TraceConnReset records a TCP connection aborted with RST (reset, disconnect, host crash, or heal-reset).
 	TraceConnReset
-	// TraceConnClosed records a TCP connection closed cleanly or cut without RST.
+	// TraceConnDisconnected records a per-endpoint clean TCP disconnect without RST.
+	TraceConnDisconnected
+	// TraceConnClosed records terminal TCP stream removal after all four halves close.
 	TraceConnClosed
 	// TraceConnTimedOut records a TCP connection aborted locally by BlackholeTimeout or keep-alive failure.
 	TraceConnTimedOut
@@ -373,6 +375,8 @@ const (
 type TraceEvent struct {
 	// Seq is a strictly increasing 1-based sequence number across all events emitted by Net.
 	Seq uint64
+	// ConnSeq is the 1-based connection sequence number matching [ConnInfo.Seq] on TraceConn events, or 0 on packet and topology events.
+	ConnSeq uint64
 	// At is the virtual or wall-clock timestamp when the event occurred.
 	At time.Time
 	// Kind classifies the packet, connection, or topology event.
@@ -396,6 +400,9 @@ type TraceEvent struct {
 var _ = TraceEvent{} == TraceEvent{}
 
 // Observer receives network trace events registered via [Net.AddObserver].
+// Events are delivered strictly in ascending [TraceEvent.Seq] order. When
+// another goroutine is already draining queued events, concurrent callers
+// enqueue their events and return without waiting for that drain to finish.
 // OnEvent may safely read [Net] state without deadlocking. The payload slice is
 // read-only and borrowed only for the duration of OnEvent (nil for non-packet
 // events); copy it if retaining bytes after OnEvent returns.

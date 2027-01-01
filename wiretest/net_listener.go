@@ -152,7 +152,6 @@ func (n *Net) attachStreamHooksLocked(st *activeStream) {
 	})
 	discHook := func(fromCli bool) func(useReset bool) {
 		return func(useReset bool) {
-			var post []traceDispatch
 			n.mu.Lock()
 			n.streamStats.Disconnects++
 			from, to := st.srvAP, st.cliAP
@@ -161,20 +160,22 @@ func (n *Net) attachStreamHooksLocked(st *activeStream) {
 			}
 			if useReset {
 				n.streamStats.Resets++
-				n.recordTraceLocked(&post, TraceEvent{
-					At:     time.Now(),
-					Kind:   TraceConnReset,
-					From:   from,
-					To:     to,
-					Reason: "disconnect",
+				n.recordTraceLocked(TraceEvent{
+					ConnSeq: st.seq,
+					At:      time.Now(),
+					Kind:    TraceConnReset,
+					From:    from,
+					To:      to,
+					Reason:  "disconnect",
 				}, nil)
 			} else {
-				n.recordTraceLocked(&post, TraceEvent{
-					At:     time.Now(),
-					Kind:   TraceConnClosed,
-					From:   from,
-					To:     to,
-					Reason: "disconnect",
+				n.recordTraceLocked(TraceEvent{
+					ConnSeq: st.seq,
+					At:      time.Now(),
+					Kind:    TraceConnDisconnected,
+					From:    from,
+					To:      to,
+					Reason:  "disconnect",
 				}, nil)
 			}
 			if st.ln != nil {
@@ -186,56 +187,56 @@ func (n *Net) attachStreamHooksLocked(st *activeStream) {
 				st.ln.mu.Unlock()
 			}
 			n.mu.Unlock()
-			n.dispatchTrace(post)
+			n.dispatchTrace()
 		}
 	}
 	st.cliConn.setDisconnectHook(discHook(true))
 	st.srvConn.setDisconnectHook(discHook(false))
 	st.cliConn.setResetHook(func() {
-		var post []traceDispatch
 		n.mu.Lock()
-		n.recordTraceLocked(&post, TraceEvent{
-			At:     time.Now(),
-			Kind:   TraceConnReset,
-			From:   st.cliAP,
-			To:     st.srvAP,
-			Reason: "reset",
+		n.recordTraceLocked(TraceEvent{
+			ConnSeq: st.seq,
+			At:      time.Now(),
+			Kind:    TraceConnReset,
+			From:    st.cliAP,
+			To:      st.srvAP,
+			Reason:  "reset",
 		}, nil)
 		n.mu.Unlock()
-		n.dispatchTrace(post)
+		n.dispatchTrace()
 	})
 	st.srvConn.setResetHook(func() {
-		var post []traceDispatch
 		n.mu.Lock()
-		n.recordTraceLocked(&post, TraceEvent{
-			At:     time.Now(),
-			Kind:   TraceConnReset,
-			From:   st.srvAP,
-			To:     st.cliAP,
-			Reason: "reset",
+		n.recordTraceLocked(TraceEvent{
+			ConnSeq: st.seq,
+			At:      time.Now(),
+			Kind:    TraceConnReset,
+			From:    st.srvAP,
+			To:      st.cliAP,
+			Reason:  "reset",
 		}, nil)
 		n.mu.Unlock()
-		n.dispatchTrace(post)
+		n.dispatchTrace()
 	})
 }
 
 func (n *Net) removeStream(srvConn *StreamConn, cliHost hostID, cliAP netip.AddrPort, seq uint64) {
-	var post []traceDispatch
 	n.mu.Lock()
 	st := n.streams[srvConn]
 	if st != nil {
-		n.recordTraceLocked(&post, TraceEvent{
-			At:     time.Now(),
-			Kind:   TraceConnClosed,
-			From:   st.cliAP,
-			To:     st.srvAP,
-			Reason: "closed",
+		n.recordTraceLocked(TraceEvent{
+			ConnSeq: st.seq,
+			At:      time.Now(),
+			Kind:    TraceConnClosed,
+			From:    st.cliAP,
+			To:      st.srvAP,
+			Reason:  "closed",
 		}, nil)
 	}
 	delete(n.streams, srvConn)
 	n.releaseClientPortLocked(hostAddrPort{host: cliHost, ap: cliAP}, seq)
 	n.mu.Unlock()
-	n.dispatchTrace(post)
+	n.dispatchTrace()
 }
 
 // StreamListener is a TCP listener owned by a [Net].
@@ -362,7 +363,6 @@ func (l *StreamListener) DialContext(ctx context.Context, network, _ string) (ne
 // before returning.
 func (l *StreamListener) Accept() (net.Conn, error) {
 	for {
-		var post []traceDispatch
 		l.net.mu.Lock()
 		if l.closed || l.net.closed {
 			l.net.mu.Unlock()
@@ -409,15 +409,16 @@ func (l *StreamListener) Accept() (net.Conn, error) {
 			l.mu.Lock()
 			l.stats.Accepted++
 			l.mu.Unlock()
-			l.net.recordTraceLocked(&post, TraceEvent{
-				At:     time.Now(),
-				Kind:   TraceConnAccepted,
-				From:   claimed.cliAP,
-				To:     claimed.srvAP,
-				Reason: "accept",
+			l.net.recordTraceLocked(TraceEvent{
+				ConnSeq: claimed.seq,
+				At:      time.Now(),
+				Kind:    TraceConnAccepted,
+				From:    claimed.cliAP,
+				To:      claimed.srvAP,
+				Reason:  "accept",
 			}, nil)
 			l.net.mu.Unlock()
-			l.net.dispatchTrace(post)
+			l.net.dispatchTrace()
 			return claimed.srvConn, nil
 		}
 		wake := l.acceptWake

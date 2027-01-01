@@ -383,7 +383,6 @@ func (h *Host) LeaveGroup(group netip.Addr) error {
 
 // Isolate partitions h and all configured IPs on h from the rest of the network.
 func (h *Host) Isolate() {
-	var post []traceDispatch
 	h.net.mu.Lock()
 	if h.net.closed {
 		h.net.mu.Unlock()
@@ -395,7 +394,7 @@ func (h *Host) Isolate() {
 		for _, ip := range hs.ips {
 			sel := netip.AddrPortFrom(ip, 0)
 			h.net.isolated[sel] = true
-			h.net.recordTraceLocked(&post, TraceEvent{
+			h.net.recordTraceLocked(TraceEvent{
 				At:     now,
 				Kind:   TracePartitionChanged,
 				From:   sel,
@@ -403,7 +402,7 @@ func (h *Host) Isolate() {
 			}, nil)
 		}
 		if len(hs.ips) == 0 {
-			h.net.recordTraceLocked(&post, TraceEvent{
+			h.net.recordTraceLocked(TraceEvent{
 				At:     now,
 				Kind:   TracePartitionChanged,
 				Reason: "isolate",
@@ -413,15 +412,12 @@ func (h *Host) Isolate() {
 		core.NotifyChan(&h.net.partWake)
 	}
 	h.net.mu.Unlock()
-	h.net.dispatchTrace(post)
+	h.net.dispatchTrace()
 }
 
 // Rejoin lifts isolation rules on h and all configured IPs on h.
 func (h *Host) Rejoin() {
-	var (
-		post       []traceDispatch
-		healResets []*activeStream
-	)
+	var healResets []*activeStream
 	h.net.mu.Lock()
 	if h.net.closed {
 		h.net.mu.Unlock()
@@ -433,7 +429,7 @@ func (h *Host) Rejoin() {
 		for _, ip := range hs.ips {
 			sel := netip.AddrPortFrom(ip, 0)
 			delete(h.net.isolated, sel)
-			h.net.recordTraceLocked(&post, TraceEvent{
+			h.net.recordTraceLocked(TraceEvent{
 				At:     now,
 				Kind:   TracePartitionChanged,
 				From:   sel,
@@ -441,7 +437,7 @@ func (h *Host) Rejoin() {
 			}, nil)
 		}
 		if len(hs.ips) == 0 {
-			h.net.recordTraceLocked(&post, TraceEvent{
+			h.net.recordTraceLocked(TraceEvent{
 				At:     now,
 				Kind:   TracePartitionChanged,
 				Reason: "rejoin",
@@ -452,7 +448,7 @@ func (h *Host) Rejoin() {
 	}
 	h.net.mu.Unlock()
 	h.net.applyHealResets(healResets)
-	h.net.dispatchTrace(post)
+	h.net.dispatchTrace()
 }
 
 // Pause freezes h's virtual NIC bidirectionally while keeping UDP WriteTo

@@ -63,7 +63,7 @@ func (n *Net) MustListenPacket(network, address string) *PacketEndpoint {
 	return ep
 }
 
-func (n *Net) scheduleReleasedLocked(now time.Time, pkts []heldPacket, post *[]traceDispatch) (int, []*StreamConn) {
+func (n *Net) scheduleReleasedLocked(now time.Time, pkts []heldPacket) (int, []*StreamConn) {
 	if len(pkts) == 0 || n.closed {
 		return 0, nil
 	}
@@ -72,7 +72,7 @@ func (n *Net) scheduleReleasedLocked(now time.Time, pkts []heldPacket, post *[]t
 	for _, hp := range pkts {
 		if n.isBlockedByPartOrPauseLocked(hp.fromHost, hp.toHost, hp.link.from, hp.link.to) {
 			n.pktStats.Partitioned++
-			n.recordTraceLocked(post, TraceEvent{
+			n.recordTraceLocked(TraceEvent{
 				At:     now,
 				Kind:   TracePacketPartitioned,
 				From:   hp.link.from,
@@ -89,7 +89,7 @@ func (n *Net) scheduleReleasedLocked(now time.Time, pkts []heldPacket, post *[]t
 		if preempted {
 			preemptedAny = true
 		}
-		n.recordTraceLocked(post, TraceEvent{
+		n.recordTraceLocked(TraceEvent{
 			At:           now,
 			Kind:         TracePacketReleased,
 			From:         hp.link.from,
@@ -102,32 +102,31 @@ func (n *Net) scheduleReleasedLocked(now time.Time, pkts []heldPacket, post *[]t
 	if released == 0 {
 		return 0, nil
 	}
-	flushed, aborts := n.flushDueLocked(now)
-	*post = append(*post, flushed...)
+	aborts := n.flushDueLocked(now)
 	n.sched.EnsureStartedLocked(n.events.Len() > 0, preemptedAny)
 	return released, aborts
 }
 
-func (n *Net) flushDueLocked(now time.Time) (post []traceDispatch, aborts []*StreamConn) {
+func (n *Net) flushDueLocked(now time.Time) (aborts []*StreamConn) {
 	n.events.DrainDue(now, func(ev core.Event[scheduledEvent]) {
 		switch ev.Item.kind {
 		case evPacketDeliver:
 			n.inFlightPackets--
-			n.deliverLocked(now, ev.Item.pkt, &post)
+			n.deliverLocked(now, ev.Item.pkt)
 		case evBlackholeCheck:
-			if sc := n.handleBlackholeCheckLocked(ev.Item, &post); sc != nil {
+			if sc := n.handleBlackholeCheckLocked(ev.Item); sc != nil {
 				aborts = append(aborts, sc)
 			}
 		case evKeepAliveCheck:
-			if sc := n.handleKeepAliveCheckLocked(ev.Item, &post); sc != nil {
+			if sc := n.handleKeepAliveCheckLocked(ev.Item); sc != nil {
 				aborts = append(aborts, sc)
 			}
 		}
 	})
-	return post, aborts
+	return aborts
 }
 
-func (n *Net) deliverLocked(now time.Time, pkt routedPacket, post *[]traceDispatch) {
+func (n *Net) deliverLocked(now time.Time, pkt routedPacket) {
 	if n.closed {
 		return
 	}
@@ -157,7 +156,7 @@ func (n *Net) deliverLocked(now time.Time, pkt routedPacket, post *[]traceDispat
 	if !ep.queue.TryPush(msg, qCap) {
 		n.pktStats.QueueDropped++
 		n.pktStats.Dropped++
-		n.recordTraceLocked(post, TraceEvent{
+		n.recordTraceLocked(TraceEvent{
 			At:     now,
 			Kind:   TracePacketQueueDropped,
 			From:   pkt.link.from,
@@ -168,7 +167,7 @@ func (n *Net) deliverLocked(now time.Time, pkt routedPacket, post *[]traceDispat
 	}
 	n.pktStats.Delivered++
 	core.NotifyChan(&ep.readable)
-	n.recordTraceLocked(post, TraceEvent{
+	n.recordTraceLocked(TraceEvent{
 		At:           now,
 		Kind:         TracePacketDelivered,
 		From:         pkt.link.from,
@@ -429,17 +428,16 @@ func (e *PacketEndpoint) Write(b []byte) (int, error) {
 // TryReadFrom dequeues one delivered datagram without blocking or checking deadlines.
 func (e *PacketEndpoint) TryReadFrom(p []byte) (n int, addr net.Addr, ok bool) {
 	e.net.mu.Lock()
-	var post []traceDispatch
 	var aborts []*StreamConn
 	if !e.net.closed && !e.closed {
-		post, aborts = e.net.flushDueLocked(time.Now())
+		aborts = e.net.flushDueLocked(time.Now())
 	}
 	var msg datagram
 	if !e.closed {
 		msg, ok = e.queue.Pop()
 	}
 	e.net.mu.Unlock()
-	e.net.finishPostUnlock(post, aborts)
+	e.net.finishPostUnlock(aborts)
 	if !ok {
 		return 0, nil, false
 	}
@@ -455,24 +453,23 @@ func (e *PacketEndpoint) opErr(op string, addr net.Addr, err error) error {
 func (e *PacketEndpoint) ReadFrom(p []byte) (int, net.Addr, error) {
 	for {
 		e.net.mu.Lock()
-		var post []traceDispatch
 		var aborts []*StreamConn
 		if !e.net.closed && !e.closed {
-			post, aborts = e.net.flushDueLocked(time.Now())
+			aborts = e.net.flushDueLocked(time.Now())
 		}
 		if e.closed || e.net.closed {
 			e.net.mu.Unlock()
-			e.net.finishPostUnlock(post, aborts)
+			e.net.finishPostUnlock(aborts)
 			return 0, nil, e.opErr("read", nil, net.ErrClosed)
 		}
 		if !e.readDeadline.IsZero() && !time.Now().Before(e.readDeadline) {
 			e.net.mu.Unlock()
-			e.net.finishPostUnlock(post, aborts)
+			e.net.finishPostUnlock(aborts)
 			return 0, nil, e.opErr("read", nil, os.ErrDeadlineExceeded)
 		}
 		if msg, ok := e.queue.Pop(); ok {
 			e.net.mu.Unlock()
-			e.net.finishPostUnlock(post, aborts)
+			e.net.finishPostUnlock(aborts)
 			return copy(p, msg.data), cloneUDPAddr(msg.from), nil
 		}
 		dl := e.readDeadline
@@ -481,7 +478,7 @@ func (e *PacketEndpoint) ReadFrom(p []byte) (int, net.Addr, error) {
 		closedCh := e.closedCh
 		netClosedCh := e.net.closedCh
 		e.net.mu.Unlock()
-		e.net.finishPostUnlock(post, aborts)
+		e.net.finishPostUnlock(aborts)
 		core.WaitDeadline(dl, closedCh, netClosedCh, readable, readWake)
 	}
 }
@@ -591,9 +588,8 @@ func (e *PacketEndpoint) writeTo(p []byte, dstAP netip.AddrPort) (int, error) {
 		}
 	}
 	if pre.act.drop {
-		var post []traceDispatch
-		now := time.Now()
 		n.mu.Lock()
+		now := time.Now()
 		if e.closed || n.closed {
 			n.mu.Unlock()
 			return 0, e.opErr("write", udpAddrFromAddrPort(dstAP), net.ErrClosed)
@@ -608,13 +604,13 @@ func (e *PacketEndpoint) writeTo(p []byte, dstAP netip.AddrPort) (int, error) {
 		}
 		n.pktStats.Sent++
 		n.pktStats.Dropped++
-		n.recordTraceLocked(&post, TraceEvent{
+		n.recordTraceLocked(TraceEvent{
 			At:   now,
 			Kind: TracePacketSent,
 			From: srcAP,
 			To:   dstAP,
 		}, data)
-		n.recordTraceLocked(&post, TraceEvent{
+		n.recordTraceLocked(TraceEvent{
 			At:     now,
 			Kind:   TracePacketDropped,
 			From:   srcAP,
@@ -622,11 +618,10 @@ func (e *PacketEndpoint) writeTo(p []byte, dstAP netip.AddrPort) (int, error) {
 			Reason: "drop",
 		}, pre.data)
 		n.mu.Unlock()
-		n.dispatchTrace(post)
+		n.dispatchTrace()
 		return len(p), nil
 	}
 
-	var post []traceDispatch
 	var aborts []*StreamConn
 	var targetBuf [1]udpTarget
 	n.mu.Lock()
@@ -643,16 +638,16 @@ func (e *PacketEndpoint) writeTo(p []byte, dstAP netip.AddrPort) (int, error) {
 	n.mu.Unlock()
 
 	for _, tgt := range targets {
-		if err := e.sendToOneTarget(tgt, data, pre, policies, &post, &aborts); err != nil {
-			n.finishPostUnlock(post, aborts)
+		if err := e.sendToOneTarget(tgt, data, pre, policies, &aborts); err != nil {
+			n.finishPostUnlock(aborts)
 			return 0, err
 		}
 	}
-	n.finishPostUnlock(post, aborts)
+	n.finishPostUnlock(aborts)
 	return len(p), nil
 }
 
-func (e *PacketEndpoint) sendToOneTarget(tgt udpTarget, origData []byte, pre preFanoutResult, policies []PacketPolicy, post *[]traceDispatch, aborts *[]*StreamConn) error {
+func (e *PacketEndpoint) sendToOneTarget(tgt udpTarget, origData []byte, pre preFanoutResult, policies []PacketPolicy, aborts *[]*StreamConn) error {
 	n := e.net
 
 	n.mu.Lock()
@@ -673,7 +668,7 @@ func (e *PacketEndpoint) sendToOneTarget(tgt udpTarget, origData []byte, pre pre
 	if n.isBlockedByPartOrPauseLocked(e.host, tgt.host, srcAP, tgt.ap) {
 		n.pktStats.Sent++
 		n.pktStats.Partitioned++
-		n.recordTraceLocked(post, TraceEvent{
+		n.recordTraceLocked(TraceEvent{
 			At:     time.Now(),
 			Kind:   TracePacketPartitioned,
 			From:   srcAP,
@@ -727,7 +722,7 @@ func (e *PacketEndpoint) sendToOneTarget(tgt udpTarget, origData []byte, pre pre
 	n.pktStats.Sent++
 	if n.isBlockedByPartOrPauseLocked(e.host, tgt.host, srcAP, tgt.ap) {
 		n.pktStats.Partitioned++
-		n.recordTraceLocked(post, TraceEvent{
+		n.recordTraceLocked(TraceEvent{
 			At:     now,
 			Kind:   TracePacketPartitioned,
 			From:   srcAP,
@@ -744,7 +739,7 @@ func (e *PacketEndpoint) sendToOneTarget(tgt udpTarget, origData []byte, pre pre
 	}
 	rng := n.rngForLinkLocked(lk)
 
-	n.recordTraceLocked(post, TraceEvent{
+	n.recordTraceLocked(TraceEvent{
 		At:   now,
 		Kind: TracePacketSent,
 		From: srcAP,
@@ -753,7 +748,7 @@ func (e *PacketEndpoint) sendToOneTarget(tgt udpTarget, origData []byte, pre pre
 
 	if act.drop {
 		n.pktStats.Dropped++
-		n.recordTraceLocked(post, TraceEvent{
+		n.recordTraceLocked(TraceEvent{
 			At:     now,
 			Kind:   TracePacketDropped,
 			From:   srcAP,
@@ -774,7 +769,7 @@ func (e *PacketEndpoint) sendToOneTarget(tgt udpTarget, origData []byte, pre pre
 			n.pktStats.Corrupted++
 		}
 		if modified {
-			n.recordTraceLocked(post, TraceEvent{
+			n.recordTraceLocked(TraceEvent{
 				At:     now,
 				Kind:   TracePacketModified,
 				From:   srcAP,
@@ -793,7 +788,7 @@ func (e *PacketEndpoint) sendToOneTarget(tgt udpTarget, origData []byte, pre pre
 		}
 	} else {
 		var dropped bool
-		outData, delay, dup, dupDelay, dropped = n.applyPacketConfigLocked(now, rng, cfg, srcAP, tgt.ap, outData, post)
+		outData, delay, dup, dupDelay, dropped = n.applyPacketConfigLocked(now, rng, cfg, srcAP, tgt.ap, outData)
 		if dropped {
 			return nil
 		}
@@ -816,7 +811,7 @@ func (e *PacketEndpoint) sendToOneTarget(tgt udpTarget, origData []byte, pre pre
 		dupPkt.data = bytes.Clone(outData)
 		dupPkt.origDel = addDurationDurClamped(delay, dupDelay)
 		n.pktStats.Duplicated++
-		n.recordTraceLocked(post, TraceEvent{
+		n.recordTraceLocked(TraceEvent{
 			At:           now,
 			Kind:         TracePacketDuplicated,
 			From:         srcAP,
@@ -828,7 +823,7 @@ func (e *PacketEndpoint) sendToOneTarget(tgt udpTarget, origData []byte, pre pre
 	if act.hold || n.isHeldLocked(srcAP, tgt.ap) {
 		n.held = append(n.held, heldPacket{routedPacket: rp, delay: delay})
 		n.pktStats.Held++
-		n.recordTraceLocked(post, TraceEvent{
+		n.recordTraceLocked(TraceEvent{
 			At:           now,
 			Kind:         TracePacketHeld,
 			From:         srcAP,
@@ -852,8 +847,7 @@ func (e *PacketEndpoint) sendToOneTarget(tgt udpTarget, origData []byte, pre pre
 			preempted = true
 		}
 	}
-	flushed, flAborts := n.flushDueLocked(now)
-	*post = append(*post, flushed...)
+	flAborts := n.flushDueLocked(now)
 	*aborts = append(*aborts, flAborts...)
 	n.sched.EnsureStartedLocked(n.events.Len() > 0, preempted)
 	return nil

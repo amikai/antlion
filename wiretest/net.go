@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -240,6 +241,10 @@ type Net struct {
 	connHooks      []connHookEntry
 	policyFactory  StreamPolicyFactory
 	observers      []observerEntry
+	traceQueue     []traceDispatch
+	traceHead      int
+	traceDraining  bool
+	tracePending   atomic.Bool
 
 	pktStats    PacketStats
 	streamStats StreamStats
@@ -286,25 +291,23 @@ func NewNet(seed uint64) *Net {
 			return ev.At, true
 		},
 		func(now time.Time) func() {
-			post, aborts := n.flushDueLocked(now)
-			if len(post) == 0 && len(aborts) == 0 {
+			aborts := n.flushDueLocked(now)
+			if !n.tracePending.Load() && len(aborts) == 0 {
 				return nil
 			}
 			return func() {
-				n.finishPostUnlock(post, aborts)
+				n.finishPostUnlock(aborts)
 			}
 		},
 	)
 	return n
 }
 
-func (n *Net) finishPostUnlock(post []traceDispatch, aborts []*StreamConn) {
+func (n *Net) finishPostUnlock(aborts []*StreamConn) {
 	if len(aborts) > 0 {
 		n.abortStreamLocalAfterUnlock(aborts)
 	}
-	if len(post) > 0 {
-		n.dispatchTrace(post)
-	}
+	n.dispatchTrace()
 }
 
 // AddPacketPolicy appends a two-phase [PacketPolicy] and returns an idempotent
@@ -391,35 +394,75 @@ func (n *Net) Resolver() *net.Resolver {
 	return r
 }
 
-func (n *Net) recordTraceLocked(post *[]traceDispatch, ev TraceEvent, payload []byte) {
+func (n *Net) recordTraceLocked(ev TraceEvent, payload []byte) {
 	if len(n.observers) == 0 {
 		return
 	}
 	n.traceSeq++
 	ev.Seq = n.traceSeq
 	ev.PayloadLen = len(payload)
-	*post = append(*post, traceDispatch{ev: ev, payload: payload})
+	n.traceQueue = append(n.traceQueue, traceDispatch{ev: ev, payload: payload})
+	n.tracePending.Store(true)
 }
 
-func (n *Net) dispatchTrace(batch []traceDispatch) {
-	if len(batch) == 0 {
+func (n *Net) dispatchTrace() {
+	if !n.tracePending.Load() {
 		return
 	}
 	n.mu.Lock()
-	if len(n.observers) == 0 {
+	if n.traceDraining || n.traceHead >= len(n.traceQueue) {
 		n.mu.Unlock()
 		return
 	}
-	obs := make([]Observer, len(n.observers))
-	for i, e := range n.observers {
-		obs[i] = e.obs
-	}
-	n.mu.Unlock()
-	for _, d := range batch {
+	n.traceDraining = true
+	finished := false
+	defer func() {
+		if !finished {
+			n.mu.Lock()
+			n.traceDraining = false
+			n.mu.Unlock()
+		}
+	}()
+	var obsBuf [4]Observer
+	for n.traceHead < len(n.traceQueue) {
+		if len(n.observers) == 0 {
+			clear(n.traceQueue)
+			n.traceQueue = n.traceQueue[:0]
+			n.traceHead = 0
+			n.tracePending.Store(false)
+			break
+		}
+		d := n.traceQueue[n.traceHead]
+		n.traceQueue[n.traceHead] = traceDispatch{}
+		n.traceHead++
+		if n.traceHead == len(n.traceQueue) {
+			n.traceQueue = n.traceQueue[:0]
+			n.traceHead = 0
+			n.tracePending.Store(false)
+		} else if n.traceHead >= 64 && n.traceHead*2 >= len(n.traceQueue) {
+			rem := copy(n.traceQueue, n.traceQueue[n.traceHead:])
+			clear(n.traceQueue[rem:])
+			n.traceQueue = n.traceQueue[:rem]
+			n.traceHead = 0
+		}
+		var obs []Observer
+		if len(n.observers) <= len(obsBuf) {
+			obs = obsBuf[:len(n.observers)]
+		} else {
+			obs = make([]Observer, len(n.observers))
+		}
+		for i, e := range n.observers {
+			obs[i] = e.obs
+		}
+		n.mu.Unlock()
 		for _, o := range obs {
 			o.OnEvent(d.ev, d.payload)
 		}
+		n.mu.Lock()
 	}
+	n.traceDraining = false
+	finished = true
+	n.mu.Unlock()
 }
 
 func (n *Net) snapshotPacketPoliciesLocked() []PacketPolicy {
@@ -781,14 +824,13 @@ func lookupLinkValue[V any](m map[linkKey]V, from, to netip.AddrPort) (V, bool) 
 // PacketStats flushes due events and returns cumulative UDP counters.
 func (n *Net) PacketStats() PacketStats {
 	n.mu.Lock()
-	var post []traceDispatch
 	var aborts []*StreamConn
 	if !n.closed {
-		post, aborts = n.flushDueLocked(time.Now())
+		aborts = n.flushDueLocked(time.Now())
 	}
 	st := n.pktStats
 	n.mu.Unlock()
-	n.finishPostUnlock(post, aborts)
+	n.finishPostUnlock(aborts)
 	return st
 }
 
@@ -804,14 +846,13 @@ func (n *Net) StreamStats() StreamStats {
 // packets still in flight.
 func (n *Net) InFlightPackets() int {
 	n.mu.Lock()
-	var post []traceDispatch
 	var aborts []*StreamConn
 	if !n.closed {
-		post, aborts = n.flushDueLocked(time.Now())
+		aborts = n.flushDueLocked(time.Now())
 	}
 	count := n.inFlightPackets
 	n.mu.Unlock()
-	n.finishPostUnlock(post, aborts)
+	n.finishPostUnlock(aborts)
 	return count
 }
 
@@ -842,6 +883,10 @@ func (n *Net) Close() error {
 	n.packetPolicies = nil
 	n.connHooks = nil
 	n.observers = nil
+	clear(n.traceQueue)
+	n.traceQueue = nil
+	n.traceHead = 0
+	n.tracePending.Store(false)
 	clear(n.partitions)
 	clear(n.isolated)
 	clear(n.holds)
