@@ -504,6 +504,7 @@ func (x *T) ensureNetBinding(vnet *wiretest.Net) *netBinding {
 			removePkt()
 			removeConn()
 		})
+		x.attachPCAPNG(vnet)
 	}
 	return b
 }

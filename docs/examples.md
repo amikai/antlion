@@ -1,6 +1,6 @@
 # Examples
 
-The [`test/examples`](../test/examples) package holds twenty-one standalone tests and one fuzz target across fourteen files in `package examples_test`. Every test passes without environment flags and exercises `wiretest` or a protocol test double with real Go client, server, or testing libraries.
+The [`test/examples`](../test/examples) package holds twenty-three standalone tests and one fuzz target across sixteen files in `package examples_test`. Every test passes without environment flags and exercises `wiretest` or a protocol test double with real Go client, server, or testing libraries.
 
 ## Running the examples
 
@@ -34,6 +34,15 @@ These six examples run inside `testing/synctest` bubbles on `wiretest.Net`. Virt
 | Three-agent `snmptest` and `gosnmp` gray failure failover, duplicate microburst, and partial heal ([diagram](./wiretest-gray-failure-flow.svg)). | [`TestSNMPGrayFailureMicroburstAndPartialHeal`](../test/examples/snmp_gray_failure_test.go) | N/A |
 | `pion/turn/v5` UDP relay outage and recovery across two minutes of virtual time. | [`TestTURNRelayOutageAndRecovery`](../test/examples/turn_relay_outage_test.go) | [pion/turn#641](https://github.com/pion/turn/issues/641) |
 | AWS SDK v2 `stscreds` refresh across a two-hour STS HTTP 500 outage and idle connection cleanup. | [`TestAWSSTSCredentialsSurviveOutage`](../test/examples/aws_sts_outage_test.go) | [aws/aws-sdk-go-v2#3736](https://github.com/aws/aws-sdk-go-v2/issues/3736) |
+
+## Multi-fault exploration
+
+[Exploring multi-fault bugs with `wiretest/explore`](./explore.md) walks through these two examples, which run inside `testing/synctest` bubbles with automatic `failure.pcapng` capture, `Goal` reachability checks, and `explore.Replay` regressions.
+
+| Scenario | Hooks | Test |
+| --- | --- | --- |
+| `gosnmp` + `snmptest` primary/backup failover where a 0-retry config survives any single drop but fails on a 2-fault combination across primary and backup; fixed with `Retries: 1`. | `HookPackets` (`WithPacketServers`) + `WithPCAPNG` | [`TestExploreSNMPFailover`](../test/examples/explore_snmp_failover_test.go) |
+| Real `comqtt` v2 broker (includes the fix for [wind-c/comqtt#246](https://github.com/wind-c/comqtt/issues/246)) and `paho.golang/packets` MQTT 5 QoS 2 reconnect under mid-handshake TCP write resets. | `AttachNet` + `WrapDialContext` (`TransferReset`) | [`TestExploreMQTTQoS2Reconnect`](../test/examples/explore_mqtt_qos2_test.go) |
 
 ## Stream segmentation
 

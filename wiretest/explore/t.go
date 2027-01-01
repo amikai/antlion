@@ -2,6 +2,7 @@ package explore
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -16,6 +17,8 @@ import (
 
 	"github.com/amikai/antlion/wiretest/internal/streamctl"
 )
+
+var initialWD, _ = os.Getwd()
 
 // T is the per-iteration handle passed to [Run], [Replay], and [Check]
 // callbacks. T implements [testing.TB] inside the active iteration with an
@@ -514,6 +517,97 @@ func testingArtifactsEnabled() bool {
 	return fl != nil && fl.Value.String() == "true"
 }
 
+func checkArtifactsRoot() error {
+	root := "_artifacts"
+	if fl := flag.Lookup("test.outputdir"); fl != nil {
+		if outDir := fl.Value.String(); outDir != "" {
+			root = filepath.Join(outDir, "_artifacts")
+		}
+	}
+	if !filepath.IsAbs(root) && initialWD != "" {
+		root = filepath.Join(initialWD, root)
+	}
+	info, err := os.Stat(root)
+	if err == nil && !info.IsDir() {
+		return fmt.Errorf("artifact root %q is not a directory", root)
+	}
+	return nil
+}
+
+func tryOuterArtifactDir(outerT *testing.T) (dir string, ok bool) {
+	done := make(chan struct{})
+	var panicVal any
+	go func() {
+		defer close(done)
+		defer func() {
+			if r := recover(); r != nil {
+				panicVal = r
+			}
+		}()
+		dir = outerT.ArtifactDir()
+		ok = true
+	}()
+	<-done
+	if panicVal != nil {
+		panic(panicVal)
+	}
+	return dir, ok
+}
+
+func (g *hostStateGuard) ensureArtifactDir(iter *iterState, checkRetired bool) (dir string, isTemp bool, retired bool, err error) {
+	isTemp = !testingArtifactsEnabled()
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	iter.mu.Lock()
+	cached := iter.artifactDir
+	isRetired := iter.hostRetired
+	iter.mu.Unlock()
+	if checkRetired && isRetired {
+		return "", isTemp, true, nil
+	}
+	if cached != "" {
+		return cached, isTemp, false, nil
+	}
+
+	base := g.artifactBase
+	if base == "" {
+		if !isTemp {
+			if err := checkArtifactsRoot(); err != nil {
+				return "", isTemp, false, err
+			}
+			outerBase, ok := tryOuterArtifactDir(g.outerT)
+			if !ok {
+				return "", isTemp, false, errors.New("outer *testing.T failed to create artifact directory")
+			}
+			checkBase, mkErr := os.MkdirTemp(outerBase, "explore-*")
+			if mkErr != nil {
+				return "", isTemp, false, mkErr
+			}
+			g.artifactBase = checkBase
+			base = checkBase
+		} else {
+			checkBase, mkErr := os.MkdirTemp(os.Getenv("GOTMPDIR"), "wiretest-explore-artifact-*")
+			if mkErr != nil {
+				return "", isTemp, false, mkErr
+			}
+			g.outerT.Cleanup(func() { _ = os.RemoveAll(checkBase) })
+			g.artifactBase = checkBase
+			base = checkBase
+		}
+	}
+
+	sub := filepath.Join(base, fmt.Sprintf("run-%d", iter.runIdx))
+	if mkErr := os.MkdirAll(sub, 0o755); mkErr != nil {
+		return "", isTemp, false, mkErr
+	}
+	iter.mu.Lock()
+	iter.artifactDir = sub
+	iter.mu.Unlock()
+	return sub, isTemp, false, nil
+}
+
 // ArtifactDir returns a per-iteration directory in which the test can store
 // output files. Repeated calls within the same iteration return the same
 // directory.
@@ -521,72 +615,15 @@ func (x *T) ArtifactDir() string {
 	x.bumpProgress()
 	frame := x.caller(false)
 
-	x.hostGuard.mu.Lock()
-	defer x.hostGuard.mu.Unlock()
-
-	x.iter.mu.Lock()
-	cached := x.iter.artifactDir
-	retired := x.iter.hostRetired
-	x.iter.mu.Unlock()
+	dir, _, retired, err := x.hostGuard.ensureArtifactDir(x.iter, true)
 	if retired {
 		runtime.Goexit()
 	}
-	if cached != "" {
-		return cached
-	}
-
-	base := x.hostGuard.artifactBase
-	if base == "" {
-		if testingArtifactsEnabled() {
-			var outerBase string
-			returned := false
-			func() {
-				defer func() {
-					if r := recover(); r != nil {
-						panic(r)
-					}
-					if !returned {
-						x.iter.recordFailure(
-							FailureAssertion,
-							"ArtifactDir: outer *testing.T failed to create artifact directory",
-							frame.File,
-							frame.Line,
-							"",
-						)
-					}
-				}()
-				outerBase = x.outerT.ArtifactDir()
-				returned = true
-			}()
-
-			checkBase, err := os.MkdirTemp(outerBase, "explore-*")
-			if err != nil {
-				x.iter.recordFailure(FailureAssertion, fmt.Sprintf("ArtifactDir: %v", err), frame.File, frame.Line, "")
-				runtime.Goexit()
-			}
-			x.hostGuard.artifactBase = checkBase
-			base = checkBase
-		} else {
-			checkBase, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "wiretest-explore-artifact-*")
-			if err != nil {
-				x.iter.recordFailure(FailureAssertion, fmt.Sprintf("ArtifactDir: %v", err), frame.File, frame.Line, "")
-				runtime.Goexit()
-			}
-			x.outerT.Cleanup(func() { _ = os.RemoveAll(checkBase) })
-			x.hostGuard.artifactBase = checkBase
-			base = checkBase
-		}
-	}
-
-	sub := filepath.Join(base, fmt.Sprintf("run-%d", x.runIdx))
-	if err := os.MkdirAll(sub, 0o755); err != nil {
+	if err != nil {
 		x.iter.recordFailure(FailureAssertion, fmt.Sprintf("ArtifactDir: %v", err), frame.File, frame.Line, "")
 		runtime.Goexit()
 	}
-	x.iter.mu.Lock()
-	x.iter.artifactDir = sub
-	x.iter.mu.Unlock()
-	return sub
+	return dir
 }
 
 // Setenv sets an environment variable for the remainder of the current
