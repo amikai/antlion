@@ -32,9 +32,9 @@ const (
 )
 
 var coveredScopes = []checkscope.Scope{
-	{Dir: "wiretest/internal/core", SHA256: "72cdf745076c46c4278110edd78864a4e0861f0f8d02dc9b26773af02b679f9e"},
+	{Dir: "wiretest/internal/core", SHA256: "25b7a76dc178c4e3b35b7477e7d3dc3b7479ddc70eb5ece47835fd462dd280e2"},
 	{Dir: "wiretest/internal/streamctl", Exclude: []string{"registry.go", "streamctl.go"}, SHA256: "60f253934b91ab25ee40b22b9ab0947682791f70cc367a0556c97c9280c70615"},
-	{Dir: "wiretest", Exclude: []string{"fault_listener.go", "policy.go", "trace.go", "types.go"}, SHA256: "02842d2e8a0e8c5831d536bb26e1475876590d83bd057d65d4773e15472cad6b"},
+	{Dir: "wiretest", Exclude: []string{"fault_listener.go", "policy.go", "trace.go", "types.go"}, SHA256: "26eafedea647526e42f45ec02af2539e867eb4c767f715dc744d5c4816c37bc6"},
 }
 
 type extractedFacts struct {
@@ -1840,7 +1840,7 @@ func checkPipeHalfNeverLocksNetMu(corePipe, pipeFile *ast.File) bool {
 }
 
 func checkCloseTrackerOutsideHalfMu(corePipe, netFile *ast.File) bool {
-	for _, name := range []string{"closeReadLocked", "closeWriteImmediateLocked", "resetReadLocked", "resetWriteLocked"} {
+	for _, name := range []string{"discardReadLocked", "closeReadLocked", "closeWriteImmediateLocked", "resetReadLocked", "resetWriteLocked"} {
 		fn := findMethod(corePipe, "pipeHalf", name)
 		if fn == nil || nodeCallsSelector(fn.Body, "tracker", "fire") {
 			return false
@@ -1963,14 +1963,24 @@ func checkUnblockNotifiesWakes(corePipe, hostFile, netFile *ast.File) bool {
 }
 
 func checkHalfCloseAndReset(corePipe *ast.File) bool {
-	if !methodHasText(corePipe, "pipeHalf", "closeWriteImmediateLocked", "h.writeClosed = true", "h.closeWriteChLocked()") ||
-		nodeAssignsField(findMethod(corePipe, "pipeHalf", "closeWriteImmediateLocked").Body, "buf") {
+	cw := findMethod(corePipe, "pipeHalf", "closeWriteImmediateLocked")
+	if cw == nil || cw.Body == nil || nodeAssignsField(cw.Body, "buf") {
 		return false
 	}
-	if !methodHasText(corePipe, "pipeHalf", "closeReadLocked", "h.readClosed = true", "h.buf = bytes.Buffer{}", "close(h.readClosedCh)") {
+	guarded := false
+	for _, stmt := range cw.Body.List {
+		if branch, ok := stmt.(*ast.IfStmt); ok && matchesNode(branch.Cond, "!h.writeClosed") {
+			guarded = hasStmts(branch.Body, "h.writeClosed = true",
+				"if h.readClosed {\n\th.discardReadLocked()\n}", "h.closeWriteChLocked()")
+		}
+	}
+	if !guarded {
 		return false
 	}
-	if !methodHasText(corePipe, "pipeHalf", "resetReadLocked", "h.readReset = true", "h.buf = bytes.Buffer{}", "h.readClosed = true", "close(h.readClosedCh)") {
+	if !methodHasText(corePipe, "pipeHalf", "closeReadLocked", "h.readClosed = true", "h.discardReadLocked()", "close(h.readClosedCh)") {
+		return false
+	}
+	if !methodHasText(corePipe, "pipeHalf", "resetReadLocked", "h.readReset = true", "h.discardReadLocked()", "h.readClosed = true", "close(h.readClosedCh)") {
 		return false
 	}
 	if !methodHasText(corePipe, "pipeHalf", "resetWriteLocked", "h.writeReset = true", "h.buf = bytes.Buffer{}", "h.writeClosed = true", "h.closeWriteChLocked()") {
@@ -1997,7 +2007,7 @@ func checkInflightPreservedBeforeEOF(corePipe *ast.File) bool {
 	if cw == nil || nodeAssignsField(cw.Body, "inflight") || nodeAssignsField(cw.Body, "inflightBytes") {
 		return false
 	}
-	for _, name := range []string{"closeReadLocked", "resetReadLocked", "resetWriteLocked"} {
+	for _, name := range []string{"discardReadLocked", "resetWriteLocked"} {
 		fn := findMethod(corePipe, "pipeHalf", name)
 		if fn == nil || !blockAssignsFieldIdent(fn.Body, "inflight", "nil") || !blockAssignsFieldInt(fn.Body, "inflightBytes", 0) {
 			return false
@@ -2012,8 +2022,17 @@ func checkInflightPreservedBeforeEOF(corePipe *ast.File) bool {
 }
 
 func checkInflightDeadBytesAccountedOnClose(corePipe *ast.File) bool {
-	return methodHasText(corePipe, "pipeHalf", "closeReadLocked", "h.deadBytes += h.buf.Len() + h.inflightBytes") &&
-		methodHasText(corePipe, "pipeHalf", "resetReadLocked", "h.deadBytes += h.buf.Len() + h.inflightBytes")
+	fn := findMethod(corePipe, "pipeHalf", "discardReadLocked")
+	if fn == nil || fn.Body == nil || len(fn.Body.List) == 0 {
+		return false
+	}
+	guard, ok := fn.Body.List[0].(*ast.IfStmt)
+	return ok && matchesNode(guard.Cond, "(h.blocked || h.revBlocked) && !h.writeClosed && !h.finQueued") &&
+		hasStmts(guard.Body, "h.deadBytes += h.buf.Len()",
+			"for i := range h.inflight {\n\tch := &h.inflight[i]\n\tch.discarded += len(ch.data)\n\tch.data = nil\n}") &&
+		hasStmts(fn.Body, "h.buf = bytes.Buffer{}") &&
+		methodHasText(corePipe, "PipeEnd", "CommitWrite", "ch.discarded = len(data)") &&
+		methodHasText(corePipe, "pipeHalf", "flushDueLocked", "h.deadBytes += ch.discarded", "h.inflightBytes -= ch.discarded")
 }
 
 func checkResetAfterCloseIsNoOp(corePipe, pipeFile *ast.File) bool {
@@ -2059,9 +2078,20 @@ func checkResetCarriedToOtherHalf(corePipe *ast.File) bool {
 }
 
 func checkCoreWriteTwoPhaseReserved(corePipe, pipeFile *ast.File) bool {
-	waitOK := methodHasText(corePipe, "PipeEnd", "WaitWritable",
-		"used := h.buf.Len() + h.inflightBytes + h.deadBytes + h.reservedBytes",
-		"h.reservedBytes += reserved",
+	bpOK := false
+	if fn := findMethod(corePipe, "pipeHalf", "backpressureUsedLocked"); fn != nil && fn.Body != nil && len(fn.Body.List) == 3 {
+		s0 := nodeString(fn.Body.List[0])
+		s1 := nodeString(fn.Body.List[1])
+		s2 := nodeString(fn.Body.List[2])
+		bpOK = s0 == "used := h.buf.Len() + h.deadBytes + h.reservedBytes" &&
+			s1 == "if h.blocked {\n\tused += h.inflightBytes\n}" &&
+			s2 == "return used"
+	}
+	loop := findFirstForLoop(findMethod(corePipe, "PipeEnd", "WaitWritable"))
+	waitOK := loop != nil && hasStmts(loop.Body,
+		"if !h.blocked && (h.bufMax != math.MaxInt || h.readClosed) && len(h.inflight) > 0 {\n\t_ = h.flushDueLocked(time.Now())\n}",
+		"used := h.backpressureUsedLocked()",
+		"if avail := h.bufMax - used; avail > 0 {\n\treserved = min(wantLen, avail)\n\th.reservedBytes += reserved\n\th.mu.Unlock()\n\treturn reserved, nil\n}",
 	)
 	commitOK := methodHasText(corePipe, "PipeEnd", "CommitWrite",
 		"released := h.reservedBytes",
@@ -2073,7 +2103,7 @@ func checkCoreWriteTwoPhaseReserved(corePipe, pipeFile *ast.File) bool {
 		"plan := c.planOutbound(now, rem[:avail])",
 		"written, cerr := c.end.CommitWrite(rem[:plan.Size], plan.DeliverAt)",
 	)
-	return waitOK && commitOK && streamOK
+	return bpOK && waitOK && commitOK && streamOK
 }
 
 func checkCoreBlockingFreezeAndRebase(corePipe *ast.File) bool {
@@ -2091,7 +2121,7 @@ func checkCoreBlockingFreezeAndRebase(corePipe *ast.File) bool {
 		"NotifyChan(&e.r.writable)",
 	) && methodHasText(corePipe, "PipeEnd", "CommitWrite",
 		"if h.blocked {",
-		"pendingBlock: true",
+		"ch.pendingBlock = true",
 	) && methodHasText(corePipe, "pipeHalf", "flushDueLocked",
 		"h.readerResetErr = ch.resetErr",
 	) && methodHasText(corePipe, "pipeHalf", "writeStateErrLocked",

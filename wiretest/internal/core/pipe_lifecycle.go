@@ -22,16 +22,30 @@ func (e *PipeEnd) closeLocalChannelsLocked() {
 	}
 }
 
+// discardReadLocked releases payloads and control frames immediately. While a
+// partition hides the close, keep only byte counts and delivery times so the
+// writer sees the same backpressure as it would with an idle reader.
+func (h *pipeHalf) discardReadLocked() {
+	if (h.blocked || h.revBlocked) && !h.writeClosed && !h.finQueued {
+		h.deadBytes += h.buf.Len()
+		for i := range h.inflight {
+			ch := &h.inflight[i]
+			ch.discarded += len(ch.data)
+			ch.data = nil
+		}
+	} else {
+		h.deadBytes = 0
+		h.inflight = nil
+		h.inflightBytes = 0
+	}
+	h.buf = bytes.Buffer{}
+}
+
 func (h *pipeHalf) closeReadLocked() bool {
 	fire := false
 	if !h.readClosed {
 		h.readClosed = true
-		if h.blocked || h.revBlocked {
-			h.deadBytes += h.buf.Len() + h.inflightBytes
-		}
-		h.buf = bytes.Buffer{}
-		h.inflight = nil
-		h.inflightBytes = 0
+		h.discardReadLocked()
 		close(h.readClosedCh)
 		if h.tracker.dec() {
 			fire = true
@@ -54,6 +68,9 @@ func (h *pipeHalf) closeWriteImmediateLocked() bool {
 	h.finQueued = false
 	if !h.writeClosed {
 		h.writeClosed = true
+		if h.readClosed {
+			h.discardReadLocked()
+		}
 		h.closeWriteChLocked()
 		return h.tracker.dec()
 	}
@@ -65,12 +82,7 @@ func (h *pipeHalf) resetReadLocked(err error) bool {
 	fire := false
 	h.readReset = true
 	h.writerResetErr = err
-	if h.blocked || h.revBlocked {
-		h.deadBytes += h.buf.Len() + h.inflightBytes
-	}
-	h.buf = bytes.Buffer{}
-	h.inflight = nil
-	h.inflightBytes = 0
+	h.discardReadLocked()
 	if !h.readClosed {
 		h.readClosed = true
 		close(h.readClosedCh)
@@ -215,7 +227,7 @@ func (e *PipeEnd) Close() error {
 }
 
 // CloseRead shuts down the inbound half, discarding unread buffered and inflight
-// bytes (folding them into deadBytes if partitioned).
+// bytes while preserving backpressure if a partition hides the close.
 func (e *PipeEnd) CloseRead() error {
 	e.r.mu.Lock()
 	fire := e.r.closeReadLocked()
@@ -227,13 +239,13 @@ func (e *PipeEnd) CloseRead() error {
 }
 
 // CloseWriteAt shuts down the outbound half. A zero finAt closes writeClosedCh
-// immediately; a non-zero finAt queues a FIN sentinel in inflight so EOF arrives
-// after earlier chunks.
+// immediately. A non-zero finAt queues FIN behind earlier chunks unless the
+// reader has already closed and there is nothing left to deliver.
 func (e *PipeEnd) CloseWriteAt(finAt time.Time) error {
 	h := e.w
 	h.mu.Lock()
 	var fire bool
-	if finAt.IsZero() {
+	if finAt.IsZero() || h.readClosed {
 		fire = h.closeWriteImmediateLocked()
 	} else if !h.writeClosed && !h.finQueued {
 		now := time.Now()
@@ -289,7 +301,7 @@ func (e *PipeEnd) AbortPeer(err error, afterInflight bool) error {
 	e.closeLocalChannelsLocked()
 
 	if !e.r.readClosed || !e.w.writeClosed {
-		if afterInflight && len(e.w.inflight) > 0 {
+		if afterInflight && !e.w.readClosed && len(e.w.inflight) > 0 {
 			fire = e.enqueueDeferredResetLocked(err)
 		} else {
 			f1 := e.r.resetReadLocked(err)
@@ -332,7 +344,7 @@ func (e *PipeEnd) Disconnect(localErr, peerErr error, useReset, afterInflight bo
 	e.closeLocalChannelsLocked()
 
 	if !e.r.readClosed || !e.w.writeClosed {
-		if useReset && afterInflight && len(e.w.inflight) > 0 {
+		if useReset && afterInflight && !e.w.readClosed && len(e.w.inflight) > 0 {
 			fire = e.enqueueDeferredResetLocked(peerErr)
 		} else if useReset {
 			f1 := e.r.resetReadLocked(peerErr)
@@ -427,9 +439,13 @@ func (e *PipeEnd) SetWriteBlocked(fwd, rev bool) (hadOutboundInflight bool) {
 	}
 	if !fwd && !rev {
 		w.deadBytes = 0
-		if w.buf.Len()+w.inflightBytes+w.reservedBytes < w.bufMax {
-			NotifyChan(&w.writable)
+		if w.readClosed {
+			w.inflight = nil
+			w.inflightBytes = 0
 		}
+	}
+	if !fwd && (wasBlocked || !rev) && w.backpressureUsedLocked() < w.bufMax {
+		NotifyChan(&w.writable)
 	}
 	second.mu.Unlock()
 	first.mu.Unlock()
@@ -442,7 +458,7 @@ func (e *PipeEnd) SetReadBufferSize(size int) {
 	h := e.r
 	h.mu.Lock()
 	h.bufMax = normalizeBufSize(size)
-	if h.buf.Len()+h.inflightBytes+h.deadBytes+h.reservedBytes < h.bufMax {
+	if h.backpressureUsedLocked() < h.bufMax {
 		NotifyChan(&h.writable)
 	}
 	h.mu.Unlock()
@@ -502,9 +518,9 @@ func (e *PipeEnd) SetWriteDeadline(t time.Time) error {
 func (e *PipeEnd) Stats() PipeStats {
 	h := e.r
 	h.mu.Lock()
-	s := PipeStats{
-		Ready:    h.buf.Len(),
-		Inflight: h.inflightBytes,
+	s := PipeStats{Ready: h.buf.Len()}
+	if !h.readClosed {
+		s.Inflight = h.inflightBytes
 	}
 	h.mu.Unlock()
 	return s

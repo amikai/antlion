@@ -297,25 +297,54 @@ func TestPipePairDirectAndComparability(t *testing.T) {
 }
 
 func TestPipeConnDefaultBufferAndSynchronousEcho(t *testing.T) {
-	if wiretest.DefaultPipeBufferSize != 256<<10 {
-		t.Fatalf("DefaultPipeBufferSize = %d, want %d", wiretest.DefaultPipeBufferSize, 256<<10)
+	if wiretest.DefaultPipeBufferSize != -1 {
+		t.Fatalf("DefaultPipeBufferSize = %d, want -1 (unlimited)", wiretest.DefaultPipeBufferSize)
 	}
 
-	t.Run("Default256KiBBackpressure", func(t *testing.T) {
+	t.Run("DefaultUnlimited", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			srv, cli := wiretest.NewPipePair()
 			defer srv.Close()
 			defer cli.Close()
 
-			payload := bytes.Repeat([]byte{'k'}, wiretest.DefaultPipeBufferSize+1)
-			n, err := cli.Write(payload[:wiretest.DefaultPipeBufferSize])
-			if err != nil || n != wiretest.DefaultPipeBufferSize {
-				t.Fatalf("initial Write = (%d, %v), want (%d, nil)", n, err, wiretest.DefaultPipeBufferSize)
+			const size = 512 << 10
+			payload := bytes.Repeat([]byte{'k'}, size)
+			n, err := cli.Write(payload)
+			if err != nil || n != size {
+				t.Fatalf("unlimited Write = (%d, %v), want (%d, nil)", n, err, size)
+			}
+			if err := cli.CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(srv)
+			if err != nil || !bytes.Equal(got, payload) {
+				t.Fatalf("ReadAll len=%d err=%v, want len=%d nil", len(got), err, size)
+			}
+		})
+	})
+
+	t.Run("OptIn256KiBBackpressure", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			const bufSize = 256 << 10
+			srv, cli := wiretest.NewPipePair()
+			defer srv.Close()
+			defer cli.Close()
+			if err := srv.SetReadBufferSize(bufSize); err != nil {
+				t.Fatal(err)
+			}
+			if err := cli.SetReadBufferSize(bufSize); err != nil {
+				t.Fatal(err)
+			}
+
+			payload := bytes.Repeat([]byte{'k'}, bufSize+1)
+			n, err := cli.Write(payload[:bufSize])
+			if err != nil || n != bufSize {
+				t.Fatalf("initial Write = (%d, %v), want (%d, nil)", n, err, bufSize)
 			}
 
 			done := make(chan error, 1)
 			go func() {
-				wn, werr := cli.Write(payload[wiretest.DefaultPipeBufferSize:])
+				wn, werr := cli.Write(payload[bufSize:])
 				if werr != nil || wn != 1 {
 					done <- errors.New("unexpected tail write result")
 					return
@@ -325,7 +354,7 @@ func TestPipeConnDefaultBufferAndSynchronousEcho(t *testing.T) {
 			synctest.Wait()
 			select {
 			case err := <-done:
-				t.Fatalf("Write beyond DefaultPipeBufferSize returned early: %v", err)
+				t.Fatalf("Write beyond configured buffer returned early: %v", err)
 			default:
 			}
 
@@ -525,7 +554,7 @@ func TestPipeConnSetReadBufferSize(t *testing.T) {
 			if err := rconn.SetReadBufferSize(-1); err != nil {
 				t.Fatal(err)
 			}
-			big := bytes.Repeat([]byte{'z'}, 2*wiretest.DefaultPipeBufferSize)
+			big := bytes.Repeat([]byte{'z'}, 512<<10)
 			n, err := wconn.Write(big)
 			if err != nil || n != len(big) {
 				t.Fatalf("unlimited Write = (%d, %v), want (%d, nil)", n, err, len(big))
@@ -596,7 +625,7 @@ func TestPipeConnSetReadBufferSize(t *testing.T) {
 			srvUnlim, cliUnlim := dialPair()
 			defer srvUnlim.Close()
 			defer cliUnlim.Close()
-			big := bytes.Repeat([]byte{'u'}, wiretest.DefaultPipeBufferSize+1024)
+			big := bytes.Repeat([]byte{'u'}, (256<<10)+1024)
 			if n, err := cliUnlim.Write(big); err != nil || n != len(big) {
 				t.Fatalf("unlimited listener conn Write = (%d, %v), want (%d, nil)", n, err, len(big))
 			}

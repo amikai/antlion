@@ -128,7 +128,8 @@ type StreamConfig struct {
 	// ResetRate is the probability in [0, 1] that an armed DisconnectRate cutoff aborts with syscall.ECONNRESET instead of io.EOF.
 	ResetRate float64
 	// ReadBufferSize configures the per-direction receive buffer capacity in bytes.
-	// Zero selects DefaultPipeBufferSize (256 KiB); -1 removes the limit.
+	// Zero and -1 select unlimited (DefaultPipeBufferSize); positive values enable
+	// deterministic backpressure at that byte limit.
 	ReadBufferSize int
 	// HandshakeDelay is the virtual duration a TCP dial spends in handshake before entering the listener backlog.
 	HandshakeDelay time.Duration
@@ -199,8 +200,8 @@ func validateStreamConfig(cfg StreamConfig) {
 }
 
 func (c StreamConfig) effectiveBufferSize() int {
-	if c.ReadBufferSize == 0 {
-		return DefaultPipeBufferSize
+	if c.ReadBufferSize <= 0 {
+		return normalizeBufferSize(DefaultPipeBufferSize)
 	}
 	return normalizeBufferSize(c.ReadBufferSize)
 }

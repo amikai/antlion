@@ -138,6 +138,8 @@ vars == <<
     partitionLeak, readSemViolation, signalLost
 >>
 
+NoDiscard == [ready |-> 0, pending |-> 0]
+
 Init ==
     /\ netMu = "free"
     /\ halfMu = [h \in Halves |-> "free"]
@@ -170,7 +172,7 @@ Init ==
     /\ writeSeen = [h \in Halves |-> "none"]
     /\ buf = [h \in Halves |-> << >>]
     /\ inflight = [h \in Halves |-> << >>]
-    /\ deadBytes = [h \in Halves |-> 0]
+    /\ deadBytes = [h \in Halves |-> NoDiscard]
     /\ hiddenDiscarded = [h \in Halves |-> 0]
     /\ nextToken = [h \in Halves |-> 1]
     /\ delivered = [h \in Halves |-> << >>]
@@ -209,7 +211,34 @@ Init ==
 
 PathBlocked == netPartition[0] \/ netPartition[1]
 
-HalfUsed(h) == Len(buf[h]) + Len(inflight[h]) + deadBytes[h]
+\* Discarded payloads have no readable tokens. Their sizes still follow
+\* the same delivery and hold rules while a partition hides the close.
+DiscardTotal(d) == d.ready + d.pending
+HiddenClose(h) == (halfBlocked[h] \/ halfRevBlocked[h]) /\ ~writeClosed[h] /\ ~finQueued[h]
+
+DiscardOnClose(h) ==
+    IF HiddenClose(h)
+    THEN [ready |-> deadBytes[h].ready + Len(buf[h]),
+          pending |-> deadBytes[h].pending + (IF InflightDeadBytesAccountedOnClose THEN Len(inflight[h]) ELSE 0)]
+    ELSE deadBytes[h]
+
+ExpectedDiscard(h) ==
+    hiddenDiscarded[h] + (IF HiddenClose(h) THEN Len(buf[h]) + Len(inflight[h]) ELSE 0)
+
+DiscardWrite(h, n, queued) ==
+    IF queued THEN [deadBytes[h] EXCEPT !.pending = @ + n]
+    ELSE [deadBytes[h] EXCEPT !.ready = @ + n]
+
+QueueWrite(h) == Len(inflight[h]) > 0 \/ deadBytes[h].pending > 0 \/ (EnableInflight /\ halfBlocked[h])
+
+HalfUsed(h) ==
+    Len(buf[h]) + deadBytes[h].ready +
+    (IF halfBlocked[h] THEN Len(inflight[h]) + deadBytes[h].pending ELSE 0)
+
+AdmitWithinCap(h, addedBuf, addedInflight, addedDead) ==
+    LET added == addedBuf + addedInflight + addedDead
+        avail == IF BufMax > HalfUsed(h) THEN BufMax - HalfUsed(h) ELSE 0
+    IN added = 0 \/ (HalfUsed(h) < BufMax /\ added <= avail)
 
 \* What writeErrLocked reports about the peer. While peerResetPending is set,
 \* the deferred peer reset has not yet been rebased/delivered across the partition.
@@ -552,7 +581,7 @@ NetPartitionSyncHalf0 ==
            clearNow == healClearPending /\ (Len(inflight[0]) > 0 \/ CoreBlockingFreezeAndRebase)
        IN /\ halfBlocked' = [halfBlocked EXCEPT ![0] = v]
           /\ halfRevBlocked' = [halfRevBlocked EXCEPT ![0] = rev]
-          /\ deadBytes' = [deadBytes EXCEPT ![0] = IF ~v /\ ~rev THEN 0 ELSE @]
+          /\ deadBytes' = [deadBytes EXCEPT ![0] = IF ~v /\ ~rev THEN NoDiscard ELSE @]
           /\ hiddenDiscarded' = [hiddenDiscarded EXCEPT ![0] = IF ~v /\ ~rev THEN 0 ELSE @]
           /\ peerResetPending' = [peerResetPending EXCEPT ![1] = IF clearNow THEN FALSE ELSE @]
           /\ readReset' = [readReset EXCEPT ![1] = IF clearNow THEN TRUE ELSE @]
@@ -589,7 +618,7 @@ NetPartitionSyncHalf1AndUnlock ==
            clearNow == healClearPending /\ (Len(inflight[1]) > 0 \/ CoreBlockingFreezeAndRebase)
        IN /\ halfBlocked' = [halfBlocked EXCEPT ![1] = v]
           /\ halfRevBlocked' = [halfRevBlocked EXCEPT ![1] = rev]
-          /\ deadBytes' = [deadBytes EXCEPT ![1] = IF ~v /\ ~rev THEN 0 ELSE @]
+          /\ deadBytes' = [deadBytes EXCEPT ![1] = IF ~v /\ ~rev THEN NoDiscard ELSE @]
           /\ hiddenDiscarded' = [hiddenDiscarded EXCEPT ![1] = IF ~v /\ ~rev THEN 0 ELSE @]
           /\ peerResetPending' = [peerResetPending EXCEPT ![0] = IF clearNow THEN FALSE ELSE @]
           /\ readReset' = [readReset EXCEPT ![0] = IF clearNow THEN TRUE ELSE @]
@@ -637,13 +666,11 @@ CloseReadHalf(h) ==
            decW == IF finQueued[h] /\ ~writeClosed[h] /\ (trackerRem - decR) > 0 THEN 1 ELSE 0
            newRem == trackerRem - decR - decW
            hitZero == ((decR + decW) > 0 /\ newRem = 0)
-           addedDead == IF InflightDeadBytesAccountedOnClose THEN Len(buf[h]) + Len(inflight[h]) ELSE Len(buf[h])
-           trueAddedDead == Len(buf[h]) + Len(inflight[h])
        IN /\ readClosed' = [readClosed EXCEPT ![h] = TRUE]
           /\ writeClosed' = [writeClosed EXCEPT ![h] = IF finQueued[h] THEN TRUE ELSE @]
           /\ finQueued' = [finQueued EXCEPT ![h] = FALSE]
-          /\ deadBytes' = [deadBytes EXCEPT ![h] = IF halfBlocked[h] \/ halfRevBlocked[h] THEN @ + addedDead ELSE @]
-          /\ hiddenDiscarded' = [hiddenDiscarded EXCEPT ![h] = IF halfBlocked[h] \/ halfRevBlocked[h] THEN @ + trueAddedDead ELSE @]
+          /\ deadBytes' = [deadBytes EXCEPT ![h] = DiscardOnClose(h)]
+          /\ hiddenDiscarded' = [hiddenDiscarded EXCEPT ![h] = ExpectedDiscard(h)]
           /\ buf' = [buf EXCEPT ![h] = << >>]
           /\ inflight' = [inflight EXCEPT ![h] = IF InflightPreservedBeforeEOF THEN << >> ELSE @]
           /\ sentBeforeFin' = [sentBeforeFin EXCEPT ![h] = 0]
@@ -694,6 +721,8 @@ CloseWriteHalf(h) ==
           /\ sentBeforeFin' = [sentBeforeFin EXCEPT ![h] = IF readClosed[h] \/ writeReset[h] THEN 0 ELSE nextToken[h] - 1]
           /\ buf' = [buf EXCEPT ![h] = IF HalfClosePreservesAndResetDiscards THEN @ ELSE << >>]
           /\ inflight' = [inflight EXCEPT ![h] = IF HalfClosePreservesAndResetDiscards THEN @ ELSE << >>]
+          /\ deadBytes' = [deadBytes EXCEPT ![h] = IF readClosed[h] THEN NoDiscard ELSE @]
+          /\ hiddenDiscarded' = [hiddenDiscarded EXCEPT ![h] = IF readClosed[h] THEN 0 ELSE @]
           /\ writeDeadlineExpired' = [writeDeadlineExpired EXCEPT ![h] = FALSE]
           /\ writeSeen' = [writeSeen EXCEPT ![h] = "none"]
           /\ writeWoken' = [writeWoken EXCEPT ![h] = IF writePC[h] = "wait_space" THEN TRUE ELSE FALSE]
@@ -716,7 +745,7 @@ CloseWriteHalf(h) ==
             netMu, netTopVars,
             dialPC, dialWoken, dialQueueVars, netClientPortInUse, netStreamRegistered,
             dualVars,
-            halfBlocked, halfRevBlocked, readSeen, deadBytes, hiddenDiscarded, nextToken, delivered,
+            halfBlocked, halfRevBlocked, readSeen, nextToken, delivered,
             readClosed, readReset, writeReset, peerResetPending, localAborted,
             readDeadlineExpired, writeBusy,
             readPC, readEnteredBlocked, readEnteredInflightClose, readWatchesPeer, peerReadablePulse,
@@ -849,14 +878,12 @@ DualOpAcquireSecondAndApply(e) ==
                    decExtraFin == IF finQueued[rh] /\ ~writeClosed[rh] /\ (trackerRem - decR - decW) > 0 THEN 1 ELSE 0
                    newRem == trackerRem - decR - decW - decExtraFin
                    hitZero == ((decR + decW + decExtraFin) > 0 /\ newRem = 0)
-                   addedDead == IF InflightDeadBytesAccountedOnClose THEN Len(buf[rh]) + Len(inflight[rh]) ELSE Len(buf[rh])
-                   trueAddedDead == Len(buf[rh]) + Len(inflight[rh])
                IN /\ readReset' = [readReset EXCEPT ![rh] = TRUE]
                   /\ writeReset' = [writeReset EXCEPT ![wh] = TRUE]
                   /\ readSemViolation' = (readSemViolation \/
                         (readClosed[rh] /\ writeClosed[wh] /\ ~readReset[rh] /\ ~writeReset[wh] /\ ~readClosed[wh]))
-                  /\ deadBytes' = [deadBytes EXCEPT ![rh] = IF halfBlocked[rh] \/ halfRevBlocked[rh] THEN @ + addedDead ELSE @]
-                  /\ hiddenDiscarded' = [hiddenDiscarded EXCEPT ![rh] = IF halfBlocked[rh] \/ halfRevBlocked[rh] THEN @ + trueAddedDead ELSE @]
+                  /\ deadBytes' = [deadBytes EXCEPT ![rh] = DiscardOnClose(rh), ![wh] = NoDiscard]
+                  /\ hiddenDiscarded' = [hiddenDiscarded EXCEPT ![rh] = ExpectedDiscard(rh), ![wh] = 0]
                   /\ buf' = [buf EXCEPT
                         ![rh] = << >>,
                         ![wh] = IF HalfClosePreservesAndResetDiscards THEN << >> ELSE @]
@@ -932,16 +959,14 @@ DualOpDeferredReset(e) ==
            decExtraFin == IF finQueued[rh] /\ ~writeClosed[rh] /\ (trackerRem - decR - decW) > 0 THEN 1 ELSE 0
            newRem == trackerRem - decR - decW - decExtraFin
            hitZero == ((decR + decW + decExtraFin) > 0 /\ newRem = 0)
-           addedDead == IF InflightDeadBytesAccountedOnClose THEN Len(buf[rh]) + Len(inflight[rh]) ELSE Len(buf[rh])
-           trueAddedDead == Len(buf[rh]) + Len(inflight[rh])
        IN /\ halfBlocked[wh]
           /\ Len(inflight[wh]) > 0
           /\ ~readClosed[rh]
           /\ ~writeClosed[wh]
           /\ ~peerResetPending[rh]
           /\ peerResetPending' = [peerResetPending EXCEPT ![rh] = TRUE]
-          /\ deadBytes' = [deadBytes EXCEPT ![rh] = IF halfBlocked[rh] \/ halfRevBlocked[rh] THEN @ + addedDead ELSE @]
-          /\ hiddenDiscarded' = [hiddenDiscarded EXCEPT ![rh] = IF halfBlocked[rh] \/ halfRevBlocked[rh] THEN @ + trueAddedDead ELSE @]
+          /\ deadBytes' = [deadBytes EXCEPT ![rh] = DiscardOnClose(rh)]
+          /\ hiddenDiscarded' = [hiddenDiscarded EXCEPT ![rh] = ExpectedDiscard(rh)]
           /\ buf' = [buf EXCEPT ![rh] = << >>]
           /\ inflight' = [inflight EXCEPT ![rh] = IF InflightPreservedBeforeEOF THEN << >> ELSE @]
           /\ sentBeforeFin' = [sentBeforeFin EXCEPT ![rh] = 0, ![wh] = IF readClosed[wh] \/ writeReset[wh] THEN 0 ELSE nextToken[wh] - 1]
@@ -1118,9 +1143,15 @@ InflightFlushDue(h) ==
     /\ dialPC = "connected"
     /\ halfMu[h] = "free"
     /\ ~halfBlocked[h]
-    /\ ~readClosed[h]
     /\ ~writeReset[h]
-    /\ \/ /\ Len(inflight[h]) > 0
+    /\ \/ /\ readClosed[h]
+          /\ deadBytes[h].pending > 0
+          /\ deadBytes' = [deadBytes EXCEPT ![h].pending = @ - 1, ![h].ready = @ + 1]
+          /\ UNCHANGED <<buf, inflight, readWoken, halfMu, trackerRem, pendingTrackerFire,
+                         closeHoldHalf, sentBeforeFin, writeClosed, finQueued>>
+       \/ /\ ~readClosed[h]
+          /\ UNCHANGED deadBytes
+          /\ Len(inflight[h]) > 0
           /\ buf' = [buf EXCEPT ![h] = Append(@, Head(inflight[h]))]
           /\ inflight' = [inflight EXCEPT ![h] = Tail(@)]
           /\ readWoken' = [readWoken EXCEPT ![h] =
@@ -1129,7 +1160,9 @@ InflightFlushDue(h) ==
                 halfMu, trackerRem, pendingTrackerFire, closeHoldHalf,
                 sentBeforeFin, writeClosed, finQueued
              >>
-       \/ /\ Len(inflight[h]) = 0
+       \/ /\ ~readClosed[h]
+          /\ UNCHANGED deadBytes
+          /\ Len(inflight[h]) = 0
           /\ finQueued[h]
           /\ ~writeClosed[h]
           /\ LET dec == IF trackerRem > 0 THEN 1 ELSE 0
@@ -1157,7 +1190,7 @@ InflightFlushDue(h) ==
             netMu, netTopVars,
             dialPC, dialWoken, dialQueueVars, netClientPortInUse, netStreamRegistered,
             dualVars,
-            halfBlocked, halfRevBlocked, readSeen, writeSeen, deadBytes, hiddenDiscarded, nextToken, delivered,
+            halfBlocked, halfRevBlocked, readSeen, writeSeen, hiddenDiscarded, nextToken, delivered,
             readClosed, readReset, writeReset, peerResetPending, localAborted,
             readDeadlineExpired, writeDeadlineExpired, writeBusy,
             readPC, readEnteredBlocked, readEnteredInflightClose, readWatchesPeer, peerReadablePulse,
@@ -1178,7 +1211,7 @@ ReaderStep(h) ==
           THEN /\ buf' = [buf EXCEPT ![h] = Tail(@)]
                /\ delivered' = [delivered EXCEPT ![h] = Append(@, Head(buf[h]))]
                /\ writeWoken' = [writeWoken EXCEPT ![h] =
-                    IF writePC[h] = "wait_space" /\ (Len(Tail(buf[h])) + Len(inflight[h]) + deadBytes[h] < BufMax) THEN TRUE ELSE @]
+                    IF writePC[h] = "wait_space" /\ (HalfUsed(h) - 1 < BufMax) THEN TRUE ELSE @]
                /\ readPC' = [readPC EXCEPT ![h] = "idle"]
                /\ readWoken' = [readWoken EXCEPT ![h] = FALSE]
                /\ readEnteredBlocked' = [readEnteredBlocked EXCEPT ![h] = FALSE]
@@ -1226,7 +1259,7 @@ ReaderStep(h) ==
           THEN /\ buf' = [buf EXCEPT ![h] = Tail(@)]
                /\ delivered' = [delivered EXCEPT ![h] = Append(@, Head(buf[h]))]
                /\ writeWoken' = [writeWoken EXCEPT ![h] =
-                    IF writePC[h] = "wait_space" /\ (Len(Tail(buf[h])) + Len(inflight[h]) + deadBytes[h] < BufMax) THEN TRUE ELSE @]
+                    IF writePC[h] = "wait_space" /\ (HalfUsed(h) - 1 < BufMax) THEN TRUE ELSE @]
                /\ readPC' = [readPC EXCEPT ![h] = "idle"]
                /\ readWoken' = [readWoken EXCEPT ![h] = FALSE]
                /\ readEnteredBlocked' = [readEnteredBlocked EXCEPT ![h] = FALSE]
@@ -1292,13 +1325,14 @@ Writer1Start(h, chunks, delayed) ==
                   >>
           ELSE LET used == HalfUsed(h)
                    avail == IF BufMax > used THEN BufMax - used ELSE 0
+                   toInflight == delayed \/ QueueWrite(h)
                    take == Min(avail, chunks)
                    rem == chunks - take
+                   stillHasSpace == toInflight /\ ~halfBlocked[h] /\ avail > 0
                    watches == WriterWatches(h)
-                   toInflight == delayed \/ Len(inflight[h]) > 0
                IN /\ IF take > 0
                      THEN IF readClosed[h]
-                          THEN /\ deadBytes' = [deadBytes EXCEPT ![h] = @ + take]
+                          THEN /\ deadBytes' = [deadBytes EXCEPT ![h] = DiscardWrite(h, take, toInflight)]
                                /\ hiddenDiscarded' = [hiddenDiscarded EXCEPT ![h] = @ + take]
                                /\ UNCHANGED <<buf, inflight, nextToken, readWoken, peerReadablePulse>>
                           ELSE /\ IF toInflight
@@ -1326,10 +1360,15 @@ Writer1Start(h, chunks, delayed) ==
                           /\ writeRem' = [writeRem EXCEPT ![h] = rem]
                           /\ writeEnteredClosed' = [writeEnteredClosed EXCEPT ![h] = readClosed[h]]
                           /\ writeWatchesPeer' = [writeWatchesPeer EXCEPT ![h] = watches]
-                          /\ writeWoken' = [writeWoken EXCEPT ![h] = (watches /\ readClosed[h])]
+                          /\ writeWoken' = [writeWoken EXCEPT ![h] = (watches /\ readClosed[h]) \/ stillHasSpace]
                           /\ UNCHANGED <<write2Woken>>
                   /\ signalLost' = (signalLost \/ writeSeen[h] # "none")
                   /\ UNCHANGED <<writeSeen, partitionLeak>>
+    /\ readSemViolation' = (readSemViolation \/
+            ~AdmitWithinCap(h,
+                Len(buf'[h]) - Len(buf[h]),
+                Len(inflight'[h]) - Len(inflight[h]),
+                DiscardTotal(deadBytes'[h]) - DiscardTotal(deadBytes[h])))
     /\ UNCHANGED <<
             lockVars, netTopVars, regVars, dualVars,
             halfBlocked, halfRevBlocked, delivered, sentBeforeFin,
@@ -1337,7 +1376,7 @@ Writer1Start(h, chunks, delayed) ==
             readDeadlineExpired, writeDeadlineExpired,
             readPC, readEnteredBlocked, readEnteredInflightClose, readWatchesPeer,
             write2PC, write2EnteredClosed, write2WatchesPeer, usedSecondWriter, deadlineCount,
-            readSeen, readSemViolation
+            readSeen
        >>
 
 Writer1Step(h) ==
@@ -1361,15 +1400,17 @@ Writer1Step(h) ==
                /\ UNCHANGED <<buf, inflight, deadBytes, hiddenDiscarded, nextToken, readWoken, peerReadablePulse>>
           ELSE LET used == HalfUsed(h)
                    avail == IF BufMax > used THEN BufMax - used ELSE 0
+                   toInflight == QueueWrite(h)
                    take == Min(avail, writeRem[h])
                    rem == writeRem[h] - take
+                   stillHasSpace == toInflight /\ ~halfBlocked[h] /\ avail > 0
                    watches == WriterWatches(h)
                IN /\ IF take > 0
                      THEN IF readClosed[h]
-                          THEN /\ deadBytes' = [deadBytes EXCEPT ![h] = @ + take]
+                          THEN /\ deadBytes' = [deadBytes EXCEPT ![h] = DiscardWrite(h, take, toInflight)]
                                /\ hiddenDiscarded' = [hiddenDiscarded EXCEPT ![h] = @ + take]
                                /\ UNCHANGED <<buf, inflight, nextToken, readWoken, peerReadablePulse>>
-                          ELSE /\ IF Len(inflight[h]) > 0
+                          ELSE /\ IF toInflight
                                   THEN /\ inflight' = [inflight EXCEPT ![h] = @ \o SeqRange(nextToken[h], take)]
                                        /\ UNCHANGED buf
                                   ELSE /\ buf' = [buf EXCEPT ![h] = @ \o SeqRange(nextToken[h], take)]
@@ -1394,10 +1435,15 @@ Writer1Step(h) ==
                           /\ writeRem' = [writeRem EXCEPT ![h] = rem]
                           /\ writeEnteredClosed' = [writeEnteredClosed EXCEPT ![h] = readClosed[h]]
                           /\ writeWatchesPeer' = [writeWatchesPeer EXCEPT ![h] = watches]
-                          /\ writeWoken' = [writeWoken EXCEPT ![h] = (watches /\ readClosed[h])]
+                          /\ writeWoken' = [writeWoken EXCEPT ![h] = (watches /\ readClosed[h]) \/ stillHasSpace]
                           /\ UNCHANGED <<write2Woken>>
                   /\ signalLost' = (signalLost \/ writeSeen[h] # "none")
                   /\ UNCHANGED <<writeSeen, partitionLeak>>
+    /\ readSemViolation' = (readSemViolation \/
+            ~AdmitWithinCap(h,
+                Len(buf'[h]) - Len(buf[h]),
+                Len(inflight'[h]) - Len(inflight[h]),
+                DiscardTotal(deadBytes'[h]) - DiscardTotal(deadBytes[h])))
     /\ UNCHANGED <<
             lockVars, netTopVars, regVars, dualVars,
             halfBlocked, halfRevBlocked, delivered, sentBeforeFin,
@@ -1405,7 +1451,7 @@ Writer1Step(h) ==
             readDeadlineExpired, writeDeadlineExpired,
             readPC, readEnteredBlocked, readEnteredInflightClose, readWatchesPeer,
             write2PC, write2EnteredClosed, write2WatchesPeer, usedSecondWriter, writeCount, deadlineCount,
-            readSeen, readSemViolation
+            readSeen
        >>
 
 Writer2Start(h) ==
@@ -1487,10 +1533,10 @@ Writer2Step(h) ==
                   /\ write2WatchesPeer' = [write2WatchesPeer EXCEPT ![h] = FALSE]
                   /\ IF avail > 0
                      THEN /\ IF readClosed[h]
-                             THEN /\ deadBytes' = [deadBytes EXCEPT ![h] = @ + 1]
+                             THEN /\ deadBytes' = [deadBytes EXCEPT ![h] = DiscardWrite(h, 1, QueueWrite(h))]
                                   /\ hiddenDiscarded' = [hiddenDiscarded EXCEPT ![h] = @ + 1]
                                   /\ UNCHANGED <<buf, inflight, nextToken, readWoken, peerReadablePulse>>
-                             ELSE /\ IF Len(inflight[h]) > 0
+                             ELSE /\ IF QueueWrite(h)
                                      THEN /\ inflight' = [inflight EXCEPT ![h] = Append(@, nextToken[h])]
                                           /\ UNCHANGED buf
                                      ELSE /\ buf' = [buf EXCEPT ![h] = Append(@, nextToken[h])]
@@ -1511,13 +1557,18 @@ Writer2Step(h) ==
                           /\ UNCHANGED <<buf, inflight, deadBytes, hiddenDiscarded, nextToken, readWoken, peerReadablePulse>>
                   /\ signalLost' = (signalLost \/ writeSeen[h] # "none")
                   /\ UNCHANGED <<writeSeen, partitionLeak>>
+    /\ readSemViolation' = (readSemViolation \/
+            ~AdmitWithinCap(h,
+                Len(buf'[h]) - Len(buf[h]),
+                Len(inflight'[h]) - Len(inflight[h]),
+                DiscardTotal(deadBytes'[h]) - DiscardTotal(deadBytes[h])))
     /\ UNCHANGED <<
             lockVars, netTopVars, regVars, dualVars,
             halfBlocked, halfRevBlocked, delivered, sentBeforeFin,
             readClosed, writeClosed, finQueued, readReset, writeReset, peerResetPending, localAborted,
             readDeadlineExpired, writeDeadlineExpired,
             readPC, readEnteredBlocked, readEnteredInflightClose, readWatchesPeer, usedSecondWriter, writeCount, deadlineCount,
-            readSeen, readSemViolation
+            readSeen
        >>
 
 ReaderNoteReset(h) ==
@@ -1595,7 +1646,7 @@ NetClosePhase2 ==
        THEN /\ readClosed' = [h \in Halves |-> TRUE]
             /\ writeClosed' = [h \in Halves |-> TRUE]
             /\ finQueued' = [h \in Halves |-> FALSE]
-            /\ deadBytes' = [h \in Halves |-> 0]
+            /\ deadBytes' = [h \in Halves |-> NoDiscard]
             /\ hiddenDiscarded' = [h \in Halves |-> 0]
             /\ sentBeforeFin' = [h \in Halves |-> 0]
             /\ buf' = [h \in Halves |-> << >>]
@@ -1870,13 +1921,14 @@ HalfCloseAndResetSemantics ==
     /\ CoreAbortLocalKeepsPeerOpen
     /\ (LocksFreeAndNotMidClose =>
         \A h \in Halves :
-            /\ HalfUsed(h) <= BufMax
+            /\ (~EnableInflight => HalfUsed(h) <= BufMax)
             /\ ((writeReset[h] \/ readReset[h] \/ readClosed[h]) => (Len(buf[h]) = 0 /\ Len(inflight[h]) = 0))
             /\ (~halfBlocked[Rev(h)] => ~peerResetPending[h])
             /\ ((localAborted[WriteEnd(h)] /\ ~writeClosed[h]) => (~finQueued[h] /\ Len(inflight[h]) = 0))
             /\ ~(writeClosed[h] /\ finQueued[h])
-            /\ deadBytes[h] = hiddenDiscarded[h]
-            /\ ((~halfBlocked[h] /\ ~halfRevBlocked[h] /\ ~peerResetPending[h] /\ ~readReset[h]) => deadBytes[h] = 0)
+            /\ DiscardTotal(deadBytes[h]) = hiddenDiscarded[h]
+            /\ ((readClosed[h] /\ writeClosed[h]) => deadBytes[h] = NoDiscard)
+            /\ ((~halfBlocked[h] /\ ~halfRevBlocked[h] /\ ~peerResetPending[h] /\ ~readReset[h]) => deadBytes[h] = NoDiscard)
             /\ (\A i \in 1..Len(delivered[h]) : delivered[h][i] = i))
 
 \* After Read or Write returned a peer signal, a later partition cannot hide it.

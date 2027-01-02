@@ -17,7 +17,10 @@ import (
 )
 
 // DefaultPipeBufferSize is the default per-direction receive buffer capacity
-// in bytes for [StreamConn] pairs: 256 KiB.
+// sentinel for [StreamConn] pairs: -1 (unlimited, matching Go stdlib's
+// synctestNetPipe). Set a positive size via [StreamConn.SetReadBufferSize],
+// [PipeListener.SetReadBufferSize], or [StreamConfig.ReadBufferSize] to opt
+// into deterministic backpressure.
 const DefaultPipeBufferSize = core.DefaultPipeBufSize
 
 var (
@@ -62,13 +65,13 @@ type PipeListener struct {
 }
 
 // NewPipeListener returns an open [PipeListener] whose connections start with
-// [DefaultPipeBufferSize] read buffers.
+// unlimited ([DefaultPipeBufferSize]) read buffers.
 func NewPipeListener() *PipeListener {
 	l := &PipeListener{
 		closed: make(chan struct{}),
 		wake:   make(chan struct{}),
 	}
-	l.bufSize.Store(int64(DefaultPipeBufferSize))
+	l.bufSize.Store(int64(normalizeBufferSize(DefaultPipeBufferSize)))
 	return l
 }
 
@@ -244,25 +247,38 @@ func (l *PipeListener) DialContext(ctx context.Context, _, _ string) (net.Conn, 
 // [StreamConn.DropNext], [StreamConn.CutAfterBytes], and
 // [StreamConn.SetMaxSegment]).
 //
-// [StreamConn.Write] buffers delayed and bandwidth-paced data in flight and
-// returns as soon as receive-buffer space is available, so callers holding a
+// [StreamConn.Write] defaults to an unlimited receive buffer (matching Go
+// stdlib's synctestNetPipe) and buffers delayed and bandwidth-paced data in
+// flight without waiting for the [testing/synctest] clock, so callers holding a
 // [sync.Mutex] across Write (such as [golang.org/x/crypto/ssh] during
-// handshake) do not stall the [testing/synctest] clock. Inside
+// handshake) or protocols like HTTP/2 do not stall. Finite receive-buffer
+// backpressure is opt-in via [StreamConn.SetReadBufferSize],
+// [PipeListener.SetReadBufferSize], or a positive
+// [StreamConfig.ReadBufferSize]; [StreamConn.SetReadBufferSize](0) still sets
+// a zero-byte cap that blocks non-empty peer writes until grown, whereas
+// [StreamConfig.ReadBufferSize] == 0 selects the unlimited default. Inside
 // [testing/synctest.Test], create each endpoint inside the bubble callback that
 // uses it.
 //
 // StreamConn matches [*net.TCPConn] on deadlines, half-close draining, error
 // classes, and [StreamConn.SetLinger], while omitting OS file-descriptor
-// methods (File, SyscallConn). Three TCP behaviors intentionally differ from OS
+// methods (File, SyscallConn). Four TCP behaviors intentionally differ from OS
 // sockets for deterministic testing:
+//
+//   - Unlimited default receive buffer. Per-direction buffers are unbounded by
+//     default; configure a positive buffer size to test backpressure. When a
+//     finite cap is set, unblocked in-flight bytes do not count toward the cap
+//     until their delivery time elapses.
 //
 //   - Local half-close errors. After [StreamConn.CloseRead], local Read calls
 //     return [net.ErrClosed] instead of [io.EOF]. After
 //     [StreamConn.CloseWrite], local Write calls return [net.ErrClosed] instead
 //     of [syscall.EPIPE].
+//
 //   - First write after peer close. Once the peer closes its read half, the
 //     next [StreamConn.Write] immediately returns [syscall.EPIPE] instead of
 //     accepting one probe write before an asynchronous RST arrives.
+//
 //   - Close with unread inbound bytes. [StreamConn.Close] sends a graceful FIN
 //     even when unread bytes remain buffered so previously written outbound
 //     bytes still drain before [io.EOF]. Call [StreamConn.SetLinger] with 0
@@ -297,7 +313,7 @@ type StreamConn struct {
 }
 
 // NewPipePair returns a connected pair of zero-fault in-memory [*StreamConn]
-// endpoints backed by [DefaultPipeBufferSize] buffers.
+// endpoints backed by unlimited ([DefaultPipeBufferSize]) buffers.
 func NewPipePair() (srv, cli *StreamConn) {
 	return newAddressedPipePair(DefaultPipeBufferSize, DefaultPipeBufferSize, pipeAddr{}, pipeAddr{}, nil)
 }
@@ -900,10 +916,12 @@ func (c *StreamConn) recordWriteBytes(n int) (seq uint64, fn func(uint64, time.T
 	return seq, fn
 }
 
-// Write writes p to the stream. Outbound bytes buffer asynchronously up to the
-// peer's read buffer capacity without waiting for flight delay to elapse, and
-// block on backpressure when the buffer is full until the peer reads, the write
-// deadline expires, or the connection closes.
+// Write writes p to the stream. Outbound bytes buffer asynchronously (unbounded
+// by default) without waiting for flight delay to elapse. When a finite read
+// buffer size is configured, unblocked in-flight bytes do not count against
+// backpressure until their delivery time elapses; once delivered unread bytes
+// or blocked in-flight bytes reach the cap, Write blocks until the peer reads,
+// the write deadline expires, or the connection closes.
 func (c *StreamConn) Write(p []byte) (int, error) {
 	total := 0
 	rem := p
