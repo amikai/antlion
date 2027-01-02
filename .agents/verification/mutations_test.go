@@ -339,10 +339,6 @@ func sweep(t *testing.T, pkg, skill string, cases []mutation) {
 					t.Fatalf("no TLA+ model mapping for explore property %q", m.property)
 				}
 				checkFlags = append(checkFlags, "--model="+model)
-				if m.name == "cleanups-no-defer-resume" || m.name == "cleanup-panic-not-recovered" {
-					// MaxCleanups=1 cannot trigger a 2nd cleanup aborting or masking the 1st.
-					checkFlags = append(checkFlags, "--thorough")
-				}
 			}
 			if pkg == "netconftest" && m.name == "cancel-commit-unlocked" {
 				// MaxRPCs=2 cannot fit commit_confirmed, a foreign lock, and cancel_commit.

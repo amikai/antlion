@@ -499,7 +499,7 @@ CoordWaitGraceDoneTimeout ==
                    lockCycleWitness, leakedOnStallWitness>>
 
 \* Finish executeIteration: re-check cbDone if graceExpired, decide unrecoveredStall,
-\* read runnerPanic iff doneClosed (and preserve it when doneClosed && graceExpired),
+\* fall through to runnerPanic + collectIterResult whenever doneClosed (StallEarlyReturnOnlyWhenNotDone),
 \* run finishHostState(hostGuard), run defer wd.disarm(), and decide loop exit in Check.
 CoordFinishIter ==
     /\ coordPC = "finish_iter"
@@ -508,15 +508,14 @@ CoordFinishIter ==
                IF GraceTimeoutMarksUnrecoveredWhenCbPending
                THEN (~doneClosed \/ (sawStall /\ effectiveGraceExpired))
                ELSE (sawStall /\ ~doneClosed)
-           \* When GraceTimeoutMarksUnrecoveredWhenCbPending holds, doneClosed &&
-           \* effectiveGraceExpired falls through to runnerPanic + collectIterResult
-           \* before setting res.unrecoveredStall = true.
+           \* When StallEarlyReturnOnlyWhenNotDone is FALSE (e.g., early-returning on
+           \* `if !doneClosed || graceExpired`), runnerPanic is skipped even though doneCh closed.
            droppedRunnerPanic ==
-               (doneClosed /\ runnerHasPanic[curIter] /\ ~GraceTimeoutMarksUnrecoveredWhenCbPending /\ isUnrecovered)
+               (doneClosed /\ sawStall /\ effectiveGraceExpired /\ runnerHasPanic[curIter] /\ ~StallEarlyReturnOnlyWhenNotDone)
            stoppedTimer == (CheckLoopStopsOnUnrecoveredAndDisarms /\ wTimer.active)
            nextInFlight == IF stoppedTimer THEN wInFlight - 1 ELSE wInFlight
            droppedStall == (iterStallCb[curIter] /\ ~sawStall)
-           unsyncedPanic == (~isUnrecovered /\ runner[curIter] # "done")
+           unsyncedPanic == (~doneClosed /\ ~StallEarlyReturnOnlyWhenNotDone /\ ~isUnrecovered)
            nextIterAllowed ==
                IF CheckLoopStopsOnUnrecoveredAndDisarms
                THEN (~isUnrecovered /\ curIter < MaxIters)

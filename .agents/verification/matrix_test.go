@@ -186,7 +186,15 @@ func TestVerificationMatrix(t *testing.T) {
 						for _, id := range strings.Split(row[4], ", ") {
 							documented[pkg+"/"+id] = true
 							found := slices.ContainsFunc(model.cases, func(m mutation) bool {
-								return m.name == id && m.property == control.property && slices.Contains(rowFacts, m.fact)
+								if m.name != id || m.property != control.property || !slices.Contains(rowFacts, m.fact) {
+									return false
+								}
+								for _, ef := range m.extraFacts {
+									if !declaredFacts[model.skill][ef] {
+										t.Errorf("%s.%s mutant %q refers to unknown extraFact %s", model.name, control.property, m.name, ef)
+									}
+								}
+								return true
 							})
 							if !found {
 								t.Errorf("%s.%s has no matching mutant and fact for %q", model.name, control.property, id)

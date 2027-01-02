@@ -48,7 +48,7 @@ var coveredScopes = []checkscope.Scope{
 }
 
 type extractedFacts struct {
-	// ExploreWatchdog facts (11)
+	// ExploreWatchdog facts (12)
 	ArmIncrementsGenAndInFlight               bool
 	StopTimerReleasesOnlyOnStop               bool
 	CheckGuardsGenActiveFiredIter             bool
@@ -56,6 +56,7 @@ type extractedFacts struct {
 	ReleaseClosesIdleChOnZero                 bool
 	MarkFinishedAndRecordStallMutEx           bool
 	ExecuteChecksStallAfterDone               bool
+	StallEarlyReturnOnlyWhenNotDone           bool
 	GraceTimeoutMarksUnrecoveredWhenCbPending bool
 	CheckLoopStopsOnUnrecoveredAndDisarms     bool
 	HostStateChecksRetiredUnderGuardMu        bool
@@ -63,7 +64,7 @@ type extractedFacts struct {
 
 	// ExploreUnwind facts (6)
 	ScenarioPanicCapturedBeforeCleanups bool
-	CleanupCapturesPanicAndBareGoexit   bool
+	CleanupCapturesPanic                bool
 	BareGoexitCheckedViaExpectedCount   bool
 	ContractPanicStoredBeforePanic      bool
 	CollectIterResultFailureBeatsSkip   bool
@@ -85,12 +86,13 @@ StopWaitsForInFlightZero == %s
 ReleaseClosesIdleChOnZero == %s
 MarkFinishedAndRecordStallMutEx == %s
 ExecuteChecksStallAfterDone == %s
+StallEarlyReturnOnlyWhenNotDone == %s
 GraceTimeoutMarksUnrecoveredWhenCbPending == %s
 CheckLoopStopsOnUnrecoveredAndDisarms == %s
 HostStateChecksRetiredUnderGuardMu == %s
 WatchdogMuIsLeafLock == %s
 ScenarioPanicCapturedBeforeCleanups == %s
-CleanupCapturesPanicAndBareGoexit == %s
+CleanupCapturesPanic == %s
 BareGoexitCheckedViaExpectedCount == %s
 ContractPanicStoredBeforePanic == %s
 CollectIterResultFailureBeatsSkip == %s
@@ -104,12 +106,13 @@ RunCleanupsResumesOnPanicOrGoexit == %s
 		b(f.ReleaseClosesIdleChOnZero),
 		b(f.MarkFinishedAndRecordStallMutEx),
 		b(f.ExecuteChecksStallAfterDone),
+		b(f.StallEarlyReturnOnlyWhenNotDone),
 		b(f.GraceTimeoutMarksUnrecoveredWhenCbPending),
 		b(f.CheckLoopStopsOnUnrecoveredAndDisarms),
 		b(f.HostStateChecksRetiredUnderGuardMu),
 		b(f.WatchdogMuIsLeafLock),
 		b(f.ScenarioPanicCapturedBeforeCleanups),
-		b(f.CleanupCapturesPanicAndBareGoexit),
+		b(f.CleanupCapturesPanic),
 		b(f.BareGoexitCheckedViaExpectedCount),
 		b(f.ContractPanicStoredBeforePanic),
 		b(f.CollectIterResultFailureBeatsSkip),
@@ -163,12 +166,13 @@ func run() int {
 	fmt.Printf("  ReleaseClosesIdleChOnZero                 = %v\n", facts.ReleaseClosesIdleChOnZero)
 	fmt.Printf("  MarkFinishedAndRecordStallMutEx           = %v\n", facts.MarkFinishedAndRecordStallMutEx)
 	fmt.Printf("  ExecuteChecksStallAfterDone               = %v\n", facts.ExecuteChecksStallAfterDone)
+	fmt.Printf("  StallEarlyReturnOnlyWhenNotDone           = %v\n", facts.StallEarlyReturnOnlyWhenNotDone)
 	fmt.Printf("  GraceTimeoutMarksUnrecoveredWhenCbPending = %v\n", facts.GraceTimeoutMarksUnrecoveredWhenCbPending)
 	fmt.Printf("  CheckLoopStopsOnUnrecoveredAndDisarms     = %v\n", facts.CheckLoopStopsOnUnrecoveredAndDisarms)
 	fmt.Printf("  HostStateChecksRetiredUnderGuardMu        = %v\n", facts.HostStateChecksRetiredUnderGuardMu)
 	fmt.Printf("  WatchdogMuIsLeafLock                      = %v\n", facts.WatchdogMuIsLeafLock)
 	fmt.Printf("  ScenarioPanicCapturedBeforeCleanups       = %v\n", facts.ScenarioPanicCapturedBeforeCleanups)
-	fmt.Printf("  CleanupCapturesPanicAndBareGoexit         = %v\n", facts.CleanupCapturesPanicAndBareGoexit)
+	fmt.Printf("  CleanupCapturesPanic                      = %v\n", facts.CleanupCapturesPanic)
 	fmt.Printf("  BareGoexitCheckedViaExpectedCount         = %v\n", facts.BareGoexitCheckedViaExpectedCount)
 	fmt.Printf("  ContractPanicStoredBeforePanic            = %v\n", facts.ContractPanicStoredBeforePanic)
 	fmt.Printf("  CollectIterResultFailureBeatsSkip         = %v\n", facts.CollectIterResultFailureBeatsSkip)
@@ -311,12 +315,13 @@ func failedFacts(f extractedFacts) []string {
 	check("ReleaseClosesIdleChOnZero", f.ReleaseClosesIdleChOnZero)
 	check("MarkFinishedAndRecordStallMutEx", f.MarkFinishedAndRecordStallMutEx)
 	check("ExecuteChecksStallAfterDone", f.ExecuteChecksStallAfterDone)
+	check("StallEarlyReturnOnlyWhenNotDone", f.StallEarlyReturnOnlyWhenNotDone)
 	check("GraceTimeoutMarksUnrecoveredWhenCbPending", f.GraceTimeoutMarksUnrecoveredWhenCbPending)
 	check("CheckLoopStopsOnUnrecoveredAndDisarms", f.CheckLoopStopsOnUnrecoveredAndDisarms)
 	check("HostStateChecksRetiredUnderGuardMu", f.HostStateChecksRetiredUnderGuardMu)
 	check("WatchdogMuIsLeafLock", f.WatchdogMuIsLeafLock)
 	check("ScenarioPanicCapturedBeforeCleanups", f.ScenarioPanicCapturedBeforeCleanups)
-	check("CleanupCapturesPanicAndBareGoexit", f.CleanupCapturesPanicAndBareGoexit)
+	check("CleanupCapturesPanic", f.CleanupCapturesPanic)
 	check("BareGoexitCheckedViaExpectedCount", f.BareGoexitCheckedViaExpectedCount)
 	check("ContractPanicStoredBeforePanic", f.ContractPanicStoredBeforePanic)
 	check("CollectIterResultFailureBeatsSkip", f.CollectIterResultFailureBeatsSkip)
@@ -476,6 +481,9 @@ func extractCodeFacts(repoRoot string) (extractedFacts, []string, error) {
 	ok, detail = checkExecuteChecksStallAfterDone(pkg)
 	facts.ExecuteChecksStallAfterDone = record("ExecuteChecksStallAfterDone", ok, detail)
 
+	ok, detail = checkStallEarlyReturnOnlyWhenNotDone(pkg)
+	facts.StallEarlyReturnOnlyWhenNotDone = record("StallEarlyReturnOnlyWhenNotDone", ok, detail)
+
 	ok, detail = checkGraceTimeoutMarksUnrecoveredWhenCbPending(pkg)
 	facts.GraceTimeoutMarksUnrecoveredWhenCbPending = record("GraceTimeoutMarksUnrecoveredWhenCbPending", ok, detail)
 
@@ -491,8 +499,8 @@ func extractCodeFacts(repoRoot string) (extractedFacts, []string, error) {
 	ok, detail = checkScenarioPanicCapturedBeforeCleanups(pkg)
 	facts.ScenarioPanicCapturedBeforeCleanups = record("ScenarioPanicCapturedBeforeCleanups", ok, detail)
 
-	ok, detail = checkCleanupCapturesPanicAndBareGoexit(pkg)
-	facts.CleanupCapturesPanicAndBareGoexit = record("CleanupCapturesPanicAndBareGoexit", ok, detail)
+	ok, detail = checkCleanupCapturesPanic(pkg)
+	facts.CleanupCapturesPanic = record("CleanupCapturesPanic", ok, detail)
 
 	ok, detail = checkBareGoexitCheckedViaExpectedCount(pkg)
 	facts.BareGoexitCheckedViaExpectedCount = record("BareGoexitCheckedViaExpectedCount", ok, detail)
@@ -766,18 +774,58 @@ func checkExecuteChecksStallAfterDone(f *ast.File) (bool, string) {
 	return true, ""
 }
 
-// Fact 8: GraceTimeoutMarksUnrecoveredWhenCbPending
-// Verifies that:
-//  1. graceExpired is set on <-graceTimer.C and cleared only on non-blocking <-cbDone.
-//  2. When !doneClosed, executeIteration returns unrecoveredStall: true without reading runnerPanic.
-//  3. When doneClosed && graceExpired, executeIteration records unrecoveredOnStall = true,
-//     falls through to runnerPanic + collectIterResult(iter), and sets res.unrecoveredStall = true.
+// Fact 8: StallEarlyReturnOnlyWhenNotDone
+// Verifies executeIteration only early-returns (skipping runnerPanic and
+// collectIterResult) when !doneClosed, so doneClosed && graceExpired always
+// falls through to record runnerPanic and collectIterResult(iter).
+func checkStallEarlyReturnOnlyWhenNotDone(f *ast.File) (bool, string) {
+	fn := findFunc(f, "executeIteration")
+	if fn == nil {
+		return false, "executeIteration not found"
+	}
+	earlyOnlyOnNotDone := false
+	earlyOther := false
+	ast.Inspect(fn, func(n ast.Node) bool {
+		ifs, ok := n.(*ast.IfStmt)
+		if !ok {
+			return true
+		}
+		hasDirectEarlyReturn := false
+		for _, st := range ifs.Body.List {
+			if rs, ok := st.(*ast.ReturnStmt); ok && strings.Contains(syntax(rs), "unrecoveredStall: true") {
+				hasDirectEarlyReturn = true
+				break
+			}
+		}
+		if hasDirectEarlyReturn {
+			if syntax(ifs.Cond) == "!doneClosed" {
+				earlyOnlyOnNotDone = true
+			} else {
+				earlyOther = true
+			}
+		}
+		return true
+	})
+	src := syntax(fn)
+	runnerPanicIdx := strings.Index(src, "if runnerPanic != nil")
+	collectIdx := strings.Index(src, "res := collectIterResult(iter)")
+	fallthroughOrder := runnerPanicIdx >= 0 && collectIdx > runnerPanicIdx
+	if !earlyOnlyOnNotDone || earlyOther || !fallthroughOrder {
+		return false, fmt.Sprintf("executeIteration must early-return only on !doneClosed and fall through to runnerPanic + collectIterResult when doneClosed (notDone=%v other=%v order=%v)",
+			earlyOnlyOnNotDone, earlyOther, fallthroughOrder)
+	}
+	return true, ""
+}
+
+// Fact 9: GraceTimeoutMarksUnrecoveredWhenCbPending
+// Verifies graceExpired is set on <-graceTimer.C, cleared only on non-blocking
+// <-cbDone, sets unrecoveredOnStall = true, and propagates res.unrecoveredStall = true.
 func checkGraceTimeoutMarksUnrecoveredWhenCbPending(f *ast.File) (bool, string) {
 	fn := findFunc(f, "executeIteration")
 	if fn == nil {
 		return false, "executeIteration not found"
 	}
-	var setOnTimer, clearedOnlyOnCbDone, earlyOnlyOnNotDone, setsFlagOnGrace, propagatesToRes bool
+	var setOnTimer, clearedOnlyOnCbDone, setsFlagOnGrace, propagatesToRes bool
 	ast.Inspect(fn, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.CommClause:
@@ -790,10 +838,6 @@ func checkGraceTimeoutMarksUnrecoveredWhenCbPending(f *ast.File) (bool, string) 
 			}
 		case *ast.IfStmt:
 			cond := syntax(node.Cond)
-			body := syntax(node.Body)
-			if cond == "!doneClosed" && strings.Contains(body, "unrecoveredStall: true") {
-				earlyOnlyOnNotDone = true
-			}
 			if cond == "graceExpired" && stmtsContainExact(node.Body.List, "unrecoveredOnStall = true") {
 				setsFlagOnGrace = true
 			}
@@ -804,14 +848,11 @@ func checkGraceTimeoutMarksUnrecoveredWhenCbPending(f *ast.File) (bool, string) 
 		return true
 	})
 	src := syntax(fn)
-	runnerPanicIdx := strings.Index(src, "if runnerPanic != nil")
 	collectIdx := strings.Index(src, "res := collectIterResult(iter)")
 	propIdx := strings.Index(src, "res.unrecoveredStall = true")
-	fallthroughOrder := runnerPanicIdx >= 0 && collectIdx > runnerPanicIdx && propIdx > collectIdx
-
-	if !setOnTimer || !clearedOnlyOnCbDone || !earlyOnlyOnNotDone || !setsFlagOnGrace || !propagatesToRes || !fallthroughOrder {
-		return false, fmt.Sprintf("executeIteration missing exact graceExpired/unrecoveredStall fallthrough (timer=%v clear=%v early=%v setFlag=%v prop=%v order=%v)",
-			setOnTimer, clearedOnlyOnCbDone, earlyOnlyOnNotDone, setsFlagOnGrace, propagatesToRes, fallthroughOrder)
+	if !setOnTimer || !clearedOnlyOnCbDone || !setsFlagOnGrace || !propagatesToRes || collectIdx < 0 || propIdx <= collectIdx {
+		return false, fmt.Sprintf("executeIteration missing graceExpired -> unrecoveredOnStall propagation (timer=%v clear=%v setFlag=%v prop=%v)",
+			setOnTimer, clearedOnlyOnCbDone, setsFlagOnGrace, propagatesToRes)
 	}
 	return true, ""
 }
@@ -1055,10 +1096,10 @@ func checkScenarioPanicCapturedBeforeCleanups(f *ast.File) (bool, string) {
 	return true, ""
 }
 
-// Fact 13: CleanupCapturesPanicAndBareGoexit
+// Fact 14: CleanupCapturesPanic
 // Verifies iterState.runCleanups delegates each cleanup to s.runOneCleanup(fn, recordPanic),
-// which recovers panics via recordPanic(r) and records bare Goexit via expectedGoexits.
-func checkCleanupCapturesPanicAndBareGoexit(f *ast.File) (bool, string) {
+// which defers recover() -> recordPanic(r) before calling fn().
+func checkCleanupCapturesPanic(f *ast.File) (bool, string) {
 	rc := findMethod(f, "iterState", "runCleanups")
 	one := findMethod(f, "iterState", "runOneCleanup")
 	if rc == nil || one == nil {
@@ -1068,8 +1109,7 @@ func checkCleanupCapturesPanicAndBareGoexit(f *ast.File) (bool, string) {
 	if !strings.Contains(syntax(rc), rrc+".runOneCleanup(fn, recordPanic)") {
 		return false, "runCleanups must execute each cleanup via s.runOneCleanup(fn, recordPanic)"
 	}
-	ro := recvName(one)
-	var hasRecoverRecord, hasBareGoexitCheck bool
+	hasRecoverRecord := false
 	deferIdx, fnCallIdx := -1, -1
 	for i, st := range one.Body.List {
 		s := syntax(st)
@@ -1078,35 +1118,22 @@ func checkCleanupCapturesPanicAndBareGoexit(f *ast.File) (bool, string) {
 			if strings.Contains(s, "recover()") && strings.Contains(s, "recordPanic(") {
 				hasRecoverRecord = true
 			}
-			ast.Inspect(st, func(n ast.Node) bool {
-				ifs, ok := n.(*ast.IfStmt)
-				if !ok {
-					return true
-				}
-				terms := flattenBinaryOp(ifs.Cond, token.LAND)
-				if containsAll(terms, []string{"!completed", ro + ".expectedGoexits.Load() == beforeGoexits"}) &&
-					strings.Contains(syntax(ifs.Body), ro+".recordFailure(") {
-					hasBareGoexitCheck = true
-					return false
-				}
-				return true
-			})
 		}
 		if s == "fn()" {
 			fnCallIdx = i
 		}
 	}
-	if deferIdx < 0 || fnCallIdx <= deferIdx || !hasRecoverRecord || !hasBareGoexitCheck {
-		return false, fmt.Sprintf("runOneCleanup must defer panic+bare-Goexit capture before fn() (defer=%d fn=%d panic=%v bare=%v)",
-			deferIdx, fnCallIdx, hasRecoverRecord, hasBareGoexitCheck)
+	if deferIdx < 0 || fnCallIdx <= deferIdx || !hasRecoverRecord {
+		return false, fmt.Sprintf("runOneCleanup must defer panic recovery calling recordPanic before fn() (defer=%d fn=%d panic=%v)",
+			deferIdx, fnCallIdx, hasRecoverRecord)
 	}
 	return true, ""
 }
 
-// Fact 14: BareGoexitCheckedViaExpectedCount
+// Fact 15: BareGoexitCheckedViaExpectedCount
 // Verifies T.exitGoroutine() increments expectedGoexits before runtime.Goexit(),
-// no other non-test T method calls runtime.Goexit() directly, and runBody's inner
-// defer checks !scenarioDone && iter.expectedGoexits.Load() == beforeGoexits.
+// no other function in scope calls runtime.Goexit() directly, and BOTH runBody's
+// inner defer and runOneCleanup's defer check expectedGoexits for bare Goexit.
 func checkBareGoexitCheckedViaExpectedCount(f *ast.File) (bool, string) {
 	eg := findMethod(f, "T", "exitGoroutine")
 	if eg == nil {
@@ -1118,7 +1145,6 @@ func checkBareGoexitCheckedViaExpectedCount(f *ast.File) (bool, string) {
 	if addIdx < 0 || goexitIdx < addIdx {
 		return false, "T.exitGoroutine must increment expectedGoexits before calling runtime.Goexit()"
 	}
-	// Ensure no other function in the covered scope calls runtime.Goexit() directly.
 	for _, decl := range f.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Body == nil {
@@ -1156,6 +1182,29 @@ func checkBareGoexitCheckedViaExpectedCount(f *ast.File) (bool, string) {
 	})
 	if !foundInnerBareCheck {
 		return false, "runBody inner defer missing !scenarioDone && iter.expectedGoexits.Load() == beforeGoexits check"
+	}
+
+	one := findMethod(f, "iterState", "runOneCleanup")
+	if one == nil {
+		return false, "iterState.runOneCleanup not found"
+	}
+	ro := recvName(one)
+	foundCleanupBareCheck := false
+	ast.Inspect(one, func(n ast.Node) bool {
+		ifs, ok := n.(*ast.IfStmt)
+		if !ok {
+			return true
+		}
+		terms := flattenBinaryOp(ifs.Cond, token.LAND)
+		if containsAll(terms, []string{"!completed", ro + ".expectedGoexits.Load() == beforeGoexits"}) &&
+			strings.Contains(syntax(ifs.Body), ro+".recordFailure(") {
+			foundCleanupBareCheck = true
+			return false
+		}
+		return true
+	})
+	if !foundCleanupBareCheck {
+		return false, "runOneCleanup defer missing !completed && expectedGoexits == beforeGoexits bare-Goexit check"
 	}
 	return true, ""
 }

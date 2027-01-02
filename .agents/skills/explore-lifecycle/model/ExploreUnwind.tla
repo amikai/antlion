@@ -120,16 +120,17 @@ AfterScenario ==
 \* Execute the next LIFO cleanup via iter.runOneCleanup(fn, recordPanic).
 \* Go runtime rule: calling runtime.Goexit() while a panic is actively unwinding
 \* aborts the active panic (recover() == nil in outer defers).
-\* When CleanupCapturesPanicAndBareGoexit is TRUE, runOneCleanup recovers each
-\* cleanup's panic and detects bare Goexit immediately before subsequent cleanups run.
+\* When CleanupCapturesPanic is TRUE, runOneCleanup recovers each cleanup's panic
+\* immediately before subsequent cleanups run. When BareGoexitCheckedViaExpectedCount
+\* is TRUE, runOneCleanup also records bare Goexit immediately via expectedGoexits.
 RunOneCleanup(cOut, addNested) ==
     /\ pc = "running_cleanup"
     /\ cleanupsLeft > 0
     /\ (~addNested \/ (AllowNestedCleanup /\ ~nestedUsed))
     /\ LET popped == cleanupsLeft - 1
            nextLeft == IF addNested THEN popped + 1 ELSE popped
-           capUser == (CleanupCapturesPanicAndBareGoexit /\ cOut = "user_panic")
-           capContract == (CleanupCapturesPanicAndBareGoexit /\ cOut = "contract_panic")
+           capUser == (CleanupCapturesPanic /\ cOut = "user_panic")
+           capContract == (CleanupCapturesPanic /\ cOut = "contract_panic")
            capBare == (BareGoexitCheckedViaExpectedCount /\ cOut = "bare_goexit")
            nextPanic ==
                CASE cOut = "user_panic" -> IF capUser THEN activePanic ELSE "user_panic"
@@ -140,7 +141,7 @@ RunOneCleanup(cOut, addNested) ==
            abortedRemaining ==
                /\ ~RunCleanupsResumesOnPanicOrGoexit
                /\ (cOut \in {"fail_now", "skip_now", "bare_goexit"}
-                   \/ (cOut \in {"user_panic", "contract_panic"} /\ ~CleanupCapturesPanicAndBareGoexit))
+                   \/ (cOut \in {"user_panic", "contract_panic"} /\ ~CleanupCapturesPanic))
        IN
        /\ cleanupsLeft' = nextLeft
        /\ nestedUsed' = (nestedUsed \/ addNested)

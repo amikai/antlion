@@ -5,7 +5,7 @@ description: Formally verifies wiretest/explore's cross-bubble iteration lifecyc
 
 # `wiretest/explore` Iteration Lifecycle, Watchdog & Unwinding Verification
 
-Checks the two concurrency and unwinding protocols at the heart of `wiretest/explore` with TLA+ (`TLC` `v1.7.4`) against 17 synchronization and control-flow facts extracted directly from the merged Go AST of `wiretest/explore`:
+Checks the two concurrency and unwinding protocols at the heart of `wiretest/explore` with TLA+ (`TLC` `v1.7.4`) against 18 synchronization and control-flow facts extracted directly from the merged Go AST of `wiretest/explore`:
 
 1. **`ExploreWatchdog.tla`** — Cross-bubble wall-clock watchdog (`watchdog.go`), `executeIteration` coordinator (`iter.go`), `OnStall` grace recovery, and `hostStateGuard` retirement (`t.go`, `explore.go`).
 2. **`ExploreUnwind.tla`** — Scenario goroutine `defer` LIFO cleanup, panic, `apiContractPanic`, `FailNow`, `SkipNow`, and `runtime.Goexit()` unwinding (`iter.go`, `t.go`).
@@ -58,7 +58,7 @@ Read every TLA+ result with the pstack `/statechart` skill on the exported `Expl
 1. **`ExactInFlightAccounting`:** `watchdog.inFlight` always equals the exact number of live timers plus running `w.check` callbacks, never goes negative, and has drained to 0 whenever `wd.stop()` returns (`ArmIncrementsGenAndInFlight`, `StopTimerReleasesOnlyOnStop`, `StopWaitsForInFlightZero`).
 2. **`StaleGenNeverStallsNewIter`:** A late `w.check` callback from iteration `i` never records a stall against iteration `i+1`. Weakening the `||` guard on `w.gen != gen || !w.active || w.fired || w.iter != iter` (`CheckGuardsGenActiveFiredIter`) injects spurious `FailureStall` failures into subsequent iterations.
 3. **`StallVsFinishMutualExclusion`:** For every iteration, `iter.finished` and `iter.stallCbDone != nil` are never both true. Breaking `markFinished` or `recordStall` mutual exclusion (`MarkFinishedAndRecordStallMutEx`) lets a stall fire after the iteration already completed cleanly.
-4. **`NoDroppedStallOrUnsyncedPanic`:** A recorded stall is never silently dropped when `doneCh` closes concurrently, `runnerPanic` is never read before `doneCh` closes, and `runnerPanic` (`FailureDeadlock`) is still recorded when `doneCh` closed before `OnStall` grace expired (`ExecuteChecksStallAfterDone`, `GraceTimeoutMarksUnrecoveredWhenCbPending`).
+4. **`NoDroppedStallOrUnsyncedPanic`:** A recorded stall is never silently dropped when `doneCh` closes concurrently, `runnerPanic` is never read before `doneCh` closes, and `runnerPanic` (`FailureDeadlock`) is still recorded when `doneCh` closed before `OnStall` grace expired (`ExecuteChecksStallAfterDone`, `StallEarlyReturnOnlyWhenNotDone`).
 5. **`HostStateRetirementMonotonic`:** After `finishHostState` sets `iter.hostRetired = true`, no leaked bubble goroutine can mutate process environment variables, working directory, or allocate uncleaned temp/artifact directories (`HostStateChecksRetiredUnderGuardMu`).
 6. **`NoLockOrderCycle`:** `watchdog.mu` is a strict leaf lock (never held across `iter.recordStall`, `iter.currentBubbleTag`, `iter.mu`, or `hostGuard.mu`, including `*Locked` helpers) (`WatchdogMuIsLeafLock`).
 7. **`OnStallBoundedOrUnrecovered`:** Whenever `executeIteration` returns `unrecoveredStall == false` (or `Check` continues to another iteration or shrink attempt), no `OnStall` goroutine from that iteration is still running (`GraceTimeoutMarksUnrecoveredWhenCbPending`, `CheckLoopStopsOnUnrecoveredAndDisarms`).
@@ -69,22 +69,23 @@ Read every TLA+ result with the pstack `/statechart` skill on the exported `Expl
 
 ### `ExploreUnwind` Safety Invariants
 
-1. **`BareGoexitAlwaysFails`:** Calling `runtime.Goexit()` directly without `Fail`/`Skip` on `*explore.T` in either the scenario or any `Cleanup` always records a failure and is never masked as skipped (`BareGoexitCheckedViaExpectedCount`, `CleanupCapturesPanicAndBareGoexit`).
+1. **`BareGoexitAlwaysFails`:** Calling `runtime.Goexit()` directly without `Fail`/`Skip` on `*explore.T` in either the scenario or any `Cleanup` always records a failure and is never masked as skipped (`BareGoexitCheckedViaExpectedCount`).
 2. **`ContractPanicAlwaysPropagates`:** An `apiContractPanic` raised during scenario execution, any cleanup, or `OnStall` always sets `iter.contractPanic` and re-panics out of `executeIteration` on both exit paths, even if user code swallows the panic (`ContractPanicStoredBeforePanic`).
 3. **`CleanupsAlwaysDrain`:** Every registered `x.Cleanup` (including nested cleanups registered during cleanup) executes before the outer defer finishes (`RunCleanupsResumesOnPanicOrGoexit`).
 4. **`FailureBeatsSkip`:** When both a failure and `SkipNow` are recorded, `collectIterResult` reports the iteration as failed rather than skipped (`CollectIterResultFailureBeatsSkip`).
-5. **`PanicNeverMaskedAsSkipped`:** A panic in `runScenario(fn, x)` or any `Cleanup` is never turned into a passing skipped run (`skipped == true`, zero failures) (`ScenarioPanicCapturedBeforeCleanups`, `CleanupCapturesPanicAndBareGoexit`).
-6. **`PanicNeverDroppedByCleanup`:** A panic in `runScenario(fn, x)` or any `Cleanup` never loses its `FailurePanic` record and stack trace when a subsequent `Cleanup` calls `x.FailNow()`, `x.Fatalf()`, or `runtime.Goexit()` (`ScenarioPanicCapturedBeforeCleanups`, `CleanupCapturesPanicAndBareGoexit`).
+5. **`PanicNeverMaskedAsSkipped`:** A panic in `runScenario(fn, x)` or any `Cleanup` is never turned into a passing skipped run (`skipped == true`, zero failures) (`ScenarioPanicCapturedBeforeCleanups`, `CleanupCapturesPanic`).
+6. **`PanicNeverDroppedByCleanup`:** A panic in `runScenario(fn, x)` or any `Cleanup` never loses its `FailurePanic` record and stack trace when a subsequent `Cleanup` calls `x.FailNow()`, `x.Fatalf()`, or `runtime.Goexit()` (`ScenarioPanicCapturedBeforeCleanups`, `CleanupCapturesPanic`).
 
 ## Bounds and Exclusions
 
 - **`ExploreWatchdog` bounds:**
-  - Default (`ExploreWatchdog.cfg`): `MaxIters = 2`, `MaxReschedules = 0`, `AllowLeakedHostOp = TRUE`, `CheckStopLiveness = TRUE` (`15,930` distinct states).
+  - Default (`ExploreWatchdog.cfg`): `MaxIters = 2`, `MaxReschedules = 0`, `AllowLeakedHostOp = TRUE`, `CheckStopLiveness = TRUE` (`15,829` distinct states).
   - Thorough (`ExploreWatchdogThorough.cfg`): `MaxIters = 2`, `MaxReschedules = 1`, `AllowLeakedHostOp = TRUE`, `CheckStopLiveness = TRUE` (`62,505` distinct states).
   - Chart (`ExploreWatchdogChart.cfg`): `MaxIters = 1`, `MaxReschedules = 0`, `AllowLeakedHostOp = FALSE`, `CheckStopLiveness = FALSE` (`209` distinct states).
 - **`ExploreUnwind` bounds:**
-  - Default & Chart (`ExploreUnwind.cfg`, `ExploreUnwindChart.cfg`): `MaxCleanups = 1`, `AllowNestedCleanup = FALSE` (`115` distinct states).
+  - Default (`ExploreUnwind.cfg`): `MaxCleanups = 2`, `AllowNestedCleanup = FALSE` (`285` distinct states).
   - Thorough (`ExploreUnwindThorough.cfg`): `MaxCleanups = 2`, `AllowNestedCleanup = TRUE` (`672` distinct states).
+  - Chart (`ExploreUnwindChart.cfg`): `MaxCleanups = 1`, `AllowNestedCleanup = FALSE` (`115` distinct states).
 - **Exclusions:** Real wall-clock timing accuracy of `time.AfterFunc` and `graceTimer`, stack-trace string formatting (`formatStallStacks`), `synctest` internal bubble scheduler behavior, fault-point `Chooser` budget / `Conn.waitStall` concurrency, and BFS/`ddmin` strategy search logic. Those are covered by `wiretest/explore`'s unit, `-race`, and subprocess suites.
 
 ## Telling a Real Bug from Modeling Drift
