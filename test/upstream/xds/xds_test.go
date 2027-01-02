@@ -63,7 +63,7 @@ func makeEndpointSnapshot(t *testing.T, version string, names ...string) *cache.
 // entry on the next ACK.
 func TestGoControlPlaneDeltaStaleResponseSurvivesCancel(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in envoyproxy/go-control-plane v0.15.0 (to be reported): stale queued DeltaResponse survives watch.Cancel(), sending unsubscribed resources and emitting spurious removed_resources on ACK")
+		t.Skip("upstream bug in envoyproxy/go-control-plane v0.15.0 (https://github.com/envoyproxy/go-control-plane/issues/1648): stale queued DeltaResponse survives watch.Cancel(), sending unsubscribed resources and emitting spurious removed_resources on ACK")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

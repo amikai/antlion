@@ -127,7 +127,7 @@ func (l *stallAcceptListener) releaseAll() {
 // 30s proxy timeout.
 func TestCertmagicOCSPStallDeadlocksCacheStop(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in caddyserver/certmagic v0.25.6 (to be reported): getOCSPForCert uses http.DefaultClient with no timeout or context, so a stalled OCSP responder deadlocks Cache.Stop()")
+		t.Skip("upstream bug in caddyserver/certmagic v0.25.6 (https://github.com/caddyserver/certmagic/issues/470): getOCSPForCert uses http.DefaultClient with no timeout or context, so a stalled OCSP responder deadlocks Cache.Stop()")
 	}
 
 	synctest.Test(t, func(t *testing.T) {

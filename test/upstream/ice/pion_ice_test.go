@@ -84,7 +84,7 @@ func findCandidateByIP(t *testing.T, cands []ice.Candidate, ip string) ice.Candi
 // and controlled permanently stuck on P1 even after the network heals.
 func TestPionICERenominationSplitBrain(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in pion/ice v5.0.0-rc.12 (to be reported): renomination to a lower-priority unsucceeded pair causes permanent selected-pair split-brain even after healing")
+		t.Skip("upstream bug in pion/ice v5.0.0-rc.12 (https://github.com/pion/ice/issues/1095): renomination to a lower-priority unsucceeded pair causes permanent selected-pair split-brain even after healing")
 	}
 
 	vnet := wiretest.NewNet(1)
@@ -291,7 +291,7 @@ func TestPionICERenominationSplitBrain(t *testing.T) {
 // even though lower-priority P2 is healthy and in CandidatePairStateSucceeded.
 func TestPionICENominatedPairNoFallback(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in pion/ice v5.0.0-rc.12 (to be reported): controllingSelector never falls back from an unresponsive or failed nominatedPair despite a healthy alternate pair")
+		t.Skip("upstream bug in pion/ice v5.0.0-rc.12 (https://github.com/pion/ice/issues/1096): controllingSelector never falls back from an unresponsive or failed nominatedPair despite a healthy alternate pair")
 	}
 
 	vnet := wiretest.NewNet(1)
@@ -429,7 +429,7 @@ doneStates:
 // (0, nil).
 func TestPionICEWriteDeadlineSwallowed(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in pion/ice v5.0.0-rc.12 (to be reported): candidateBase.writeTo swallows os.ErrDeadlineExceeded so Conn.Write returns (0, nil)")
+		t.Skip("upstream bug in pion/ice v5.0.0-rc.12 (https://github.com/pion/ice/issues/1097): candidateBase.writeTo swallows os.ErrDeadlineExceeded so Conn.Write returns (0, nil)")
 	}
 
 	vnet := wiretest.NewNet(1)

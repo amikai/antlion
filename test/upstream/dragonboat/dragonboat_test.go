@@ -212,7 +212,7 @@ func (p *readIndexProxy) forwardFrames(dst *wiretest.FaultConn, src net.Conn) {
 // and times out while the leader's later SyncRead succeeds.
 func TestDragonboatReadIndexWrongHint(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in lni/dragonboat v3.3.8 (to be reported): handleReadIndexLeaderConfirmation sends triggering heartbeat Hint/HintHigh instead of s.ctx, timing out earlier follower SyncRead")
+		t.Skip("upstream bug in lni/dragonboat v3.3.8 (https://github.com/lni/dragonboat/issues/425): handleReadIndexLeaderConfirmation sends triggering heartbeat Hint/HintHigh instead of s.ctx, timing out earlier follower SyncRead")
 	}
 
 	const clusterID = uint64(1)

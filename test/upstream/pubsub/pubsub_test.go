@@ -224,7 +224,7 @@ func (r *recvTracker) SendRPC(rpc *pubsub.RPC, to peer.ID) {
 // meshes permanently desynchronized.
 func TestGossipSubPushControlOverwritesPendingControl(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in libp2p/go-libp2p-pubsub v0.20.0 (to be reported): pushControl overwrites pending GRAFT/PRUNE control messages on outbound queue drop")
+		t.Skip("upstream bug in libp2p/go-libp2p-pubsub v0.20.0 (https://github.com/libp2p/go-libp2p-pubsub/issues/759): pushControl overwrites pending GRAFT/PRUNE control messages on outbound queue drop")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -596,7 +596,7 @@ func TestGossipSubPruneDoubleChargesP3b(t *testing.T) {
 // ConnManager.Protect stays permanently leaked after an abrupt disconnect.
 func TestGossipSubOnClosedOutboundStreamLeaksProtect(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in libp2p/go-libp2p-pubsub v0.20.0 (to be reported): OnClosedOutboundStream removes mesh peers without unprotecting them in ConnManager")
+		t.Skip("upstream bug in libp2p/go-libp2p-pubsub v0.20.0 (https://github.com/libp2p/go-libp2p-pubsub/issues/760): OnClosedOutboundStream removes mesh peers without unprotecting them in ConnManager")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
