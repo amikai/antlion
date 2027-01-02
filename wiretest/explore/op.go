@@ -36,7 +36,7 @@ func (a OpAction) String() string {
 
 // OpStep builds a [Step] targeting the at-th operation evaluated via [T.Op],
 // [T.RunOp], or [T.BeginOp] under site. It panics if site is empty or action
-// is [OpPass].
+// is [OpPass] or an invalid action name (such as "pass").
 func OpStep(site string, at uint64, action OpAction) Step {
 	if site == "" {
 		panic("explore: empty site in OpStep")
@@ -44,6 +44,7 @@ func OpStep(site string, at uint64, action OpAction) Step {
 	if action == OpPass {
 		panic("explore: OpPass is not a fault action in OpStep")
 	}
+	_ = validateCandidateActions([]string{string(action)})
 	return Step{
 		Site:   site,
 		At:     at,

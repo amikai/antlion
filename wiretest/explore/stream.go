@@ -458,7 +458,7 @@ func (c *Conn) transfer(isRead bool, buf []byte) (int, error) {
 			return byName[act].kind == transferDropSilent
 		}
 	}
-	act, commit := c.x.evalPointMaybeDeferred(site, names, deferPred)
+	act, commit := c.x.evalPoint(site, wiretestPkgPath, names, deferPred)
 	if act == "" {
 		return c.rawIO(isRead, buf)
 	}
@@ -936,7 +936,7 @@ func (x *T) WrapDialContext(dial DialFunc, site string, opts ...DialOption) Dial
 				dialSite, ok = cfg.classify(info)
 			}
 			if ok && dialSite != "" {
-				if act := x.Point(dialSite, cfg.names...); act != "" {
+				if act := x.point(dialSite, wiretestPkgPath, cfg.names...); act != "" {
 					err := cfg.byName[act](ctx, info)
 					if err == nil {
 						panic(fmt.Sprintf("explore: DialFault %q returned nil error", act))

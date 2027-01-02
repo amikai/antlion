@@ -125,7 +125,7 @@ type Error struct {
 	Failures []Failure
 }
 
-// Error formats all failures with caller file:line traces and single-line replay commands.
+// Error formats all failures with caller file:line traces and copy-pasteable replay snippets.
 func (e *Error) Error() string {
 	var b strings.Builder
 	for idx, f := range e.Failures {

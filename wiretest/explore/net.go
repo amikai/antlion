@@ -426,26 +426,57 @@ func stripPortOrRaw(raw string) string {
 	return raw
 }
 
-func normalizePacketEndpoint(raw string) string {
-	if ap, err := netip.ParseAddrPort(raw); err == nil {
-		return normalizeAddrPort(ap).String()
-	}
+func parseHostAddr(raw string) (netip.Addr, bool) {
+	bracketed := strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]")
 	trimmed := raw
-	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-		trimmed = trimmed[1 : len(trimmed)-1]
+	if bracketed {
+		trimmed = raw[1 : len(raw)-1]
 	}
-	if ip, err := netip.ParseAddr(trimmed); err == nil {
-		return formatHostAddr(ip)
+	ip, err := netip.ParseAddr(trimmed)
+	if err != nil {
+		return netip.Addr{}, false
 	}
-	return raw
+	if bracketed && !ip.Is6() {
+		return netip.Addr{}, false
+	}
+	return ip, true
+}
+
+func parsePacketEndpoint(raw string) (string, bool) {
+	if ap, err := netip.ParseAddrPort(raw); err == nil {
+		return normalizeAddrPort(ap).String(), true
+	}
+	if ip, ok := parseHostAddr(raw); ok {
+		return formatHostAddr(ip), true
+	}
+	return "", false
+}
+
+func parseAcceptClient(raw string) (string, bool) {
+	if ap, err := netip.ParseAddrPort(raw); err == nil {
+		return formatHostAddr(ap.Addr()), true
+	}
+	if ip, ok := parseHostAddr(raw); ok {
+		return formatHostAddr(ip), true
+	}
+	return "", false
+}
+
+func parseAcceptServer(raw string) (string, bool) {
+	ap, err := netip.ParseAddrPort(raw)
+	if err != nil {
+		return "", false
+	}
+	return normalizeAddrPort(ap).String(), true
 }
 
 // PacketStep builds a [Step] targeting the at-th UDP datagram from from to to
 // as classified by [T.HookPackets] ("udp:<from>-><to>", omitting the client
-// port when [WithPacketServers] is used). Endpoint addresses are normalized
+// port when [WithPacketServers] is used). Each endpoint must parse as a valid
+// IP address (optionally bracketed for IPv6) or ip:port and is normalized
 // idempotently to match [T.HookPackets] site keys (including bracketed IPv6
 // hosts, IPv4-mapped IPv6 unmapping, and zone stripping). It panics if from or
-// to is empty, or if fault is a zero-value [PacketFault].
+// to is empty or invalid, or if fault is a zero-value [PacketFault].
 func PacketStep(from, to string, at uint64, fault PacketFault) Step {
 	if from == "" || to == "" {
 		panic("explore: empty endpoint in PacketStep")
@@ -453,8 +484,16 @@ func PacketStep(from, to string, at uint64, fault PacketFault) Step {
 	if fault.apply == nil {
 		panic("explore: zero-value PacketFault in PacketStep")
 	}
+	normFrom, ok := parsePacketEndpoint(from)
+	if !ok {
+		panic(fmt.Sprintf("explore: invalid from endpoint %q in PacketStep (want IP or ip:port)", from))
+	}
+	normTo, ok := parsePacketEndpoint(to)
+	if !ok {
+		panic(fmt.Sprintf("explore: invalid to endpoint %q in PacketStep (want IP or ip:port)", to))
+	}
 	return Step{
-		Site:   "udp:" + normalizePacketEndpoint(from) + "->" + normalizePacketEndpoint(to),
+		Site:   "udp:" + normFrom + "->" + normTo,
 		At:     at,
 		Action: fault.name,
 	}
@@ -462,10 +501,11 @@ func PacketStep(from, to string, at uint64, fault PacketFault) Step {
 
 // AcceptStep builds a [Step] targeting the at-th TCP connection accepted from
 // client on server as classified by [T.HookAccept]
-// ("tcp:<clientIP>-><serverIP:port>"). Any port on client is stripped and IPv6
-// addresses are normalized idempotently to match [T.HookAccept] site keys. It
-// panics if client or server is empty, or if fault is a zero-value
-// [AcceptFault].
+// ("tcp:<clientIP>-><serverIP:port>"). client must parse as a valid IP address
+// (optionally bracketed for IPv6) or ip:port (any port is stripped), and server
+// must parse as a valid ip:port. Both are normalized idempotently to match
+// [T.HookAccept] site keys. It panics if client or server is empty or invalid,
+// or if fault is a zero-value [AcceptFault].
 func AcceptStep(client, server string, at uint64, fault AcceptFault) Step {
 	if client == "" || server == "" {
 		panic("explore: empty endpoint in AcceptStep")
@@ -473,8 +513,16 @@ func AcceptStep(client, server string, at uint64, fault AcceptFault) Step {
 	if fault.apply == nil {
 		panic("explore: zero-value AcceptFault in AcceptStep")
 	}
+	normClient, ok := parseAcceptClient(client)
+	if !ok {
+		panic(fmt.Sprintf("explore: invalid client endpoint %q in AcceptStep (want IP or ip:port)", client))
+	}
+	normServer, ok := parseAcceptServer(server)
+	if !ok {
+		panic(fmt.Sprintf("explore: invalid server endpoint %q in AcceptStep (want ip:port)", server))
+	}
 	return Step{
-		Site:   "tcp:" + stripPortOrRaw(client) + "->" + normalizePacketEndpoint(server),
+		Site:   "tcp:" + normClient + "->" + normServer,
 		At:     at,
 		Action: fault.name,
 	}

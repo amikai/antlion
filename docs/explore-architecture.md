@@ -50,7 +50,7 @@ flowchart LR
 	subgraph Post["Post-processing (strategy.go, report.go)"]
 		Reconstruct["effectivePlanLocked() Plan reconstruction"]
 		Shrink["WithShrink / WithShrinkMatch (ddmin)"]
-		Output["Report / *Error with single-line Replay command"]
+		Output["Report / *Error with Replay snippets"]
 	end
 
 	TTest --> Run
@@ -166,8 +166,8 @@ The current design separates three concerns cleanly:
 Core exploration files have zero `github.com/amikai/antlion/wiretest` imports, zero `init()` hooks, and zero package-global mutable state:
 
 - `net.go` registers `HookPackets` and `HookAccept` independently using `iterState.claimHook(netHookKey{vnet, kind})`, attaching only the requested hook (`AddPacketHook` or `AddConnHook`) and its cleanup.
-- `net.go` passes `wiretestPkgPath` explicitly into `T.point(site, skipPkg, ...)` so stack-frame attribution skips `wiretest` frames only on `wiretest.Net` callbacks.
-- `stream.go` wraps standard `net.Conn` and `DialFunc` values and imports `wiretest` only for `wiretest.Direction` in its public `TransferInfo` and `TransferCustom` types.
+- `net.go` and `stream.go` pass `wiretestPkgPath` explicitly into `T.point` / `T.evalPoint` so stack-frame attribution skips `wiretest` frames across `wiretest.Net` callbacks and outer `wiretest.WrapConn` compositions without coupling core files to `wiretest`.
+- `stream.go` wraps standard `net.Conn` and `DialFunc` values and imports `wiretest` only for `wiretest.Direction` in its public `TransferInfo` and `TransferCustom` types (plus sharing `wiretestPkgPath` for stack-frame attribution).
 
 ## Core runtime invariants
 

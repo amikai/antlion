@@ -210,7 +210,7 @@ synctest.Test(t, func(t *testing.T) {
 | Guide / Suite | What it covers |
 | --- | --- |
 | [`docs/examples.md`](./docs/examples.md) (`test/examples/`) | Standalone client fault suites plus pairings with `pgregory.net/rapid`, `franz-go/pkg/kfake`, `prometheus/promhttp`, `testing/fstest`, and gVisor `netstack` |
-| [`docs/explore.md`](./docs/explore.md) | Automated bounded fault-plan exploration and single-line replay |
+| [`docs/explore.md`](./docs/explore.md) | Automated bounded fault-plan exploration and deterministic replay |
 | [`docs/nettest.md`](./docs/nettest.md) | Finding `net.Conn` bugs in `zgrab2`, `bfe`, and `mihomo` with `x/net/nettest` and segmented TCP streams |
 | [`test/raft/`](./test/raft) | 5-node `hashicorp/raft` linearizability testing under 6 network fault shapes checked with Porcupine |
 

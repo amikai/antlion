@@ -932,9 +932,9 @@ func TestWrapConnFaultAttributionSkipsWiretestSubpackages(t *testing.T) {
 			_ = c1.Close()
 			_ = c2.Close()
 		})
-		fc := wiretest.WrapConn(c1, wiretest.StreamFault{})
-		ec := x.WrapConn(fc, "out", explore.WithWriteFaults(explore.TransferReset()))
-		if _, wErr := ec.Write([]byte("HELLO")); wErr != nil {
+		ec := x.WrapConn(c1, "out", explore.WithWriteFaults(explore.TransferReset()))
+		fc := wiretest.WrapConn(ec, wiretest.StreamFault{MaxSegment: 4})
+		if _, wErr := fc.Write([]byte("HELLO")); wErr != nil {
 			x.Fatalf("write failed: %v", wErr)
 		}
 	}, explore.WithReplay(explore.MustPlan(explore.Step{Site: "out", At: 1, Action: "reset"})))

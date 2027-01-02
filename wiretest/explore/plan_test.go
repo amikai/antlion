@@ -206,9 +206,14 @@ func TestTypedStepBuildersAndNormalization(t *testing.T) {
 
 	mustPanic(t, "PacketStep empty from", func() { explore.PacketStep("", "10.0.1.1:53", 1, explore.PacketDrop()) })
 	mustPanic(t, "PacketStep empty to", func() { explore.PacketStep("10.0.0.10", "", 1, explore.PacketDrop()) })
+	mustPanic(t, "PacketStep invalid from prefix", func() { explore.PacketStep("udp:10.0.0.10", "10.0.1.1:53", 1, explore.PacketDrop()) })
+	mustPanic(t, "PacketStep invalid to", func() { explore.PacketStep("10.0.0.10", "not-an-ip", 1, explore.PacketDrop()) })
+	mustPanic(t, "PacketStep bracketed IPv4", func() { explore.PacketStep("[10.0.0.10]", "10.0.1.1:53", 1, explore.PacketDrop()) })
 	mustPanic(t, "PacketStep zero fault", func() { explore.PacketStep("10.0.0.10", "10.0.1.1:53", 1, explore.PacketFault{}) })
 	mustPanic(t, "AcceptStep empty client", func() { explore.AcceptStep("", "10.0.1.1:80", 1, explore.AcceptReset()) })
 	mustPanic(t, "AcceptStep empty server", func() { explore.AcceptStep("10.0.0.10", "", 1, explore.AcceptReset()) })
+	mustPanic(t, "AcceptStep invalid client prefix", func() { explore.AcceptStep("tcp:10.0.0.10", "10.0.1.1:830", 1, explore.AcceptReset()) })
+	mustPanic(t, "AcceptStep portless server", func() { explore.AcceptStep("10.0.0.10", "10.0.1.1", 1, explore.AcceptReset()) })
 	mustPanic(t, "AcceptStep zero fault", func() { explore.AcceptStep("10.0.0.10", "10.0.1.1:80", 1, explore.AcceptFault{}) })
 	mustPanic(t, "DialStep empty site", func() { explore.DialStep("", 1, explore.DialRefused()) })
 	mustPanic(t, "DialStep zero fault", func() { explore.DialStep("d", 1, explore.DialFault{}) })
@@ -222,6 +227,7 @@ func TestTypedStepBuildersAndNormalization(t *testing.T) {
 	mustPanic(t, "ReadStep zero fault", func() { explore.ReadStep("s", 1, explore.TransferFault{}) })
 	mustPanic(t, "OpStep empty site", func() { explore.OpStep("", 1, explore.OpFailBefore) })
 	mustPanic(t, "OpStep OpPass", func() { explore.OpStep("op", 1, explore.OpPass) })
+	mustPanic(t, "OpStep reserved pass", func() { explore.OpStep("op", 1, explore.OpAction("pass")) })
 }
 
 func TestTypedStepBuildersReplayAgainstLiveHooks(t *testing.T) {

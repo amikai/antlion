@@ -176,14 +176,6 @@ func (x *T) point(site, skipPkg string, actions ...string) string {
 	return act
 }
 
-func (x *T) evalPointMaybeDeferred(
-	site string,
-	actions []string,
-	shouldDefer func(action string) bool,
-) (string, func(applied bool)) {
-	return x.evalPoint(site, "", actions, shouldDefer)
-}
-
 func (x *T) evalPoint(
 	site string,
 	skipPkg string,
