@@ -93,6 +93,37 @@ func (n *Net) isRefusedLocked(cliHost, srvHost hostID, cliAP, srvAP netip.AddrPo
 		matchesAddrSet(n.refused, srvAP, n.isDualStackAddrLocked(srvHost, srvAP))
 }
 
+func (n *Net) isPendingDialPartLocked(pd *pendingTCPDial) bool {
+	if n.isBlockedByPartOrPauseLocked(pd.cliHost, pd.srvHost, pd.cliAP, pd.srvAP) ||
+		n.isBlockedByPartOrPauseLocked(pd.srvHost, pd.cliHost, pd.srvAP, pd.cliAP) {
+		return true
+	}
+	if pd.srvDualStack && pd.srvAP.Addr().Is4() {
+		return n.isPartitionedDualLocked(pd.cliAP, pd.srvAP, false, true) ||
+			n.isPartitionedDualLocked(pd.srvAP, pd.cliAP, true, false)
+	}
+	return false
+}
+
+func (n *Net) isPendingDialHeldLocked(pd *pendingTCPDial) bool {
+	if n.isHeldLocked(pd.cliHost, pd.srvHost, pd.cliAP, pd.srvAP) ||
+		n.isHeldLocked(pd.srvHost, pd.cliHost, pd.srvAP, pd.cliAP) {
+		return true
+	}
+	if pd.srvDualStack && pd.srvAP.Addr().Is4() {
+		return n.isHeldDualLocked(pd.cliAP, pd.srvAP, false, true) ||
+			n.isHeldDualLocked(pd.srvAP, pd.cliAP, true, false)
+	}
+	return false
+}
+
+func (n *Net) isPendingDialRefusedLocked(pd *pendingTCPDial) bool {
+	if n.isRefusedLocked(pd.cliHost, pd.srvHost, pd.cliAP, pd.srvAP) {
+		return true
+	}
+	return pd.srvDualStack && pd.srvAP.Addr().Is4() && matchesAddrSet(n.refused, pd.srvAP, true)
+}
+
 func (n *Net) setHostPaused(hid hostID, paused bool) {
 	n.mu.Lock()
 	if n.closed {
@@ -388,7 +419,7 @@ func (n *Net) Release(from, to net.Addr) int {
 		return 0
 	}
 	for lk := range n.holds {
-		if sel.covers(lk) {
+		if n.linkCoversDualLocked(sel, lk) {
 			delete(n.holds, lk)
 		}
 	}
@@ -460,16 +491,19 @@ func (n *Net) Heal(addrs ...net.Addr) {
 		return
 	}
 	for lk := range n.partitions {
+		fromDual := n.isDualStackRuleAddrLocked(lk.from)
+		toDual := n.isDualStackRuleAddrLocked(lk.to)
 		for _, sel := range sels {
-			if selectorCovers(sel, lk.from) || selectorCovers(sel, lk.to) {
+			if selectorCoversDual(sel, lk.from, fromDual) || selectorCoversDual(sel, lk.to, toDual) {
 				delete(n.partitions, lk)
 				break
 			}
 		}
 	}
 	for iso := range n.isolated {
+		isoDual := n.isDualStackRuleAddrLocked(iso)
 		for _, sel := range sels {
-			if selectorCovers(sel, iso) {
+			if selectorCoversDual(sel, iso, isoDual) {
 				delete(n.isolated, iso)
 				break
 			}
@@ -544,7 +578,7 @@ func (n *Net) AllowDials(addrs ...net.Addr) {
 	sels := mustAddrSelectors("AllowDials", addrs)
 	n.mu.Lock()
 	for ap := range n.refused {
-		if matchesAnySelector(sels, ap) {
+		if matchesAnySelectorDual(sels, ap, n.isDualStackRuleAddrLocked(ap)) {
 			delete(n.refused, ap)
 		}
 	}
@@ -634,21 +668,32 @@ func (n *Net) cutConnections(method string, reset bool, addrs ...net.Addr) int {
 
 	for _, t := range targets {
 		if reset {
+			var fired bool
 			if t.closeSrv {
-				_ = t.srv.Reset()
+				f, _ := t.srv.resetWithFired()
+				fired = fired || f
 			}
 			if t.closeCli {
-				_ = t.cli.Reset()
+				f, _ := t.cli.resetWithFired()
+				fired = fired || f
 			}
 			if t.abortSrv {
 				_ = t.srv.abortLocal(syscall.ECONNRESET)
 				t.srv.gate.NotifyDeadline(true)
 				t.srv.gate.NotifyDeadline(false)
+				if !fired {
+					t.srv.fireResetHook()
+					fired = true
+				}
 			}
 			if t.abortCli {
 				_ = t.cli.abortLocal(syscall.ECONNRESET)
 				t.cli.gate.NotifyDeadline(true)
 				t.cli.gate.NotifyDeadline(false)
+				if !fired {
+					t.cli.fireResetHook()
+					fired = true
+				}
 			}
 		} else {
 			if t.closeSrv {
@@ -786,8 +831,8 @@ func (n *Net) syncPendingDialsLocked() {
 		if pd.ended() {
 			continue
 		}
-		part := n.isBlockedByPartOrPauseLocked(pd.cliHost, pd.srvHost, pd.cliAP, pd.srvAP) || n.isBlockedByPartOrPauseLocked(pd.srvHost, pd.cliHost, pd.srvAP, pd.cliAP)
-		held := !part && (n.isHeldLocked(pd.cliHost, pd.srvHost, pd.cliAP, pd.srvAP) || n.isHeldLocked(pd.srvHost, pd.cliHost, pd.srvAP, pd.cliAP))
+		part := n.isPendingDialPartLocked(pd)
+		held := !part && n.isPendingDialHeldLocked(pd)
 		wasBlocked := pd.blocked
 		pd.blocked = part || held
 		if pd.blocked {
@@ -801,7 +846,7 @@ func (n *Net) syncPendingDialsLocked() {
 
 func (n *Net) refusePendingDialsLocked() {
 	match := func(pd *pendingTCPDial) bool {
-		return n.isRefusedLocked(pd.cliHost, pd.srvHost, pd.cliAP, pd.srvAP)
+		return n.isPendingDialRefusedLocked(pd)
 	}
 	n.blockedDials.refuseLocked(match)
 }

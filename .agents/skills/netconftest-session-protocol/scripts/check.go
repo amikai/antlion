@@ -772,7 +772,7 @@ func checkRollbackHelper(server *ast.File) (restores, preservesCandidate bool) {
 	}
 	cleared, restored, touchesCandidate := false, false, false
 	for _, stmt := range rollback {
-		if stmtMutatesField(stmt, "candidate") || stmtCallsMethod(stmt, "setConfigLocked") || stmtCallsMethod(stmt, "unlockLocked") {
+		if stmtMutatesField(stmt, "candidate") || stmtCallsMethod(stmt, "setConfigLocked") || stmtCallsMethod(stmt, "clearCandidateLocked") || stmtCallsMethod(stmt, "unlockLocked") {
 			touchesCandidate = true
 		}
 		switch syntax(stmt) {
@@ -881,19 +881,28 @@ func datastoreWritersGuardTargets(stmts []ast.Stmt) bool {
 				return true
 			}
 			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || sel.Sel.Name != "setConfigLocked" {
+			if !ok {
 				return true
 			}
-			if len(call.Args) != 2 {
-				invalidWrite = true
-				return false
+			switch sel.Sel.Name {
+			case "setConfigLocked":
+				if len(call.Args) != 2 {
+					invalidWrite = true
+					return false
+				}
+				argID, ok := call.Args[0].(*ast.Ident)
+				if !ok || !guardedTargets[argID.Name] {
+					invalidWrite = true
+					return false
+				}
+				sawWrite = true
+			case "clearCandidateLocked":
+				if len(call.Args) != 0 || len(guardedTargets) == 0 {
+					invalidWrite = true
+					return false
+				}
+				sawWrite = true
 			}
-			argID, ok := call.Args[0].(*ast.Ident)
-			if !ok || !guardedTargets[argID.Name] {
-				invalidWrite = true
-				return false
-			}
-			sawWrite = true
 			return true
 		})
 		if invalidWrite {
@@ -939,7 +948,7 @@ func discardChangesChecksCandidateLock(stmts []ast.Stmt) bool {
 		if stmtMutatesField(stmt, "running") || stmtMutatesField(stmt, "startup") || stmtCallsMethod(stmt, "setConfigLocked") {
 			return false
 		}
-		if stmtMutatesField(stmt, "candidate") {
+		if stmtMutatesField(stmt, "candidate") || stmtCallsMethod(stmt, "clearCandidateLocked") {
 			if !checkedCandidate {
 				return false
 			}

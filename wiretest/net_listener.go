@@ -66,6 +66,7 @@ func (n *Net) listenOnHost(explicit hostID, network, address string) (*StreamLis
 	for _, pd := range n.blockedDials {
 		if pd.ln == nil && !pd.handshaking && pd.srvHost == hid && n.matchesListenerAddrLocked(ln, pd.srvAP) {
 			pd.ln = ln
+			pd.srvDualStack = isDualStackListener(ln)
 		}
 	}
 	return ln, nil

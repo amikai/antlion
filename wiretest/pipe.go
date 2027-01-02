@@ -691,18 +691,28 @@ func (c *StreamConn) CloseWrite() error {
 
 // Reset aborts both directions with syscall.ECONNRESET.
 func (c *StreamConn) Reset() error {
+	_, err := c.resetWithFired()
+	return err
+}
+
+func (c *StreamConn) resetWithFired() (bool, error) {
 	wasOpen := c.end.Snapshot().State == core.LifeOpen
 	err := c.end.AbortPeer(syscall.ECONNRESET, false)
 	c.gate.MarkClosed()
 	if wasOpen && err == nil {
-		c.ctrlMu.Lock()
-		fn := c.onReset
-		c.ctrlMu.Unlock()
-		if fn != nil {
-			fn()
-		}
+		c.fireResetHook()
+		return true, nil
 	}
-	return err
+	return false, err
+}
+
+func (c *StreamConn) fireResetHook() {
+	c.ctrlMu.Lock()
+	fn := c.onReset
+	c.ctrlMu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 func (c *StreamConn) disconnect(useReset, afterInflight bool) error {

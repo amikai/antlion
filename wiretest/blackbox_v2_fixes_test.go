@@ -2,6 +2,7 @@ package wiretest_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -822,6 +823,204 @@ func TestBlackboxV2FaultConnNetConnUnwrap(t *testing.T) {
 		gotNested, ok := vnet.ConnInfo(nested)
 		if !ok || gotNested.Seq != want.Seq {
 			t.Fatalf("ConnInfo(nested WrapConn(cli)) = (%+v, %v), want Seq=%d", gotNested, ok, want.Seq)
+		}
+	})
+}
+
+func TestBlackboxV2ExplicitHostUDPReplyWithEphemeralSocket(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		vnet := wiretest.NewNet(901)
+		defer vnet.Close()
+
+		hSrv := vnet.NewHost("10.0.0.1")
+		srv := hSrv.MustListenPacket("udp", "10.0.0.1:5353")
+		defer srv.Close()
+
+		// Explicit host also binds an ephemeral :0 UDP socket (gets port 49152).
+		up := hSrv.MustListenPacket("udp", ":0")
+		defer up.Close()
+
+		// Default-host client also gets ephemeral port 49152 (127.0.0.1:49152).
+		cli := vnet.MustListenPacket("udp", ":0")
+		defer cli.Close()
+
+		if _, err := cli.WriteTo([]byte("query"), srv.LocalAddr()); err != nil {
+			t.Fatalf("cli.WriteTo: %v", err)
+		}
+		buf := make([]byte, 64)
+		n, raddr, err := srv.ReadFrom(buf)
+		if err != nil || string(buf[:n]) != "query" {
+			t.Fatalf("srv.ReadFrom = (%q, %v), want query", buf[:n], err)
+		}
+		if _, err := srv.WriteTo([]byte("answer"), raddr); err != nil {
+			t.Fatalf("srv.WriteTo: %v", err)
+		}
+
+		// Reply must reach default-host cli, not hSrv's own ephemeral socket up.
+		if _, _, ok := up.TryReadFrom(buf); ok {
+			t.Fatal("explicit-host ephemeral socket hijacked reply meant for default-host client")
+		}
+		n, _, ok := cli.TryReadFrom(buf)
+		if !ok || string(buf[:n]) != "answer" {
+			t.Fatalf("cli.TryReadFrom = (%q, %v), want answer", buf[:n], ok)
+		}
+
+		// After closing up, a same-host loopback client on hSrv with the same port reclaims loopbackPeers.
+		_ = up.Close()
+		localCli := hSrv.MustListenPacket("udp", raddr.String())
+		defer localCli.Close()
+		if _, err := localCli.WriteTo([]byte("local-q"), srv.LocalAddr()); err != nil {
+			t.Fatalf("localCli.WriteTo: %v", err)
+		}
+		n, raddr2, err := srv.ReadFrom(buf)
+		if err != nil || string(buf[:n]) != "local-q" {
+			t.Fatalf("srv.ReadFrom local = (%q, %v), want local-q", buf[:n], err)
+		}
+		if _, err := srv.WriteTo([]byte("local-a"), raddr2); err != nil {
+			t.Fatalf("srv.WriteTo local: %v", err)
+		}
+		n, _, ok = localCli.TryReadFrom(buf)
+		if !ok || string(buf[:n]) != "local-a" {
+			t.Fatalf("localCli.TryReadFrom = (%q, %v), want local-a", buf[:n], ok)
+		}
+		if _, _, ok := cli.TryReadFrom(buf); ok {
+			t.Fatal("default-host cli unexpectedly received reply meant for same-host loopback client")
+		}
+	})
+}
+
+func TestBlackboxV2BlockedIPv4DialStaysBlockedAfterDualStackListenerClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		vnet := wiretest.NewNet(902)
+		defer vnet.Close()
+
+		srvHost := vnet.NewHost("10.0.0.1", "fd00::1")
+		cliHost := vnet.NewHost("10.0.0.2")
+		ln := srvHost.MustListen("tcp", ":8080")
+
+		vnet.Isolate(ln.Addr())
+
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		defer cancel()
+		errCh := make(chan error, 1)
+		go func() {
+			c, err := cliHost.DialContext(ctx, "tcp", "10.0.0.1:8080")
+			if c != nil {
+				_ = c.Close()
+			}
+			errCh <- err
+		}()
+		synctest.Wait()
+
+		// Close dual-stack listener while IPv4 dial is blocked by Isolate([::]:8080).
+		_ = ln.Close()
+		// Trigger syncPendingDialsLocked via an unrelated rule update.
+		vnet.Hold(&net.TCPAddr{IP: net.ParseIP("10.0.9.1"), Port: 1}, &net.TCPAddr{IP: net.ParseIP("10.0.9.2"), Port: 2})
+		vnet.Release(&net.TCPAddr{IP: net.ParseIP("10.0.9.1"), Port: 1}, &net.TCPAddr{IP: net.ParseIP("10.0.9.2"), Port: 2})
+		synctest.Wait()
+
+		select {
+		case err := <-errCh:
+			t.Fatalf("blocked IPv4 dial escaped Isolate([::]:8080) after ln.Close: %v", err)
+		default:
+		}
+
+		// Healing [::]:8080 unblocks the detached dial, which now fails with ECONNREFUSED.
+		vnet.Rejoin(ln.Addr())
+		err := <-errCh
+		if !errors.Is(err, syscall.ECONNREFUSED) {
+			t.Fatalf("dial error after Rejoin = %v, want ECONNREFUSED", err)
+		}
+	})
+}
+
+func TestBlackboxV2DualStackRuleRemovalSymmetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		vnet := wiretest.NewNet(903)
+		defer vnet.Close()
+
+		srvHost := vnet.NewHost("10.0.0.1", "fd00::1")
+		cliHost := vnet.NewHost("10.0.0.2")
+
+		// 1. UDP Hold on IPv4 addr released via dual-stack endpoint LocalAddr ([::]:9000).
+		ep := srvHost.MustListenPacket("udp", ":9000")
+		defer ep.Close()
+		cliUDP := cliHost.MustListenPacket("udp", "10.0.0.2:0")
+		defer cliUDP.Close()
+
+		ipv4Dst := &net.UDPAddr{IP: net.ParseIP("10.0.0.1"), Port: 9000}
+		vnet.Hold(cliUDP.LocalAddr(), ipv4Dst)
+		if _, err := cliUDP.WriteTo([]byte("held"), ipv4Dst); err != nil {
+			t.Fatalf("cliUDP.WriteTo: %v", err)
+		}
+		if got := vnet.HeldPackets(); got != 1 {
+			t.Fatalf("HeldPackets = %d, want 1", got)
+		}
+		if n := vnet.Release(cliUDP.LocalAddr(), ep.LocalAddr()); n != 1 {
+			t.Fatalf("Release(cli, [::]:9000) = %d, want 1", n)
+		}
+		buf := make([]byte, 32)
+		if n, _, ok := ep.TryReadFrom(buf); !ok || string(buf[:n]) != "held" {
+			t.Fatalf("ep.TryReadFrom after dual-stack Release = (%q, %v), want held", buf[:n], ok)
+		}
+
+		// 2. TCP Isolate/SetPartition/RefuseDials on IPv4 addr cleared via Heal/AllowDials([::]:8080).
+		ln := srvHost.MustListen("tcp", ":8080")
+		defer ln.Close()
+		ipv4TCP := &net.TCPAddr{IP: net.ParseIP("10.0.0.1"), Port: 8080}
+
+		vnet.RefuseDials(ipv4TCP)
+		vnet.AllowDials(ln.Addr())
+		vnet.Isolate(ipv4TCP)
+		vnet.SetPartition(cliHost.Addr(), ipv4TCP, true)
+		vnet.Heal(ln.Addr())
+
+		srvCh := make(chan net.Conn, 1)
+		go func() {
+			c, err := ln.Accept()
+			if err == nil {
+				srvCh <- c
+			}
+		}()
+		cli, err := cliHost.Dial("tcp", "10.0.0.1:8080")
+		if err != nil {
+			t.Fatalf("IPv4 dial after AllowDials/Heal([::]:8080) failed: %v", err)
+		}
+		srv := <-srvCh
+		_ = cli.Close()
+		_ = srv.Close()
+	})
+}
+
+func TestBlackboxV2CloseWaitResetConnectionsEmitsTraceConnReset(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		vnet := wiretest.NewNet(904)
+		defer vnet.Close()
+
+		tb := wiretest.NewTraceBuffer(64)
+		vnet.AddObserver(tb)
+
+		ln := vnet.MustListen("tcp", "10.0.1.1:8080")
+		srv, cli := acceptDialPair(t, vnet, ln, "10.0.0.1:41001", "10.0.1.1:8080")
+		defer srv.Close()
+
+		// Enter CLOSE_WAIT by closing only cli.
+		if err := cli.Close(); err != nil {
+			t.Fatalf("cli.Close: %v", err)
+		}
+
+		if got := vnet.ResetConnections(cli.LocalAddr()); got != 1 {
+			t.Fatalf("ResetConnections(cli) in CLOSE_WAIT = %d, want 1", got)
+		}
+
+		var resets int
+		for _, ev := range tb.Events() {
+			if ev.Kind == wiretest.TraceConnReset {
+				resets++
+			}
+		}
+		if resets != 1 {
+			t.Fatalf("TraceConnReset count for CLOSE_WAIT ResetConnections = %d, want 1", resets)
 		}
 	})
 }

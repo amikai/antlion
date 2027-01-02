@@ -625,6 +625,42 @@ func TestWatchdogSlowAndStuckOnStallCallbacks(t *testing.T) {
 		}
 	})
 
+	t.Run("on_stall_finishes_at_grace_boundary_while_still_stalled", func(t *testing.T) {
+		iterUnblock := make(chan struct{})
+		var closeOnce sync.Once
+		release := func() { closeOnce.Do(func() { close(iterUnblock) }) }
+		defer release()
+
+		resCh := make(chan error, 1)
+		go func() {
+			_, err := explore.Check(t, func(x *explore.T) {
+				x.OnStall(func() {
+					// Finish right around the 350ms minimum grace boundary
+					// without unblocking the stalled scenario.
+					time.Sleep(350 * time.Millisecond)
+				})
+				<-iterUnblock
+			},
+				explore.WithMaxFaults(0),
+				explore.WithStallTimeout(25*time.Millisecond),
+			)
+			resCh <- err
+		}()
+
+		select {
+		case err := <-resCh:
+			release()
+			var expErr *explore.Error
+			if !errors.As(err, &expErr) || len(expErr.Failures) != 1 || expErr.Failures[0].Kind != explore.FailureStall {
+				t.Fatalf("err = %v, want 1 FailureStall", err)
+			}
+		case <-time.After(2 * time.Second):
+			release()
+			<-resCh
+			t.Fatal("Check hung permanently after graceTimer fired alongside OnStall completion")
+		}
+	})
+
 	if leaked := leaktest.Check(base); leaked != "" {
 		t.Fatalf("leaked goroutines after slow/stuck OnStall tests:\n%s", leaked)
 	}

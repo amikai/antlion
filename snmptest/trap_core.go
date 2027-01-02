@@ -3,6 +3,7 @@ package snmptest
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"net/netip"
 	"time"
 )
@@ -204,7 +205,7 @@ func (s trapSnapshot) inTimeWindow(h *V3Header, pduType PDUType) bool {
 	// checking the receiver's clock, but always enforce timeliness for
 	// InformRequest.
 	if pduType == PDUTrapV2 && h.Flags&v3FlagReportable == 0 {
-		return true
+		return s.engine.boots != math.MaxInt32 && h.EngineBoots != math.MaxInt32
 	}
 	return s.engine.accepts(h)
 }

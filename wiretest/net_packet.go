@@ -137,11 +137,15 @@ func (n *Net) deliverLocked(now time.Time, pkt routedPacket) {
 	if ep.connected && ep.remoteAP != pkt.from {
 		return
 	}
-	if pkt.fromHost != pkt.toHost && pkt.from.Addr().IsLoopback() {
-		if ep.loopbackPeers == nil {
-			ep.loopbackPeers = make(map[netip.AddrPort]hostID)
+	if pkt.from.Addr().IsLoopback() {
+		if pkt.fromHost != pkt.toHost {
+			if ep.loopbackPeers == nil {
+				ep.loopbackPeers = make(map[netip.AddrPort]hostID)
+			}
+			ep.loopbackPeers[pkt.from] = pkt.fromHost
+		} else if ep.loopbackPeers != nil {
+			ep.loopbackPeers[pkt.from] = pkt.fromHost
 		}
-		ep.loopbackPeers[pkt.from] = pkt.fromHost
 	}
 	if !pkt.isDup {
 		prevMax := n.maxDeliv[pkt.link]
@@ -227,12 +231,12 @@ func (n *Net) resolveUDPDstHostLocked(srcEP *PacketEndpoint, dstAP netip.AddrPor
 	dstIP := dstAP.Addr().WithZone("").Unmap()
 	if dstIP.IsLoopback() {
 		if hs := n.hosts[srcEP.host]; hs != nil && hs.explicit {
-			if n.lookupUDPEndpointLocked(srcEP.host, dstAP) != nil {
-				return srcEP.host
-			}
 			if !srcEP.ap.Addr().IsLoopback() {
 				if peerHost, ok := srcEP.loopbackPeers[dstAP]; ok && n.lookupUDPEndpointLocked(peerHost, dstAP) != nil {
 					return peerHost
+				}
+				if n.udpEndpoints[hostAddrPort{host: srcEP.host, ap: dstAP}] != nil {
+					return srcEP.host
 				}
 				if ep := n.lookupUDPEndpointLocked(defaultHostID, dstAP); ep != nil && ep.connected &&
 					n.resolveDstHostLocked(defaultHostID, ep.remoteAP) == srcEP.host &&

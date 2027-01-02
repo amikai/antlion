@@ -585,10 +585,12 @@ func executeIteration(
 			grace := min(max(cfg.stallTimeout, 350*time.Millisecond), 5*time.Second)
 			graceTimer := time.NewTimer(grace)
 			cbClosed := false
+			graceExpired := false
 			select {
 			case <-cbDone:
 				cbClosed = true
 			case <-graceTimer.C:
+				graceExpired = true
 			}
 			if !cbClosed {
 				select {
@@ -597,7 +599,7 @@ func executeIteration(
 				default:
 				}
 			}
-			if !doneClosed && cbClosed {
+			if !doneClosed && cbClosed && !graceExpired {
 				select {
 				case <-doneCh:
 					doneClosed = true

@@ -23,6 +23,7 @@ type pendingTCPDial struct {
 	srvHost       hostID
 	cliAP         netip.AddrPort
 	srvAP         netip.AddrPort
+	srvDualStack  bool
 	ctxDone       <-chan struct{}
 	blockedDone   <-chan struct{}
 	ln            *StreamListener
@@ -448,14 +449,15 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 	s2cCfg := n.effectiveStreamCfgForListenerLocked(ln, dstAP, srcAP, lnDual, false)
 
 	pd := &pendingTCPDial{
-		cliHost:     cliHost,
-		srvHost:     dstHost,
-		cliAP:       srcAP,
-		srvAP:       dstAP,
-		ctxDone:     ctxDone,
-		blockedDone: blockedDone,
-		ln:          ln,
-		blockWake:   make(chan struct{}),
+		cliHost:      cliHost,
+		srvHost:      dstHost,
+		cliAP:        srcAP,
+		srvAP:        dstAP,
+		srvDualStack: lnDual,
+		ctxDone:      ctxDone,
+		blockedDone:  blockedDone,
+		ln:           ln,
+		blockWake:    make(chan struct{}),
 	}
 
 	failDial := func(fctx context.Context, err error) (net.Conn, error) {
@@ -481,8 +483,8 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 		if n.closed {
 			return failDial(ctx, net.ErrClosed)
 		}
-		part := n.isBlockedByPartOrPauseLocked(cliHost, dstHost, srcAP, dstAP) || n.isBlockedByPartOrPauseLocked(dstHost, cliHost, dstAP, srcAP)
-		held := !part && (n.isHeldLocked(cliHost, dstHost, srcAP, dstAP) || n.isHeldLocked(dstHost, cliHost, dstAP, srcAP))
+		part := n.isPendingDialPartLocked(pd)
+		held := !part && n.isPendingDialHeldLocked(pd)
 		if !part && !held {
 			pd.blocked = false
 			if chanClosed(ctxDone) {
@@ -529,11 +531,14 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 	if n.hostCrashGenLocked(cliHost) != cliCrashGen {
 		return failDial(ctx, syscall.ECONNRESET)
 	}
-	if n.isRefusedLocked(cliHost, dstHost, srcAP, dstAP) {
+	if n.isPendingDialRefusedLocked(pd) {
 		return failDial(ctx, syscall.ECONNREFUSED)
 	}
 	if pd.ln == nil {
 		pd.ln = n.lookupTCPListenerLocked(dstHost, dstAP)
+		if pd.ln != nil {
+			pd.srvDualStack = isDualStackListener(pd.ln)
+		}
 	}
 	if pd.ln == nil || pd.ln.closed {
 		return failDial(ctx, syscall.ECONNREFUSED)
@@ -572,7 +577,7 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 	if n.hostCrashGenLocked(cliHost) != cliCrashGen {
 		return failDial(ctx, syscall.ECONNRESET)
 	}
-	if n.isRefusedLocked(cliHost, dstHost, srcAP, dstAP) || pd.ln == nil || pd.ln.closed {
+	if n.isPendingDialRefusedLocked(pd) || pd.ln == nil || pd.ln.closed {
 		return failDial(ctx, syscall.ECONNREFUSED)
 	}
 	ln = pd.ln
@@ -761,15 +766,15 @@ func (n *Net) waitHandshakeDelayLocked(pd *pendingTCPDial, delay time.Duration) 
 			if n.closed {
 				return false, false, false, net.ErrClosed
 			}
-			if n.isRefusedLocked(pd.cliHost, pd.srvHost, pd.cliAP, pd.srvAP) || pd.ln == nil || pd.ln.closed {
+			if n.isPendingDialRefusedLocked(pd) || pd.ln == nil || pd.ln.closed {
 				return false, false, false, syscall.ECONNREFUSED
 			}
 			if chanClosed(pd.ctxDone) {
 				return false, true, false, nil
 			}
 		}
-		part := n.isBlockedByPartOrPauseLocked(pd.cliHost, pd.srvHost, pd.cliAP, pd.srvAP) || n.isBlockedByPartOrPauseLocked(pd.srvHost, pd.cliHost, pd.srvAP, pd.cliAP)
-		held := !part && (n.isHeldLocked(pd.cliHost, pd.srvHost, pd.cliAP, pd.srvAP) || n.isHeldLocked(pd.srvHost, pd.cliHost, pd.srvAP, pd.cliAP))
+		part := n.isPendingDialPartLocked(pd)
+		held := !part && n.isPendingDialHeldLocked(pd)
 		if part || held {
 			pd.blocked = true
 			pd.blockedByPart = part
@@ -784,7 +789,7 @@ func (n *Net) waitHandshakeDelayLocked(pd *pendingTCPDial, delay time.Duration) 
 			if n.closed {
 				return false, false, false, net.ErrClosed
 			}
-			if n.isRefusedLocked(pd.cliHost, pd.srvHost, pd.cliAP, pd.srvAP) || pd.ln == nil || pd.ln.closed {
+			if n.isPendingDialRefusedLocked(pd) || pd.ln == nil || pd.ln.closed {
 				return false, false, false, syscall.ECONNREFUSED
 			}
 			if chanClosed(pd.ctxDone) {

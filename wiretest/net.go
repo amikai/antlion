@@ -188,7 +188,8 @@ func (st *activeStream) isTerminatedLocked() bool {
 	if cliSnap.State == core.LifeDisconnected || srvSnap.State == core.LifeDisconnected {
 		return true
 	}
-	return cliSnap.State != core.LifeOpen && srvSnap.State != core.LifeOpen
+	return (st.cliCloseClaimed || cliSnap.State != core.LifeOpen) &&
+		(st.srvCloseClaimed || srvSnap.State != core.LifeOpen)
 }
 
 type hostPortKey struct {
@@ -895,6 +896,61 @@ func (n *Net) isDualStackAddrLocked(hid hostID, ap netip.AddrPort) bool {
 		return true
 	}
 	return false
+}
+
+func (n *Net) isDualStackRuleAddrLocked(ap netip.AddrPort) bool {
+	if !ap.Addr().Is4() || ap.Port() == 0 {
+		return false
+	}
+	if ap.Addr().IsUnspecified() || ap.Addr().IsLoopback() {
+		for _, ln := range valuesByAddr(n.tcpListeners) {
+			if ln.ap.Port() == ap.Port() && !ln.v6Only && ln.ap.Addr() == netip.IPv6Unspecified() {
+				return true
+			}
+		}
+		for _, ep := range valuesByAddr(n.udpEndpoints) {
+			if ep.ap.Port() == ap.Port() && !ep.v6Only && ep.ap.Addr() == netip.IPv6Unspecified() {
+				return true
+			}
+		}
+		for _, st := range n.sortedStreamsLocked() {
+			if st.srvDualStack && st.srvAP.Port() == ap.Port() {
+				return true
+			}
+		}
+		for _, pd := range n.blockedDials {
+			if pd.srvDualStack && pd.srvAP.Port() == ap.Port() {
+				return true
+			}
+		}
+		return false
+	}
+	hid, ok := n.ipToHost[ap.Addr()]
+	if !ok {
+		hid = defaultHostID
+	}
+	if n.isDualStackAddrLocked(hid, ap) {
+		return true
+	}
+	for _, st := range n.sortedStreamsLocked() {
+		if st.srvDualStack && st.srvHost == hid && st.srvAP == ap {
+			return true
+		}
+	}
+	for _, pd := range n.blockedDials {
+		if pd.srvDualStack && pd.srvHost == hid && pd.srvAP == ap {
+			return true
+		}
+	}
+	return false
+}
+
+func (n *Net) linkCoversDualLocked(sel, target linkKey) bool {
+	if sel.covers(target) {
+		return true
+	}
+	return selectorCoversDual(sel.from, target.from, n.isDualStackRuleAddrLocked(target.from)) &&
+		selectorCoversDual(sel.to, target.to, n.isDualStackRuleAddrLocked(target.to))
 }
 
 func isDualStackListener(ln *StreamListener) bool {
