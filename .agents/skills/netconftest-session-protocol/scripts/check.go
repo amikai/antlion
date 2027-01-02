@@ -870,16 +870,71 @@ func writableLockedChecksForeignLock(file *ast.File) bool {
 }
 
 func datastoreWritersGuardTargets(stmts []ast.Stmt) bool {
+	reserved := map[string]bool{
+		"se":        true,
+		"Candidate": true,
+		"Running":   true,
+		"Startup":   true,
+		"nil":       true,
+	}
+	isForbiddenIdent := func(expr ast.Expr) bool {
+		id, ok := unwrapParens(expr).(*ast.Ident)
+		return ok && reserved[id.Name]
+	}
+
+	for _, stmt := range stmts {
+		forbidden := false
+		ast.Inspect(stmt, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.FuncLit, *ast.GoStmt, *ast.DeferStmt, *ast.BranchStmt, *ast.LabeledStmt,
+				*ast.ForStmt, *ast.RangeStmt, *ast.SelectStmt, *ast.TypeSwitchStmt:
+				forbidden = true
+				return false
+			case *ast.UnaryExpr:
+				if node.Op == token.AND {
+					if _, ok := unwrapParens(node.X).(*ast.Ident); ok {
+						forbidden = true
+						return false
+					}
+				}
+			case *ast.AssignStmt:
+				for _, lhs := range node.Lhs {
+					u := unwrapParens(lhs)
+					if _, ok := u.(*ast.StarExpr); ok || isForbiddenIdent(u) {
+						forbidden = true
+						return false
+					}
+				}
+			case *ast.ValueSpec:
+				for _, id := range node.Names {
+					if reserved[id.Name] {
+						forbidden = true
+						return false
+					}
+				}
+			}
+			return true
+		})
+		if forbidden {
+			return false
+		}
+		for _, field := range []string{"running", "candidate", "startup"} {
+			if stmtMutatesField(stmt, field) {
+				return false
+			}
+		}
+	}
+
 	sawWrite := false
-	var checkCalls func(node ast.Node, guardedTargets map[string]bool, candidateGuardVar string) bool
-	checkCalls = func(node ast.Node, guardedTargets map[string]bool, candidateGuardVar string) bool {
+	validatedSelectors := map[*ast.SelectorExpr]bool{}
+	checkCalls := func(node ast.Node, guardedTargets map[string]bool, candidateGuardVar string) bool {
 		valid := true
 		ast.Inspect(node, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
 				return true
 			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
+			sel, ok := unwrapParens(call.Fun).(*ast.SelectorExpr)
 			if !ok {
 				return true
 			}
@@ -889,17 +944,19 @@ func datastoreWritersGuardTargets(stmts []ast.Stmt) bool {
 					valid = false
 					return false
 				}
-				argID, ok := call.Args[0].(*ast.Ident)
+				argID, ok := unwrapParens(call.Args[0]).(*ast.Ident)
 				if !ok || !guardedTargets[argID.Name] {
 					valid = false
 					return false
 				}
+				validatedSelectors[sel] = true
 				sawWrite = true
 			case "clearCandidateLocked":
 				if len(call.Args) != 0 || candidateGuardVar == "" || !guardedTargets[candidateGuardVar] {
 					valid = false
 					return false
 				}
+				validatedSelectors[sel] = true
 				sawWrite = true
 			}
 			return true
@@ -907,17 +964,23 @@ func datastoreWritersGuardTargets(stmts []ast.Stmt) bool {
 		return valid
 	}
 	invalidateAssigned := func(node ast.Node, guardedTargets map[string]bool, candidateGuardVar *string) {
-		ast.Inspect(node, func(n ast.Node) bool {
-			as, ok := n.(*ast.AssignStmt)
-			if !ok {
-				return true
+		drop := func(id *ast.Ident) {
+			delete(guardedTargets, id.Name)
+			if *candidateGuardVar == id.Name {
+				*candidateGuardVar = ""
 			}
-			for _, lhs := range as.Lhs {
-				if id, ok := lhs.(*ast.Ident); ok {
-					delete(guardedTargets, id.Name)
-					if *candidateGuardVar == id.Name {
-						*candidateGuardVar = ""
+		}
+		ast.Inspect(node, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.AssignStmt:
+				for _, lhs := range x.Lhs {
+					if id, ok := unwrapParens(lhs).(*ast.Ident); ok {
+						drop(id)
 					}
+				}
+			case *ast.ValueSpec:
+				for _, id := range x.Names {
+					drop(id)
 				}
 			}
 			return true
@@ -935,11 +998,6 @@ func datastoreWritersGuardTargets(stmts []ast.Stmt) bool {
 	walk = func(stmts []ast.Stmt, guardedTargets map[string]bool, candidateGuardVar string) bool {
 		pendingTarget, pendingErr := "", ""
 		for _, stmt := range stmts {
-			for _, field := range []string{"running", "candidate", "startup"} {
-				if stmtMutatesField(stmt, field) {
-					return false
-				}
-			}
 			switch s := stmt.(type) {
 			case *ast.BlockStmt:
 				if !walk(s.List, guardedTargets, candidateGuardVar) {
@@ -949,17 +1007,16 @@ func datastoreWritersGuardTargets(stmts []ast.Stmt) bool {
 				pendingTarget, pendingErr = "", ""
 			case *ast.IfStmt:
 				if s.Init != nil {
-					if !checkCalls(s.Init, guardedTargets, candidateGuardVar) {
+					if !walk([]ast.Stmt{s.Init}, guardedTargets, candidateGuardVar) {
 						return false
 					}
-					invalidateAssigned(s.Init, guardedTargets, &candidateGuardVar)
 					pendingTarget, pendingErr = "", ""
 				}
 				if !checkCalls(s.Cond, guardedTargets, candidateGuardVar) {
 					return false
 				}
 				if s.Init == nil && pendingErr != "" && s.Else == nil &&
-					syntax(s.Cond) == pendingErr+" != nil" && blockHasReturn(s.Body) {
+					syntax(s.Cond) == pendingErr+" != nil" && blockEndsWithReturn(s.Body) {
 					if !walk(s.Body.List, cloneTargets(guardedTargets), candidateGuardVar) {
 						return false
 					}
@@ -982,6 +1039,33 @@ func datastoreWritersGuardTargets(stmts []ast.Stmt) bool {
 					invalidateAssigned(s.Else, guardedTargets, &candidateGuardVar)
 				}
 				invalidateAssigned(s.Body, guardedTargets, &candidateGuardVar)
+			case *ast.SwitchStmt:
+				if s.Init != nil {
+					if !walk([]ast.Stmt{s.Init}, guardedTargets, candidateGuardVar) {
+						return false
+					}
+				}
+				if s.Tag != nil && !checkCalls(s.Tag, guardedTargets, candidateGuardVar) {
+					return false
+				}
+				if s.Body != nil {
+					for _, cs := range s.Body.List {
+						cc, ok := cs.(*ast.CaseClause)
+						if !ok {
+							return false
+						}
+						for _, expr := range cc.List {
+							if !checkCalls(expr, guardedTargets, candidateGuardVar) {
+								return false
+							}
+						}
+						if !walk(cc.Body, cloneTargets(guardedTargets), candidateGuardVar) {
+							return false
+						}
+					}
+					invalidateAssigned(s.Body, guardedTargets, &candidateGuardVar)
+				}
+				pendingTarget, pendingErr = "", ""
 			case *ast.AssignStmt:
 				for _, rhs := range s.Rhs {
 					if !checkCalls(rhs, guardedTargets, candidateGuardVar) {
@@ -989,7 +1073,14 @@ func datastoreWritersGuardTargets(stmts []ast.Stmt) bool {
 					}
 				}
 				for _, lhs := range s.Lhs {
-					if id, ok := lhs.(*ast.Ident); ok {
+					if _, isIdent := unwrapParens(lhs).(*ast.Ident); !isIdent {
+						if !checkCalls(lhs, guardedTargets, candidateGuardVar) {
+							return false
+						}
+					}
+				}
+				for _, lhs := range s.Lhs {
+					if id, ok := unwrapParens(lhs).(*ast.Ident); ok {
 						delete(guardedTargets, id.Name)
 						if candidateGuardVar == id.Name {
 							candidateGuardVar = ""
@@ -1008,23 +1099,88 @@ func datastoreWritersGuardTargets(stmts []ast.Stmt) bool {
 						pendingTarget, pendingErr = dsID.Name, errID.Name
 					}
 				}
+			case *ast.DeclStmt:
+				gd, ok := s.Decl.(*ast.GenDecl)
+				if !ok {
+					invalidateAssigned(s, guardedTargets, &candidateGuardVar)
+					pendingTarget, pendingErr = "", ""
+					continue
+				}
+				for _, spec := range gd.Specs {
+					vs, ok := spec.(*ast.ValueSpec)
+					if !ok {
+						continue
+					}
+					for _, val := range vs.Values {
+						if !checkCalls(val, guardedTargets, candidateGuardVar) {
+							return false
+						}
+					}
+					for _, id := range vs.Names {
+						delete(guardedTargets, id.Name)
+						if candidateGuardVar == id.Name {
+							candidateGuardVar = ""
+						}
+						if id.Name == pendingTarget || id.Name == pendingErr {
+							pendingTarget, pendingErr = "", ""
+						}
+					}
+				}
 			default:
+				invalidateAssigned(stmt, guardedTargets, &candidateGuardVar)
 				if !checkCalls(stmt, guardedTargets, candidateGuardVar) {
 					return false
 				}
-				invalidateAssigned(stmt, guardedTargets, &candidateGuardVar)
 				pendingTarget, pendingErr = "", ""
 			}
 		}
 		return true
 	}
-	return walk(stmts, map[string]bool{}, "") && sawWrite
+	if !walk(stmts, map[string]bool{}, "") || !sawWrite {
+		return false
+	}
+
+	// Reject any unvalidated reference (such as a method value or method expression).
+	for _, stmt := range stmts {
+		unvalidated := false
+		ast.Inspect(stmt, func(n ast.Node) bool {
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			if (sel.Sel.Name == "setConfigLocked" || sel.Sel.Name == "clearCandidateLocked") && !validatedSelectors[sel] {
+				unvalidated = true
+				return false
+			}
+			return true
+		})
+		if unvalidated {
+			return false
+		}
+	}
+	return true
+}
+
+func unwrapParens(expr ast.Expr) ast.Expr {
+	for {
+		pe, ok := expr.(*ast.ParenExpr)
+		if !ok {
+			return expr
+		}
+		expr = pe.X
+	}
+}
+
+func blockEndsWithReturn(b *ast.BlockStmt) bool {
+	if b == nil || len(b.List) == 0 {
+		return false
+	}
+	_, ok := b.List[len(b.List)-1].(*ast.ReturnStmt)
+	return ok
 }
 
 func condGuardsCandidate(cond ast.Expr, guardedTargets map[string]bool) string {
-	switch e := cond.(type) {
-	case *ast.ParenExpr:
-		return condGuardsCandidate(e.X, guardedTargets)
+	switch e := unwrapParens(cond).(type) {
 	case *ast.BinaryExpr:
 		if e.Op == token.LAND {
 			if id := condGuardsCandidate(e.X, guardedTargets); id != "" {
@@ -1033,10 +1189,10 @@ func condGuardsCandidate(cond ast.Expr, guardedTargets map[string]bool) string {
 			return condGuardsCandidate(e.Y, guardedTargets)
 		}
 		if e.Op == token.EQL {
-			if id, ok := e.X.(*ast.Ident); ok && guardedTargets[id.Name] && syntax(e.Y) == "Candidate" {
+			if id, ok := unwrapParens(e.X).(*ast.Ident); ok && guardedTargets[id.Name] && syntax(unwrapParens(e.Y)) == "Candidate" {
 				return id.Name
 			}
-			if id, ok := e.Y.(*ast.Ident); ok && guardedTargets[id.Name] && syntax(e.X) == "Candidate" {
+			if id, ok := unwrapParens(e.Y).(*ast.Ident); ok && guardedTargets[id.Name] && syntax(unwrapParens(e.X)) == "Candidate" {
 				return id.Name
 			}
 		}
@@ -1245,7 +1401,7 @@ func stmtCallsMethod(stmt ast.Stmt, method string) bool {
 		if !ok {
 			return true
 		}
-		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == method {
+		if sel, ok := unwrapParens(call.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == method {
 			found = true
 			return false
 		}
@@ -1353,7 +1509,7 @@ func stmtMutatesField(stmt ast.Stmt, field string) bool {
 			return true
 		}
 		for _, lhs := range as.Lhs {
-			if sel, ok := lhs.(*ast.SelectorExpr); ok && sel.Sel.Name == field {
+			if sel, ok := unwrapParens(lhs).(*ast.SelectorExpr); ok && sel.Sel.Name == field {
 				found = true
 				return false
 			}
