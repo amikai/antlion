@@ -111,6 +111,29 @@ func TestNonCanonicalResponseHeaderOverridesWithoutDuplicating(t *testing.T) {
 	}
 }
 
+func TestHandlerNonCanonicalHeaderOverriddenByCanonicalHookKey(t *testing.T) {
+	srv := NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header()["x-custom"] = []string{"from-handler"}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	srv.SetOnRequest(func(ex *Exchange) {
+		if got := ex.ResponseHeaders["X-Custom"]; len(got) != 1 || got[0] != "from-handler" {
+			t.Errorf("pre-populated X-Custom = %v, want [from-handler]", got)
+		}
+		ex.ResponseHeaders["X-Custom"] = []string{"from-hook"}
+	})
+	resp, err := srv.Client().Get(srv.URL + "/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+
+	if vals := resp.Header.Values("X-Custom"); len(vals) != 1 || vals[0] != "from-hook" {
+		t.Fatalf("X-Custom values = %v, want [from-hook]", vals)
+	}
+}
+
 func TestExpect100ContinueOver10MiBReturns413Immediately(t *testing.T) {
 	srv := NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)

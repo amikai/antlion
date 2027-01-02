@@ -309,6 +309,27 @@ func (c *responseCapture) Write(p []byte) (int, error) {
 	return c.buf.Write(p)
 }
 
+func cloneCanonicalHeaders(h http.Header) map[string][]string {
+	out := make(map[string][]string, len(h))
+	if len(h) == 0 {
+		return out
+	}
+	keys := make([]string, 0, len(h))
+	for k := range h {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		vals := h[k]
+		if len(vals) == 0 {
+			continue
+		}
+		canon := http.CanonicalHeaderKey(k)
+		out[canon] = append(out[canon], vals...)
+	}
+	return out
+}
+
 func (c *responseCapture) populateExchange() {
 	status := c.statusCode
 	hdr := c.snapHdr
@@ -317,10 +338,7 @@ func (c *responseCapture) populateExchange() {
 		hdr = c.hdr
 	}
 	c.ex.StatusCode = status
-	c.ex.ResponseHeaders = cloneHeaders(hdr)
-	if c.ex.ResponseHeaders == nil {
-		c.ex.ResponseHeaders = make(map[string][]string)
-	}
+	c.ex.ResponseHeaders = cloneCanonicalHeaders(hdr)
 	if c.buf.Len() > 0 {
 		c.ex.ResponseBody = bytes.Clone(c.buf.Bytes())
 	} else {

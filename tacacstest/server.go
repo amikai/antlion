@@ -416,7 +416,8 @@ func (s *Server) SetDelay(d time.Duration) {
 // body, body exceeding [Server.MaxBodyLength]), unsupported major versions, or
 // unknown packet types, which are rejected by [ReadPacketFrame] and close the
 // connection directly without recording. It is also not called for valid-header
-// protocol errors (invalid sequence numbers, duplicate session starts, unknown
+// protocol errors (invalid sequence numbers, duplicate session starts,
+// concurrent sessions without negotiated [FlagSingleConnect], unknown
 // sessions, or mid-session packet-type mismatches), which record the header and
 // close the connection directly.
 func (s *Server) SetOnRequest(fn func(*Exchange)) {

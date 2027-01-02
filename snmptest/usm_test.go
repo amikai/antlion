@@ -789,35 +789,53 @@ func TestUSMAESTrailingPadding(t *testing.T) {
 		t.Fatalf("verifyAuthoritativeV3 with AES 16-byte zero padding failed: ok=%v reqID=%d err=%v", res.ok, res.packet.RequestID, res.err)
 	}
 
-	// Non-zero or unaligned trailing bytes after AES ScopedPDU must be rejected
-	// with ErrDecryptionFailure (RFC 3826 CFB-128 has no general trailing padding).
-	garbageScoped := append(bytes.Clone(scoped), 0xde, 0xad, 0xbe, 0xef)
-	garbageCipher, err := proc.encryptScopedPDU(user, engineID, 1, 100, salt, garbageScoped)
-	if err != nil {
-		t.Fatalf("encryptScopedPDU(garbage): %v", err)
+	// Non-zero, unaligned, or >16-byte trailing bytes after AES ScopedPDU must
+	// be rejected with ErrDecryptionFailure (RFC 3826 CFB-128 has no general
+	// trailing padding).
+	padTo16 := (16 - (len(scoped) % 16)) % 16
+	if padTo16 == 0 {
+		padTo16 = 16
 	}
-	garbageH := *h
-	garbageH.AuthParams = make([]byte, 12)
-	garbageRaw, gAuthOff, gAuthLen, err := marshalV3Envelope(&garbageH, appendBEROctetString(nil, berTagOctetString, garbageCipher))
-	if err != nil {
-		t.Fatalf("marshalV3Envelope(garbage): %v", err)
+	alignedNonZero := make([]byte, padTo16)
+	alignedNonZero[len(alignedNonZero)-1] = 0x01
+	tooLongZeros := make([]byte, padTo16+16)
+	badTrailingCases := []struct {
+		name     string
+		trailing []byte
+	}{
+		{"unaligned_nonzero", []byte{0xde, 0xad, 0xbe, 0xef}},
+		{"aligned_nonzero", alignedNonZero},
+		{"aligned_over_16_zeros", tooLongZeros},
 	}
-	gMAC, err := computeUSMMAC(user.AuthProtocol, authKul, garbageRaw, gAuthOff, gAuthLen)
-	if err != nil {
-		t.Fatalf("computeUSMMAC(garbage): %v", err)
-	}
-	copy(garbageRaw[gAuthOff:gAuthOff+gAuthLen], gMAC)
-	if _, err := proc.decodeV3Message(garbageRaw, func(name string, _ []byte) (V3User, bool) {
-		return user, name == user.Name
-	}); !errors.Is(err, ErrDecryptionFailure) {
-		t.Fatalf("decodeV3Message with AES trailing garbage err = %v, want ErrDecryptionFailure", err)
-	}
-	garbageParsed, err := parseV3Raw(garbageRaw)
-	if err != nil {
-		t.Fatalf("parseV3Raw(garbage): %v", err)
-	}
-	if gRes := proc.verifyAuthoritativeV3(garbageRaw, garbageParsed, usmEngine{id: engineID, boots: 1, time: 100}, &user, &stats); gRes.ok || !errors.Is(gRes.err, ErrDecryptionFailure) {
-		t.Fatalf("verifyAuthoritativeV3 with AES trailing garbage = (ok=%v, err=%v), want ErrDecryptionFailure", gRes.ok, gRes.err)
+	for _, tc := range badTrailingCases {
+		garbageScoped := append(bytes.Clone(scoped), tc.trailing...)
+		garbageCipher, err := proc.encryptScopedPDU(user, engineID, 1, 100, salt, garbageScoped)
+		if err != nil {
+			t.Fatalf("encryptScopedPDU(%s): %v", tc.name, err)
+		}
+		garbageH := *h
+		garbageH.AuthParams = make([]byte, 12)
+		garbageRaw, gAuthOff, gAuthLen, err := marshalV3Envelope(&garbageH, appendBEROctetString(nil, berTagOctetString, garbageCipher))
+		if err != nil {
+			t.Fatalf("marshalV3Envelope(%s): %v", tc.name, err)
+		}
+		gMAC, err := computeUSMMAC(user.AuthProtocol, authKul, garbageRaw, gAuthOff, gAuthLen)
+		if err != nil {
+			t.Fatalf("computeUSMMAC(%s): %v", tc.name, err)
+		}
+		copy(garbageRaw[gAuthOff:gAuthOff+gAuthLen], gMAC)
+		if _, err := proc.decodeV3Message(garbageRaw, func(name string, _ []byte) (V3User, bool) {
+			return user, name == user.Name
+		}); !errors.Is(err, ErrDecryptionFailure) {
+			t.Fatalf("decodeV3Message(%s) err = %v, want ErrDecryptionFailure", tc.name, err)
+		}
+		garbageParsed, err := parseV3Raw(garbageRaw)
+		if err != nil {
+			t.Fatalf("parseV3Raw(%s): %v", tc.name, err)
+		}
+		if gRes := proc.verifyAuthoritativeV3(garbageRaw, garbageParsed, usmEngine{id: engineID, boots: 1, time: 100}, &user, &stats); gRes.ok || !errors.Is(gRes.err, ErrDecryptionFailure) {
+			t.Fatalf("verifyAuthoritativeV3(%s) = (ok=%v, err=%v), want ErrDecryptionFailure", tc.name, gRes.ok, gRes.err)
+		}
 	}
 
 	// RFC 3414 §8.1.1.2 DES-CBC uses 8-byte block padding: trailing padding

@@ -278,3 +278,30 @@ func TestStartValidationPanicDoesNotLeakListener(t *testing.T) {
 		t.Fatalf("Start leaked listener on panic: Listener!=nil Addr=%q", leaked)
 	}
 }
+
+type badCountReader struct {
+	ret int
+}
+
+func (r badCountReader) Read([]byte) (int, error) { return r.ret, nil }
+
+func TestReadPacketFrameReaderProgressAndBoundsGuards(t *testing.T) {
+	t.Run("zero_progress_returns_ErrNoProgress", func(t *testing.T) {
+		_, _, err := ReadPacketFrame(badCountReader{ret: 0}, MaxBodyLength)
+		if !errors.Is(err, io.ErrNoProgress) {
+			t.Fatalf("err = %v, want io.ErrNoProgress", err)
+		}
+	})
+	t.Run("negative_count_rejected", func(t *testing.T) {
+		_, _, err := ReadPacketFrame(badCountReader{ret: -1}, MaxBodyLength)
+		if err == nil {
+			t.Fatal("expected error for negative read count")
+		}
+	})
+	t.Run("overflow_count_rejected", func(t *testing.T) {
+		_, _, err := ReadPacketFrame(badCountReader{ret: HeaderLength + 1}, MaxBodyLength)
+		if err == nil {
+			t.Fatal("expected error for read count exceeding buffer")
+		}
+	})
+}

@@ -23,19 +23,33 @@ func writeAll(w io.Writer, b []byte) error {
 	return nil
 }
 
+const maxConsecutiveEmptyReads = 100
+
 // readExact fills buf from r, returning any error that stopped the read early
 // in readErr, or any error returned alongside the final byte(s) that filled
 // buf in pendingErr so callers expecting additional frame bytes do not lose
 // transport errors returned on a window boundary.
 func readExact(r io.Reader, buf []byte) (n int, readErr, pendingErr error) {
+	emptyReads := 0
 	for n < len(buf) {
 		k, err := r.Read(buf[n:])
+		if k < 0 || k > len(buf)-n {
+			return n, fmt.Errorf("tacacstest: invalid read count %d", k), nil
+		}
 		n += k
 		if err != nil {
 			if n == len(buf) {
 				return n, nil, err
 			}
 			return n, err, nil
+		}
+		if k == 0 {
+			emptyReads++
+			if emptyReads >= maxConsecutiveEmptyReads {
+				return n, io.ErrNoProgress, nil
+			}
+		} else {
+			emptyReads = 0
 		}
 	}
 	return n, nil, nil
