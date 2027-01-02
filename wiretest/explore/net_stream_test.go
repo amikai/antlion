@@ -1474,3 +1474,189 @@ type rejectWriteDeadlineConn struct {
 func (rejectWriteDeadlineConn) SetWriteDeadline(time.Time) error {
 	return errors.ErrUnsupported
 }
+
+func TestWithDialSitePropagationAndMultipleStreamOptions(t *testing.T) {
+	t.Run("with_dial_site_propagates_to_filter_faults_and_stream_options", func(t *testing.T) {
+		var seenPlans []string
+		var filterSites []string
+		var transferFilterSites []string
+
+		rep := explore.Run(t, func(x *explore.T) {
+			seenPlans = append(seenPlans, x.Plan().String())
+			vnet := wiretest.NewNet(1)
+			x.Cleanup(func() { _ = vnet.Close() })
+
+			ln := vnet.MustListen("tcp", "10.0.0.2:9300")
+			x.Cleanup(func() { _ = ln.Close() })
+			go func() {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer c.Close()
+				var buf [16]byte
+				n, err := c.Read(buf[:])
+				if err == nil && n > 0 {
+					_, _ = c.Write([]byte("PONG"))
+				}
+			}()
+
+			classifyCalls := 0
+			dial := x.WrapDialContext(
+				vnet.NewHost("10.0.0.10").DialContext,
+				"base",
+				explore.WithDialSite(func(info explore.DialInfo) (string, bool) {
+					classifyCalls++
+					return "dial:" + info.Address, true
+				}),
+				explore.WithDialFilter(func(info explore.DialInfo) bool {
+					if x.Plan().IsBaseline() {
+						filterSites = append(filterSites, info.Site)
+					}
+					return true
+				}),
+				explore.WithDialStreamOptions(
+					explore.WithWriteFaults(explore.TransferReset()),
+				),
+				explore.WithDialStreamOptions(
+					explore.WithReadFaults(explore.TransferReset()),
+					explore.WithTransferFilter(func(info explore.TransferInfo) bool {
+						if x.Plan().IsBaseline() {
+							transferFilterSites = append(transferFilterSites, info.Site)
+						}
+						return true
+					}),
+				),
+			)
+
+			c, err := dial(x.Context(), "tcp", "10.0.0.2:9300")
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			if classifyCalls != 1 {
+				x.Fatalf("classifyCalls = %d, want 1", classifyCalls)
+			}
+			if _, err := c.Write([]byte("PING")); err != nil {
+				return
+			}
+			var resp [16]byte
+			_, _ = c.Read(resp[:])
+		}, explore.WithMaxFaults(1))
+
+		wantDial := explore.MustPlan(explore.DialStep("dial:10.0.0.2:9300", 1, explore.DialRefused())).String()
+		wantWrite := explore.MustPlan(explore.DialWriteStep("dial:10.0.0.2:9300", 1, explore.TransferReset())).String()
+		wantRead := explore.MustPlan(explore.DialReadStep("dial:10.0.0.2:9300", 1, explore.TransferReset())).String()
+		if rep.FaultPlans != 3 {
+			t.Fatalf("FaultPlans = %d, want 3 (seen=%v)", rep.FaultPlans, seenPlans)
+		}
+		for _, want := range []string{wantDial, wantWrite, wantRead} {
+			if !slices.Contains(seenPlans, want) {
+				t.Fatalf("seenPlans %v missing %s", seenPlans, want)
+			}
+		}
+		if !slices.Equal(filterSites, []string{"dial:10.0.0.2:9300"}) {
+			t.Fatalf("filterSites = %v, want [dial:10.0.0.2:9300]", filterSites)
+		}
+		if !slices.Equal(transferFilterSites, []string{"dial:10.0.0.2:9300:conn", "dial:10.0.0.2:9300:conn:read"}) {
+			t.Fatalf("transferFilterSites = %v, want [dial:10.0.0.2:9300:conn dial:10.0.0.2:9300:conn:read]", transferFilterSites)
+		}
+	})
+
+	t.Run("with_dial_site_false_or_empty_skips_both_dial_and_stream_wrapping", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			site string
+			ok   bool
+		}{
+			{name: "ok_false", site: "ignored", ok: false},
+			{name: "empty_site", site: "", ok: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rep, err := explore.Check(t, func(x *explore.T) {
+					vnet := wiretest.NewNet(1)
+					x.Cleanup(func() { _ = vnet.Close() })
+
+					ln := vnet.MustListen("tcp", "10.0.0.2:9301")
+					x.Cleanup(func() { _ = ln.Close() })
+					go func() {
+						if c, err := ln.Accept(); err == nil {
+							defer c.Close()
+							_, _ = io.Copy(io.Discard, c)
+						}
+					}()
+
+					classifyCalls := 0
+					dial := x.WrapDialContext(
+						vnet.NewHost("10.0.0.10").DialContext,
+						"base",
+						explore.WithDialSite(func(explore.DialInfo) (string, bool) {
+							classifyCalls++
+							return tc.site, tc.ok
+						}),
+						explore.WithDialStreamOptions(explore.WithWriteFaults(explore.TransferReset())),
+					)
+					c, err := dial(x.Context(), "tcp", "10.0.0.2:9301")
+					if err != nil {
+						x.Fatalf("dial: %v", err)
+					}
+					defer c.Close()
+					if classifyCalls != 1 {
+						x.Fatalf("classifyCalls = %d, want 1", classifyCalls)
+					}
+					if _, wrapped := c.(*explore.Conn); wrapped {
+						x.Fatalf("conn wrapped as *explore.Conn despite WithDialSite returning (%q, %v)", tc.site, tc.ok)
+					}
+					if _, err := c.Write([]byte("PING")); err != nil {
+						x.Fatalf("Write: %v", err)
+					}
+				}, explore.WithMaxFaults(1), explore.WithAllowNoFaults())
+				if err != nil {
+					t.Fatalf("Check err = %v", err)
+				}
+				if rep.FaultPlans != 0 {
+					t.Fatalf("FaultPlans = %d, want 0 when WithDialSite skips dial", rep.FaultPlans)
+				}
+			})
+		}
+	})
+
+	t.Run("with_dial_site_runs_when_dial_faults_disabled", func(t *testing.T) {
+		var seen []string
+		rep := explore.Run(t, func(x *explore.T) {
+			seen = append(seen, x.Plan().String())
+			vnet := wiretest.NewNet(1)
+			x.Cleanup(func() { _ = vnet.Close() })
+
+			ln := vnet.MustListen("tcp", "10.0.0.2:9302")
+			x.Cleanup(func() { _ = ln.Close() })
+			go func() {
+				if c, err := ln.Accept(); err == nil {
+					defer c.Close()
+					_, _ = io.Copy(io.Discard, c)
+				}
+			}()
+
+			dial := x.WrapDialContext(
+				vnet.NewHost("10.0.0.10").DialContext,
+				"base",
+				explore.WithDialFaults(),
+				explore.WithDialSite(func(info explore.DialInfo) (string, bool) {
+					return "logical:primary", true
+				}),
+				explore.WithDialStreamOptions(explore.WithWriteFaults(explore.TransferReset())),
+			)
+			c, err := dial(x.Context(), "tcp", "10.0.0.2:9302")
+			if err != nil {
+				x.Fatalf("dial: %v", err)
+			}
+			_, _ = c.Write([]byte("PING"))
+			_ = c.Close()
+		}, explore.WithMaxFaults(1))
+
+		want := explore.MustPlan(explore.DialWriteStep("logical:primary", 1, explore.TransferReset())).String()
+		if rep.FaultPlans != 1 || !slices.Equal(seen, []string{"[]", want}) {
+			t.Fatalf("seen=%v FaultPlans=%d, want [\"[]\" %s] and 1", seen, rep.FaultPlans, want)
+		}
+	})
+}

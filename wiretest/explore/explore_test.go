@@ -438,16 +438,82 @@ func TestPlannerPreFirstTracksActionAndUnfiredPlansDoNotCommitSometimes(t *testi
 }
 
 func TestSkippedBaselineEnforcesSometimesAndPropagatesOuterSkip(t *testing.T) {
-	t.Run("skipped_baseline_fails_unmet_with_sometimes", func(t *testing.T) {
-		_, err := explore.Check(t, func(x *explore.T) {
+	t.Run("all_skipped_explore_skips_instead_of_failure_sometimes", func(t *testing.T) {
+		rep, err := explore.Check(t, func(x *explore.T) {
+			_ = x.Goal("goal-in-scenario")
 			if !x.Fault("write") {
-				x.SkipNow()
+				x.Skip("skip baseline")
 			}
 		}, explore.WithSometimes("recovery"))
+		if err != nil {
+			t.Fatalf("Check err = %v, want nil when all iterations skip", err)
+		}
+		if rep.Runs != 1 || rep.SkippedRuns != 1 {
+			t.Fatalf("report = %+v, want Runs=1 SkippedRuns=1", rep)
+		}
 
-		var expErr *explore.Error
-		if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureSometimes {
-			t.Fatalf("err = %v, want FailureSometimes when baseline skips with unmet WithSometimes", err)
+		var outerSkipped bool
+		t.Run("outer_run_skip_with_goal_and_sometimes", func(st *testing.T) {
+			defer func() { outerSkipped = st.Skipped() }()
+			explore.Run(st, func(x *explore.T) {
+				_ = x.Goal("never-reached-when-skipped")
+				x.Skip("missing external tool")
+			}, explore.WithSometimes("also-unreached"))
+		})
+		if !outerSkipped {
+			t.Fatal("Run did not skip outer *testing.T when all iterations skipped with Goal/WithSometimes")
+		}
+	})
+
+	t.Run("skipped_replay_and_chooser_with_assert_sometimes_skip_cleanly", func(t *testing.T) {
+		rep, err := explore.Check(t, func(x *explore.T) {
+			_ = x.Goal("replay-goal")
+			x.Skip("skip replay")
+		}, explore.WithReplay(explore.Plan{}), explore.WithSometimes("replay-sometimes"), explore.WithAssertSometimes())
+		if err != nil {
+			t.Fatalf("Replay Check err = %v, want nil on skipped run", err)
+		}
+		if rep.Runs != 1 || rep.SkippedRuns != 1 {
+			t.Fatalf("replay report = %+v, want Runs=1 SkippedRuns=1", rep)
+		}
+
+		var replayOuterSkipped bool
+		t.Run("outer_replay_skip_with_assert_sometimes", func(st *testing.T) {
+			defer func() { replayOuterSkipped = st.Skipped() }()
+			explore.Replay(st, explore.Plan{}, func(x *explore.T) {
+				_ = x.Goal("replay-goal")
+				x.Skip("missing external tool")
+			}, explore.WithSometimes("replay-sometimes"), explore.WithAssertSometimes())
+		})
+		if !replayOuterSkipped {
+			t.Fatal("Replay did not skip outer *testing.T when skipped with WithAssertSometimes")
+		}
+
+		repCh, errCh := explore.Check(t, func(x *explore.T) {
+			_ = x.Goal("chooser-goal")
+			x.Skip("skip chooser")
+		}, explore.WithChooser(func(explore.ChoicePoint) string { return "" }),
+			explore.WithSometimes("chooser-sometimes"),
+			explore.WithAssertSometimes())
+		if errCh != nil {
+			t.Fatalf("Chooser Check err = %v, want nil on skipped run", errCh)
+		}
+		if repCh.Runs != 1 || repCh.SkippedRuns != 1 {
+			t.Fatalf("chooser report = %+v, want Runs=1 SkippedRuns=1", repCh)
+		}
+
+		var chooserOuterSkipped bool
+		t.Run("outer_chooser_skip_with_assert_sometimes", func(st *testing.T) {
+			defer func() { chooserOuterSkipped = st.Skipped() }()
+			explore.Run(st, func(x *explore.T) {
+				_ = x.Goal("chooser-goal")
+				x.Skip("missing external tool")
+			}, explore.WithChooser(func(explore.ChoicePoint) string { return "" }),
+				explore.WithSometimes("chooser-sometimes"),
+				explore.WithAssertSometimes())
+		})
+		if !chooserOuterSkipped {
+			t.Fatal("Run(WithChooser) did not skip outer *testing.T when skipped with WithAssertSometimes")
 		}
 	})
 
@@ -1151,6 +1217,135 @@ func TestBoundedPassTraceRetention(t *testing.T) {
 					}
 				}
 			})
+		}
+	})
+}
+
+func TestBeginOpOptionsAndUnusedFaultPointAccounting(t *testing.T) {
+	t.Run("read_only_restricts_exploration_and_rejects_fail_after_replay", func(t *testing.T) {
+		var seen []string
+		rep := explore.Run(t, func(x *explore.T) {
+			seen = append(seen, x.Plan().String())
+			op := x.BeginOp("op:read", explore.ReadOnly())
+			if op.FailBefore() {
+				return
+			}
+			if op.FailAfter() {
+				x.Fatal("ReadOnly BeginOp must never inject FailAfter")
+			}
+		}, explore.WithMaxFaults(1))
+
+		wantBefore := explore.MustPlan(explore.OpStep("op:read", 1, explore.OpFailBefore)).String()
+		if rep.FaultPlans != 1 || !slices.Equal(seen, []string{"[]", wantBefore}) {
+			t.Fatalf("seen=%v FaultPlans=%d, want [\"[]\" %s] and 1", seen, rep.FaultPlans, wantBefore)
+		}
+
+		// Replay targeting OpFailAfter must fail with FailureReplay whether FailBefore or only FailAfter is called.
+		for _, callBefore := range []bool{true, false} {
+			_, err := explore.Check(t, func(x *explore.T) {
+				op := x.BeginOp("op:read", explore.ReadOnly())
+				if callBefore && op.FailBefore() {
+					return
+				}
+				_ = op.FailAfter()
+			}, explore.WithReplay(explore.MustPlan(explore.OpStep("op:read", 1, explore.OpFailAfter))))
+			var expErr *explore.Error
+			if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureReplay {
+				t.Fatalf("callBefore=%v: err = %v, want FailureReplay", callBefore, err)
+			}
+			if !strings.Contains(expErr.Error(), "valid actions: fail-before") {
+				t.Fatalf("callBefore=%v: unexpected replay error:\n%s", callBefore, expErr.Error())
+			}
+		}
+	})
+
+	t.Run("with_op_actions_fail_after_only", func(t *testing.T) {
+		var seen []string
+		rep := explore.Run(t, func(x *explore.T) {
+			seen = append(seen, x.Plan().String())
+			op := x.BeginOp("op:commit", explore.WithOpActions(explore.OpFailAfter))
+			if op.FailBefore() {
+				x.Fatal("OpFailAfter-only BeginOp must never inject FailBefore")
+			}
+			_ = op.FailAfter()
+		}, explore.WithMaxFaults(1))
+
+		wantAfter := explore.MustPlan(explore.OpStep("op:commit", 1, explore.OpFailAfter)).String()
+		if rep.FaultPlans != 1 || !slices.Equal(seen, []string{"[]", wantAfter}) {
+			t.Fatalf("seen=%v FaultPlans=%d, want [\"[]\" %s] and 1", seen, rep.FaultPlans, wantAfter)
+		}
+
+		_, err := explore.Check(t, func(x *explore.T) {
+			op := x.BeginOp("op:commit", explore.WithOpActions(explore.OpFailAfter))
+			_ = op.FailBefore()
+			_ = op.FailAfter()
+		}, explore.WithReplay(explore.MustPlan(explore.OpStep("op:commit", 1, explore.OpFailBefore))))
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureReplay {
+			t.Fatalf("err = %v, want FailureReplay", err)
+		}
+		if !strings.Contains(expErr.Error(), "valid actions: fail-after") {
+			t.Fatalf("unexpected replay error:\n%s", expErr.Error())
+		}
+	})
+
+	t.Run("unused_begin_op_does_not_suppress_failure_no_faults", func(t *testing.T) {
+		_, err := explore.Check(t, func(x *explore.T) {
+			_ = x.BeginOp("op:unused")
+		})
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureNoFaults {
+			t.Fatalf("unused BeginOp err = %v, want FailureNoFaults", err)
+		}
+
+		_, errRO := explore.Check(t, func(x *explore.T) {
+			op := x.BeginOp("op:ro-unused", explore.ReadOnly())
+			_ = op.FailAfter()
+		})
+		if !errors.As(errRO, &expErr) || expErr.Failures[0].Kind != explore.FailureNoFaults {
+			t.Fatalf("ReadOnly BeginOp calling only FailAfter err = %v, want FailureNoFaults", errRO)
+		}
+
+		// Occurrence numbering stays consistent when an earlier BeginOp is unused.
+		var seen []string
+		rep := explore.Run(t, func(x *explore.T) {
+			seen = append(seen, x.Plan().String())
+			_ = x.BeginOp("op:seq")
+			op2 := x.BeginOp("op:seq", explore.ReadOnly())
+			_ = op2.FailBefore()
+		}, explore.WithMaxFaults(1))
+		want := explore.MustPlan(explore.OpStep("op:seq", 2, explore.OpFailBefore)).String()
+		if rep.FaultPlans != 1 || !slices.Equal(seen, []string{"[]", want}) {
+			t.Fatalf("seen=%v FaultPlans=%d, want [\"[]\" %s] and 1", seen, rep.FaultPlans, want)
+		}
+	})
+}
+
+func TestBareGoexitFailsIteration(t *testing.T) {
+	t.Run("bare_goexit_in_scenario_body", func(t *testing.T) {
+		_, err := explore.Check(t, func(x *explore.T) {
+			runtime.Goexit()
+		}, explore.WithAllowNoFaults())
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureAssertion {
+			t.Fatalf("bare Goexit err = %v, want FailureAssertion", err)
+		}
+		if !strings.Contains(expErr.Failures[0].Message, "runtime.Goexit") {
+			t.Fatalf("unexpected failure message: %q", expErr.Failures[0].Message)
+		}
+	})
+
+	t.Run("bare_goexit_in_cleanup", func(t *testing.T) {
+		_, err := explore.Check(t, func(x *explore.T) {
+			x.Cleanup(func() {
+				runtime.Goexit()
+			})
+		}, explore.WithAllowNoFaults())
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureAssertion {
+			t.Fatalf("bare Goexit in Cleanup err = %v, want FailureAssertion", err)
 		}
 	})
 }

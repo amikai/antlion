@@ -20,7 +20,8 @@ const (
 
 	// StallEnvVar overrides the wall-clock stall watchdog timeout using
 	// [time.ParseDuration] syntax ("0" or "0s" disables the watchdog) unless
-	// overridden by [WithStallTimeout].
+	// overridden by [WithStallTimeout]. A malformed duration fails immediately
+	// with [FailureStall] and Report.Runs == 0.
 	StallEnvVar = "WIRETEST_EXPLORE_STALL"
 
 	// DefaultMaxFaults bounds exploration to 0-, 1-, and 2-fault plans.
@@ -98,7 +99,9 @@ func WithMaxPerSite(n uint64) Option {
 }
 
 // WithMaxPlans caps the number of non-baseline plans executed (default 0,
-// bounded only by MaxFaults and MaxPerSite). It panics if n < 0.
+// bounded only by MaxFaults and MaxPerSite). Dynamic attempts with
+// Attempt.Chooser != nil and repeated baseline attempts emitted by a custom
+// [Strategy] count toward this limit. It panics if n < 0.
 func WithMaxPlans(n int) Option {
 	if n < 0 {
 		panic("explore: negative MaxPlans")
@@ -124,7 +127,9 @@ func WithStallTimeout(d time.Duration) Option {
 }
 
 // WithOnStall registers an external recovery callback invoked outside the
-// synctest bubble after the watchdog snapshots a stall diagnostic.
+// synctest bubble after the watchdog snapshots a stall diagnostic. Panics in
+// individual callbacks are recovered and recorded in the failure logs so
+// subsequent callbacks still run.
 func WithOnStall(fn func()) Option {
 	return Option{apply: func(c *config) {
 		if fn != nil {
@@ -137,7 +142,9 @@ func WithOnStall(fn func()) Option {
 // for tests that wrap real OS sockets or exercise third-party libraries that
 // retain timers or channels across bubbles (for example, in a package-global
 // [sync.Pool]). Unless [WithStallTimeout] or [StallEnvVar] is explicitly set,
-// the wall-clock stall watchdog is disabled under WithRealTime.
+// the wall-clock stall watchdog is disabled under WithRealTime. Calling [Run],
+// [Replay], or [Check] from inside an existing [testing/synctest.Test] bubble
+// still fails with [FailureAssertion] even when WithRealTime is set.
 func WithRealTime() Option {
 	return Option{apply: func(c *config) { c.realTime = true }}
 }
@@ -256,6 +263,11 @@ func Replay(t testing.TB, plan Plan, fn func(x *T), opts ...Option) *Report {
 // assertion, reaches zero fault points, leaves a replay step unfired, or trips
 // the stall watchdog. On failure the returned error has concrete type [*Error].
 // Passing a nil t runs in headless mode without a test harness.
+//
+// Calling Check (or [Run] or [Replay]) from inside [testing/synctest.Test]
+// fails immediately with [FailureAssertion] even when [WithRealTime] is set.
+// A malformed [StallEnvVar] value fails immediately with [FailureStall] and
+// Report.Runs == 0.
 func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 	if fn == nil {
 		panic("explore: nil scenario callback")
@@ -373,7 +385,7 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 			}
 		}
 
-		if len(failures) == 0 && cfg.assertSometimes {
+		if len(failures) == 0 && !res.skipped && cfg.assertSometimes {
 			if unreached := st.unreached(); len(unreached) > 0 {
 				failures = append(failures, Failure{
 					Kind:               FailureSometimes,
@@ -412,7 +424,7 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 		if len(failures) == 0 && !res.skipped {
 			st.commit(res.stagedTrue)
 		}
-		if len(failures) == 0 && cfg.assertSometimes {
+		if len(failures) == 0 && !res.skipped && cfg.assertSometimes {
 			if unreached := st.unreached(); len(unreached) > 0 {
 				failures = append(failures, Failure{
 					Kind:               FailureSometimes,
@@ -534,6 +546,7 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 	}
 
 	if len(failures) == 0 {
+		allSkipped := rep.Runs > 0 && nonSkippedRuns == 0
 		noFaultsBaseline := sawBaseline && !baselineSkipped && baselineFaultPoints == 0
 		noFaultsCustom := !sawBaseline && nonSkippedRuns > 0 && totalFaultPoints == 0
 		if (noFaultsBaseline || noFaultsCustom) && cfg.maxFaults > 0 && !cfg.allowNoFaults && rep.DiscoveredPlans == 0 && rep.FaultPlans == 0 {
@@ -547,22 +560,24 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 				File:    entryFrame.File,
 				Line:    entryFrame.Line,
 			})
-		} else if unreached := st.unreached(); len(unreached) > 0 {
-			var note string
-			if rep.Truncated {
-				if rep.DiscoveredPlans > 0 {
-					note = fmt.Sprintf("exploration truncated by WithMaxPlans(%d) after %d discovered fault plans",
-						cfg.maxPlans, rep.DiscoveredPlans)
-				} else {
-					note = fmt.Sprintf("exploration truncated by WithMaxPlans(%d) after %d executed runs",
-						cfg.maxPlans, rep.Runs)
+		} else if !allSkipped {
+			if unreached := st.unreached(); len(unreached) > 0 {
+				var note string
+				if rep.Truncated {
+					if rep.DiscoveredPlans > 0 {
+						note = fmt.Sprintf("exploration truncated by WithMaxPlans(%d) after %d discovered fault plans",
+							cfg.maxPlans, rep.DiscoveredPlans)
+					} else {
+						note = fmt.Sprintf("exploration truncated by WithMaxPlans(%d) after %d executed runs",
+							cfg.maxPlans, rep.Runs)
+					}
 				}
+				failures = append(failures, Failure{
+					Kind:               FailureSometimes,
+					Message:            note,
+					UnreachedSometimes: unreached,
+				})
 			}
-			failures = append(failures, Failure{
-				Kind:               FailureSometimes,
-				Message:            note,
-				UnreachedSometimes: unreached,
-			})
 		}
 	}
 

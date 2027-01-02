@@ -119,7 +119,8 @@ type Failure struct {
 type Error struct {
 	// TestName is the outer testing.TB name (empty in headless mode).
 	TestName string
-	// TotalRuns is the number of iterations executed before Check returned.
+	// TotalRuns is the number of iterations executed before Check returned
+	// (excluding shrink candidate runs).
 	TotalRuns int
 	// Failures lists every recorded iteration or post-exploration failure.
 	Failures []Failure
@@ -284,7 +285,8 @@ func formatShortLoc(file string, line int) string {
 
 // Report summarizes a completed [Run], [Replay], or [Check] execution.
 type Report struct {
-	// Runs is the total number of iterations executed (including baseline and skipped runs).
+	// Runs is the total number of iterations executed (including baseline and
+	// skipped runs, excluding shrink candidate runs).
 	Runs int
 	// FaultPlans is the number of non-baseline fault plans executed.
 	FaultPlans int

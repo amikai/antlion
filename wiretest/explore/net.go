@@ -99,7 +99,8 @@ func PacketDuplicate(extraDelay time.Duration) PacketFault {
 	}
 }
 
-// PacketCustom defines a custom named UDP packet fault candidate.
+// PacketCustom defines a custom named UDP packet fault candidate. It panics if
+// name is empty or "pass", or if fn is nil.
 func PacketCustom(name string, fn func(wiretest.PacketInfo) wiretest.PacketAction) PacketFault {
 	if fn == nil {
 		panic("explore: nil PacketCustom callback")
@@ -151,7 +152,8 @@ type PacketOption struct {
 	apply func(*packetConfig)
 }
 
-// WithPacketFaults sets candidate UDP faults (default: [PacketDrop]).
+// WithPacketFaults sets candidate UDP faults (default: [PacketDrop]). Because
+// [T.HookPackets] is a single-axis hook, passing zero arguments panics.
 func WithPacketFaults(faults ...PacketFault) PacketOption {
 	if len(faults) == 0 {
 		panic("explore: WithPacketFaults requires at least one PacketFault")
@@ -166,7 +168,8 @@ func WithPacketFilter(pred func(wiretest.PacketInfo) bool) PacketOption {
 }
 
 // WithPacketSite overrides the site key for a UDP datagram. Returning ok=false
-// or an empty site skips fault exploration for that datagram.
+// or an empty site skips fault exploration for that datagram. It panics if
+// classify is nil.
 func WithPacketSite(classify func(wiretest.PacketInfo) (site string, ok bool)) PacketOption {
 	if classify == nil {
 		panic("explore: nil WithPacketSite classifier")
@@ -177,7 +180,8 @@ func WithPacketSite(classify func(wiretest.PacketInfo) (site string, ok bool)) P
 // WithPacketServers normalizes ephemeral client ports against known server
 // endpoints so retries across fresh client sockets share one site key:
 // "udp:<clientIP>-><serverIP:port>" for requests and
-// "udp:<serverIP:port>-><clientIP>" for replies.
+// "udp:<serverIP:port>-><clientIP>" for replies. It panics if any address is
+// nil or cannot be parsed as an IP:port.
 func WithPacketServers(addrs ...net.Addr) PacketOption {
 	servers := make(map[netip.AddrPort]struct{}, len(addrs))
 	var unspecV4Ports map[uint16]struct{}
@@ -313,7 +317,8 @@ func AcceptStall(dir wiretest.Direction) AcceptFault {
 	}
 }
 
-// AcceptCustom defines a custom named TCP accept fault candidate.
+// AcceptCustom defines a custom named TCP accept fault candidate. It panics if
+// name is empty or "pass", or if fn is nil.
 func AcceptCustom(name string, fn func(wiretest.ConnInfo)) AcceptFault {
 	if fn == nil {
 		panic("explore: nil AcceptCustom callback")
@@ -476,10 +481,13 @@ func parseAcceptServer(raw string) (string, bool) {
 // IP address (optionally bracketed for IPv6) or ip:port and is normalized
 // idempotently to match [T.HookPackets] site keys (including bracketed IPv6
 // hosts, IPv4-mapped IPv6 unmapping, and zone stripping). It panics if from or
-// to is empty or invalid, or if fault is a zero-value [PacketFault].
+// to is empty or invalid, at is 0, or fault is a zero-value [PacketFault].
 func PacketStep(from, to string, at uint64, fault PacketFault) Step {
 	if from == "" || to == "" {
 		panic("explore: empty endpoint in PacketStep")
+	}
+	if at == 0 {
+		panic("explore: zero occurrence count in PacketStep")
 	}
 	if fault.apply == nil {
 		panic("explore: zero-value PacketFault in PacketStep")
@@ -505,10 +513,13 @@ func PacketStep(from, to string, at uint64, fault PacketFault) Step {
 // (optionally bracketed for IPv6) or ip:port (any port is stripped), and server
 // must parse as a valid ip:port. Both are normalized idempotently to match
 // [T.HookAccept] site keys. It panics if client or server is empty or invalid,
-// or if fault is a zero-value [AcceptFault].
+// at is 0, or fault is a zero-value [AcceptFault].
 func AcceptStep(client, server string, at uint64, fault AcceptFault) Step {
 	if client == "" || server == "" {
 		panic("explore: empty endpoint in AcceptStep")
+	}
+	if at == 0 {
+		panic("explore: zero occurrence count in AcceptStep")
 	}
 	if fault.apply == nil {
 		panic("explore: zero-value AcceptFault in AcceptStep")
@@ -541,7 +552,8 @@ type AcceptOption struct {
 }
 
 // WithAcceptFaults sets candidate TCP accept faults (default: [AcceptReset] and
-// [AcceptClose]).
+// [AcceptClose]). Because [T.HookAccept] is a single-axis hook, passing zero
+// arguments panics.
 func WithAcceptFaults(faults ...AcceptFault) AcceptOption {
 	if len(faults) == 0 {
 		panic("explore: WithAcceptFaults requires at least one AcceptFault")
@@ -557,7 +569,8 @@ func WithAcceptFilter(pred func(wiretest.ConnInfo) bool) AcceptOption {
 }
 
 // WithAcceptSite overrides the site key for an accepted TCP connection.
-// Returning ok=false or an empty site skips fault exploration for that connection.
+// Returning ok=false or an empty site skips fault exploration for that
+// connection. It panics if classify is nil.
 func WithAcceptSite(classify func(wiretest.ConnInfo) (site string, ok bool)) AcceptOption {
 	if classify == nil {
 		panic("explore: nil WithAcceptSite classifier")

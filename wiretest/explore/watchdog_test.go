@@ -468,3 +468,54 @@ func TestWatchdogIsolatesPerIterationProgressAndPreventsLateStallBleed(t *testin
 		t.Fatalf("leaked goroutines after watchdog isolation tests:\n%s", leaked)
 	}
 }
+
+func TestWatchdogRecoversPanickingOnStallCallbacks(t *testing.T) {
+	base := leaktest.Snapshot()
+
+	unblock := make(chan struct{})
+	var closeOnce sync.Once
+	var secondGlobalRan atomic.Bool
+	var secondIterRan atomic.Bool
+
+	_, err := explore.Check(t, func(x *explore.T) {
+		x.OnStall(func() {
+			panic("iter on-stall boom")
+		})
+		x.OnStall(func() {
+			secondIterRan.Store(true)
+			closeOnce.Do(func() { close(unblock) })
+		})
+		if x.Fault("op:panic-hook") {
+			<-unblock
+		}
+	},
+		explore.WithStallTimeout(25*time.Millisecond),
+		explore.WithOnStall(func() {
+			panic("global on-stall boom")
+		}),
+		explore.WithOnStall(func() {
+			secondGlobalRan.Store(true)
+		}),
+	)
+
+	var expErr *explore.Error
+	if !errors.As(err, &expErr) || len(expErr.Failures) == 0 || expErr.Failures[0].Kind != explore.FailureStall {
+		t.Fatalf("err = %v, want FailureStall", err)
+	}
+	if !secondGlobalRan.Load() {
+		t.Fatal("subsequent global WithOnStall callback did not run after earlier callback panicked")
+	}
+	if !secondIterRan.Load() {
+		t.Fatal("subsequent per-iteration OnStall callback did not run after earlier callback panicked")
+	}
+	formatted := expErr.Error()
+	for _, want := range []string{"global on-stall boom", "iter on-stall boom"} {
+		if !strings.Contains(formatted, want) {
+			t.Fatalf("stall error logs missing %q:\n%s", want, formatted)
+		}
+	}
+
+	if leaked := leaktest.Check(base); leaked != "" {
+		t.Fatalf("leaked goroutines after panicking OnStall test:\n%s", leaked)
+	}
+}

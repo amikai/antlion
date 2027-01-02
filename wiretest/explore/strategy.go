@@ -82,7 +82,10 @@ func WithStrategy(newStrategy func(SearchConfig) Strategy) Option {
 
 // WithShrink runs delta-debugging plan minimization after a failing iteration
 // whose executed [Plan] has more than one step, replacing the reported failure
-// with the smallest reproducing [Plan] of the same [FailureKind].
+// with the smallest reproducing [Plan] of the same [FailureKind]. Passing
+// WithShrink resets any earlier [WithShrinkMatch] predicate (last option wins).
+// Shrinking is ignored in single-plan replay mode, and shrink candidate runs
+// are excluded from Report.Runs and Error.TotalRuns.
 func WithShrink() Option {
 	return Option{apply: func(cfg *config) {
 		cfg.shrink = true
@@ -92,8 +95,9 @@ func WithShrink() Option {
 
 // WithShrinkMatch enables delta-debugging plan minimization like [WithShrink],
 // accepting a candidate failure only when match(orig, cand) returns true for
-// the original failure and the candidate's first failure. It panics if match
-// is nil.
+// the original failure and the candidate's first failure. Shrinking is ignored
+// in single-plan replay mode, and shrink candidate runs are excluded from
+// Report.Runs and Error.TotalRuns. It panics if match is nil.
 func WithShrinkMatch(match func(orig, cand Failure) bool) Option {
 	if match == nil {
 		panic("explore: nil shrink matcher")

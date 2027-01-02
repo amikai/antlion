@@ -209,25 +209,62 @@ func TestTypedStepBuildersAndNormalization(t *testing.T) {
 	mustPanic(t, "PacketStep invalid from prefix", func() { explore.PacketStep("udp:10.0.0.10", "10.0.1.1:53", 1, explore.PacketDrop()) })
 	mustPanic(t, "PacketStep invalid to", func() { explore.PacketStep("10.0.0.10", "not-an-ip", 1, explore.PacketDrop()) })
 	mustPanic(t, "PacketStep bracketed IPv4", func() { explore.PacketStep("[10.0.0.10]", "10.0.1.1:53", 1, explore.PacketDrop()) })
+	mustPanic(t, "PacketStep zero at", func() { explore.PacketStep("10.0.0.10", "10.0.1.1:53", 0, explore.PacketDrop()) })
 	mustPanic(t, "PacketStep zero fault", func() { explore.PacketStep("10.0.0.10", "10.0.1.1:53", 1, explore.PacketFault{}) })
 	mustPanic(t, "AcceptStep empty client", func() { explore.AcceptStep("", "10.0.1.1:80", 1, explore.AcceptReset()) })
 	mustPanic(t, "AcceptStep empty server", func() { explore.AcceptStep("10.0.0.10", "", 1, explore.AcceptReset()) })
 	mustPanic(t, "AcceptStep invalid client prefix", func() { explore.AcceptStep("tcp:10.0.0.10", "10.0.1.1:830", 1, explore.AcceptReset()) })
 	mustPanic(t, "AcceptStep portless server", func() { explore.AcceptStep("10.0.0.10", "10.0.1.1", 1, explore.AcceptReset()) })
+	mustPanic(t, "AcceptStep zero at", func() { explore.AcceptStep("10.0.0.10", "10.0.1.1:80", 0, explore.AcceptReset()) })
 	mustPanic(t, "AcceptStep zero fault", func() { explore.AcceptStep("10.0.0.10", "10.0.1.1:80", 1, explore.AcceptFault{}) })
 	mustPanic(t, "DialStep empty site", func() { explore.DialStep("", 1, explore.DialRefused()) })
+	mustPanic(t, "DialStep zero at", func() { explore.DialStep("d", 0, explore.DialRefused()) })
 	mustPanic(t, "DialStep zero fault", func() { explore.DialStep("d", 1, explore.DialFault{}) })
 	mustPanic(t, "DialWriteStep empty site", func() { explore.DialWriteStep("", 1, explore.TransferReset()) })
+	mustPanic(t, "DialWriteStep zero at", func() { explore.DialWriteStep("d", 0, explore.TransferReset()) })
 	mustPanic(t, "DialWriteStep zero fault", func() { explore.DialWriteStep("d", 1, explore.TransferFault{}) })
 	mustPanic(t, "DialReadStep empty site", func() { explore.DialReadStep("", 1, explore.TransferReset()) })
+	mustPanic(t, "DialReadStep zero at", func() { explore.DialReadStep("d", 0, explore.TransferReset()) })
 	mustPanic(t, "DialReadStep zero fault", func() { explore.DialReadStep("d", 1, explore.TransferFault{}) })
 	mustPanic(t, "WriteStep empty site", func() { explore.WriteStep("", 1, explore.TransferReset()) })
+	mustPanic(t, "WriteStep zero at", func() { explore.WriteStep("s", 0, explore.TransferReset()) })
 	mustPanic(t, "WriteStep zero fault", func() { explore.WriteStep("s", 1, explore.TransferFault{}) })
 	mustPanic(t, "ReadStep empty site", func() { explore.ReadStep("", 1, explore.TransferReset()) })
+	mustPanic(t, "ReadStep zero at", func() { explore.ReadStep("s", 0, explore.TransferReset()) })
 	mustPanic(t, "ReadStep zero fault", func() { explore.ReadStep("s", 1, explore.TransferFault{}) })
 	mustPanic(t, "OpStep empty site", func() { explore.OpStep("", 1, explore.OpFailBefore) })
+	mustPanic(t, "OpStep zero at", func() { explore.OpStep("op", 0, explore.OpFailBefore) })
 	mustPanic(t, "OpStep OpPass", func() { explore.OpStep("op", 1, explore.OpPass) })
-	mustPanic(t, "OpStep reserved pass", func() { explore.OpStep("op", 1, explore.OpAction("pass")) })
+	mustPanic(t, "OpStep out-of-range", func() { explore.OpStep("op", 1, explore.OpAction(99)) })
+}
+
+func TestOpActionEnumAndValidation(t *testing.T) {
+	if !explore.OpPass.IsPass() || explore.OpPass.IsFailBefore() || explore.OpPass.IsFailAfter() {
+		t.Fatal("OpPass predicates mismatched")
+	}
+	if explore.OpFailBefore.IsPass() || !explore.OpFailBefore.IsFailBefore() || explore.OpFailBefore.IsFailAfter() {
+		t.Fatal("OpFailBefore predicates mismatched")
+	}
+	if explore.OpFailAfter.IsPass() || explore.OpFailAfter.IsFailBefore() || !explore.OpFailAfter.IsFailAfter() {
+		t.Fatal("OpFailAfter predicates mismatched")
+	}
+	if got := explore.OpPass.String(); got != "pass" {
+		t.Fatalf("OpPass.String() = %q, want \"pass\"", got)
+	}
+	if got := explore.OpFailBefore.String(); got != "fail-before" {
+		t.Fatalf("OpFailBefore.String() = %q, want \"fail-before\"", got)
+	}
+	if got := explore.OpFailAfter.String(); got != "fail-after" {
+		t.Fatalf("OpFailAfter.String() = %q, want \"fail-after\"", got)
+	}
+	if got := explore.OpAction(99).String(); got != "OpAction(99)" {
+		t.Fatalf("OpAction(99).String() = %q, want \"OpAction(99)\"", got)
+	}
+
+	mustPanic(t, "WithOpActions empty", func() { explore.WithOpActions() })
+	mustPanic(t, "WithOpActions OpPass", func() { explore.WithOpActions(explore.OpPass) })
+	mustPanic(t, "WithOpActions out-of-range", func() { explore.WithOpActions(explore.OpAction(99)) })
+	mustPanic(t, "WithOpActions duplicate", func() { explore.WithOpActions(explore.OpFailBefore, explore.OpFailBefore) })
 }
 
 func TestTypedStepBuildersReplayAgainstLiveHooks(t *testing.T) {
