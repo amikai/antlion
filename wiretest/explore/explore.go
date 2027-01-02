@@ -152,9 +152,10 @@ func WithOnStall(fn func()) Option {
 }
 
 // WithRealTime runs each iteration on the real clock without [testing/synctest],
-// for tests that wrap real OS sockets. Unless [WithStallTimeout] or
-// [StallEnvVar] is explicitly set, the wall-clock stall watchdog is disabled
-// under WithRealTime.
+// for tests that wrap real OS sockets or exercise third-party libraries that
+// retain timers or channels across bubbles (for example, in a package-global
+// [sync.Pool]). Unless [WithStallTimeout] or [StallEnvVar] is explicitly set,
+// the wall-clock stall watchdog is disabled under WithRealTime.
 func WithRealTime() Option {
 	return Option{apply: func(c *config) { c.realTime = true }}
 }
