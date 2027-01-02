@@ -79,7 +79,7 @@ func metaSyslogSingleBytes(stream []byte) [][]byte {
 func metaRunSyslogStream(tb metaSyslogTB, chunks [][]byte) []syslogtest.Message {
 	tb.Helper()
 	ln := wiretest.NewPipeListener()
-	ln.SetReadBufferSize(-1)
+	ln.SetReadBufferSize(wiretest.UnlimitedBuffer)
 
 	srv := syslogtest.NewUnstartedServer(nil)
 	srv.Listener = ln

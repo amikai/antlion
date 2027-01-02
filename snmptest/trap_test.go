@@ -470,7 +470,7 @@ func TestTrapReceiverEdgeCasesAndTransportErrors(t *testing.T) {
 	}
 
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(16401, 16402)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 		delayed := &scriptedPacketConn{PacketConn: srvConn, closeDelay: 50 * time.Millisecond}
 		zeroRecv := &TrapReceiver{PacketConn: delayed}
@@ -651,7 +651,7 @@ func TestTrapReceiverEdgeCasesAndTransportErrors(t *testing.T) {
 	}
 
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(16411, 16412)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 		r := NewUnstartedTrapReceiver(t)
 		r.PacketConn = srvConn
@@ -691,7 +691,7 @@ func TestTrapReceiverEdgeCasesAndTransportErrors(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		spy := &spyTB{TB: t}
-		srvConn, cliConn := wiretest.NewPacketPair(16421, 16422)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 		rShort := NewUnstartedTrapReceiver(t)
 		rShort.t = spy
@@ -716,7 +716,7 @@ func TestTrapReceiverEdgeCasesAndTransportErrors(t *testing.T) {
 	log.SetOutput(io.Discard)
 	defer log.SetOutput(prevOut)
 
-	srvConn2, cliConn2 := wiretest.NewPacketPair(16431, 16432)
+	srvConn2, cliConn2 := wiretest.NewPacketPair()
 	defer cliConn2.Close()
 	readBoom := errors.New("trap socket read boom")
 	rFail := NewUnstartedTrapReceiver(nil)
@@ -735,7 +735,7 @@ func TestTrapReceiverStandaloneOnTrapPanicAndGoexit(t *testing.T) {
 	defer log.SetOutput(origOut)
 
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(16460, 16461)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		recv := NewUnstartedTrapReceiver(nil)

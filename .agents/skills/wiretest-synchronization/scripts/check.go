@@ -34,7 +34,7 @@ const (
 var coveredScopes = []checkscope.Scope{
 	{Dir: "wiretest/internal/core", SHA256: "b882a847610cf543eba0c829f6a67643ca365f6e56e31f6b2390976f374159a0"},
 	{Dir: "wiretest/internal/streamctl", Exclude: []string{"registry.go", "streamctl.go"}, SHA256: "60f253934b91ab25ee40b22b9ab0947682791f70cc367a0556c97c9280c70615"},
-	{Dir: "wiretest", Exclude: []string{"fault_listener.go", "policy.go", "trace.go", "types.go"}, SHA256: "b6f96f51cd184a7bcb9373351d0b40b7c3a745454295e83ecfc1dd26de490377"},
+	{Dir: "wiretest", Exclude: []string{"fault_listener.go", "policy.go", "trace.go", "types.go"}, SHA256: "50c8fc3db436e3e5fb42136e2d2fe021054e65013e2ff0d05c25ce24f143c02c"},
 }
 
 type extractedFacts struct {
@@ -2058,7 +2058,11 @@ func checkPartitionGatesPeerObs(corePipe, netFile *ast.File) bool {
 	) && methodHasText(netFile, "tcpDialQueue", "refuseLocked",
 		"if pd.closeErr != nil || pd.blocked || !match(pd) {",
 	) && methodHasText(netFile, "Net", "dialTCP",
+		"isPendingDialPartLocked",
+		"isPendingDialHeldLocked",
+	) && methodHasText(netFile, "Net", "isPendingDialPartLocked",
 		"isBlockedByPartOrPauseLocked",
+	) && methodHasText(netFile, "Net", "isPendingDialHeldLocked",
 		"isHeldLocked",
 	)
 }
@@ -2618,7 +2622,7 @@ func checkReleaseForwarding(fn *ast.FuncDecl) releaseChecks {
 		return true
 	})
 	return releaseChecks{
-		clearsRules: strings.Contains(s, "if sel.covers(lk) {") && strings.Contains(s, "delete(n.holds, lk)"),
+		clearsRules: (strings.Contains(s, "if sel.covers(lk) {") || strings.Contains(s, "if n.linkCoversDualLocked(sel, lk) {")) && strings.Contains(s, "delete(n.holds, lk)"),
 		forwards:    appendsHeld && strings.Contains(s, "n.scheduleReleasedLocked("),
 		drains:      strings.Contains(s, "n.held = kept"),
 	}

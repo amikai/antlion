@@ -3,7 +3,6 @@
 package pgx_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -11,8 +10,8 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/amikai/antlion/wiretest"
@@ -194,50 +193,14 @@ func (s *miniPGServer) serveConn(conn net.Conn) {
 	}
 }
 
-type slowChunkReader struct {
-	chunks int
-	delay  time.Duration
-	onStep func(before bool)
-}
-
-func (r *slowChunkReader) Read(p []byte) (int, error) {
-	if r.onStep != nil {
-		r.onStep(true)
-	}
-	time.Sleep(r.delay)
-	if r.onStep != nil {
-		r.onStep(false)
-	}
-	if r.chunks <= 0 {
-		return 0, io.EOF
-	}
-	r.chunks--
-	return copy(p, "1\t2\n"), nil
-}
-
-type delayedBufferReader struct {
-	buf   *bytes.Buffer
-	delay time.Duration
-}
-
-func (d *delayedBufferReader) Read(p []byte) (int, error) {
-	time.Sleep(d.delay)
-	return d.buf.Read(p)
-}
-
-func closePGConn(x *explore.T, conn *pgconn.PgConn) {
-	cctx, cancel := context.WithTimeout(x.Context(), 5*time.Second)
-	defer cancel()
-	_ = conn.Close(cctx)
-}
-
 func logReplayMetrics(t *testing.T, name string, virt, wall time.Duration) {
 	t.Helper()
 	t.Logf("METRICS case=%s virtual=%v wall=%v speedup=%.1fx", name, virt, wall, float64(virt)/float64(max(wall, 1)))
 }
 
 // TestPgxCopyFromReaderGoroutineLeak proves that pgconn.PgConn.CopyFrom returns
-// while its background io.Reader goroutine is still active on two error paths:
+// while its background io.Reader goroutine is still blocked in Read on FATAL,
+// EOF, and context cancellation paths:
 //
 // Broken contract in jackc/pgx v5.14.1 (pgconn/pgconn.go:1746-1759; HEAD:1747-1760):
 //
@@ -247,204 +210,103 @@ func logReplayMetrics(t *testing.T, name string, virt, wall time.Duration) {
 //	(pgconn/pgconn.go:1746-1752) it omits both close(abortCopyChan) and
 //	wg.Wait(), and on the serverError != nil early return
 //	(pgconn/pgconn.go:1755-1759) it closes abortCopyChan without wg.Wait().
-//	Because default OnPgError (pgconn/config.go:450) already returns false on
-//	Severity == "FATAL", any standard client encountering PostgreSQL FATAL 57P01
-//	or a mid-COPY TCP disconnect suffers a use-after-return / -race data race on
-//	its caller-owned io.Reader (e.g., *bytes.Buffer).
 func TestPgxCopyFromReaderGoroutineLeak(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in jackc/pgx v5.14.1 (https://github.com/jackc/pgx/issues/2793): PgConn.CopyFrom returns while background io.Reader goroutine is still active")
 	}
 
-	t.Run("server_eof", func(t *testing.T) {
-		wallStart := time.Now()
-		var virt time.Duration
-		defer func() { logReplayMetrics(t, "server_eof", virt, time.Since(wallStart)) }()
+	for _, failure := range []string{"FATAL", "EOF", "cancel"} {
+		t.Run(failure, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				trigger := make(chan struct{})
+				ln := wiretest.NewPipeListener()
+				defer ln.Close()
 
-		explore.Replay(t, explore.MustPlan(explore.Step{Site: "copy:srv", At: 1, Action: "fail-before"}), func(x *explore.T) {
-			vStart := time.Now()
-			defer func() { virt = time.Since(vStart) }()
-
-			vnet := wiretest.NewNet(1)
-			x.Cleanup(func() { _ = vnet.Close() })
-
-			ln := vnet.MustListen("tcp", "10.0.1.1:5432")
-			srv := startMiniPGServer(ln, func(conn net.Conn, be *pgproto3.Backend) bool {
-				be.Send(&pgproto3.CopyInResponse{OverallFormat: 0, ColumnFormatCodes: []uint16{0}})
-				_ = be.Flush()
-				if x.Op("copy:srv") == explore.OpFailBefore {
-					_ = conn.Close()
-					return false
-				}
-				return true
-			})
-			x.Cleanup(srv.Close)
-
-			cliHost := vnet.NewHost("10.0.0.10")
-			cfg, err := pgconn.ParseConfig("postgres://u:p@10.0.1.1:5432/db?sslmode=disable&connect_timeout=5")
-			if err != nil {
-				x.Fatalf("ParseConfig: %v", err)
-			}
-			cfg.DialFunc = pgconn.DialFunc(cliHost.DialContext)
-
-			ctx, cancel := context.WithTimeout(x.Context(), 10*time.Second)
-			defer cancel()
-			conn, err := pgconn.ConnectConfig(ctx, cfg)
-			if err != nil {
-				x.Fatalf("ConnectConfig: %v", err)
-			}
-			defer closePGConn(x, conn)
-
-			var returned atomic.Bool
-			var postReturn atomic.Int64
-			r := &slowChunkReader{
-				chunks: 6,
-				delay:  500 * time.Millisecond,
-				onStep: func(_ bool) {
-					if returned.Load() {
-						postReturn.Add(1)
-					}
-				},
-			}
-
-			_, copyErr := conn.CopyFrom(ctx, r, "COPY t FROM STDIN")
-			returned.Store(true)
-			if copyErr == nil {
-				x.Fatalf("expected error from CopyFrom on server EOF")
-			}
-			time.Sleep(5 * time.Second)
-			if n := postReturn.Load(); n > 0 {
-				x.Errorf("CopyFrom returned err=%v while reader goroutine remained active (%d post-return events)", copyErr, n)
-			}
-		}, explore.WithStallTimeout(5*time.Second))
-	})
-
-	t.Run("fatal_default_on_pg_error", func(t *testing.T) {
-		wallStart := time.Now()
-		var virt time.Duration
-		defer func() { logReplayMetrics(t, "fatal_default_on_pg_error", virt, time.Since(wallStart)) }()
-
-		explore.Replay(t, explore.MustPlan(explore.Step{Site: "copy:fatal", At: 1, Action: "fail-after"}), func(x *explore.T) {
-			vStart := time.Now()
-			defer func() { virt = time.Since(vStart) }()
-
-			vnet := wiretest.NewNet(2)
-			x.Cleanup(func() { _ = vnet.Close() })
-
-			ln := vnet.MustListen("tcp", "10.0.1.1:5432")
-			srv := startMiniPGServer(ln, func(conn net.Conn, be *pgproto3.Backend) bool {
-				be.Send(&pgproto3.CopyInResponse{OverallFormat: 0, ColumnFormatCodes: []uint16{0}})
-				_ = be.Flush()
-				if x.Op("copy:fatal") == explore.OpFailAfter {
-					be.Send(&pgproto3.ErrorResponse{
-						Severity: "FATAL",
-						Code:     "57P01",
-						Message:  "terminating connection due to administrator command",
-					})
+				srv := startMiniPGServer(ln, func(conn net.Conn, be *pgproto3.Backend) bool {
+					be.Send(&pgproto3.CopyInResponse{OverallFormat: 0, ColumnFormatCodes: []uint16{0}})
 					_ = be.Flush()
-					return false
-				}
-				return true
-			})
-			x.Cleanup(srv.Close)
-
-			cliHost := vnet.NewHost("10.0.0.10")
-			// Uses pgconn's default OnPgError (returns false on Severity == "FATAL").
-			cfg, err := pgconn.ParseConfig("postgres://u:p@10.0.1.1:5432/db?sslmode=disable&connect_timeout=5")
-			if err != nil {
-				x.Fatalf("ParseConfig: %v", err)
-			}
-			cfg.DialFunc = pgconn.DialFunc(cliHost.DialContext)
-
-			ctx, cancel := context.WithTimeout(x.Context(), 10*time.Second)
-			defer cancel()
-			conn, err := pgconn.ConnectConfig(ctx, cfg)
-			if err != nil {
-				x.Fatalf("ConnectConfig: %v", err)
-			}
-			defer closePGConn(x, conn)
-
-			var returned atomic.Bool
-			var postReturn atomic.Int64
-			r := &slowChunkReader{
-				chunks: 6,
-				delay:  500 * time.Millisecond,
-				onStep: func(_ bool) {
-					if returned.Load() {
-						postReturn.Add(1)
+					<-trigger
+					switch failure {
+					case "FATAL":
+						be.Send(&pgproto3.ErrorResponse{
+							Severity: "FATAL",
+							Code:     "57P01",
+							Message:  "terminating connection due to administrator command",
+						})
+						_ = be.Flush()
+						return false
+					case "EOF":
+						_ = conn.Close()
+						return false
+					default:
+						return true
 					}
-				},
-			}
+				})
+				defer srv.Close()
 
-			_, copyErr := conn.CopyFrom(ctx, r, "COPY t FROM STDIN")
-			returned.Store(true)
-			if copyErr == nil {
-				x.Fatalf("expected error from CopyFrom on FATAL ErrorResponse")
-			}
-			time.Sleep(5 * time.Second)
-			if n := postReturn.Load(); n > 0 {
-				x.Errorf("CopyFrom returned err=%v while reader goroutine remained active (%d post-return events)", copyErr, n)
-			}
-		}, explore.WithStallTimeout(5*time.Second))
-	})
-
-	t.Run("caller_buffer_race", func(t *testing.T) {
-		wallStart := time.Now()
-		var virt time.Duration
-		defer func() { logReplayMetrics(t, "caller_buffer_race", virt, time.Since(wallStart)) }()
-
-		explore.Replay(t, explore.MustPlan(explore.Step{Site: "copy:fatal", At: 1, Action: "fail-after"}), func(x *explore.T) {
-			vStart := time.Now()
-			defer func() { virt = time.Since(vStart) }()
-
-			vnet := wiretest.NewNet(3)
-			x.Cleanup(func() { _ = vnet.Close() })
-
-			ln := vnet.MustListen("tcp", "10.0.1.1:5432")
-			srv := startMiniPGServer(ln, func(conn net.Conn, be *pgproto3.Backend) bool {
-				be.Send(&pgproto3.CopyInResponse{OverallFormat: 0, ColumnFormatCodes: []uint16{0}})
-				_ = be.Flush()
-				if x.Op("copy:fatal") == explore.OpFailAfter {
-					be.Send(&pgproto3.ErrorResponse{
-						Severity: "FATAL",
-						Code:     "57P01",
-						Message:  "admin shutdown",
-					})
-					_ = be.Flush()
-					return false
+				cfg, err := pgconn.ParseConfig("postgres://u:p@" + ln.Addr().String() + "/db?sslmode=disable&connect_timeout=5")
+				if err != nil {
+					t.Fatalf("ParseConfig: %v", err)
 				}
-				return true
+				cfg.DialFunc = pgconn.DialFunc(ln.DialContext)
+
+				conn, err := pgconn.ConnectConfig(t.Context(), cfg)
+				if err != nil {
+					t.Fatalf("ConnectConfig: %v", err)
+				}
+				defer func() {
+					cctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+					defer cancel()
+					_ = conn.Close(cctx)
+				}()
+
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				r, w := io.Pipe()
+				defer w.Close()
+
+				result := make(chan error, 1)
+				go func() {
+					_, copyErr := conn.CopyFrom(ctx, r, "COPY t FROM STDIN")
+					result <- copyErr
+				}()
+
+				synctest.Wait() // Let the copy goroutine block in r.Read.
+				close(trigger)
+				if failure == "cancel" {
+					cancel()
+				}
+
+				synctest.Wait()
+				select {
+				case copyErr := <-result:
+					_ = w.Close()
+					t.Fatalf("CopyFrom returned %v while reader Read was still blocked", copyErr)
+				default:
+				}
+
+				if err := w.Close(); err != nil {
+					t.Fatalf("w.Close: %v", err)
+				}
+				copyErr := <-result
+				switch failure {
+				case "FATAL":
+					var pgErr *pgconn.PgError
+					if !errors.As(copyErr, &pgErr) || pgErr.Code != "57P01" {
+						t.Fatalf("CopyFrom err = %v, want PgError 57P01", copyErr)
+					}
+				case "EOF":
+					if !errors.Is(copyErr, io.ErrUnexpectedEOF) {
+						t.Fatalf("CopyFrom err = %v, want io.ErrUnexpectedEOF", copyErr)
+					}
+				case "cancel":
+					if !errors.Is(copyErr, context.Canceled) {
+						t.Fatalf("CopyFrom err = %v, want context.Canceled", copyErr)
+					}
+				}
 			})
-			x.Cleanup(srv.Close)
-
-			cliHost := vnet.NewHost("10.0.0.10")
-			cfg, err := pgconn.ParseConfig("postgres://u:p@10.0.1.1:5432/db?sslmode=disable&connect_timeout=5")
-			if err != nil {
-				x.Fatalf("ParseConfig: %v", err)
-			}
-			cfg.DialFunc = pgconn.DialFunc(cliHost.DialContext)
-
-			ctx, cancel := context.WithTimeout(x.Context(), 10*time.Second)
-			defer cancel()
-			conn, err := pgconn.ConnectConfig(ctx, cfg)
-			if err != nil {
-				x.Fatalf("ConnectConfig: %v", err)
-			}
-			defer closePGConn(x, conn)
-
-			buf := bytes.NewBufferString("1\t2\n3\t4\n")
-			r := &delayedBufferReader{buf: buf, delay: 100 * time.Millisecond}
-
-			_, copyErr := conn.CopyFrom(ctx, r, "COPY t FROM STDIN")
-			if copyErr == nil {
-				x.Fatalf("expected CopyFrom error")
-			}
-			// Under -race, resetting the caller-owned buffer after CopyFrom returns
-			// races with the orphaned goroutine still calling buf.Read.
-			buf.Reset()
-			time.Sleep(500 * time.Millisecond)
-		}, explore.WithStallTimeout(5*time.Second))
-	})
+		})
+	}
 }
 
 // TestPgxPoolCheckConnsHealthIgnoresMinIdleConns proves that

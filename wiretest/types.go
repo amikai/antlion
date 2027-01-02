@@ -6,8 +6,10 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"strconv"
 	"time"
 
+	"github.com/amikai/antlion/wiretest/internal/core"
 	"github.com/amikai/antlion/wiretest/internal/streamctl"
 )
 
@@ -22,6 +24,292 @@ const DefaultPacketQueueCap = 128
 // DefaultTCPBacklog is the default bounded accept queue depth for a
 // [StreamListener] when [StreamConfig.Backlog] is zero.
 const DefaultTCPBacklog = 128
+
+// BufferSize specifies a per-direction receive buffer capacity for [StreamConn].
+// Its zero value equals [UnlimitedBuffer]. Values are comparable with ==.
+type BufferSize struct {
+	limited bool
+	bytes   int
+}
+
+var (
+	// UnlimitedBuffer removes the per-direction receive buffer cap on a [StreamConn].
+	UnlimitedBuffer = BufferSize{}
+	// ZeroBuffer sets a zero-byte receive buffer cap that blocks non-empty peer
+	// writes until the buffer grows or the connection closes.
+	ZeroBuffer = BufferSize{limited: true}
+)
+
+// BufferBytes returns a finite per-direction receive buffer cap of n bytes.
+// Passing 0 returns [ZeroBuffer]. Panics if n < 0.
+func BufferBytes(n int) BufferSize {
+	if n < 0 {
+		panic("wiretest: negative BufferBytes")
+	}
+	return BufferSize{limited: true, bytes: n}
+}
+
+// IsLimited reports whether b enforces a finite byte cap.
+func (b BufferSize) IsLimited() bool { return b.limited }
+
+// Bytes returns the configured byte cap, or 0 when b is unlimited.
+func (b BufferSize) Bytes() int { return b.bytes }
+
+// String formats b as "unlimited" or "<n>B".
+func (b BufferSize) String() string {
+	if !b.limited {
+		return "unlimited"
+	}
+	return strconv.Itoa(b.bytes) + "B"
+}
+
+func (b BufferSize) coreSize() int {
+	if !b.limited {
+		return core.DefaultPipeBufSize
+	}
+	return b.bytes
+}
+
+type pipeInit struct {
+	srvAddr  net.Addr
+	cliAddr  net.Addr
+	srvToCli WireConfig
+	cliToSrv WireConfig
+	bufSet   bool
+	buf      BufferSize
+	seedSet  bool
+	seed     uint64
+}
+
+type pipeListenerInit struct {
+	addr     net.Addr
+	srvToCli WireConfig
+	cliToSrv WireConfig
+	bufSet   bool
+	buf      BufferSize
+	seedSet  bool
+	seed     uint64
+}
+
+type packetInit struct {
+	srvAddr  *net.UDPAddr
+	cliAddr  *net.UDPAddr
+	queueCap int
+}
+
+// PipeOption configures [NewPipePair].
+type PipeOption interface {
+	applyPipe(*pipeInit)
+}
+
+// PipeListenerOption configures [NewPipeListener].
+type PipeListenerOption interface {
+	applyPipeListener(*pipeListenerInit)
+}
+
+// PacketOption configures [NewPacketPair].
+type PacketOption interface {
+	applyPacket(*packetInit)
+}
+
+// StreamPipeOption configures both [NewPipePair] and [NewPipeListener].
+type StreamPipeOption interface {
+	PipeOption
+	PipeListenerOption
+}
+
+type pipeOptFunc func(*pipeInit)
+
+func (f pipeOptFunc) applyPipe(init *pipeInit) { f(init) }
+
+type pipeListenerOptFunc func(*pipeListenerInit)
+
+func (f pipeListenerOptFunc) applyPipeListener(init *pipeListenerInit) { f(init) }
+
+type packetOptFunc func(*packetInit)
+
+func (f packetOptFunc) applyPacket(init *packetInit) { f(init) }
+
+type streamPipeOpt struct {
+	pipe func(*pipeInit)
+	ln   func(*pipeListenerInit)
+}
+
+func (o streamPipeOpt) applyPipe(init *pipeInit)                 { o.pipe(init) }
+func (o streamPipeOpt) applyPipeListener(init *pipeListenerInit) { o.ln(init) }
+
+func validatePipeAddr(name string, addr net.Addr) {
+	if addr == nil {
+		panic("wiretest: " + name + " requires non-nil address")
+	}
+	switch v := addr.(type) {
+	case *net.TCPAddr:
+		if v == nil {
+			panic("wiretest: " + name + " requires non-nil *net.TCPAddr")
+		}
+		if v.Port < 0 || v.Port > 65535 {
+			panic("wiretest: " + name + " port out of range [0, 65535]")
+		}
+		if len(v.IP) > 0 && len(v.IP) != net.IPv4len && len(v.IP) != net.IPv6len {
+			panic("wiretest: " + name + " has invalid IP length")
+		}
+	case *net.UDPAddr:
+		if v == nil {
+			panic("wiretest: " + name + " requires non-nil *net.UDPAddr")
+		}
+		if v.Port < 0 || v.Port > 65535 {
+			panic("wiretest: " + name + " port out of range [0, 65535]")
+		}
+		if len(v.IP) > 0 && len(v.IP) != net.IPv4len && len(v.IP) != net.IPv6len {
+			panic("wiretest: " + name + " has invalid IP length")
+		}
+	case *net.IPAddr:
+		if v == nil {
+			panic("wiretest: " + name + " requires non-nil *net.IPAddr")
+		}
+		if len(v.IP) > 0 && len(v.IP) != net.IPv4len && len(v.IP) != net.IPv6len {
+			panic("wiretest: " + name + " has invalid IP length")
+		}
+	case *net.UnixAddr:
+		if v == nil {
+			panic("wiretest: " + name + " requires non-nil *net.UnixAddr")
+		}
+	}
+}
+
+func validateUDPAddr(name string, addr *net.UDPAddr) {
+	if addr == nil {
+		panic("wiretest: " + name + " requires non-nil *net.UDPAddr")
+	}
+	if addr.Port < 0 || addr.Port > 65535 {
+		panic("wiretest: " + name + " port out of range [0, 65535]")
+	}
+	if len(addr.IP) > 0 && len(addr.IP) != net.IPv4len && len(addr.IP) != net.IPv6len {
+		panic("wiretest: " + name + " has invalid IP length")
+	}
+}
+
+// WithWireConfig configures symmetric asynchronous [WireConfig] parameters for
+// both directions on [NewPipePair] or [NewPipeListener]. Panics if cfg is
+// invalid.
+func WithWireConfig(cfg WireConfig) StreamPipeOption {
+	validateWireConfig(cfg)
+	return streamPipeOpt{
+		pipe: func(init *pipeInit) {
+			init.srvToCli = cfg
+			init.cliToSrv = cfg
+		},
+		ln: func(init *pipeListenerInit) {
+			init.srvToCli = cfg
+			init.cliToSrv = cfg
+		},
+	}
+}
+
+// WithDirWireConfig configures asymmetric asynchronous [WireConfig] parameters
+// for server-to-client and client-to-server directions on [NewPipePair] or
+// [NewPipeListener]. Panics if either config is invalid.
+func WithDirWireConfig(srvToCli, cliToSrv WireConfig) StreamPipeOption {
+	validateWireConfig(srvToCli)
+	validateWireConfig(cliToSrv)
+	return streamPipeOpt{
+		pipe: func(init *pipeInit) {
+			init.srvToCli = srvToCli
+			init.cliToSrv = cliToSrv
+		},
+		ln: func(init *pipeListenerInit) {
+			init.srvToCli = srvToCli
+			init.cliToSrv = cliToSrv
+		},
+	}
+}
+
+// WithReadBuffer sets the initial per-direction receive [BufferSize] on both
+// endpoints of [NewPipePair] or [NewPipeListener]. When combined with
+// [WithWireConfig] or [WithDirWireConfig], WithReadBuffer overrides the
+// ReadBuffer field in both directions regardless of option order.
+func WithReadBuffer(size BufferSize) StreamPipeOption {
+	if size.bytes < 0 {
+		panic("wiretest: negative ReadBuffer")
+	}
+	return streamPipeOpt{
+		pipe: func(init *pipeInit) {
+			init.bufSet = true
+			init.buf = size
+		},
+		ln: func(init *pipeListenerInit) {
+			init.bufSet = true
+			init.buf = size
+		},
+	}
+}
+
+// WithSeed sets the deterministic random seed used by [WireConfig] policies on
+// [NewPipePair] or [NewPipeListener]. When omitted, the default seed is 1.
+func WithSeed(seed uint64) StreamPipeOption {
+	return streamPipeOpt{
+		pipe: func(init *pipeInit) {
+			init.seedSet = true
+			init.seed = seed
+		},
+		ln: func(init *pipeListenerInit) {
+			init.seedSet = true
+			init.seed = seed
+		},
+	}
+}
+
+// WithAddrs sets explicit local addresses for the server and client endpoints
+// created by [NewPipePair]. Panics if either address is nil, typed-nil, or has
+// an invalid port or IP length.
+func WithAddrs(srv, cli net.Addr) PipeOption {
+	validatePipeAddr("WithAddrs", srv)
+	validatePipeAddr("WithAddrs", cli)
+	srvClone := cloneAddr(srv)
+	cliClone := cloneAddr(cli)
+	return pipeOptFunc(func(init *pipeInit) {
+		init.srvAddr = cloneAddr(srvClone)
+		init.cliAddr = cloneAddr(cliClone)
+	})
+}
+
+// WithAddr sets the listen address returned by [PipeListener.Addr]. When addr
+// is a [*net.TCPAddr] with an empty or unspecified IP (such as 0.0.0.0:8080 or
+// [::]:8443), Addr returns that unspecified address while accepted [StreamConn]
+// endpoints resolve to matching-family loopback addresses. Panics if addr is
+// nil, typed-nil, or has an invalid port or IP length.
+func WithAddr(addr net.Addr) PipeListenerOption {
+	validatePipeAddr("WithAddr", addr)
+	addrClone := cloneAddr(addr)
+	return pipeListenerOptFunc(func(init *pipeListenerInit) {
+		init.addr = cloneAddr(addrClone)
+	})
+}
+
+// WithUDPAddrs sets explicit local UDP addresses for the server and client
+// endpoints created by [NewPacketPair]. Panics if either address is nil or has
+// an invalid port or IP length.
+func WithUDPAddrs(srv, cli *net.UDPAddr) PacketOption {
+	validateUDPAddr("WithUDPAddrs", srv)
+	validateUDPAddr("WithUDPAddrs", cli)
+	srvClone := cloneUDPAddr(srv)
+	cliClone := cloneUDPAddr(cli)
+	return packetOptFunc(func(init *packetInit) {
+		init.srvAddr = cloneUDPAddr(srvClone)
+		init.cliAddr = cloneUDPAddr(cliClone)
+	})
+}
+
+// WithPacketQueueCap sets the per-endpoint receive queue capacity in datagrams
+// for [NewPacketPair]. Panics if n <= 0.
+func WithPacketQueueCap(n int) PacketOption {
+	if n <= 0 {
+		panic("wiretest: WithPacketQueueCap requires positive capacity")
+	}
+	return packetOptFunc(func(init *packetInit) {
+		init.queueCap = n
+	})
+}
 
 // Direction selects which side of a connection a fault or cut applies to.
 type Direction uint8
@@ -475,13 +763,6 @@ func netIPFromAddr(addr netip.Addr) net.IP {
 	}
 	a16 := unmapped.As16()
 	return net.IP(a16[:])
-}
-
-func normalizeBufferSize(size int) int {
-	if size < 0 {
-		return math.MaxInt
-	}
-	return size
 }
 
 func checkFaultRate(name string, r float64) {

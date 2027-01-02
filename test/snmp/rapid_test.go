@@ -59,7 +59,7 @@ type mibModelMachine struct {
 }
 
 func newMIBModelMachine() *mibModelMachine {
-	srvConn, cliConn := wiretest.NewPacketPair(16101, 16102)
+	srvConn, cliConn := wiretest.NewPacketPair()
 	agent := snmptest.NewUnstartedAgent(nil)
 	agent.PacketConn = srvConn
 	agent.SetReadCommunity(testReadCommunity)
@@ -1222,7 +1222,7 @@ func verifyRawV3MAC(rt *rapid.T, raw []byte, user snmptest.V3User, gotMAC []byte
 
 func runV3USMInvariantsProp(rt *rapid.T) {
 	rapid.SyncTest(rt, func(rt *rapid.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(16201, 16202)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		agentEngineID := []byte{0x80, 0x00, 0x1f, 0x88, 0x04, 0x72, 0x61, 0x70, 0x69, 0x64}

@@ -42,7 +42,7 @@ func TestHashicorpYamuxWriteDeadline(t *testing.T) {
 	require.NoError(t, err)
 
 	// The peer never reads, and its receive buffer holds less than one Write.
-	require.NoError(t, peer.SetReadBufferSize(64))
+	require.NoError(t, peer.SetReadBufferSize(wiretest.BufferBytes(64)))
 
 	require.NoError(t, stream.SetWriteDeadline(time.Now().Add(deadline)))
 	start := time.Now()

@@ -558,7 +558,9 @@ func (x *T) Skipped() bool {
 }
 
 // TempDir creates a per-iteration temporary directory removed automatically
-// after the iteration completes.
+// after the iteration completes. If removing the directory fails (for example,
+// because the scenario left read-only directories behind), the cleanup error is
+// recorded as an iteration failure before best-effort removal.
 func (x *T) TempDir() string {
 	x.bumpProgress()
 	frame := x.caller()
@@ -579,7 +581,11 @@ func (x *T) TempDir() string {
 		x.exitGoroutine()
 	}
 	x.iter.mu.Lock()
-	x.iter.tempDirs = append(x.iter.tempDirs, dir)
+	x.iter.tempDirs = append(x.iter.tempDirs, tempDirEntry{
+		dir:  dir,
+		file: frame.File,
+		line: frame.Line,
+	})
 	x.iter.mu.Unlock()
 	return dir
 }
@@ -665,7 +671,11 @@ func (g *hostStateGuard) ensureArtifactDir(iter *iterState, checkRetired bool) (
 				return "", isTemp, false, mkErr
 			}
 			if g.outerT != nil {
-				g.outerT.Cleanup(func() { _ = os.RemoveAll(checkBase) })
+				g.outerT.Cleanup(func() {
+					if err := os.RemoveAll(checkBase); err != nil {
+						forceRemoveAll(checkBase)
+					}
+				})
 			}
 			g.artifactBase = checkBase
 			base = checkBase

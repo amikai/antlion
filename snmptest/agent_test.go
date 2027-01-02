@@ -1012,7 +1012,7 @@ func TestAgentV3OperationsEngineIDAndTransportErrors(t *testing.T) {
 	}
 
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(16301, 16302)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 		delayed := &scriptedPacketConn{PacketConn: srvConn, closeDelay: 50 * time.Millisecond}
 		zeroAgent := &Agent{PacketConn: delayed}
@@ -1221,7 +1221,7 @@ func TestAgentV3OperationsEngineIDAndTransportErrors(t *testing.T) {
 
 func TestAgentWaitResetAndTransportFailures(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(16311, 16312)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 		agent := NewUnstartedAgent(t)
 		agent.PacketConn = srvConn
@@ -1270,7 +1270,7 @@ func TestAgentWaitResetAndTransportFailures(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		spy := &spyTB{TB: t}
-		srvConn, cliConn := wiretest.NewPacketPair(16321, 16322)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 		sc := &scriptedPacketConn{PacketConn: srvConn, shortWrite: true}
 		agent := NewUnstartedAgent(t)
@@ -1305,7 +1305,7 @@ func TestAgentWaitResetAndTransportFailures(t *testing.T) {
 	log.SetOutput(io.Discard)
 	defer log.SetOutput(prevOut)
 
-	srvConn2, cliConn2 := wiretest.NewPacketPair(16331, 16332)
+	srvConn2, cliConn2 := wiretest.NewPacketPair()
 	defer cliConn2.Close()
 	readBoom := errors.New("socket read boom")
 	failAgent := NewUnstartedAgent(nil)
@@ -1343,7 +1343,7 @@ func TestAgentStandaloneOnPacketPanicAndGoexit(t *testing.T) {
 	defer log.SetOutput(origOut)
 
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(16360, 16361)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		agent := NewUnstartedAgent(nil)

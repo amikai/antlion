@@ -146,9 +146,9 @@ func TestStreamConnPartitionedCloseReadAccountsInflightDeadBytes(t *testing.T) {
 		defer vnet.Close()
 
 		vnet.SetStreamConfig(wiretest.StreamConfig{
-			MinDelay:       50 * time.Millisecond,
-			MaxDelay:       50 * time.Millisecond,
-			ReadBufferSize: 8,
+			MinDelay:   50 * time.Millisecond,
+			MaxDelay:   50 * time.Millisecond,
+			ReadBuffer: wiretest.BufferBytes(8),
 		})
 		ln := vnet.MustListen("tcp", "10.0.1.1:8080")
 		srv, cli := acceptDialPair(t, vnet, ln, "10.0.0.1:41001", "10.0.1.1:8080")
@@ -467,7 +467,7 @@ func TestStreamHiddenReadCloseBackpressure(t *testing.T) {
 			t.Run(action+"/"+scenario, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					const delay = 50 * time.Millisecond
-					vnet, srv, cli := dialNetPair(t, wiretest.StreamConfig{ReadBufferSize: 1, MinDelay: delay})
+					vnet, srv, cli := dialNetPair(t, wiretest.StreamConfig{ReadBuffer: wiretest.BufferBytes(1), MinDelay: delay})
 					vnet.SetPartition(srv.LocalAddr(), cli.LocalAddr(), true)
 					forward := func(blocked bool) {
 						vnet.SetPartition(cli.LocalAddr(), srv.LocalAddr(), blocked)

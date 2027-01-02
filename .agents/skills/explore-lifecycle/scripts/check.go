@@ -44,7 +44,7 @@ var coveredScopes = []checkscope.Scope{
 			"swarm.go",
 			"watermark.go",
 		},
-		SHA256: "213739ad41c9d8f4db0dd238398b84e824e86f49d10c146bb71d13e0352b0e98",
+		SHA256: "aaf061446d494e8e2d7034de8b5129cb13b372a3bbd4904315674380dc3ada3d",
 	},
 }
 

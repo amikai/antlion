@@ -26,12 +26,6 @@ import (
 	"golang.org/x/net/nettest"
 )
 
-const (
-	clientHost = "10.0.0.1"
-	serverHost = "10.0.1.1"
-	serverAddr = serverHost + ":7000"
-)
-
 func skipUnlessUpstreamBugs(t *testing.T, bug string) {
 	t.Helper()
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
@@ -39,37 +33,15 @@ func skipUnlessUpstreamBugs(t *testing.T, bug string) {
 	}
 }
 
-// connect returns both ends of a TCP connection on a virtual network.
-func connect(vnet *wiretest.Net) (client, server net.Conn, err error) {
-	ln, err := vnet.Listen("tcp", serverAddr)
-	if err != nil {
-		return nil, nil, err
-	}
-	accepted := make(chan net.Conn, 1)
-	go func() {
-		conn, _ := ln.Accept()
-		accepted <- conn
-	}()
-	client, err = vnet.DialFromContext(context.Background(), "tcp", clientHost+":0", serverAddr)
-	if err != nil {
-		return nil, nil, err
-	}
-	return client, <-accepted, nil
-}
-
-// newConns is connect for a test that ends with its synctest bubble.
-func newConns(t *testing.T, cfg wiretest.StreamConfig) (vnet *wiretest.Net, client, server net.Conn) {
+// newConns returns a connected StreamConn pair configured with cfg.
+func newConns(t *testing.T, cfg wiretest.WireConfig) (client, server net.Conn) {
 	t.Helper()
-	vnet = wiretest.NewNet(1)
-	t.Cleanup(func() { vnet.Close() })
-	vnet.SetStreamConfig(cfg)
-	client, server, err := connect(vnet)
-	require.NoError(t, err)
+	srv, cli := wiretest.NewPipePair(wiretest.WithWireConfig(cfg))
 	t.Cleanup(func() {
-		client.Close()
-		server.Close()
+		cli.Close()
+		srv.Close()
 	})
-	return vnet, client, server
+	return cli, srv
 }
 
 // wrapFunc puts the library under test on both ends of a connection.
@@ -81,19 +53,12 @@ func each(wrap func(net.Conn) net.Conn) wrapFunc {
 	}
 }
 
-func makePipe(cfg wiretest.StreamConfig, wrap wrapFunc) nettest.MakePipe {
+func makePipe(cfg wiretest.WireConfig, wrap wrapFunc) nettest.MakePipe {
 	return func() (c1, c2 net.Conn, stop func(), err error) {
-		vnet := wiretest.NewNet(1)
-		vnet.SetStreamConfig(cfg)
-		client, server, err := connect(vnet)
-		if err != nil {
-			vnet.Close()
-			return nil, nil, nil, err
-		}
+		server, client := wiretest.NewPipePair(wiretest.WithWireConfig(cfg))
 		stop = func() {
 			client.Close()
 			server.Close()
-			vnet.Close()
 		}
 		c1, c2, err = wrap(client, server)
 		if err != nil {
@@ -113,14 +78,13 @@ func makePipe(cfg wiretest.StreamConfig, wrap wrapFunc) nettest.MakePipe {
 func TestNettest(t *testing.T) {
 	networks := []struct {
 		name string
-		cfg  wiretest.StreamConfig
+		cfg  wiretest.WireConfig
 	}{
-		{"whole", wiretest.StreamConfig{}},
-		{"segmented", wiretest.StreamConfig{
+		{"whole", wiretest.WireConfig{}},
+		{"segmented", wiretest.WireConfig{
 			MinDelay:   time.Millisecond,
 			Bandwidth:  100_000, // 100 bytes per 1ms so 100-byte segments arrive 1ms apart
 			MinSegment: 100,
-			MaxSegment: 100,
 		}},
 	}
 	libraries := []struct {
@@ -174,7 +138,7 @@ func readWithin(conn net.Conn, limit time.Duration) (data string, took time.Dura
 func TestZgrab2SetDeadline(t *testing.T) {
 	skipUnlessUpstreamBugs(t, "in zmap/zgrab2 v1.0.0, https://github.com/zmap/zgrab2/issues/811: TimeoutConnection.SetDeadline has no effect")
 	synctest.Test(t, func(t *testing.T) {
-		_, client, _ := newConns(t, wiretest.StreamConfig{})
+		client, _ := newConns(t, wiretest.WireConfig{})
 		conn := zgrab2.NewTimeoutConnection(t.Context(), client, 0, 30*time.Second, 0, 1<<20)
 
 		require.NoError(t, conn.SetDeadline(time.Now().Add(time.Second)))
@@ -194,7 +158,7 @@ func TestZgrab2SetDeadline(t *testing.T) {
 func TestBfeProxyKeepsReadDeadline(t *testing.T) {
 	skipUnlessUpstreamBugs(t, "in bfenetworks/bfe v1.10.0, not reported yet: the first Read of bfe_proxy.Conn removes the read deadline")
 	synctest.Test(t, func(t *testing.T) {
-		_, client, server := newConns(t, wiretest.StreamConfig{})
+		client, server := newConns(t, wiretest.WireConfig{})
 		conn := bfe_proxy.NewConn(server, 0, 0)
 
 		_, err := io.WriteString(client, "PROXY TCP4 192.0.2.1 192.0.2.2 1111 80\r\n")
@@ -212,11 +176,10 @@ func TestBfeProxyKeepsReadDeadline(t *testing.T) {
 // them into a single Read.
 func TestSegmentedNetworkDeliversSeparateReads(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		_, client, server := newConns(t, wiretest.StreamConfig{
+		client, server := newConns(t, wiretest.WireConfig{
 			MinDelay:   time.Millisecond,
 			Bandwidth:  100_000,
 			MinSegment: 100,
-			MaxSegment: 100,
 		})
 		payload := make([]byte, 250)
 		for i := range payload {
@@ -249,19 +212,18 @@ func TestMihomoHTTPObfsSegmentedHeader(t *testing.T) {
 	skipUnlessUpstreamBugs(t, "in MetaCubeX/mihomo v1.19.36, fix proposed in https://github.com/MetaCubeX/mihomo/pull/3311")
 	for _, tt := range []struct {
 		name string
-		cfg  wiretest.StreamConfig
+		cfg  wiretest.WireConfig
 	}{
-		{"whole", wiretest.StreamConfig{MinDelay: time.Millisecond}},
-		{"segmented", wiretest.StreamConfig{
+		{"whole", wiretest.WireConfig{MinDelay: time.Millisecond}},
+		{"segmented", wiretest.WireConfig{
 			MinDelay:   time.Millisecond,
 			Bandwidth:  100_000,
 			MinSegment: 100,
-			MaxSegment: 100,
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				_, client, server := newConns(t, tt.cfg)
+				client, server := newConns(t, tt.cfg)
 				go func() {
 					conn := obfs.NewHTTPObfsServer(server)
 					io.ReadFull(conn, make([]byte, 4))
@@ -292,7 +254,7 @@ func TestMihomoHTTPObfsSegmentedHeader(t *testing.T) {
 func TestMihomoDeadlineRefresh(t *testing.T) {
 	skipUnlessUpstreamBugs(t, "in MetaCubeX/mihomo v1.19.36, not reported yet: deadline.Conn.SetDeadline does not replace the read deadline")
 	synctest.Test(t, func(t *testing.T) {
-		_, client, server := newConns(t, wiretest.StreamConfig{})
+		client, server := newConns(t, wiretest.WireConfig{})
 		conn := deadline.NewConn(client)
 
 		require.NoError(t, conn.SetReadDeadline(time.Now().Add(-time.Second)))
@@ -328,7 +290,7 @@ func TestMihomoDeadlineInsideRecord(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				_, client, server := newConns(t, wiretest.StreamConfig{
+				client, server := newConns(t, wiretest.WireConfig{
 					MinDelay: 10 * time.Millisecond, MinSegment: 8, Bandwidth: 800,
 				})
 				cipher, err := core.PickCipher("AEAD_CHACHA20_POLY1305", nil, "password")

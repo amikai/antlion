@@ -1129,7 +1129,7 @@ func TestNetPartitionedTCPPeerCloseAndResetNoBusySpin(t *testing.T) {
 			vnet := wiretest.NewNet(601)
 			defer vnet.Close()
 			vnet.SetStreamConfig(wiretest.StreamConfig{
-				ReadBufferSize: 16,
+				ReadBuffer: wiretest.BufferBytes(16),
 			})
 
 			ln := vnet.MustListen("tcp", "127.0.0.1:9101")
@@ -2311,7 +2311,7 @@ func TestNetVirtualHostnameResolutionAndEndpointDialers(t *testing.T) {
 			t.Fatal("Resolver() did not return configured resolver")
 		}
 
-		pairA, pairB := wiretest.NewPacketPair(54001, 54002)
+		pairA, pairB := wiretest.NewPacketPair()
 		defer pairA.Close()
 		defer pairB.Close()
 		var pairOpErr *net.OpError

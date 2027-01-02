@@ -134,7 +134,7 @@ type packetConnMachine struct {
 }
 
 func newPacketConnMachine(useSkip bool) *packetConnMachine {
-	srv, cli := wiretest.NewPacketPair(5140, 5141)
+	srv, cli := wiretest.NewPacketPair(wiretest.WithPacketQueueCap(packetQueueCap))
 	return &packetConnMachine{
 		ends: [2]*packetEndpointModel{
 			{conn: srv, addr: srv.LocalAddr().String()},
@@ -540,7 +540,7 @@ func (m *faultPacketConnMachine) effectiveDelay() time.Duration {
 }
 
 func newFaultPacketConnMachine(rt *rapid.T, useSkip bool) *faultPacketConnMachine {
-	peer, raw := wiretest.NewPacketPair(5240, 5241)
+	peer, raw := wiretest.NewPacketPair(wiretest.WithPacketQueueCap(packetQueueCap))
 	var closeErr error
 	if rapid.Bool().Draw(rt, "closeReturnsErr") {
 		closeErr = errors.New("underlying packet close failed")
@@ -977,7 +977,7 @@ type packetTranscriptEntry struct {
 func runPacketDeterminismBubble(rt *rapid.T, fault wiretest.PacketFault, ops []packetScriptOp) []packetTranscriptEntry {
 	var out []packetTranscriptEntry
 	rapid.SyncTest(rt, func(rt *rapid.T) {
-		peer, raw := wiretest.NewPacketPair(5340, 5341)
+		peer, raw := wiretest.NewPacketPair(wiretest.WithPacketQueueCap(packetQueueCap))
 		fpc := wiretest.WrapPacketConn(raw, fault)
 		defer fpc.Close()
 		defer peer.Close()
@@ -2142,7 +2142,7 @@ func (m *listenerMachine) Close(rt *rapid.T) {
 
 func (m *listenerMachine) Check(rt *rapid.T) {
 	synctest.Wait()
-	if m.ln.Addr().Network() != "pipe" || m.ln.Addr().String() != "localhost:0" {
+	if m.ln.Addr().Network() != "tcp" || m.ln.Addr().String() != "127.0.0.1:10000" {
 		rt.Fatalf("unexpected Addr: %s %s", m.ln.Addr().Network(), m.ln.Addr().String())
 	}
 	if len(m.pendingDials) > 0 && len(m.pendingAccepts) > 0 {
@@ -2339,10 +2339,10 @@ func TestRapidPipeConnReset(t *testing.T) {
 			srv, cli := wiretest.NewPipePair()
 			defer srv.Close()
 			defer cli.Close()
-			if err := srv.SetReadBufferSize(bufSize); err != nil {
+			if err := srv.SetReadBufferSize(wiretest.BufferBytes(bufSize)); err != nil {
 				rt.Fatalf("srv.SetReadBufferSize: %v", err)
 			}
-			if err := cli.SetReadBufferSize(bufSize); err != nil {
+			if err := cli.SetReadBufferSize(wiretest.BufferBytes(bufSize)); err != nil {
 				rt.Fatalf("cli.SetReadBufferSize: %v", err)
 			}
 

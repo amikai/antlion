@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"io"
-	"net"
 	"os"
 	"strings"
 	"testing"
@@ -28,13 +27,14 @@ func TestNatsGoFlusherTimeoutDesyncsPongs(t *testing.T) {
 	ln := wiretest.NewPipeListener()
 	defer ln.Close()
 
-	var clientConn *wiretest.FaultConn
+	srvCh := make(chan *wiretest.StreamConn, 1)
 
 	go func() {
-		c, err := ln.Accept()
+		c, err := ln.AcceptStream()
 		if err != nil {
 			return
 		}
+		srvCh <- c
 		defer c.Close()
 		io.WriteString(c, "INFO {\"server_id\":\"S1\",\"version\":\"2.10.0\",\"max_payload\":1048576}\r\n")
 		r := bufio.NewReader(c)
@@ -49,17 +49,15 @@ func TestNatsGoFlusherTimeoutDesyncsPongs(t *testing.T) {
 		}
 	}()
 
-	nc, err := nats.Connect("nats://192.0.2.1:4222",
-		nats.SetCustomDialer(&pipeDialer{ln: ln, wrap: func(c net.Conn) net.Conn {
-			clientConn = wiretest.WrapConn(c, wiretest.StreamFault{})
-			return clientConn
-		}}),
+	nc, err := nats.Connect("nats://"+ln.Addr().String(),
+		nats.SetCustomDialer(ln),
 		nats.FlusherTimeout(30*time.Millisecond),
 		nats.PingInterval(-1),
 		nats.NoReconnect(),
 	)
 	require.NoError(t, err)
 	defer nc.Close()
+	clientConn := (<-srvCh).Peer()
 
 	// Make the next PING write hit FlusherTimeout with 0 bytes written.
 	clientConn.Fail(wiretest.DirOutbound, os.ErrDeadlineExceeded)
@@ -109,8 +107,8 @@ func TestNatsGoNextMsgWithContextPermissionErr(t *testing.T) {
 		}
 	}()
 
-	nc, err := nats.Connect("nats://192.0.2.1:4222",
-		nats.SetCustomDialer(&pipeDialer{ln: ln}),
+	nc, err := nats.Connect("nats://"+ln.Addr().String(),
+		nats.SetCustomDialer(ln),
 		nats.PermissionErrOnSubscribe(true),
 		nats.PingInterval(-1),
 		nats.NoReconnect(),
@@ -125,17 +123,4 @@ func TestNatsGoNextMsgWithContextPermissionErr(t *testing.T) {
 	defer cancel()
 	_, err = sub.NextMsgWithContext(ctx)
 	assert.ErrorIs(t, err, nats.ErrPermissionViolation)
-}
-
-type pipeDialer struct {
-	ln   *wiretest.PipeListener
-	wrap func(net.Conn) net.Conn
-}
-
-func (d *pipeDialer) Dial(network, address string) (net.Conn, error) {
-	c, err := d.ln.DialContext(context.Background(), network, address)
-	if err == nil && d.wrap != nil {
-		return d.wrap(c), nil
-	}
-	return c, err
 }

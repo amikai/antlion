@@ -1372,13 +1372,13 @@ func TestLoopbackOracleUDPPostCloseSetDeadlineBoundary(t *testing.T) {
 	})
 
 	t.Run("PacketConn", func(t *testing.T) {
-		pairA, pairB := wiretest.NewPacketPair(9104, 9105)
+		pairA, pairB := wiretest.NewPacketPair()
 		t.Cleanup(func() { _ = pairB.Close() })
 		checkSetters(t, "PacketConn", pairA, pairA.Close)
 	})
 
 	t.Run("FaultPacketConnPair", func(t *testing.T) {
-		pairA, pairB := wiretest.NewPacketPair(9106, 9107)
+		pairA, pairB := wiretest.NewPacketPair()
 		t.Cleanup(func() { _ = pairB.Close() })
 		f := wiretest.WrapPacketConn(pairA, wiretest.PacketFault{})
 		checkSetters(t, "FaultPacketConnPair", f, f.Close)

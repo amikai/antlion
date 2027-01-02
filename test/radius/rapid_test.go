@@ -52,7 +52,7 @@ type radiusModel struct {
 
 func newRadiusModel(rt *rapid.T, useSkip bool) *radiusModel {
 	secret := rapid.SampledFrom([]string{"testing123", "xyzzy5461", "rad-s3cr3t!"}).Draw(rt, "secret")
-	srvConn, cliConn := wiretest.NewPacketPair(18120, 18121)
+	srvConn, cliConn := wiretest.NewPacketPair()
 	srv := radiustest.NewUnstartedServer(nil)
 	srv.Secret = secret
 	srv.PacketConn = srvConn

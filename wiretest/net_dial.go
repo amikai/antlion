@@ -23,6 +23,7 @@ type pendingTCPDial struct {
 	srvHost       hostID
 	cliAP         netip.AddrPort
 	srvAP         netip.AddrPort
+	srvDualStack  bool
 	ctxDone       <-chan struct{}
 	blockedDone   <-chan struct{}
 	ln            *StreamListener
@@ -78,6 +79,24 @@ func (n *Net) Dial(network, address string) (net.Conn, error) {
 // DialContext connects to address on network using ctx. Panics if ctx is nil.
 func (n *Net) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	return n.dialFromHostContext(ctx, 0, network, "", address)
+}
+
+// DialStreamContext connects to a TCP address on network ("tcp", "tcp4", or
+// "tcp6") using ctx and returns the concrete [*StreamConn]. Non-TCP networks
+// return a [*net.OpError] wrapping [net.UnknownNetworkError]. Panics if ctx is
+// nil.
+func (n *Net) DialStreamContext(ctx context.Context, network, address string) (*StreamConn, error) {
+	if ctx == nil {
+		panic("wiretest: nil Context")
+	}
+	if _, err := parseVirtualNetworkFamily(network, "tcp"); err != nil {
+		return nil, &net.OpError{Op: "dial", Net: network, Err: err}
+	}
+	c, err := n.dialFromHostContext(ctx, 0, network, "", address)
+	if err != nil {
+		return nil, err
+	}
+	return c.(*StreamConn), nil
 }
 
 // DialFromContext connects to remoteAddr from localAddr on network using ctx.
@@ -325,6 +344,8 @@ func (n *Net) chooseClientAddrLocked(explicit hostID, localAP, dstAP netip.AddrP
 		} else if hs != nil {
 			if ip, ok := hs.firstIP(is6); ok {
 				srcIP = ip
+			} else if hs.explicit && len(hs.ips) == 0 {
+				srcIP = n.ensureAutoHostIPLocked(hs, is6)
 			}
 		}
 		if !srcIP.IsValid() {
@@ -441,18 +462,20 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 
 	dstHost := n.resolveDstHostLocked(cliHost, dstAP)
 	ln := n.lookupTCPListenerLocked(dstHost, dstAP)
-	c2sCfg := n.effectiveStreamCfgForListenerLocked(ln, srcAP, dstAP)
-	s2cCfg := n.effectiveStreamCfgForListenerLocked(ln, dstAP, srcAP)
+	lnDual := isDualStackListener(ln)
+	c2sCfg := n.effectiveStreamCfgForListenerLocked(ln, srcAP, dstAP, false, lnDual)
+	s2cCfg := n.effectiveStreamCfgForListenerLocked(ln, dstAP, srcAP, lnDual, false)
 
 	pd := &pendingTCPDial{
-		cliHost:     cliHost,
-		srvHost:     dstHost,
-		cliAP:       srcAP,
-		srvAP:       dstAP,
-		ctxDone:     ctxDone,
-		blockedDone: blockedDone,
-		ln:          ln,
-		blockWake:   make(chan struct{}),
+		cliHost:      cliHost,
+		srvHost:      dstHost,
+		cliAP:        srcAP,
+		srvAP:        dstAP,
+		srvDualStack: lnDual,
+		ctxDone:      ctxDone,
+		blockedDone:  blockedDone,
+		ln:           ln,
+		blockWake:    make(chan struct{}),
 	}
 
 	failDial := func(fctx context.Context, err error) (net.Conn, error) {
@@ -478,8 +501,8 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 		if n.closed {
 			return failDial(ctx, net.ErrClosed)
 		}
-		part := n.isBlockedByPartOrPauseLocked(cliHost, dstHost, srcAP, dstAP) || n.isBlockedByPartOrPauseLocked(dstHost, cliHost, dstAP, srcAP)
-		held := !part && (n.isHeldLocked(srcAP, dstAP) || n.isHeldLocked(dstAP, srcAP))
+		part := n.isPendingDialPartLocked(pd)
+		held := !part && n.isPendingDialHeldLocked(pd)
 		if !part && !held {
 			pd.blocked = false
 			if chanClosed(ctxDone) {
@@ -526,11 +549,14 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 	if n.hostCrashGenLocked(cliHost) != cliCrashGen {
 		return failDial(ctx, syscall.ECONNRESET)
 	}
-	if n.isRefusedLocked(srcAP, dstAP) {
+	if n.isPendingDialRefusedLocked(pd) {
 		return failDial(ctx, syscall.ECONNREFUSED)
 	}
 	if pd.ln == nil {
 		pd.ln = n.lookupTCPListenerLocked(dstHost, dstAP)
+		if pd.ln != nil {
+			pd.srvDualStack = isDualStackListener(pd.ln)
+		}
 	}
 	if pd.ln == nil || pd.ln.closed {
 		return failDial(ctx, syscall.ECONNREFUSED)
@@ -569,7 +595,7 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 	if n.hostCrashGenLocked(cliHost) != cliCrashGen {
 		return failDial(ctx, syscall.ECONNRESET)
 	}
-	if n.isRefusedLocked(srcAP, dstAP) || pd.ln == nil || pd.ln.closed {
+	if n.isPendingDialRefusedLocked(pd) || pd.ln == nil || pd.ln.closed {
 		return failDial(ctx, syscall.ECONNREFUSED)
 	}
 	ln = pd.ln
@@ -577,8 +603,9 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 		return failDial(ctx, syscall.ECONNREFUSED)
 	}
 
-	liveC2S := n.effectiveStreamCfgForListenerLocked(ln, srcAP, dstAP)
-	liveS2C := n.effectiveStreamCfgForListenerLocked(ln, dstAP, srcAP)
+	lnDual = isDualStackListener(ln)
+	liveC2S := n.effectiveStreamCfgForListenerLocked(ln, srcAP, dstAP, false, lnDual)
+	liveS2C := n.effectiveStreamCfgForListenerLocked(ln, dstAP, srcAP, lnDual, false)
 	srvBuf := liveC2S.effectiveBufferSize()
 	cliBuf := liveS2C.effectiveBufferSize()
 	srvAddr := tcpAddrFromAddrPort(dstAP)
@@ -601,20 +628,21 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 	ln.mu.Unlock()
 
 	st := &activeStream{
-		seq:        seq,
-		clientSeq:  clientSeq,
-		ln:         ln,
-		cliHost:    cliHost,
-		srvHost:    dstHost,
-		dialedAP:   dialedAP,
-		cliAP:      srcAP,
-		srvAP:      dstAP,
-		cliAddr:    cliAddr,
-		srvAddr:    srvAddr,
-		srvConn:    srvConn,
-		cliConn:    cliConn,
-		dialC2SCfg: c2sCfg,
-		dialS2CCfg: s2cCfg,
+		seq:          seq,
+		clientSeq:    clientSeq,
+		ln:           ln,
+		cliHost:      cliHost,
+		srvHost:      dstHost,
+		dialedAP:     dialedAP,
+		cliAP:        srcAP,
+		srvAP:        dstAP,
+		cliAddr:      cliAddr,
+		srvAddr:      srvAddr,
+		srvConn:      srvConn,
+		cliConn:      cliConn,
+		dialC2SCfg:   c2sCfg,
+		dialS2CCfg:   s2cCfg,
+		srvDualStack: lnDual,
 	}
 	n.streams[srvConn] = st
 	n.attachStreamHooksLocked(st)
@@ -622,8 +650,8 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 
 	c2sMeta, s2cMeta := n.streamLinkMetas(st)
 	factory := n.policyFactory
-	_, c2sOver := lookupLinkValue(n.linkStreamCfgs, st.cliAP, st.srvAP)
-	_, s2cOver := lookupLinkValue(n.linkStreamCfgs, st.srvAP, st.cliAP)
+	_, c2sOver := lookupLinkValueDual(n.linkStreamCfgs, st.cliAP, st.srvAP, false, st.srvDualStack)
+	_, s2cOver := lookupLinkValueDual(n.linkStreamCfgs, st.srvAP, st.cliAP, st.srvDualStack, false)
 	hasOverride := c2sOver || s2cOver
 
 	pd.seq = seq
@@ -678,6 +706,8 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 		if s2cPol == nil {
 			s2cPol = newDefaultStreamPolicy(s2cMeta, st.dialS2CCfg)
 		}
+		st.cliConn.setWireSeed(c2sMeta.Seed)
+		st.srvConn.setWireSeed(s2cMeta.Seed)
 		st.cliConn.setOutboundPolicy(c2sPol)
 		st.srvConn.setOutboundPolicy(s2cPol)
 		runHandshakeHooks(hooks, info)
@@ -756,15 +786,15 @@ func (n *Net) waitHandshakeDelayLocked(pd *pendingTCPDial, delay time.Duration) 
 			if n.closed {
 				return false, false, false, net.ErrClosed
 			}
-			if n.isRefusedLocked(pd.cliAP, pd.srvAP) || pd.ln == nil || pd.ln.closed {
+			if n.isPendingDialRefusedLocked(pd) || pd.ln == nil || pd.ln.closed {
 				return false, false, false, syscall.ECONNREFUSED
 			}
 			if chanClosed(pd.ctxDone) {
 				return false, true, false, nil
 			}
 		}
-		part := n.isBlockedByPartOrPauseLocked(pd.cliHost, pd.srvHost, pd.cliAP, pd.srvAP) || n.isBlockedByPartOrPauseLocked(pd.srvHost, pd.cliHost, pd.srvAP, pd.cliAP)
-		held := !part && (n.isHeldLocked(pd.cliAP, pd.srvAP) || n.isHeldLocked(pd.srvAP, pd.cliAP))
+		part := n.isPendingDialPartLocked(pd)
+		held := !part && n.isPendingDialHeldLocked(pd)
 		if part || held {
 			pd.blocked = true
 			pd.blockedByPart = part
@@ -779,7 +809,7 @@ func (n *Net) waitHandshakeDelayLocked(pd *pendingTCPDial, delay time.Duration) 
 			if n.closed {
 				return false, false, false, net.ErrClosed
 			}
-			if n.isRefusedLocked(pd.cliAP, pd.srvAP) || pd.ln == nil || pd.ln.closed {
+			if n.isPendingDialRefusedLocked(pd) || pd.ln == nil || pd.ln.closed {
 				return false, false, false, syscall.ECONNREFUSED
 			}
 			if chanClosed(pd.ctxDone) {

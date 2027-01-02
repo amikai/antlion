@@ -82,7 +82,7 @@ func newSyslogCollectorMachine(rt *rapid.T, useSkip bool) *syslogCollectorMachin
 		m.fln = fln
 		m.tcpCli = cli
 	} else {
-		srvConn, cliConn := wiretest.NewPacketPair(51410, 51411)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		srv.PacketConn = srvConn
 		srv.Start()
 		m.udpSrv = srvConn

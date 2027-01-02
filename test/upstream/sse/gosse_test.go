@@ -22,9 +22,8 @@ func TestGoSSERetryAfterLongConnection(t *testing.T) {
 		t.Skip("upstream bug in tmaxmax/go-sse v0.12.0, https://github.com/tmaxmax/go-sse/issues/68: MaxElapsedTime counts the time while connected, so a long-lived connection is never retried")
 	}
 	synctest.Test(t, func(t *testing.T) {
-		vnet := wiretest.NewNet(1)
-		defer vnet.Close()
-		ln := vnet.MustListen("tcp", "10.0.0.1:80")
+		ln := wiretest.NewPipeListener()
+		defer ln.Close()
 		go func() {
 			conn := sendEvent(ln)
 			time.Sleep(time.Hour)
@@ -34,9 +33,9 @@ func TestGoSSERetryAfterLongConnection(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://10.0.0.1/", nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+ln.Addr().String()+"/", nil)
 		require.NoError(t, err)
-		client := sse.Client{HTTPClient: httpClient(vnet), Backoff: sse.Backoff{MaxElapsedTime: 5 * time.Minute}}
+		client := sse.Client{HTTPClient: httpClient(ln), Backoff: sse.Backoff{MaxElapsedTime: 5 * time.Minute}}
 		conn := client.NewConnection(req)
 		events := 0
 		conn.SubscribeToAll(func(sse.Event) {

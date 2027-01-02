@@ -15,7 +15,7 @@ import (
 
 func TestExchangeDelayPrepopulatedFromServerSetDelay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srvPC, cliPC := wiretest.NewPacketPair(15301, 15302)
+		srvPC, cliPC := wiretest.NewPacketPair()
 		defer cliPC.Close()
 
 		srv := NewUnstartedServer(t)
@@ -191,7 +191,7 @@ func TestStartPanicsUDPOnlyWithTLSOrDoH(t *testing.T) {
 		{"DoH", func(s *Server) { s.DoH = true }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srvPC, cliPC := wiretest.NewPacketPair(15311, 15312)
+			srvPC, cliPC := wiretest.NewPacketPair()
 			defer srvPC.Close()
 			defer cliPC.Close()
 

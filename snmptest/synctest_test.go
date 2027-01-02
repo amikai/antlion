@@ -13,7 +13,7 @@ import (
 
 func TestSynctestAgentDelayAndCloseCancelsDelay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(16101, 16102)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		agent := NewUnstartedAgent(t)
@@ -82,7 +82,7 @@ func TestSynctestAgentDelayAndCloseCancelsDelay(t *testing.T) {
 
 func TestSynctestAgentWaitForRequestTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(16101, 16102)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		agent := NewUnstartedAgent(t)
@@ -105,7 +105,7 @@ func TestSynctestAgentWaitForRequestTimeout(t *testing.T) {
 
 func TestSynctestAgentV3EngineTimeWindow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(16101, 16102)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		user := V3User{
@@ -224,7 +224,7 @@ func TestSynctestAgentV3EngineTimeWindow(t *testing.T) {
 
 func TestSynctestTrapReceiverInformDelayAndWaitFor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(16101, 16102)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		recv := NewUnstartedTrapReceiver(t)
@@ -294,7 +294,7 @@ func TestSynctestTrapReceiverInformDelayAndWaitFor(t *testing.T) {
 
 func TestSynctestWireFaultRetryAndMTU(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(16101, 16102)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		faulty := wiretest.WrapPacketConn(srvConn, wiretest.PacketFault{
@@ -388,7 +388,7 @@ func TestSynctestWireFaultRetryAndMTU(t *testing.T) {
 func TestSynctestCloseCancelsDelayedUnencodableReply(t *testing.T) {
 	t.Run("agent", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srvConn, cliConn := wiretest.NewPacketPair(16111, 16112)
+			srvConn, cliConn := wiretest.NewPacketPair()
 			defer cliConn.Close()
 
 			agent := NewUnstartedAgent(t)
@@ -422,7 +422,7 @@ func TestSynctestCloseCancelsDelayedUnencodableReply(t *testing.T) {
 
 	t.Run("trap_receiver", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srvConn, cliConn := wiretest.NewPacketPair(16211, 16212)
+			srvConn, cliConn := wiretest.NewPacketPair()
 			defer cliConn.Close()
 
 			recv := NewUnstartedTrapReceiver(t)

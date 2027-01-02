@@ -44,7 +44,7 @@ func TestAbruptDisconnectAndCloseInterruptsDelayedQueriesNoLeak(t *testing.T) {
 
 	// 2. Dual UDP + TCP server with partial frames, abrupt resets, blocked WaitForQuery,
 	// and in-flight 1-hour delayed UDP and TCP queries interrupted by Close().
-	srvUDP, cliUDP := wiretest.NewPacketPair(53010, 53011)
+	srvUDP, cliUDP := wiretest.NewPacketPair()
 	tcpLn := wiretest.NewPipeListener()
 
 	srv := NewUnstartedServer(t)

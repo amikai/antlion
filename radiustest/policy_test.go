@@ -15,7 +15,7 @@ func TestServerRequireMessageAuthenticatorBeforeStart(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		const secret = "field-secret"
-		srvConn, cliConn := wiretest.NewPacketPair(18120, 18121)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		srv := radiustest.NewUnstartedServer(t)
@@ -72,7 +72,7 @@ func TestServerRequireMessageAuthenticatorBeforeStart(t *testing.T) {
 		}
 
 		// The last SetRequireMessageAuthenticator call before Start wins.
-		srvConn2, cliConn2 := wiretest.NewPacketPair(18122, 18123)
+		srvConn2, cliConn2 := wiretest.NewPacketPair()
 		defer cliConn2.Close()
 
 		srv2 := radiustest.NewUnstartedServer(t)

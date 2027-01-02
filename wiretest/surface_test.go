@@ -242,9 +242,12 @@ func TestStdlibMethodSurfaceAudit(t *testing.T) {
 				"CutAfterBytes":     "configures a byte threshold after which the connection disconnects or resets (D9)",
 				"DropNext":          "arms directional silent, close, or reset drop on the next non-empty transfer",
 				"Fail":              "injects sticky directional error into subsequent Read or Write calls",
+				"Peer":              "returns the paired opposite StreamConn endpoint",
 				"Reset":             "aborts both directions with syscall.ECONNRESET like a TCP RST",
 				"SetMaxSegment":     "caps the bytes transferred per single Read and Write call (D9, S7)",
+				"SetOutboundPolicy": "installs a custom StreamOutboundPolicy for outbound writes",
 				"SetReadBufferSize": "dynamically resizes inbound buffer capacity for deterministic backpressure tests",
+				"SetWireConfig":     "installs a fresh directional WireConfig for live wire scheduling and buffer sizing",
 				"Stall":             "pauses or resumes directional Read or Write transfers",
 			},
 		},
@@ -265,11 +268,15 @@ func TestStdlibMethodSurfaceAudit(t *testing.T) {
 				"SyscallConn": "exposes raw OS listener socket control (syscall.RawConn)",
 			},
 			extensions: map[string]string{
-				"AddConnHook": "appends a listener-scoped S6.2 ConnHook (OnHandshake / OnAccept)",
-				"Config":      "returns the active StreamConfig applied to accepted connections",
-				"DialContext": "dials the listener on its owning Net",
-				"SetConfig":   "updates the StreamConfig applied to future connections",
-				"Stats":       "returns listener-attributed TCP dial and block timeout counters",
+				"AcceptStream":      "accepts the next established connection as a concrete *StreamConn",
+				"AddConnHook":       "appends a listener-scoped S6.2 ConnHook (OnHandshake / OnAccept)",
+				"Config":            "returns the active StreamConfig applied to accepted connections",
+				"Dial":              "dials the listener on its owning Net using context.Background",
+				"DialContext":       "dials the listener on its owning Net",
+				"DialStream":        "dials the listener as a concrete *StreamConn using context.Background",
+				"DialStreamContext": "dials the listener as a concrete *StreamConn",
+				"SetConfig":         "updates the StreamConfig applied to future connections",
+				"Stats":             "returns listener-attributed TCP dial and block timeout counters",
 			},
 		},
 		{
@@ -289,8 +296,15 @@ func TestStdlibMethodSurfaceAudit(t *testing.T) {
 				"SyscallConn": "exposes raw OS listener socket control (syscall.RawConn)",
 			},
 			extensions: map[string]string{
+				"AcceptStream":      "accepts the next dialed connection as a concrete *StreamConn",
+				"Dial":              "pairs caller directly with Accept over a new buffered StreamConn stream using context.Background",
 				"DialContext":       "pairs caller directly with Accept over a new buffered StreamConn stream",
+				"DialStream":        "pairs caller directly with Accept as a concrete *StreamConn using context.Background",
+				"DialStreamContext": "pairs caller directly with Accept as a concrete *StreamConn",
+				"DirWireConfig":     "returns the directional WireConfig values applied to new connections",
+				"SetDirWireConfig":  "configures directional WireConfig values applied to new connections",
 				"SetReadBufferSize": "configures initial per-direction buffer size for newly dialed StreamConn pairs",
+				"SetWireConfig":     "configures symmetric WireConfig applied to new connections",
 			},
 		},
 		{
@@ -325,6 +339,24 @@ func TestStdlibMethodSurfaceAudit(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("WireConfig_StreamConfig_field_parity", func(t *testing.T) {
+		wt := reflect.TypeFor[wiretest.WireConfig]()
+		st := reflect.TypeFor[wiretest.StreamConfig]()
+		for i := range wt.NumField() {
+			wf := wt.Field(i)
+			if !wf.IsExported() {
+				continue
+			}
+			sf, ok := st.FieldByName(wf.Name)
+			if !ok {
+				t.Fatalf("StreamConfig is missing WireConfig field %q", wf.Name)
+			}
+			if sf.Type != wf.Type {
+				t.Fatalf("StreamConfig.%s has type %v, want %v (matching WireConfig)", wf.Name, sf.Type, wf.Type)
+			}
+		}
+	})
 }
 
 type fakeStdSurface struct{}

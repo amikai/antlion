@@ -51,7 +51,7 @@ func readCommand(br *bufio.Reader) ([]string, error) {
 // link as lose says; later connections publish "hello" and answer PING.
 func servePubSub(ln *wiretest.PipeListener, lose func(c *wiretest.StreamConn)) {
 	for first := true; ; first = false {
-		conn, err := ln.Accept()
+		conn, err := ln.AcceptStream()
 		if err != nil {
 			return
 		}
@@ -68,7 +68,7 @@ func servePubSub(ln *wiretest.PipeListener, lose func(c *wiretest.StreamConn)) {
 					ch := cmd[1]
 					fmt.Fprintf(conn, "*3\r\n$9\r\nsubscribe\r\n$%d\r\n%s\r\n:1\r\n", len(ch), ch)
 					if first {
-						lose(conn.(*wiretest.StreamConn))
+						lose(conn)
 						continue
 					}
 					fmt.Fprintf(conn, "*3\r\n$7\r\nmessage\r\n$%d\r\n%s\r\n$5\r\nhello\r\n", len(ch), ch)

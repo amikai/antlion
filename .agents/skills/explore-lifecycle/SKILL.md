@@ -12,13 +12,13 @@ Checks the two concurrency and unwinding protocols at the heart of `wiretest/exp
 
 ## Coverage and Sync Record
 
-- **Last confirmed sync commit:** `e132f1527b0dbaf53ba3a7ff9eb7530b37d239eb`
+- **Last confirmed sync commit:** `d1e0217`
 - **Covered files (`wiretest/explore/`):**
   - `watchdog.go`: `(*watchdog).arm`, `disarm`, `stopTimerLocked`, `releaseInFlightLocked`, `stop`, `check`, `runOnStallCallback`
   - `iter.go`: `executeIteration`, `collectIterResult`, `(*iterState).markFinished`, `recordStall`, `recordStallCallbackPanic`, `stallCallbackDone`, `recordFailure`, `ensureFailureRecorded`, `runCleanups`, `runOneCleanup`, `finishHostState`, `decideChooser`
   - `t.go`: `(*T).exitGoroutine`, `TempDir`, `ArtifactDir`, `Setenv`, `Chdir`, `Fail`, `Fatal`, `Fatalf`, `FailNow`, `Skip`, `Skipf`, `SkipNow`, `Cleanup`, `OnStall`, `recordWatermark`, `(*hostStateGuard).ensureArtifactDir`
   - `explore.go`: `Check` (`newWatchdog`, `defer wd.stop()`, `unrecoveredStall` shrink and loop guards), `(*hostStateGuard).ensureParallelAllowedLocked`, `cleanup`
-- **Pinned AST digest:** Stored in `scripts/check.go` (`coveredScopes`, SHA-256 `213739ad41c9d8f4db0dd238398b84e824e86f49d10c146bb71d13e0352b0e98`), enforced without Java by `go test ./.agents/verification` via `--drift-only` and in CI via `--strict-drift`. Uses an `Exclude` scope + `checkscope.ParseMergedScope`, so moving helpers across covered files does not break extraction and newly added files in `wiretest/explore/` are automatically included.
+- **Pinned AST digest:** Stored in `scripts/check.go` (`coveredScopes`, SHA-256 `aaf061446d494e8e2d7034de8b5129cb13b372a3bbd4904315674380dc3ada3d`), enforced without Java by `go test ./.agents/verification` via `--drift-only` and in CI via `--strict-drift`. Uses an `Exclude` scope + `checkscope.ParseMergedScope`, so moving helpers across covered files does not break extraction and newly added files in `wiretest/explore/` are automatically included.
 - **Advancing the sync record:** Move the sync commit above and the pinned SHA-256 digest in `scripts/check.go` forward **only after** confirming that `ExploreWatchdog.tla`, `ExploreUnwind.tla`, and the AST extractors in `scripts/check.go` accurately describe the modified code and rerunning `--thorough --strict-drift`.
 
 Check whether covered files drifted from the pinned digest:

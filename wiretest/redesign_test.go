@@ -21,8 +21,11 @@ import (
 )
 
 func TestDefaultPipeBufferSizeIsUnlimited(t *testing.T) {
-	if wiretest.DefaultPipeBufferSize != -1 {
-		t.Fatalf("DefaultPipeBufferSize = %d, want -1 (unlimited)", wiretest.DefaultPipeBufferSize)
+	if wiretest.UnlimitedBuffer.IsLimited() {
+		t.Fatalf("UnlimitedBuffer.IsLimited() = true, want false")
+	}
+	if wiretest.UnlimitedBuffer != (wiretest.BufferSize{}) {
+		t.Fatalf("UnlimitedBuffer = %v, want zero value", wiretest.UnlimitedBuffer)
 	}
 }
 
@@ -759,11 +762,11 @@ func TestS62S63S64AndTraceBufferConnInfo(t *testing.T) {
 }
 
 func TestLayer1BUnlimitedBufferBurstLossIndependentPCGBlackholeAndHealReset(t *testing.T) {
-	t.Run("ReadBufferSize -1 unlimited escape hatch", func(t *testing.T) {
+	t.Run("ReadBuffer UnlimitedBuffer escape hatch", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			vnet := wiretest.NewNet(11)
 			defer vnet.Close()
-			vnet.SetStreamConfig(wiretest.StreamConfig{ReadBufferSize: -1})
+			vnet.SetStreamConfig(wiretest.StreamConfig{ReadBuffer: wiretest.UnlimitedBuffer})
 			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
 			defer ln.Close()
 

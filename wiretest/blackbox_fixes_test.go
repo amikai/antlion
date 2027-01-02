@@ -668,7 +668,7 @@ func TestBlackboxStreamConnSetReadBufferSizeAfterClose(t *testing.T) {
 			t.Fatalf("cli.Close: %v", err)
 		}
 		var opErr *net.OpError
-		if err := cli.SetReadBufferSize(128); !errors.As(err, &opErr) || !errors.Is(err, net.ErrClosed) {
+		if err := cli.SetReadBufferSize(wiretest.BufferBytes(128)); !errors.As(err, &opErr) || !errors.Is(err, net.ErrClosed) {
 			t.Fatalf("SetReadBufferSize after Close = %v, want *net.OpError(net.ErrClosed)", err)
 		}
 
@@ -677,7 +677,7 @@ func TestBlackboxStreamConnSetReadBufferSizeAfterClose(t *testing.T) {
 		if err := cli2.Reset(); err != nil {
 			t.Fatalf("cli2.Reset: %v", err)
 		}
-		if err := cli2.SetReadBufferSize(128); !errors.Is(err, net.ErrClosed) {
+		if err := cli2.SetReadBufferSize(wiretest.BufferBytes(128)); !errors.Is(err, net.ErrClosed) {
 			t.Fatalf("SetReadBufferSize after Reset = %v, want net.ErrClosed", err)
 		}
 
@@ -688,7 +688,7 @@ func TestBlackboxStreamConnSetReadBufferSizeAfterClose(t *testing.T) {
 		if _, err := cli3.Write([]byte("hi")); err != nil {
 			t.Fatalf("cli3.Write: %v", err)
 		}
-		if err := cli3.SetReadBufferSize(128); !errors.Is(err, net.ErrClosed) {
+		if err := cli3.SetReadBufferSize(wiretest.BufferBytes(128)); !errors.Is(err, net.ErrClosed) {
 			t.Fatalf("SetReadBufferSize after Disconnect = %v, want net.ErrClosed", err)
 		}
 
@@ -703,7 +703,7 @@ func TestBlackboxStreamConnSetReadBufferSizeAfterClose(t *testing.T) {
 		_, _ = c4.Write([]byte("x"))
 		time.Sleep(30 * time.Millisecond)
 		synctest.Wait()
-		if err := c4.(*wiretest.StreamConn).SetReadBufferSize(128); !errors.Is(err, net.ErrClosed) {
+		if err := c4.(*wiretest.StreamConn).SetReadBufferSize(wiretest.BufferBytes(128)); !errors.Is(err, net.ErrClosed) {
 			t.Fatalf("SetReadBufferSize after BlackholeTimeout = %v, want net.ErrClosed", err)
 		}
 	})
@@ -741,19 +741,37 @@ func TestBlackboxHostLeaveGroupValidation(t *testing.T) {
 }
 
 func TestBlackboxValidateStreamConfigMinSegmentWithoutMaxSegment(t *testing.T) {
-	vnet := wiretest.NewNet(17)
-	defer vnet.Close()
-	ln := vnet.MustListen("tcp", "10.0.1.1:8080")
-	bad := wiretest.StreamConfig{MinSegment: 4, MaxSegment: 0}
+	synctest.Test(t, func(t *testing.T) {
+		vnet := wiretest.NewNet(17)
+		defer vnet.Close()
+		fixed := wiretest.StreamConfig{MinSegment: 4, MaxSegment: 0}
+		vnet.SetStreamConfig(fixed)
+		ln := vnet.MustListen("tcp", "10.0.1.1:8080")
+		defer ln.Close()
 
-	mustPanic(t, "SetStreamConfig(MinSegment>0, MaxSegment==0)", func() {
-		vnet.SetStreamConfig(bad)
-	})
-	mustPanic(t, "SetLinkStreamConfig(MinSegment>0, MaxSegment==0)", func() {
-		vnet.SetLinkStreamConfig(ipAddr("10.0.0.1"), ipAddr("10.0.1.1"), bad)
-	})
-	mustPanic(t, "StreamListener.SetConfig(MinSegment>0, MaxSegment==0)", func() {
-		ln.SetConfig(bad)
+		cli, err := vnet.DialStreamContext(t.Context(), "tcp", "10.0.1.1:8080")
+		if err != nil {
+			t.Fatalf("DialStreamContext: %v", err)
+		}
+		defer cli.Close()
+		srv, err := ln.AcceptStream()
+		if err != nil {
+			t.Fatalf("AcceptStream: %v", err)
+		}
+		defer srv.Close()
+
+		if _, err := cli.Write([]byte("abcdefgh")); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		buf := make([]byte, 16)
+		n, err := srv.Read(buf)
+		if err != nil || n != 4 || string(buf[:n]) != "abcd" {
+			t.Fatalf("first Read = (%q, %v), want (\"abcd\", nil)", string(buf[:n]), err)
+		}
+		n, err = srv.Read(buf)
+		if err != nil || n != 4 || string(buf[:n]) != "efgh" {
+			t.Fatalf("second Read = (%q, %v), want (\"efgh\", nil)", string(buf[:n]), err)
+		}
 	})
 }
 
@@ -776,18 +794,18 @@ func TestBlackboxNewHostRejectsZonedIPv6AndNewPacketPairValidatesPorts(t *testin
 		{"overflow srv", 65536, 1000},
 		{"overflow cli", 1000, 65536},
 	} {
-		mustPanic(t, "NewPacketPair "+tc.name, func() {
-			wiretest.NewPacketPair(tc.srv, tc.cliPort)
-		})
-		mustPanic(t, "NewPacketPairWithAddrs "+tc.name, func() {
-			wiretest.NewPacketPairWithAddrs(
+		mustPanic(t, "WithUDPAddrs "+tc.name, func() {
+			wiretest.NewPacketPair(wiretest.WithUDPAddrs(
 				&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: tc.srv},
 				&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: tc.cliPort},
-			)
+			))
 		})
 	}
 
-	srv, cli := wiretest.NewPacketPair(0, 65535)
+	srv, cli := wiretest.NewPacketPair(wiretest.WithUDPAddrs(
+		&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 0},
+		&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 65535},
+	))
 	_ = srv.Close()
 	_ = cli.Close()
 }

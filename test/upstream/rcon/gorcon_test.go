@@ -38,17 +38,11 @@ func skip(t *testing.T, problem string) {
 
 func run(t *testing.T, maxSegment int, server func(net.Conn), client func(*testing.T, *rcon.Conn, error)) {
 	synctest.Test(t, func(t *testing.T) {
-		vnet := wiretest.NewNet(1)
-		defer vnet.Close()
-		ln := vnet.MustListen("tcp", "10.0.0.1:27015")
-		go func() {
-			conn, _ := ln.Accept()
-			server(conn)
-		}()
-		conn, err := vnet.Dial("tcp", "10.0.0.1:27015")
-		require.NoError(t, err)
+		srv, conn := wiretest.NewPipePair()
+		defer srv.Close()
 		defer conn.Close()
-		conn.(*wiretest.StreamConn).SetMaxSegment(maxSegment)
+		go server(srv)
+		conn.SetMaxSegment(maxSegment)
 		rc, err := rcon.Open(conn, "secret")
 		client(t, rc, err)
 	})

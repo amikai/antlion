@@ -494,7 +494,7 @@ func TestSynctestTLSCloseWithFullOutboundBufferZeroVirtualTime(t *testing.T) {
 		if err := tc2.HandshakeContext(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if err := raw2.(*wiretest.StreamConn).SetReadBufferSize(0); err != nil {
+		if err := raw2.(*wiretest.StreamConn).SetReadBufferSize(wiretest.ZeroBuffer); err != nil {
 			t.Fatal(err)
 		}
 
@@ -507,7 +507,7 @@ func TestSynctestTLSCloseWithFullOutboundBufferZeroVirtualTime(t *testing.T) {
 		if err := tc3.HandshakeContext(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if err := raw3.(*wiretest.StreamConn).SetReadBufferSize(0); err != nil {
+		if err := raw3.(*wiretest.StreamConn).SetReadBufferSize(wiretest.ZeroBuffer); err != nil {
 			t.Fatal(err)
 		}
 		closeReq, err := (Frame{

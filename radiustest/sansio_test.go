@@ -335,7 +335,7 @@ func TestServerCoreSansIOStep(t *testing.T) {
 
 func TestSynctestCloseCancelsDelayedUnsignableReply(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(18121, 18122)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		const secret = "testing123"

@@ -128,8 +128,7 @@ func TestAMQP091FlushWriteErrorClosesConnection(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
 		t.Skip("upstream bug in rabbitmq/amqp091-go v1.17.0, not reported yet: flush write failure during Publish leaves Connection open and silent on NotifyClose")
 	}
-	serverConn, rawClient := wiretest.NewPipePair()
-	clientConn := wiretest.WrapConn(rawClient, wiretest.StreamFault{})
+	serverConn, clientConn := wiretest.NewPipePair()
 
 	go serveAMQPHandshake(serverConn, 0)
 	conn, err := amqp.Open(clientConn, amqp.Config{

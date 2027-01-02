@@ -204,7 +204,7 @@ func TestConstructorsZoneMutationsAndWaitForQuery(t *testing.T) {
 	}
 
 	synctest.Test(t, func(t *testing.T) {
-		srvUDP, cliUDP := wiretest.NewPacketPair(53020, 53021)
+		srvUDP, cliUDP := wiretest.NewPacketPair()
 		defer cliUDP.Close()
 
 		srv := NewUnstartedServer(t)
@@ -299,7 +299,7 @@ func (nilAddrDNSConn) Close() error        { return nil }
 func TestOnQueryPanicGoexitAndLifecycleGuards(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rec := &recordingDNSTB{TB: t}
-		srvUDP, cliUDP := wiretest.NewPacketPair(53030, 53031)
+		srvUDP, cliUDP := wiretest.NewPacketPair()
 		defer cliUDP.Close()
 
 		srv := NewUnstartedServer(t)
@@ -354,7 +354,7 @@ func TestOnQueryPanicGoexitAndLifecycleGuards(t *testing.T) {
 		{&net.UDPAddr{IP: net.IPv4zero, Port: 5353}, "127.0.0.1:5353"},
 		{&net.UDPAddr{IP: net.IPv6unspecified, Port: 5354}, "[::1]:5354"},
 	} {
-		sc, cc := wiretest.NewPacketPairWithAddrs(tc.local, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 5355})
+		sc, cc := wiretest.NewPacketPair(wiretest.WithUDPAddrs(tc.local, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 5355}))
 		s := NewUnstartedServer(t)
 		s.PacketConn = sc
 		s.Start()
@@ -376,7 +376,7 @@ func TestOnQueryPanicGoexitAndLifecycleGuards(t *testing.T) {
 		fn()
 	}
 	assertPanics("double_start", func() {
-		sc, cc := wiretest.NewPacketPair(53040, 53041)
+		sc, cc := wiretest.NewPacketPair()
 		defer cc.Close()
 		s := NewUnstartedServer(t)
 		s.PacketConn = sc
@@ -563,7 +563,7 @@ func TestServerResolverModesTLSAndStandaloneHookGuards(t *testing.T) {
 		defer log.SetOutput(origOut)
 
 		synctest.Test(t, func(t *testing.T) {
-			srvUDP, cliUDP := wiretest.NewPacketPair(53060, 53061)
+			srvUDP, cliUDP := wiretest.NewPacketPair()
 			defer cliUDP.Close()
 
 			srv := NewUnstartedServer(nil)
@@ -612,7 +612,7 @@ func TestServerResolverModesTLSAndStandaloneHookGuards(t *testing.T) {
 func TestUnencodableResponseIsReported(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rec := &recordingDNSTB{TB: t}
-		srvUDP, cliUDP := wiretest.NewPacketPair(53040, 53041)
+		srvUDP, cliUDP := wiretest.NewPacketPair()
 		defer cliUDP.Close()
 
 		srv := NewUnstartedServer(t)
@@ -667,7 +667,7 @@ func (c *finalDatagramPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 func TestExternalTransportCloseWakesWaitForQuery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		recUDP := &recordingDNSTB{TB: t}
-		srvUDP, cliUDP := wiretest.NewPacketPair(53070, 53071)
+		srvUDP, cliUDP := wiretest.NewPacketPair()
 		defer cliUDP.Close()
 
 		udpSrv := NewUnstartedServer(t)
@@ -737,7 +737,7 @@ func TestExternalTransportCloseWakesWaitForQuery(t *testing.T) {
 		}
 		recTCP.mu.Unlock()
 
-		baseUDP, peerUDP := wiretest.NewPacketPair(53072, 53073)
+		baseUDP, peerUDP := wiretest.NewPacketPair()
 		defer baseUDP.Close()
 		defer peerUDP.Close()
 		qWire, err := (Message{
@@ -827,7 +827,7 @@ func TestDoHHTTPClientIgnoresAmbientProxyAndVirtualIPCertPool(t *testing.T) {
 
 func TestRecordedQueryDropped(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srvUDP, cliUDP := wiretest.NewPacketPair(53080, 53081)
+		srvUDP, cliUDP := wiretest.NewPacketPair()
 		defer cliUDP.Close()
 
 		srv := NewUnstartedServer(t)

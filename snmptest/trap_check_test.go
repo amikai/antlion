@@ -126,7 +126,7 @@ func TestTrapReceiverChecksSenderTimeWindow(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				srv, cli := wiretest.NewPacketPair(16162, 16163)
+				srv, cli := wiretest.NewPacketPair()
 				defer cli.Close()
 				recv := NewUnstartedTrapReceiver(t)
 				recv.PacketConn = srv

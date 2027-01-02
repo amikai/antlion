@@ -106,7 +106,7 @@ func buildPAPWire(t testing.TB, id uint8, reqAuth [16]byte, secret, user, pass s
 
 func startMemServer(t *testing.T, secret string) (*Server, *wiretest.PacketConn) {
 	t.Helper()
-	srvConn, cliConn := wiretest.NewPacketPair(18121, 18122)
+	srvConn, cliConn := wiretest.NewPacketPair()
 	srv := NewUnstartedServer(t)
 	srv.Secret = secret
 	srv.PacketConn = srvConn
@@ -472,7 +472,7 @@ func (r *recordingTB) Logf(format string, args ...any) {
 func TestOnPacketPanicAndGoexitRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rec := &recordingTB{TB: t}
-		srvConn, cliConn := wiretest.NewPacketPair(18121, 18122)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		srv := NewUnstartedServer(t)
 		srv.Secret = "secret"
 		srv.t = rec
@@ -550,7 +550,7 @@ func TestMalformedAndUnsupportedPacketsDiscardedAndCounted(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		rec := &recordingTB{TB: t}
-		srvConn, cliConn := wiretest.NewPacketPair(18121, 18122)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		memSrv := NewUnstartedServer(t)
 		memSrv.Secret = "secret"
 		memSrv.t = rec
@@ -671,7 +671,7 @@ func TestSynctestDelaysAndCloseCancellation(t *testing.T) {
 func TestSynctestWireFaultRetry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const secret = "wire-secret"
-		srvConn, cliConn := wiretest.NewPacketPair(18121, 18122)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		faulty := wiretest.WrapPacketConn(srvConn, wiretest.PacketFault{
@@ -773,7 +773,7 @@ func TestLifecycleAndEdgeCases(t *testing.T) {
 		{&net.UDPAddr{IP: net.IPv4zero, Port: 18120}, "127.0.0.1:18120"},
 		{&net.UDPAddr{IP: net.IPv6unspecified, Port: 18121}, "[::1]:18121"},
 	} {
-		srvConn, cliConn := wiretest.NewPacketPairWithAddrs(tc.local, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 18122})
+		srvConn, cliConn := wiretest.NewPacketPair(wiretest.WithUDPAddrs(tc.local, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 18122}))
 		s := NewUnstartedServer(t)
 		s.Secret = "secret"
 		s.PacketConn = srvConn
@@ -1099,7 +1099,7 @@ func TestStandaloneOnPacketPanicAndGoexitRecovery(t *testing.T) {
 	defer log.SetOutput(origOut)
 
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(18160, 18161)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		srv := NewUnstartedServer(nil)

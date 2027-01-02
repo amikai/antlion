@@ -17,7 +17,7 @@ func TestMain(m *testing.M) {
 func TestCloseInterruptsDelayedHandlersNoLeak(t *testing.T) {
 	base := leaktest.Snapshot()
 
-	agentSrvConn, agentCliConn := wiretest.NewPacketPair(161, 53000)
+	agentSrvConn, agentCliConn := wiretest.NewPacketPair()
 	agent := NewUnstartedAgent(t)
 	agent.PacketConn = agentSrvConn
 	agent.Set("1.3.6.1.2.1.1.1.0", OctetString("sysDescr"))
@@ -29,7 +29,7 @@ func TestCloseInterruptsDelayedHandlersNoLeak(t *testing.T) {
 	})
 	agent.Start()
 
-	trapSrvConn, trapCliConn := wiretest.NewPacketPair(162, 53001)
+	trapSrvConn, trapCliConn := wiretest.NewPacketPair()
 	tr := NewUnstartedTrapReceiver(t)
 	tr.PacketConn = trapSrvConn
 	trapEntered := make(chan struct{}, 3)

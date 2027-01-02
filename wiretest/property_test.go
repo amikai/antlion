@@ -469,7 +469,7 @@ func decodePacketOps(data []byte) []pktAction {
 
 func runPacketConnOracle(actions []pktAction) error {
 	return runCheck(func(req reqFn) {
-		srv, cli := wiretest.NewPacketPair(21001, 21002)
+		srv, cli := wiretest.NewPacketPair(wiretest.WithPacketQueueCap(packetQueueCap))
 		wantFrom := cli.LocalAddr().String()
 
 		type writeRes struct {
@@ -910,7 +910,7 @@ type fpktTrace struct {
 func runFaultPacketConnOracle(actions []fpktAction, exact bool) (fpktTrace, error) {
 	var trace fpktTrace
 	err := runCheck(func(req reqFn) {
-		srv, cli := wiretest.NewPacketPair(22001, 22002)
+		srv, cli := wiretest.NewPacketPair(wiretest.WithPacketQueueCap(packetQueueCap))
 		closeSentinel := errors.New("fpkt-close-err")
 		spy := &closeSpyPacketConn{PacketConn: cli, closeErr: closeSentinel}
 		faulty := wiretest.WrapPacketConn(spy, wiretest.PacketFault{})

@@ -183,7 +183,7 @@ func TestServerCoreSansIOStep(t *testing.T) {
 
 func TestSynctestCloseCancelsDelayedUnmarshalableReply(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(12311, 12312)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		srv := NewUnstartedServer(t)

@@ -25,21 +25,17 @@ func TestJSONRPC2ContentWithTrailingNewline(t *testing.T) {
 	for _, segment := range []int{0, 1} {
 		t.Run(fmt.Sprintf("MaxSegment=%d", segment), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				vnet := wiretest.NewNet(1)
-				defer vnet.Close()
-				ln := vnet.MustListen("tcp", "10.0.0.1:7000")
+				srv, conn := wiretest.NewPipePair()
+				defer srv.Close()
+				defer conn.Close()
 				go func() {
-					conn, _ := ln.Accept()
 					for id := range 2 {
 						body := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":"ok"}`+"\n", id)
-						fmt.Fprintf(conn, "Content-Length: %d\r\n\r\n%s", len(body), body)
+						fmt.Fprintf(srv, "Content-Length: %d\r\n\r\n%s", len(body), body)
 					}
 				}()
-				conn, err := vnet.Dial("tcp", "10.0.0.1:7000")
-				require.NoError(t, err)
-				defer conn.Close()
 
-				conn.(*wiretest.StreamConn).SetMaxSegment(segment)
+				conn.SetMaxSegment(segment)
 				r := bufio.NewReader(conn)
 				for id := range uint64(2) {
 					var resp jsonrpc2.Response

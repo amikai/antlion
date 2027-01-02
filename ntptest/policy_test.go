@@ -14,7 +14,7 @@ import (
 func TestServerRequireAuthBeforeStart(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(12301, 12302)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		key := []byte("0123456789abcdef")
@@ -52,7 +52,7 @@ func TestServerRequireAuthBeforeStart(t *testing.T) {
 		}
 
 		// The last SetRequireAuth call before Start wins.
-		srvConn2, cliConn2 := wiretest.NewPacketPair(12303, 12304)
+		srvConn2, cliConn2 := wiretest.NewPacketPair()
 		defer cliConn2.Close()
 
 		srv2 := ntptest.NewUnstartedServer(t)
