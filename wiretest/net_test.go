@@ -3551,3 +3551,125 @@ func TestStreamListenerSetDeadline(t *testing.T) {
 		wg.Wait()
 	})
 }
+
+func TestNetBothEndpointsDisconnectCountsConnectionOnce(t *testing.T) {
+	runCase := func(
+		t *testing.T,
+		seed uint64,
+		wantResets uint64,
+		wantCliKind, wantSrvKind wiretest.TraceKind,
+		trigger func(t *testing.T, cli, srv *wiretest.StreamConn),
+	) {
+		t.Helper()
+		synctest.Test(t, func(t *testing.T) {
+			vnet := wiretest.NewNet(seed)
+			defer vnet.Close()
+
+			tb := wiretest.NewTraceBuffer(64)
+			vnet.AddObserver(tb)
+
+			ln := vnet.MustListen("tcp", "127.0.0.1:0")
+			defer ln.Close()
+
+			rawSrv, rawCli := acceptDialPair(t, vnet, ln, "127.0.0.1:0", ln.Addr().String())
+			srv := rawSrv.(*wiretest.StreamConn)
+			cli := rawCli.(*wiretest.StreamConn)
+			defer cli.Close()
+			defer srv.Close()
+
+			cliAP := netip.MustParseAddrPort(cli.LocalAddr().String())
+			srvAP := netip.MustParseAddrPort(srv.LocalAddr().String())
+
+			trigger(t, cli, srv)
+
+			st := ln.Stats()
+			if st.Accepted != 1 || st.Disconnects != 1 || st.Resets != wantResets {
+				t.Fatalf("ln.Stats() = %+v, want Accepted=1 Disconnects=1 Resets=%d", st, wantResets)
+			}
+			if got := vnet.StreamStats(); got != st {
+				t.Fatalf("vnet.StreamStats() = %+v, want %+v", got, st)
+			}
+
+			var sawCliToSrv, sawSrvToCli bool
+			for _, ev := range tb.Events() {
+				if ev.Kind == wantCliKind && ev.From == cliAP && ev.To == srvAP {
+					sawCliToSrv = true
+				}
+				if ev.Kind == wantSrvKind && ev.From == srvAP && ev.To == cliAP {
+					sawSrvToCli = true
+				}
+			}
+			if !sawCliToSrv || !sawSrvToCli {
+				t.Fatalf("disconnect trace events missing: cli->srv(%v)=%v srv->cli(%v)=%v events=%+v",
+					wantCliKind, sawCliToSrv, wantSrvKind, sawSrvToCli, tb.Events())
+			}
+		})
+	}
+
+	cutCases := []struct {
+		name        string
+		seed        uint64
+		cliReset    bool
+		srvReset    bool
+		wantResets  uint64
+		wantCliKind wiretest.TraceKind
+		wantSrvKind wiretest.TraceKind
+	}{
+		{
+			name:        "BothCleanDisconnect",
+			seed:        701,
+			cliReset:    false,
+			srvReset:    false,
+			wantResets:  0,
+			wantCliKind: wiretest.TraceConnDisconnected,
+			wantSrvKind: wiretest.TraceConnDisconnected,
+		},
+		{
+			name:        "CleanThenResetDisconnect",
+			seed:        702,
+			cliReset:    false,
+			srvReset:    true,
+			wantResets:  1,
+			wantCliKind: wiretest.TraceConnDisconnected,
+			wantSrvKind: wiretest.TraceConnReset,
+		},
+	}
+
+	for _, tc := range cutCases {
+		t.Run(tc.name, func(t *testing.T) {
+			runCase(t, tc.seed, tc.wantResets, tc.wantCliKind, tc.wantSrvKind, func(t *testing.T, cli, srv *wiretest.StreamConn) {
+				if _, err := cli.Write([]byte("abcd")); err != nil {
+					t.Fatalf("cli.Write: %v", err)
+				}
+				if _, err := srv.Write([]byte("wxyz")); err != nil {
+					t.Fatalf("srv.Write: %v", err)
+				}
+
+				cli.CutAfterBytes(wiretest.DirInbound, 2, tc.cliReset)
+				srv.CutAfterBytes(wiretest.DirInbound, 2, tc.srvReset)
+
+				var buf [4]byte
+				if n, err := cli.Read(buf[:]); err != nil || n != 2 || string(buf[:n]) != "wx" {
+					t.Fatalf("cli.Read = (%d, %q, %v), want (2, \"wx\", nil)", n, buf[:n], err)
+				}
+				if n, err := srv.Read(buf[:]); err != nil || n != 2 || string(buf[:n]) != "ab" {
+					t.Fatalf("srv.Read = (%d, %q, %v), want (2, \"ab\", nil)", n, buf[:n], err)
+				}
+			})
+		})
+	}
+
+	t.Run("BothResetDisconnect", func(t *testing.T) {
+		runCase(t, 703, 1, wiretest.TraceConnReset, wiretest.TraceConnReset, func(t *testing.T, cli, srv *wiretest.StreamConn) {
+			cli.DropNext(wiretest.DirOutbound, wiretest.DropReset)
+			srv.DropNext(wiretest.DirOutbound, wiretest.DropReset)
+
+			if _, err := cli.Write([]byte("a")); !errors.Is(err, wiretest.ErrDisconnected) {
+				t.Fatalf("cli.Write = %v, want ErrDisconnected", err)
+			}
+			if _, err := srv.Write([]byte("b")); !errors.Is(err, wiretest.ErrDisconnected) {
+				t.Fatalf("srv.Write = %v, want ErrDisconnected", err)
+			}
+		})
+	})
+}

@@ -1724,6 +1724,7 @@ func runStreamProtocolsDST(t *testing.T, seed uint64, rounds int, extraHandshake
 				ncStatus = "opened"
 				_, _, _, _ = sess.callRPC(`<create-subscription xmlns="urn:ietf:params:xml:ns:netconf:notification:1.0"/>`)
 				_ = ncSrv.Notify(fmt.Sprintf(`<ev xmlns="urn:dst"><r>%d</r></ev>`, r))
+				synctest.Wait()
 
 				if ok, _, _, werr := sess.callRPC(`<lock><target><candidate/></target></lock>`); werr == nil && ok {
 					cfgXML := fmt.Sprintf(`<cfg xmlns="urn:dst"><ver>%d</ver></cfg>`, r+1)
@@ -1933,6 +1934,7 @@ func TestDSTStreamProtocolsChaos(t *testing.T) {
 func FuzzDSTStreamProtocolsChaos(f *testing.F) {
 	f.Add(uint64(42), uint8(5))
 	f.Add(uint64(144), uint8(1))
+	f.Add(uint64(327), uint8('+'))
 	f.Add(uint64(1337), uint8(6))
 	f.Fuzz(func(t *testing.T, seed uint64, rawRounds uint8) {
 		silenceStdLog(t)

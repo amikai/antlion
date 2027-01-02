@@ -133,6 +133,8 @@ type activeStream struct {
 	dialC2SCfg          StreamConfig
 	dialS2CCfg          StreamConfig
 	accepted            bool
+	disconnected        bool
+	resetRecorded       bool
 	cliCrashed          bool
 	srvCrashed          bool
 	cliToSrvBlocked     bool
