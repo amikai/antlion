@@ -441,11 +441,11 @@ func normalizePacketEndpoint(raw string) string {
 }
 
 // PacketStep builds a [Step] targeting the at-th UDP datagram from from to to
-// as classified by [T.HookPackets] (with or without [WithPacketServers]).
-// Endpoint addresses are normalized idempotently to match [T.HookPackets] site
-// keys (including bracketed IPv6 hosts, IPv4-mapped IPv6 unmapping, and zone
-// stripping). It panics if from or to is empty, or if fault is a zero-value
-// [PacketFault].
+// as classified by [T.HookPackets] ("udp:<from>-><to>", omitting the client
+// port when [WithPacketServers] is used). Endpoint addresses are normalized
+// idempotently to match [T.HookPackets] site keys (including bracketed IPv6
+// hosts, IPv4-mapped IPv6 unmapping, and zone stripping). It panics if from or
+// to is empty, or if fault is a zero-value [PacketFault].
 func PacketStep(from, to string, at uint64, fault PacketFault) Step {
 	if from == "" || to == "" {
 		panic("explore: empty endpoint in PacketStep")
@@ -461,10 +461,11 @@ func PacketStep(from, to string, at uint64, fault PacketFault) Step {
 }
 
 // AcceptStep builds a [Step] targeting the at-th TCP connection accepted from
-// client on server as classified by [T.HookAccept]. Any port on client is
-// stripped and IPv6 addresses are normalized idempotently to match
-// [T.HookAccept] site keys. It panics if client or server is empty, or if fault
-// is a zero-value [AcceptFault].
+// client on server as classified by [T.HookAccept]
+// ("tcp:<clientIP>-><serverIP:port>"). Any port on client is stripped and IPv6
+// addresses are normalized idempotently to match [T.HookAccept] site keys. It
+// panics if client or server is empty, or if fault is a zero-value
+// [AcceptFault].
 func AcceptStep(client, server string, at uint64, fault AcceptFault) Step {
 	if client == "" || server == "" {
 		panic("explore: empty endpoint in AcceptStep")
@@ -528,9 +529,12 @@ type netHookKey struct {
 	kind netHookKind
 }
 
-// HookPackets enables systematic UDP packet fault exploration on vnet. Pass
-// [WithPacketServers] whenever clients open fresh ephemeral UDP sockets on
-// retry so retries share one deterministic site key. HookPackets uses
+// HookPackets enables systematic UDP packet fault exploration on vnet. By
+// default each datagram is classified as "udp:<fromIP:port>-><toIP:port>"
+// (overridable via [WithPacketSite]). Pass [WithPacketServers] whenever clients
+// open fresh ephemeral UDP sockets on retry so retries share one deterministic
+// site key ("udp:<clientIP>-><serverIP:port>" for requests and
+// "udp:<serverIP:port>-><clientIP>" for replies). HookPackets uses
 // [wiretest.Net.AddPacketHook], so custom [wiretest.Net.AddPacketHook]
 // callbacks that return an explicit action before HookPackets is registered
 // will short-circuit exploration (use [wiretest.Net.AddPacketPolicy] to chain
@@ -561,10 +565,12 @@ func (x *T) HookPackets(vnet *wiretest.Net, opts ...PacketOption) {
 	x.Cleanup(remove)
 }
 
-// HookAccept enables systematic TCP connection fault exploration on vnet. Use
-// [WithAcceptFilter] to target a specific listener address when multiple
-// listeners share vnet. It panics if called more than once on the same vnet
-// within one iteration.
+// HookAccept enables systematic TCP connection fault exploration on vnet. By
+// default each accepted connection is classified as
+// "tcp:<clientIP>-><serverIP:port>" (with the client's ephemeral port stripped,
+// overridable via [WithAcceptSite]). Use [WithAcceptFilter] to target a
+// specific listener address when multiple listeners share vnet. It panics if
+// called more than once on the same vnet within one iteration.
 func (x *T) HookAccept(vnet *wiretest.Net, opts ...AcceptOption) {
 	cfg := newAcceptConfig(opts)
 	if vnet == nil {

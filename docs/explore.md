@@ -99,6 +99,19 @@ explore.Replay(t, explore.MustPlan(
 
 Custom `T.Point` sites or custom site classifiers construct `explore.Step{Site: ..., At: ..., Action: ...}` directly.
 
+Each built-in hook derives its default `Step.Site` string as follows (IPv6 host addresses are bracketed, IPv4-mapped IPv6 addresses are unmapped, and zone identifiers are stripped):
+
+| Hook | Default `Step.Site` | Typed builder |
+| --- | --- | --- |
+| `HookPackets` (default) | `udp:<fromIP:port>-><toIP:port>` | `PacketStep(from, to, at, fault)` |
+| `HookPackets` (`WithPacketServers`) | `udp:<clientIP>-><serverIP:port>` / `udp:<serverIP:port>-><clientIP>` | `PacketStep(from, to, at, fault)` |
+| `HookAccept` | `tcp:<clientIP>-><serverIP:port>` | `AcceptStep(client, server, at, fault)` |
+| `WrapConn` (`Write` / `Read`) | `<site>` / `<site>:read` | `WriteStep` / `ReadStep` |
+| `WrapDialContext` (dial / `Write` / `Read`) | `<site>` / `<site>:conn` / `<site>:conn:read` | `DialStep` / `DialWriteStep` / `DialReadStep` |
+| `Op`, `RunOp`, `BeginOp` | `<site>` | `OpStep(site, at, action)` |
+
+Prefer the typed builders in Go code so site prefixes and fault action tokens are checked at compile time; read raw `Step.Site` strings mainly when inspecting traces, JSON plans, or custom `T.Point` sites.
+
 `Replay` fails with `FailureReplay` if any scheduled step never fires during a passing run. In the SNMP example, setting `primaryRetries=1` recovers from the first drop on primary and never contacts backup, so the second step (`PacketStep("10.0.0.10", "10.0.1.2:16100", 1, PacketDrop())`) goes unfired and `Replay` flags the mismatch instead of silently passing. Pinning `(0, 1)` keeps both steps live: primary drops and fails over, backup drops attempt 1 and succeeds on retry.
 
 ## Preventing false greens with `Sometimes` and `Goal`

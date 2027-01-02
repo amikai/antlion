@@ -906,7 +906,8 @@ func WithDialStreamOptions(opts ...StreamOption) DialOption {
 
 // WrapDialContext wraps dial to explore client dial failures under site and
 // optionally wrap dialed stream connections when [WithDialStreamOptions] is
-// passed.
+// passed (using "<site>:conn" for Write faults and "<site>:conn:read" for Read
+// faults unless overridden by [WithTransferSite]).
 func (x *T) WrapDialContext(dial DialFunc, site string, opts ...DialOption) DialFunc {
 	if dial == nil {
 		panic("explore: nil DialFunc in WrapDialContext")
