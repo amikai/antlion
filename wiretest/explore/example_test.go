@@ -1,6 +1,7 @@
 package explore_test
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -270,4 +271,117 @@ func ExampleT_WrapDialContext() {
 	fmt.Println("fault plans > 0:", rep.FaultPlans > 0, "reconnected:", rep.Sometimes["reconnected-after-fault"].TrueCount > 0)
 	// Output:
 	// fault plans > 0: true reconnected: true
+}
+
+func ExampleWithRegress() {
+	// Doc-only placeholder: pass the *testing.T from func TestXxx(t *testing.T).
+	var t testing.T
+	pinned := explore.MustPlan(
+		explore.OpStep("op:write", 1, explore.OpFailAfter),
+		explore.OpStep("op:write", 2, explore.OpFailBefore),
+		explore.OpStep("op:write", 3, explore.OpFailBefore),
+	)
+
+	rep := explore.Run(&t, func(x *explore.T) {
+		tripleRetry := x.Goal("survived-three-faults")
+		commits := 0
+		seenTx := false
+		for attempt := range 4 {
+			act := x.RunOp("op:write", func() {
+				if !seenTx {
+					seenTx = true
+					commits++
+				}
+			})
+			if act == explore.OpPass {
+				tripleRetry.ReachIf(attempt == 3)
+				break
+			}
+		}
+		if commits != 1 {
+			x.Fatalf("commits = %d, want 1", commits)
+		}
+	}, explore.WithRegress(pinned), explore.WithMaxFaults(1))
+
+	fmt.Printf("replay=%v goal=%v runs=%d\n",
+		rep.Replay,
+		rep.Sometimes["survived-three-faults"].TrueCount == 1,
+		rep.Runs,
+	)
+	// Output:
+	// replay=false goal=true runs=4
+}
+
+func ExampleT_Maximize() {
+	// Doc-only placeholder: pass the *testing.T from func TestXxx(t *testing.T).
+	var t testing.T
+	rep := explore.Run(&t, func(x *explore.T) {
+		retries := 0
+		for range 3 {
+			if !x.Fault("op:send") {
+				break
+			}
+			retries++
+		}
+		x.Maximize("retries", int64(retries))
+	})
+
+	wm := rep.Watermarks["retries"]
+	fmt.Printf("dir=%s best=%d hits=%d\n", wm.Direction, wm.Best, wm.Hits)
+	// Output:
+	// dir=maximize best=2 hits=3
+}
+
+func ExampleT_Minimize() {
+	// Doc-only placeholder: pass the *testing.T from func TestXxx(t *testing.T).
+	var t testing.T
+	rep := explore.Run(&t, func(x *explore.T) {
+		healthy := 3
+		for _, site := range []string{"replica:a", "replica:b", "replica:c"} {
+			if x.Fault(site) {
+				healthy--
+			}
+		}
+		x.Minimize("healthy-replicas", int64(healthy))
+		if healthy < 1 {
+			x.Fatal("quorum lost")
+		}
+	})
+
+	wm := rep.Watermarks["healthy-replicas"]
+	fmt.Printf("dir=%s best=%d hits=%d\n", wm.Direction, wm.Best, wm.Hits)
+	// Output:
+	// dir=minimize best=1 hits=7
+}
+
+func ExampleWithShrink() {
+	_, err := explore.Check(nil, func(x *explore.T) {
+		a1 := x.Fault("op:a1")
+		a2 := x.Fault("op:a2")
+		_ = x.Fault("op:noise")
+		other := x.Fault("op:other")
+		if a1 && a2 {
+			x.Fatal("pair bug")
+		}
+		if other {
+			x.Fatal("unrelated single bug")
+		}
+	},
+		explore.WithMaxFaults(4),
+		explore.WithChooser(func(cp explore.ChoicePoint) string { return cp.Actions[0] }),
+		explore.WithShrink(),
+	)
+
+	var expErr *explore.Error
+	if errors.As(err, &expErr) {
+		f := expErr.Failures[0]
+		fmt.Printf("steps=%d msg=%q shrunk=%v truncated=%v\n",
+			f.Plan.Len(),
+			f.Message,
+			f.ShrinkRuns > 0,
+			f.ShrinkTruncated,
+		)
+	}
+	// Output:
+	// steps=2 msg="pair bug" shrunk=true truncated=false
 }

@@ -50,6 +50,7 @@ func deepConcurrentQuorumScenario(x *explore.T) {
 
 	n := failed.Load()
 	x.Maximize("quorum-failed", int64(n))
+	x.Minimize("quorum-healthy", int64(len(sites))-int64(n))
 	if n == int32(len(sites)) {
 		x.Fatalf("quorum lost: %d/%d replicas failed", n, len(sites))
 	}
@@ -57,6 +58,12 @@ func deepConcurrentQuorumScenario(x *explore.T) {
 		recovered.Reach()
 	}
 }
+
+var pinnedDeepQuorumPlan = explore.MustPlan(
+	explore.Step{Site: "quorum:a", At: 1, Action: "fail"},
+	explore.Step{Site: "quorum:b", At: 1, Action: "fail"},
+	explore.Step{Site: "quorum:c", At: 1, Action: "fail"},
+)
 
 func sliceChooser(choices []int) explore.Chooser {
 	i := 0
@@ -256,6 +263,29 @@ func TestExploreAdapterDeepScenarioPassesDefaultBFS(t *testing.T) {
 	assert.Greater(t, rep.FaultPlans, 0)
 	assert.Greater(t, rep.Sometimes["degraded-quorum-survived"].TrueCount, 0)
 	assert.Equal(t, explore.Watermark{Direction: explore.WatermarkMaximize, Best: 2, Hits: rep.Runs}, rep.Watermarks["quorum-failed"])
+	assert.Equal(t, explore.Watermark{Direction: explore.WatermarkMinimize, Best: 1, Hits: rep.Runs}, rep.Watermarks["quorum-healthy"])
+}
+
+func TestExploreAdapterWithRegress(t *testing.T) {
+	base := snapshotGoroutines()
+	t.Cleanup(func() { checkNoLeakedGoroutines(t, base) })
+
+	// With primaryRetries=1 and backupRetries=1, a 1-fault sweep exercises
+	// primary retry while the pinned 2-fault regression plan exercises failover
+	// to backup and shares its T.Goal hit with the sweep.
+	failoverRegress := explore.MustPlan(
+		explore.PacketStep("10.0.0.10", "10.0.1.1:16100", 1, explore.PacketDrop()),
+		explore.PacketStep("10.0.0.10", "10.0.1.1:16100", 2, explore.PacketDrop()),
+	)
+	rep := explore.Run(t, newSNMPFailoverScenario(t, 1, 1),
+		explore.WithRegress(failoverRegress),
+		explore.WithMaxFaults(1),
+		explore.WithMaxPerSite(2),
+	)
+	assert.False(t, rep.Replay)
+	assert.Greater(t, rep.Runs, 1)
+	assert.Greater(t, rep.Sometimes["retried-on-primary"].TrueCount, 0)
+	assert.Greater(t, rep.Sometimes["failed-over-to-backup"].TrueCount, 0)
 }
 
 func TestExploreAdapterTestingF(t *testing.T) {
@@ -316,7 +346,7 @@ func TestExploreAdapterRapid(t *testing.T) {
 			}
 		})
 		require.True(t, capTB.failed, "rapid.Check should have found the 3-fault quorum bug")
-		assert.Equal(t, 3, caught.Len(), "expected shrunk 3-fault plan, got %s", caught)
+		assert.True(t, caught.Equal(pinnedDeepQuorumPlan), "expected shrunk 3-fault plan %s, got %s", pinnedDeepQuorumPlan, caught)
 		assertReplayPlanFails(t, caught, deepConcurrentQuorumScenario, explore.FailureAssertion)
 	})
 
@@ -403,7 +433,7 @@ func TestExploreAdapterHomun(t *testing.T) {
 			}
 		}, homun.WithSeed(1), homun.WithChecks(128), homun.WithNoCache())
 		require.False(t, res.Passed, "homun should have found the 3-fault quorum bug")
-		assert.Equal(t, 3, caught.Len(), "expected shrunk 3-fault plan, got %s", caught)
+		assert.True(t, caught.Equal(pinnedDeepQuorumPlan), "expected shrunk 3-fault plan %s, got %s", pinnedDeepQuorumPlan, caught)
 		assertReplayPlanFails(t, caught, deepConcurrentQuorumScenario, explore.FailureAssertion)
 	})
 }
@@ -423,7 +453,11 @@ func TestExploreAdapterGoptuna(t *testing.T) {
 		explore.WithShrink(),
 	)
 	plan := assertReplaysFailure(t, err, deepConcurrentQuorumScenario, explore.FailureAssertion)
-	assert.Equal(t, 3, plan.Len(), "expected shrunk 3-fault plan, got %s", plan)
+	assert.True(t, plan.Equal(pinnedDeepQuorumPlan), "expected shrunk 3-fault plan %s, got %s", pinnedDeepQuorumPlan, plan)
+	var expErr *explore.Error
+	require.ErrorAs(t, err, &expErr)
+	assert.False(t, expErr.Failures[0].ShrinkTruncated)
+	assert.Greater(t, expErr.Failures[0].ShrinkRuns, 0)
 }
 
 func TestExploreAdapterBandit(t *testing.T) {
@@ -437,7 +471,11 @@ func TestExploreAdapterBandit(t *testing.T) {
 		explore.WithShrink(),
 	)
 	plan := assertReplaysFailure(t, err, deepConcurrentQuorumScenario, explore.FailureAssertion)
-	assert.Equal(t, 3, plan.Len(), "expected shrunk 3-fault plan, got %s", plan)
+	assert.True(t, plan.Equal(pinnedDeepQuorumPlan), "expected shrunk 3-fault plan %s, got %s", pinnedDeepQuorumPlan, plan)
+	var expErr *explore.Error
+	require.ErrorAs(t, err, &expErr)
+	assert.False(t, expErr.Failures[0].ShrinkTruncated)
+	assert.Greater(t, expErr.Failures[0].ShrinkRuns, 0)
 }
 
 func assertReplaysFailure(t *testing.T, err error, scenario func(x *explore.T), wantKind explore.FailureKind) explore.Plan {
