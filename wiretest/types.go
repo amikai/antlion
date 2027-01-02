@@ -580,15 +580,21 @@ type ChunkPlan struct {
 }
 
 // StreamOutboundPolicy schedules per-chunk segmentation, delivery time, and
-// disconnects for one direction of a TCP stream on [Net]. Callbacks may safely
-// call [Net] and [StreamConn] methods without deadlocking.
+// disconnects for one direction of a TCP stream on [Net]. PlanChunk runs
+// outside [Net] and core pipe locks so it may safely call [Net] and
+// [StreamConn] methods, except calling [StreamConn.Write] on the same
+// connection (which serializes on the outbound direction gate and would
+// deadlock).
 type StreamOutboundPolicy interface {
 	PlanChunk(now time.Time, chunk []byte) ChunkPlan
 }
 
 // StreamReadSegmenter is an optional interface that a [StreamOutboundPolicy]
 // may implement to cap the peer's per-Read chunk size to match outbound
-// segmentation.
+// segmentation. MaxReadSegment runs outside [Net] and core pipe locks so it
+// may safely call [Net] and [StreamConn] methods, except calling
+// [StreamConn.Read] on the peer connection currently reading (which serializes
+// on the inbound direction gate and would deadlock).
 type StreamReadSegmenter interface {
 	MaxReadSegment() int
 }

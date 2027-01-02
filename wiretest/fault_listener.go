@@ -28,7 +28,9 @@ type FaultListener struct {
 }
 
 // WrapListener returns a [FaultListener] that applies fault to connections
-// accepted from ln.
+// accepted from ln. Panics if ln is nil or fault is invalid (negative
+// durations, rates outside [0, 1] or NaN, duration overflow, negative
+// Bandwidth, MaxSegment, or DisconnectAfterBytes, or invalid Direction).
 func WrapListener(ln net.Listener, fault StreamFault) *FaultListener {
 	if ln == nil {
 		panic("wiretest: WrapListener requires non-nil Listener")
@@ -38,7 +40,7 @@ func WrapListener(ln net.Listener, fault StreamFault) *FaultListener {
 }
 
 // SetFault replaces the fault configuration applied to future accepted
-// connections.
+// connections. Panics if fault is invalid.
 func (l *FaultListener) SetFault(fault StreamFault) {
 	validateStreamFault(fault)
 	l.mu.Lock()

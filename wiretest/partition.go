@@ -61,6 +61,16 @@ func (n *Net) PartitionMajoritiesRing(nodes ...net.Addr) {
 	n.applyPartitions(majoritiesRingLinks(sels))
 }
 
+func selectorsOverlap(a, b netip.AddrPort) bool {
+	if a.Addr().Is4() != b.Addr().Is4() {
+		return false
+	}
+	if a.Addr() != b.Addr() && !a.Addr().IsUnspecified() && !b.Addr().IsUnspecified() {
+		return false
+	}
+	return a.Port() == b.Port() || a.Port() == 0 || b.Port() == 0
+}
+
 func validateDisjointSelectors(method string, addrs []net.Addr, sels []netip.AddrPort) {
 	for i := range sels {
 		if sels[i].Addr().IsUnspecified() && sels[i].Port() == 0 {
@@ -69,7 +79,7 @@ func validateDisjointSelectors(method string, addrs []net.Addr, sels []netip.Add
 	}
 	for i := range sels {
 		for j := i + 1; j < len(sels); j++ {
-			if selectorCovers(sels[i], sels[j]) || selectorCovers(sels[j], sels[i]) {
+			if selectorsOverlap(sels[i], sels[j]) {
 				panic(fmt.Sprintf("wiretest: %s has overlapping addresses %v and %v", method, addrs[i], addrs[j]))
 			}
 		}

@@ -224,7 +224,25 @@ func (n *Net) resolveTargetAddrLocked(ep *PacketEndpoint, is6 bool, preferredIP 
 			return netip.AddrPortFrom(ip, ep.ap.Port())
 		}
 	}
-	return ep.ap
+	if is6 {
+		return netip.AddrPortFrom(netip.IPv6Unspecified(), ep.ap.Port())
+	}
+	return netip.AddrPortFrom(netip.IPv4Unspecified(), ep.ap.Port())
+}
+
+func hostHasSubnetBroadcast(hs *hostState, ip netip.Addr) bool {
+	if hs == nil {
+		return false
+	}
+	for _, p := range hs.prefixes {
+		if !p.Addr().Is4() || p.Bits() == 0 || p.Bits() >= 31 {
+			continue
+		}
+		if subnetBroadcastAddr(p) == ip {
+			return true
+		}
+	}
+	return false
 }
 
 func (n *Net) resolveUDPDstHostLocked(srcEP *PacketEndpoint, dstAP netip.AddrPort) hostID {
@@ -313,6 +331,9 @@ func (n *Net) expandUDPTargetsLocked(buf []udpTarget, srcEP *PacketEndpoint, dst
 			}
 		}
 		if len(out) > 0 {
+			return out
+		}
+		if _, isHostIP := n.ipToHost[dstIP]; !isHostIP || hostHasSubnetBroadcast(n.hosts[srcHost], dstIP) {
 			return out
 		}
 	}
@@ -529,8 +550,8 @@ func isUDPNetwork(network string) bool {
 // WriteTo sends p as a UDP datagram to addr (supporting unicast, broadcast, and
 // multicast targets). On a connected endpoint created by Dial or DialContext,
 // WriteTo fails with [net.ErrWriteToConnected]. Addresses whose Network() is
-// not "udp", "udp4", or "udp6" fail with a [*net.OpError] wrapping
-// [syscall.EINVAL].
+// not "udp", "udp4", or "udp6", as well as typed-nil or empty-IP [*net.UDPAddr]
+// values, fail with a [*net.OpError] wrapping [syscall.EINVAL].
 func (e *PacketEndpoint) WriteTo(p []byte, addr net.Addr) (int, error) {
 	if e.connected {
 		return 0, &net.OpError{Op: "write", Net: "udp", Source: cloneUDPAddr(e.localAddr), Addr: addr, Err: errWriteToConnected}
@@ -539,6 +560,19 @@ func (e *PacketEndpoint) WriteTo(p []byte, addr net.Addr) (int, error) {
 		return 0, &net.OpError{Op: "write", Net: "udp", Source: cloneUDPAddr(e.localAddr), Err: errors.New("missing address")}
 	}
 	if !isUDPNetwork(addr.Network()) {
+		e.net.mu.Lock()
+		if e.closed || e.net.closed {
+			e.net.mu.Unlock()
+			return 0, e.opErr("write", addr, net.ErrClosed)
+		}
+		if !e.writeDeadline.IsZero() && !time.Now().Before(e.writeDeadline) {
+			e.net.mu.Unlock()
+			return 0, e.opErr("write", addr, os.ErrDeadlineExceeded)
+		}
+		e.net.mu.Unlock()
+		return 0, e.opErr("write", addr, syscall.EINVAL)
+	}
+	if ua, ok := addr.(*net.UDPAddr); ok && (ua == nil || len(ua.IP) == 0) {
 		e.net.mu.Lock()
 		if e.closed || e.net.closed {
 			e.net.mu.Unlock()
@@ -724,10 +758,17 @@ func (e *PacketEndpoint) sendToOneTarget(tgt udpTarget, origData []byte, pre pre
 	}
 	lk := linkKey{from: srcAP, to: tgt.ap}
 	if n.isBlockedByPartOrPauseLocked(e.host, tgt.host, srcAP, tgt.ap) {
+		now := time.Now()
 		n.pktStats.Sent++
 		n.pktStats.Partitioned++
 		n.recordTraceLocked(TraceEvent{
-			At:     time.Now(),
+			At:   now,
+			Kind: TracePacketSent,
+			From: srcAP,
+			To:   tgt.ap,
+		}, origData)
+		n.recordTraceLocked(TraceEvent{
+			At:     now,
 			Kind:   TracePacketPartitioned,
 			From:   srcAP,
 			To:     tgt.ap,
@@ -778,6 +819,12 @@ func (e *PacketEndpoint) sendToOneTarget(tgt udpTarget, origData []byte, pre pre
 		return e.opErr("write", udpAddrFromAddrPort(tgt.ap), os.ErrDeadlineExceeded)
 	}
 	n.pktStats.Sent++
+	n.recordTraceLocked(TraceEvent{
+		At:   now,
+		Kind: TracePacketSent,
+		From: srcAP,
+		To:   tgt.ap,
+	}, origData)
 	if n.isBlockedByPartOrPauseLocked(e.host, tgt.host, srcAP, tgt.ap) {
 		n.pktStats.Partitioned++
 		n.recordTraceLocked(TraceEvent{
@@ -796,13 +843,6 @@ func (e *PacketEndpoint) sendToOneTarget(tgt udpTarget, origData []byte, pre pre
 		qCap = cfg.QueueCap
 	}
 	rng := n.rngForLinkLocked(lk)
-
-	n.recordTraceLocked(TraceEvent{
-		At:   now,
-		Kind: TracePacketSent,
-		From: srcAP,
-		To:   tgt.ap,
-	}, origData)
 
 	if act.drop {
 		n.pktStats.Dropped++
@@ -892,6 +932,14 @@ func (e *PacketEndpoint) sendToOneTarget(tgt udpTarget, origData []byte, pre pre
 		if dup {
 			n.held = append(n.held, heldPacket{routedPacket: dupPkt, delay: dupPkt.origDel})
 			n.pktStats.Held++
+			n.recordTraceLocked(TraceEvent{
+				At:           now,
+				Kind:         TracePacketHeld,
+				From:         srcAP,
+				To:           tgt.ap,
+				SampledDelay: dupPkt.origDel,
+				Reason:       "hold",
+			}, dupPkt.data)
 		}
 		return nil
 	}

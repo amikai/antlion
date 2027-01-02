@@ -150,13 +150,18 @@ func (n *Net) NewHost(addrs ...string) *Host {
 	prefixes := make([]netip.Prefix, 0, len(addrs))
 	ips := make([]netip.Addr, 0, len(addrs))
 	seen := make(map[netip.Addr]bool, len(addrs))
+	seenPrefix := make(map[netip.Addr]netip.Prefix, len(addrs))
 	for _, raw := range addrs {
 		p := parseHostPrefix(raw)
 		ip := p.Addr()
-		if seen[ip] {
+		if prev, dup := seenPrefix[ip]; dup {
+			if prev != p {
+				panic(fmt.Sprintf("wiretest: NewHost received conflicting prefixes %s and %s for IP %s", prev, p, ip))
+			}
 			continue
 		}
 		seen[ip] = true
+		seenPrefix[ip] = p
 		prefixes = append(prefixes, p)
 		ips = append(ips, ip)
 	}
@@ -528,7 +533,10 @@ func (h *Host) Resume() {
 // all listeners and UDP endpoints owned by h. Crash clears any active
 // [Host.Pause] state and does not install new [Net.RefuseDials] rules, while
 // preserving pre-existing [Net.RefuseDials] rules, [Host.Isolate] state, and
-// multicast [Host.JoinGroup] memberships.
+// multicast [Host.JoinGroup] memberships. Peer-side [syscall.ECONNRESET]
+// delivery is wire-gated while [Host.Isolate], a directed partition, or
+// [Net.Hold] blocks traffic from h to the remote peer; the remote peer
+// observes [syscall.ECONNRESET] once unblocked.
 func (h *Host) Crash() {
 	h.net.crashHost(h.id)
 }

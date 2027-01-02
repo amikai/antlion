@@ -39,7 +39,10 @@ type FaultPacketConn struct {
 	deliverAt   time.Time
 }
 
-// WrapPacketConn returns a [FaultPacketConn] that applies fault to pc.
+// WrapPacketConn returns a [FaultPacketConn] that applies fault to pc. Panics
+// if pc is nil or fault is invalid (negative durations, rates outside [0, 1]
+// or NaN, duration overflow, negative DropFirst, TruncateAt, or
+// DisconnectAfter, or invalid Direction).
 func WrapPacketConn(pc net.PacketConn, fault PacketFault) *FaultPacketConn {
 	if pc == nil {
 		panic("wiretest: WrapPacketConn requires non-nil PacketConn")
@@ -61,7 +64,8 @@ func WrapPacketConn(pc net.PacketConn, fault PacketFault) *FaultPacketConn {
 // operation is already in flight, [FaultPacketConn.WriteTo] does not
 // re-evaluate its captured drop, delay, or truncation, any buffered inbound
 // datagram retains its scheduled delivery time, and delivered datagrams count
-// toward the active fault's DisconnectAfter threshold.
+// toward the active fault's DisconnectAfter threshold. Panics if fault is
+// invalid.
 func (f *FaultPacketConn) SetFault(fault PacketFault) {
 	validatePacketFault(fault)
 	f.mu.Lock()
