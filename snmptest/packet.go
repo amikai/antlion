@@ -208,6 +208,8 @@ func (t *V1TrapPDU) Clone() *V1TrapPDU {
 }
 
 // V3Header holds SNMPv3 message header, USM security parameters, and scoped PDU context.
+// When marshaled via [Packet.MarshalBinary], a zero MaxSize defaults to 65507
+// and a zero SecurityModel defaults to 3 (USM).
 type V3Header struct {
 	MsgID           int32
 	MaxSize         int32
@@ -279,7 +281,9 @@ func (p Packet) Clone() Packet {
 // MarshalBinary is a low-level BER codec: it does not enforce higher-layer
 // protocol rules and intentionally permits authNoPriv plaintext ScopedPDUs,
 // unauthenticated privacy flags, and invalid Version/PDUType combinations so
-// tests can construct negative wire vectors.
+// tests can construct negative wire vectors. For SNMPv3 packets, zero
+// [V3Header.MaxSize] defaults to 65507 and zero [V3Header.SecurityModel]
+// defaults to 3 (USM).
 func (p Packet) MarshalBinary() ([]byte, error) {
 	switch p.Version {
 	case Version1, Version2c:
@@ -355,7 +359,7 @@ func ParsePacket(b []byte) (Packet, error) {
 		if parsed.encrypted {
 			return Packet{}, ErrEncryptedPDU
 		}
-		ctxEngineID, ctxName, p, err := unmarshalScopedPDU(parsed.msgDataTLV, false)
+		ctxEngineID, ctxName, p, err := unmarshalScopedPDU(parsed.msgDataTLV, scopedPDUNoPadding)
 		if err != nil {
 			return Packet{}, err
 		}
@@ -565,14 +569,61 @@ func marshalScopedPDU(contextEngineID []byte, contextName string, p Packet) ([]b
 	return appendBERTLV(nil, berTagSequence, body), nil
 }
 
-func unmarshalScopedPDU(b []byte, allowTrailingPadding bool) (contextEngineID []byte, contextName string, p Packet, err error) {
+type scopedPDUPadding uint8
+
+const (
+	scopedPDUNoPadding scopedPDUPadding = iota
+	// scopedPDUDESPadding allows arbitrary DES-CBC trailing block padding (RFC 3414 §8.1.1.2).
+	scopedPDUDESPadding
+	// scopedPDUAESPadding allows either no trailing data (RFC 3826) or 1..16
+	// trailing zero bytes aligning the decrypted ScopedPDU to a 16-byte AES
+	// block boundary for interoperability with clients such as k-sone/snmpgo.
+	scopedPDUAESPadding
+)
+
+func scopedPDUPaddingFor(p PrivProtocol) scopedPDUPadding {
+	switch p {
+	case PrivDES:
+		return scopedPDUDESPadding
+	case PrivAES128, PrivAES192, PrivAES256, PrivAES192C, PrivAES256C:
+		return scopedPDUAESPadding
+	default:
+		return scopedPDUNoPadding
+	}
+}
+
+func isValidAESZeroPadding(full, trailing []byte) bool {
+	if len(trailing) == 0 {
+		return true
+	}
+	const aesBlockSize = 16
+	if len(full)%aesBlockSize != 0 || len(trailing) > aesBlockSize {
+		return false
+	}
+	for _, c := range trailing {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func unmarshalScopedPDU(b []byte, padding scopedPDUPadding) (contextEngineID []byte, contextName string, p Packet, err error) {
 	r := newBERReader(b)
 	seq, _, err := r.readSequence()
 	if err != nil {
 		return nil, "", Packet{}, fmt.Errorf("snmptest: scopedPDU: %w", err)
 	}
-	if !allowTrailingPadding && r.remaining() != 0 {
-		return nil, "", Packet{}, errBERTrailingData
+	if rem := r.remaining(); rem != 0 {
+		switch padding {
+		case scopedPDUDESPadding:
+		case scopedPDUAESPadding:
+			if !isValidAESZeroPadding(b, b[len(b)-rem:]) {
+				return nil, "", Packet{}, errBERTrailingData
+			}
+		default:
+			return nil, "", Packet{}, errBERTrailingData
+		}
 	}
 
 	ctxEngineID, _, err := seq.readOctetString()

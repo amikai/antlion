@@ -70,8 +70,8 @@ type Exchange struct {
 	// Delay is the close-aware wait before transmitting the reply. It is
 	// pre-populated from [Server.SetDelay] before the [Server.SetOnPacket] hook
 	// runs; hooks may add to it (ex.Delay += d), override it (ex.Delay = d), or
-	// clear it (ex.Delay = 0). Negative values clamp to 0, and [Exchange.Drop]
-	// skips the delay.
+	// clear it (ex.Delay = 0). Negative values clamp to 0; [Exchange.Drop] and
+	// response encoding errors skip the delay.
 	Delay time.Duration
 
 	proxyStates []Attribute
@@ -820,13 +820,13 @@ func (s *Server) handlePacket(ctx context.Context, in packetInput) {
 	}
 	wire, encErr := encodeRadiusExchange(in.parsed.req.Authenticator, ex)
 	s.recordRequest(finishRecordedRadiusRequest(orig, ex, encErr))
-	if !nettest.SleepContext(ctx, max(ex.Delay, 0)) {
-		return
-	}
 	if encErr != nil {
 		if ctx.Err() == nil {
 			s.reportError("radiustest: sign response failed: %v", encErr)
 		}
+		return
+	}
+	if !nettest.SleepContext(ctx, max(ex.Delay, 0)) {
 		return
 	}
 

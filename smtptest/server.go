@@ -49,8 +49,9 @@ import (
 // DATA in one transaction. Each transaction accepts up to 1000
 // recipients before returning "452 4.5.3 Too many recipients". BINARYMIME,
 // ENHANCEDSTATUSCODES, DSN (RFC 3461), LMTP, relaying, XOAUTH2, and SCRAM are
-// out of scope. Server does not parse headers or MIME; use [net/mail] on
-// [Message.Data].
+// out of scope. MAIL FROM: and RCPT TO: leniently allow optional whitespace
+// after the colon (for example, "MAIL FROM: <a@b>"). Server does not parse
+// headers or MIME; use [net/mail] on [Message.Data].
 //
 // # TLS, authentication, and failure transcripts
 //
@@ -405,7 +406,9 @@ func (s *Server) Close() {
 // CRAM-MD5 (RFC 2195, omitted under GODEBUG=fips140=only). While at least one
 // user is registered, AUTH is advertised and MAIL from an unauthenticated
 // session is rejected with 530 (a MAIL AUTH= parameter does not satisfy this).
-// On a STARTTLS server AUTH is advertised and accepted only after STARTTLS.
+// Calling SetUser mid-session after EHLO enforces 530 on MAIL immediately while
+// AUTH continues returning 502 until the client re-sends EHLO. On a STARTTLS
+// server AUTH is advertised and accepted only after STARTTLS.
 // Per RFC 4616, AUTH PLAIN rejects empty passwords even if registered with an
 // empty password, whereas AUTH LOGIN (and CRAM-MD5) accept them.
 // SetUser panics if username is empty, because an empty authenticated user

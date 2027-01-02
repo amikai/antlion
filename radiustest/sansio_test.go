@@ -333,26 +333,48 @@ func TestServerCoreSansIOStep(t *testing.T) {
 	})
 }
 
+type radiusSpyTB struct {
+	testing.TB
+	onErrorf func(format string, args ...any)
+}
+
+func (s *radiusSpyTB) Errorf(format string, args ...any) {
+	if s.onErrorf != nil {
+		s.onErrorf(format, args...)
+	}
+}
+
 func TestSynctestCloseCancelsDelayedUnsignableReply(t *testing.T) {
+	// L5: an unsignable response must skip ex.Delay (matching Drop) rather than
+	// sleeping before reporting the encoding error.
 	synctest.Test(t, func(t *testing.T) {
 		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		const secret = "testing123"
-		srv := NewUnstartedServer(t)
+		errTimeCh := make(chan time.Time, 1)
+		spy := &radiusSpyTB{
+			TB: t,
+			onErrorf: func(string, ...any) {
+				select {
+				case errTimeCh <- time.Now():
+				default:
+				}
+			},
+		}
+		srv := NewUnstartedServer(spy)
 		srv.Secret = secret
 		srv.PacketConn = srvConn
 		srv.SetUser("alice", "s3cr3t")
-
-		hookRan := make(chan struct{})
 		srv.SetOnPacket(func(ex *Exchange) {
 			ex.Delay = 10 * time.Second
-			// Attribute value > 253 bytes makes SignResponse fail if reached.
+			// Attribute value > 253 bytes makes SignResponse fail.
 			ex.Response.Add(Attribute{Type: AttrReplyMessage, Value: make([]byte, 300)})
-			close(hookRan)
 		})
 		srv.Start()
+		defer srv.Close()
 
+		start := time.Now()
 		reqAuth := [16]byte{1, 2, 3, 4}
 		enc, err := EncryptUserPassword("s3cr3t", reqAuth, secret)
 		if err != nil {
@@ -371,8 +393,13 @@ func TestSynctestCloseCancelsDelayedUnsignableReply(t *testing.T) {
 		if _, err := cliConn.Write(wire); err != nil {
 			t.Fatal(err)
 		}
-		<-hookRan
-		synctest.Wait()
-		srv.Close()
+		errAt := <-errTimeCh
+		if elapsed := errAt.Sub(start); elapsed >= time.Second {
+			t.Fatalf("unsignable reply slept %v before reporting error, want 0", elapsed)
+		}
+		reqs := srv.Requests()
+		if len(reqs) != 1 || !reqs[0].Dropped {
+			t.Fatalf("Requests = %+v, want 1 dropped request", reqs)
+		}
 	})
 }

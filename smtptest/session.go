@@ -551,6 +551,9 @@ func (c *session) checkMailParams(params []string) (Reply, bool, bool) {
 			}
 		case "BODY":
 			v := strings.ToUpper(val)
+			if hasVal && v == "BINARYMIME" {
+				return reply(555, "5.5.4 Unsupported MAIL parameter BODY=BINARYMIME"), false, false
+			}
 			if !hasVal || (v != "7BIT" && v != "8BITMIME") {
 				return reply(501, "5.5.4 Syntax: BODY=7BIT|8BITMIME"), false, false
 			}

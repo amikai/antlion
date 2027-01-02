@@ -54,7 +54,8 @@ const (
 //     HTTP 400 on DoH (none are recorded in [Server.Queries]). Malformed
 //     queries of at least 12 bytes with QR=0 receive [RCodeFormErr], skip
 //     [Server.SetOnQuery], and are recorded in [Server.Queries] with an empty
-//     [RecordedQuery.Message].
+//     [RecordedQuery.Message]. Trailing bytes after the declared DNS sections
+//     are silently ignored on UDP and DoH (matching [ParseMessage]).
 //   - Fault injection: [Server.SetDelay], [Server.SetUDPSizeLimit], and
 //     [Server.SetOnQuery] ([Exchange.Drop], [Exchange.SendRaw],
 //     [Exchange.SetRCode], [Exchange.Delay]).

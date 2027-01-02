@@ -163,13 +163,40 @@ func TestDNSCoreStatefulRandomWalk(t *testing.T) {
 					break
 				}
 
-				_, exists := refZone[qname]
-				if !exists {
-					if resp.Header.RCode != RCodeNXDomain {
-						t.Fatalf("seed=%d step=%d missing %s got RCode=%d, want NXDOMAIN", seed, stepIdx, qname, resp.Header.RCode)
+				wantRCode := RCodeNoError
+				cur := qname
+				seenCNAME := map[string]struct{}{}
+				for hop := 0; hop < maxCNAMEHops; hop++ {
+					if _, dup := seenCNAME[cur]; dup {
+						break
 					}
-				} else if resp.Header.RCode != RCodeNoError {
-					t.Fatalf("seed=%d step=%d existing %s got RCode=%d, want NOERROR", seed, stepIdx, qname, resp.Header.RCode)
+					seenCNAME[cur] = struct{}{}
+					recs, ok := refZone[cur]
+					if !ok {
+						wantRCode = RCodeNXDomain
+						break
+					}
+					var matched bool
+					var cnameTarget string
+					for _, r := range recs {
+						if qt == TypeANY || r.Type == qt {
+							matched = true
+							break
+						}
+						if r.Type == TypeCNAME && cnameTarget == "" {
+							target, _, err := decodeName(r.Data, 0)
+							if err == nil {
+								cnameTarget = NormalizeName(target)
+							}
+						}
+					}
+					if matched || cnameTarget == "" || qt == TypeCNAME {
+						break
+					}
+					cur = cnameTarget
+				}
+				if resp.Header.RCode != wantRCode {
+					t.Fatalf("seed=%d step=%d %s qt=%d got RCode=%d, want %d", seed, stepIdx, qname, qt, resp.Header.RCode, wantRCode)
 				}
 			}
 

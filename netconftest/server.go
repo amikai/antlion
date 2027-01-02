@@ -72,18 +72,20 @@ const (
 // Replies echo every attribute of the matching <rpc>, including namespace
 // declarations, and reuse the request prefix (<nc:rpc> gets <nc:rpc-reply>).
 // Missing message-id, missing operation, or extra operation elements return an
-// rpc-error and keep the session open. Malformed XML returns malformed-message
-// on base:1.1 and closes the session on base:1.0. Broken framing and frames
-// exceeding the 64 MiB cap always close the session. Under base:1.0, XML
-// containing "]]>]]>" cannot be framed: an RPC reply with that sequence aborts
-// the session (and reports an error via t.Errorf), while [Server.Notify] drops
-// that single notification and reports an error via t.Errorf. Incoming messages
-// must contain a single root element with declared prefixes, unique attributes,
-// and no DTDs or directives (RFC 6241 section 3.2). Leading UTF-8 BOMs and XML
-// white space before messages (including before <?xml) are ignored for
-// interoperability with base:1.0 clients (such as scrapligo) that emit
-// newlines after "]]>]]>", while non-lowercase XML declaration targets (such
-// as <?XML) and declarations after non-whitespace content are rejected.
+// rpc-error and keep the session open (message-id presence is enforced without
+// enforcing RFC 6241 Appendix B's 4095-character maxLength). Malformed XML
+// returns malformed-message on base:1.1 and closes the session on base:1.0.
+// Broken framing and frames exceeding the 64 MiB cap always close the session.
+// Under base:1.0, XML containing "]]>]]>" cannot be framed: an RPC reply with
+// that sequence aborts the session (and reports an error via t.Errorf), while
+// [Server.Notify] drops that single notification and reports an error via
+// t.Errorf. Incoming messages must contain a single root element with declared
+// prefixes, unique attributes, and no DTDs or directives (RFC 6241 section
+// 3.2). At most one leading UTF-8 BOM strictly before leading XML white space
+// before messages (including before <?xml) is ignored for interoperability with
+// base:1.0 clients (such as scrapligo) that emit newlines after "]]>]]>", while
+// non-lowercase XML declaration targets (such as <?XML) and declarations after
+// non-whitespace content are rejected.
 //
 // # Built-in operations and YANG boundary
 //
@@ -98,6 +100,7 @@ const (
 // [Server.Capabilities] (and RFC 6243 with-defaults when advertised) are
 // accepted and ignored unless named like an operation parameter. Locks follow
 // RFC 6241 section 7.5 and release when the holding session ends or is killed.
+// Foreign locks on candidate also block cancel-commit with in-use.
 // Locking running fails with lock-denied while another session has an ongoing
 // confirmed commit. Candidate dirtiness is tracked by pointer: candidate
 // mirrors running until edited (or set via [Server.SetConfig]); copy-config

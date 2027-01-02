@@ -14,10 +14,11 @@ import (
 )
 
 const (
-	msAttrCHAPResponse  uint8 = 1
-	msAttrCHAPChallenge uint8 = 11
-	msAttrCHAP2Response uint8 = 25
-	msAttrCHAP2Success  uint8 = 26
+	msAttrCHAPResponse  uint8    = 1
+	msAttrCHAPChallenge uint8    = 11
+	msAttrCHAP2Response uint8    = 25
+	msAttrCHAP2Success  uint8    = 26
+	attrEAPMessage      AttrType = 79
 )
 
 var (
@@ -91,13 +92,16 @@ func authenticateRequest(req Packet, secret, userName string, u user, hasUser bo
 
 	chapPasswords := req.GetAll(AttrCHAPPassword)
 	papPasswords := req.GetAll(AttrUserPassword)
+	eapMessages := req.GetAll(attrEAPMessage)
 
 	// MS-CHAPv1 sends the same MS-CHAP-Challenge attribute, so only an
-	// MS-CHAP2-Response identifies v2. A v1 response or a bare challenge still
-	// counts as a method below, so that it conflicts with other credentials.
+	// MS-CHAP2-Response identifies v2. A v1 response, a bare challenge, or an
+	// EAP-Message (RFC 3579 §3.1) still counts as a method below, so that it
+	// conflicts with other credentials.
 	hasMSCHAPv2 := len(msResponses) > 0
 	hasCHAP := len(chapPasswords) > 0
 	hasPAP := len(papPasswords) > 0
+	hasEAP := len(eapMessages) > 0
 
 	methodsPresent := 0
 	if hasMSCHAPv1 {
@@ -110,6 +114,9 @@ func authenticateRequest(req Packet, secret, userName string, u user, hasUser bo
 		methodsPresent++
 	}
 	if hasPAP {
+		methodsPresent++
+	}
+	if hasEAP {
 		methodsPresent++
 	}
 

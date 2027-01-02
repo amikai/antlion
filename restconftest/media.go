@@ -1,6 +1,9 @@
 package restconftest
 
-import "strings"
+import (
+	"math"
+	"strings"
+)
 
 // Standard RESTCONF media types (RFC 8040 §5.2 & §6.3, RFC 8072 §4.2, RFC 6415).
 const (
@@ -37,12 +40,16 @@ func parseAcceptPart(part string) (media string, q float64, ok bool) {
 		media = strings.TrimSpace(part[:semi])
 		for param := range strings.SplitSeq(part[semi+1:], ";") {
 			param = strings.TrimSpace(param)
-			if len(param) >= 2 && (param[0] == 'q' || param[0] == 'Q') && param[1] == '=' {
-				if parsed, valid := parseQValue(strings.TrimSpace(param[2:])); valid {
-					q = parsed
-				} else {
-					q = 0
+			if param == "" {
+				continue
+			}
+			k, v, hasEq := strings.Cut(param, "=")
+			if hasEq && strings.EqualFold(strings.TrimSpace(k), "q") {
+				parsed, valid := parseQValue(strings.TrimSpace(v))
+				if !valid || math.IsNaN(parsed) {
+					return "", 0, false
 				}
+				q = parsed
 			}
 		}
 	}
@@ -54,41 +61,62 @@ func negotiateErrorAccept(accept string) wireFormat {
 	if accept == "" {
 		return formatJSON
 	}
-	bestFmt := formatJSON
-	bestQ := -1.0
-	bestSpec := -1
+	// RFC 9110 §12.5.1: evaluate each candidate representation by its most
+	// specific matching media range (exact > generic alias > application/* > */*),
+	// honoring q=0 exclusions before comparing the resulting quality values.
+	jsonSpec, jsonQ := -1, 0.0
+	xmlSpec, xmlQ := -1, 0.0
+	update := func(bestSpec *int, bestQ *float64, spec int, q float64) {
+		if math.IsNaN(q) {
+			return
+		}
+		if spec > *bestSpec || (spec == *bestSpec && q > *bestQ) {
+			*bestSpec = spec
+			*bestQ = q
+		}
+	}
+
 	for part := range strings.SplitSeq(accept, ",") {
 		media, q, ok := parseAcceptPart(part)
-		if !ok || q <= 0 {
+		if !ok || math.IsNaN(q) {
 			continue
 		}
-		var cand wireFormat
-		var spec int
-		var matched bool
 		switch media {
 		case MediaTypeJSON:
-			cand, spec, matched = formatJSON, 3, true
+			update(&jsonSpec, &jsonQ, 3, q)
 		case MediaTypeXML:
-			cand, spec, matched = formatXML, 3, true
+			update(&xmlSpec, &xmlQ, 3, q)
 		case "application/json":
-			cand, spec, matched = formatJSON, 2, true
+			update(&jsonSpec, &jsonQ, 2, q)
 		case "application/xml", "text/xml":
-			cand, spec, matched = formatXML, 2, true
+			update(&xmlSpec, &xmlQ, 2, q)
 		case "application/*":
-			cand, spec, matched = formatJSON, 1, true
+			update(&jsonSpec, &jsonQ, 1, q)
+			update(&xmlSpec, &xmlQ, 1, q)
 		case "*/*":
-			cand, spec, matched = formatJSON, 0, true
-		}
-		if matched && (q > bestQ || (q == bestQ && spec > bestSpec)) {
-			bestFmt = cand
-			bestQ = q
-			bestSpec = spec
+			update(&jsonSpec, &jsonQ, 0, q)
+			update(&xmlSpec, &xmlQ, 0, q)
 		}
 	}
-	if bestQ < 0 {
+
+	jsonOK := jsonSpec >= 0 && jsonQ > 0
+	xmlOK := xmlSpec >= 0 && xmlQ > 0
+	switch {
+	case xmlOK && !jsonOK:
+		return formatXML
+	case jsonOK && !xmlOK:
+		return formatJSON
+	case !jsonOK && !xmlOK:
+		return formatJSON
+	case xmlQ > jsonQ:
+		return formatXML
+	case jsonQ > xmlQ:
+		return formatJSON
+	case xmlSpec > jsonSpec:
+		return formatXML
+	default:
 		return formatJSON
 	}
-	return bestFmt
 }
 
 func parseQValue(s string) (float64, bool) {

@@ -12,7 +12,8 @@ func TestSNMPv3MaxInt32EngineTimeBoundary(t *testing.T) {
 	t.Parallel()
 
 	// Advance clock to ~68 years (near and past math.MaxInt32 seconds) to verify
-	// int32 saturation and ±150s time-window checks never wrap or overflow.
+	// RFC 3414 section 2.2 engineTime rollover, engineBoots increment, and latch
+	// at math.MaxInt32 without signed int32 overflow.
 	t0 := time.Unix(1700000000, 0).UTC()
 	peer := netip.MustParseAddrPort("192.0.2.68:50161")
 	oid := MustParseOID("1.3.6.1.2.1.1.1.0")
@@ -24,22 +25,28 @@ func TestSNMPv3MaxInt32EngineTimeBoundary(t *testing.T) {
 
 	cases := []struct {
 		name           string
+		baseBoots      int32
 		elapsedSecs    int64
+		clientBoots    int32
 		clientEngTime  int32
 		wantAuthorized bool
+		wantBoots      int32
 		wantEngTime    int32
 	}{
-		{"near_max_in_window", int64(math.MaxInt32) - 50, math.MaxInt32, true, math.MaxInt32 - 50},
-		{"exact_max_in_window", int64(math.MaxInt32), math.MaxInt32 - 150, true, math.MaxInt32},
-		{"exact_max_out_of_window", int64(math.MaxInt32), math.MaxInt32 - 151, false, math.MaxInt32},
-		{"past_max_saturated", int64(math.MaxInt32) + 500, math.MaxInt32, true, math.MaxInt32},
-		{"negative_client_time_vs_max", int64(math.MaxInt32), -1, false, math.MaxInt32},
+		{"near_max_in_window", 1, int64(math.MaxInt32) - 50, 1, math.MaxInt32, true, 1, math.MaxInt32 - 50},
+		{"exact_max_in_window", 1, int64(math.MaxInt32), 1, math.MaxInt32 - 150, true, 1, math.MaxInt32},
+		{"exact_max_out_of_window", 1, int64(math.MaxInt32), 1, math.MaxInt32 - 151, false, 1, math.MaxInt32},
+		{"past_max_rollover_stale_boots", 1, int64(math.MaxInt32) + 500, 1, math.MaxInt32, false, 2, 499},
+		{"past_max_rollover_synced", 1, int64(math.MaxInt32) + 500, 2, 499, true, 2, 499},
+		{"rollover_latches_at_max_boots", math.MaxInt32 - 1, int64(math.MaxInt32) + 500, math.MaxInt32, math.MaxInt32, false, math.MaxInt32, math.MaxInt32},
+		{"negative_client_time_vs_max", 1, int64(math.MaxInt32), 1, -1, false, 1, math.MaxInt32},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			core := newAgentCore(newUSMProcessorWithSeed(68))
 			core.startTime = t0
+			core.engineBoots = tc.baseBoots
 			core.mib.set(oid, OctetString("alive-at-68y"), false)
 			core.setUser(user)
 
@@ -51,7 +58,7 @@ func TestSNMPv3MaxInt32EngineTimeBoundary(t *testing.T) {
 				VarBinds: []VarBind{{OID: oid, Value: Null()}},
 				V3: &V3Header{
 					MsgID: 68, MaxSize: v3DefaultMaxSize, Flags: v3FlagReportable | v3FlagAuth | v3FlagPriv,
-					SecurityModel: v3SecurityUSM, EngineID: core.engineID, EngineBoots: 1, EngineTime: tc.clientEngTime,
+					SecurityModel: v3SecurityUSM, EngineID: core.engineID, EngineBoots: tc.clientBoots, EngineTime: tc.clientEngTime,
 					UserName: user.Name, ContextEngineID: core.engineID,
 				},
 			}, &user)
@@ -67,8 +74,9 @@ func TestSNMPv3MaxInt32EngineTimeBoundary(t *testing.T) {
 			if err != nil {
 				t.Fatalf("decodeV3Message: %v", err)
 			}
-			if resp.V3.EngineTime != tc.wantEngTime {
-				t.Fatalf("EngineTime = %d, want %d", resp.V3.EngineTime, tc.wantEngTime)
+			if resp.V3.EngineBoots != tc.wantBoots || resp.V3.EngineTime != tc.wantEngTime {
+				t.Fatalf("(EngineBoots, EngineTime) = (%d, %d), want (%d, %d)",
+					resp.V3.EngineBoots, resp.V3.EngineTime, tc.wantBoots, tc.wantEngTime)
 			}
 			if tc.wantAuthorized {
 				if resp.PDUType != PDUGetResponse {

@@ -23,6 +23,45 @@ func writeAll(w io.Writer, b []byte) error {
 	return nil
 }
 
+const maxConsecutiveEmptyReads = 100
+
+// readExact fills buf from r, returning any error that stopped the read early
+// in readErr, or any error returned alongside the final byte(s) that filled
+// buf in pendingErr so callers expecting additional frame bytes do not lose
+// transport errors returned on a window boundary.
+func readExact(r io.Reader, buf []byte) (n int, readErr, pendingErr error) {
+	emptyReads := 0
+	for n < len(buf) {
+		k, err := r.Read(buf[n:])
+		if k < 0 || k > len(buf)-n {
+			return n, fmt.Errorf("tacacstest: invalid read count %d", k), nil
+		}
+		n += k
+		if err != nil {
+			if n == len(buf) {
+				return n, nil, err
+			}
+			return n, err, nil
+		}
+		if k == 0 {
+			emptyReads++
+			if emptyReads >= maxConsecutiveEmptyReads {
+				return n, io.ErrNoProgress, nil
+			}
+		} else {
+			emptyReads = 0
+		}
+	}
+	return n, nil, nil
+}
+
+func wrapBodyReadErr(err error) error {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return ErrTruncatedPacket
+	}
+	return fmt.Errorf("%w: %w", ErrTruncatedPacket, err)
+}
+
 // ReadPacketFrame reads a single TACACS+ header and body from r, validating
 // major version and packet type immediately after the 12-byte header, enforcing
 // maxBody (a zero maxBody defaults to [MaxBodyLength], 65535), and reading
@@ -38,18 +77,18 @@ func ReadPacketFrame(r io.Reader, maxBody uint32) (hdr Header, frame []byte, err
 		maxBody = MaxBodyLength
 	}
 	var hdrBuf [HeaderLength]byte
-	n, err := io.ReadFull(r, hdrBuf[:])
-	if err != nil {
-		if n == 0 && errors.Is(err, io.EOF) {
+	n, readErr, pendingErr := readExact(r, hdrBuf[:])
+	if readErr != nil {
+		if n == 0 && errors.Is(readErr, io.EOF) {
 			return Header{}, nil, io.EOF
 		}
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
 			return Header{}, nil, ErrTruncatedPacket
 		}
 		if n > 0 {
-			err = fmt.Errorf("%w: %w", ErrTruncatedPacket, err)
+			readErr = fmt.Errorf("%w: %w", ErrTruncatedPacket, readErr)
 		}
-		return Header{}, nil, err
+		return Header{}, nil, readErr
 	}
 	hdr, err = ParseHeader(hdrBuf[:])
 	if err != nil {
@@ -61,16 +100,16 @@ func ReadPacketFrame(r io.Reader, maxBody uint32) (hdr Header, frame []byte, err
 	}
 
 	bodyLen := int(hdr.Length)
+	if bodyLen > 0 && pendingErr != nil {
+		return Header{}, nil, wrapBodyReadErr(pendingErr)
+	}
 	if bodyLen <= tacacsReadWindow {
 		wire := make([]byte, HeaderLength+bodyLen)
 		copy(wire[:HeaderLength], hdrBuf[:])
 		body := wire[HeaderLength:]
 		if bodyLen > 0 {
-			if _, err := io.ReadFull(r, body); err != nil {
-				if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-					return Header{}, nil, ErrTruncatedPacket
-				}
-				return Header{}, nil, fmt.Errorf("%w: %w", ErrTruncatedPacket, err)
+			if _, readErr, _ := readExact(r, body); readErr != nil {
+				return Header{}, nil, wrapBodyReadErr(readErr)
 			}
 		}
 		return hdr, wire, nil
@@ -90,13 +129,14 @@ func ReadPacketFrame(r io.Reader, maxBody uint32) (hdr Header, frame []byte, err
 		step := min(rem, avail)
 		start := len(wire)
 		wire = wire[:start+step]
-		if _, err := io.ReadFull(r, wire[start:]); err != nil {
-			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-				return Header{}, nil, ErrTruncatedPacket
-			}
-			return Header{}, nil, fmt.Errorf("%w: %w", ErrTruncatedPacket, err)
+		_, readErr, winPendingErr := readExact(r, wire[start:])
+		if readErr != nil {
+			return Header{}, nil, wrapBodyReadErr(readErr)
 		}
 		rem -= step
+		if rem > 0 && winPendingErr != nil {
+			return Header{}, nil, wrapBodyReadErr(winPendingErr)
+		}
 	}
 	return hdr, wire, nil
 }

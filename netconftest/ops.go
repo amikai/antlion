@@ -671,6 +671,13 @@ func (s *Server) checkChildrenLocked(p *parsedRPC) *RPCError {
 			Info:    badElementInfo(c) + "<bad-namespace>" + escapeString(c.Space) + "</bad-namespace>",
 		}
 	}
+	if p.hasCharData {
+		return &RPCError{
+			Type: ErrorTypeProtocol, Tag: ErrorTagInvalidValue,
+			Message: p.op.Local + " must not contain character data",
+			Info:    badElementInfo(p.op),
+		}
+	}
 	return nil
 }
 
@@ -787,14 +794,21 @@ func singleRef(refs []datastoreRef, elem string) (*datastoreRef, *RPCError) {
 // readableLocked resolves a <source> or <target> to a datastore that exists
 // under the advertised capabilities.
 func (s *Server) readableLocked(ref *datastoreRef, elem string) (Datastore, *RPCError) {
-	name, inner, ok := ref.name()
-	if !ok {
+	if ref == nil || len(ref.Children) == 0 {
 		return "", &RPCError{
 			Type: ErrorTypeProtocol, Tag: ErrorTagMissingElement,
+			Message: elem + " must name a datastore",
+			Info:    "<bad-element>" + elem + "</bad-element>",
+		}
+	}
+	if len(ref.Children) > 1 {
+		return "", &RPCError{
+			Type: ErrorTypeProtocol, Tag: ErrorTagBadElement,
 			Message: elem + " must name exactly one datastore",
 			Info:    "<bad-element>" + elem + "</bad-element>",
 		}
 	}
+	name, inner, _ := ref.name()
 	ds := Datastore(name)
 	switch {
 	case ds == Running:

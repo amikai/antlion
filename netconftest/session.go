@@ -566,7 +566,9 @@ func (r *Request) Reply(body string) {
 }
 
 // ReplyError answers with one <rpc-error> per element of errs. It panics if
-// errs is empty or an error lacks Type or Tag.
+// errs is empty, an error lacks Type or Tag, or Info is not well-formed XML.
+// Type, Tag, and Severity values are not restricted to RFC 6241 enums so tests
+// can emit negative wire replies.
 func (r *Request) ReplyError(errs ...RPCError) {
 	if len(errs) == 0 {
 		panic("netconftest: ReplyError needs at least one RPCError")

@@ -162,10 +162,11 @@ func (c *agentCore) snapshotFor(now time.Time, p agentParsedDatagram) agentSnaps
 		usm:      c.usm,
 	}
 	if p.version == Version3 {
+		boots, engTime := engineClockAt(c.engineBoots, c.startTime, now)
 		snap.engine = usmEngine{
 			id:    bytes.Clone(c.engineID),
-			boots: c.engineBoots,
-			time:  elapsedEngineTime(c.startTime, now),
+			boots: boots,
+			time:  engTime,
 		}
 		if u, ok := c.users[p.v3.header.UserName]; ok {
 			u = u.Clone()

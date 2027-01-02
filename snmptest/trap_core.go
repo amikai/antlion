@@ -171,10 +171,11 @@ func (c *trapCore) snapshotFor(now time.Time, p trapParsedDatagram) trapSnapshot
 	snap := trapSnapshot{now: now, usm: c.usm, senders: c.senders}
 	switch p.kind {
 	case trapKindV3Reportable, trapKindV3NonReportable:
+		boots, engTime := engineClockAt(c.engineBoots, c.startTime, now)
 		snap.engine = usmEngine{
 			id:    bytes.Clone(c.engineID),
-			boots: c.engineBoots,
-			time:  elapsedEngineTime(c.startTime, now),
+			boots: boots,
+			time:  engTime,
 		}
 		// If the engine in the message is not the receiver, only a trap gets as
 		// far as the user check, and its user belongs to the sender's engine.
@@ -218,7 +219,7 @@ func (s trapSnapshot) carriesTrapV2(parsed parsedV3Raw, raw []byte) bool {
 	if parsed.encrypted {
 		pkt, _, err = s.usm.decodeV3MessageWithUser(raw, s.lookup, true)
 	} else {
-		_, _, pkt, err = unmarshalScopedPDU(parsed.msgDataTLV, false)
+		_, _, pkt, err = unmarshalScopedPDU(parsed.msgDataTLV, scopedPDUNoPadding)
 	}
 	return err == nil && pkt.PDUType == PDUTrapV2
 }

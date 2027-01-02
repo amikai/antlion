@@ -108,12 +108,13 @@ func (e *Exchange) ReplyException(code ExceptionCode) {
 }
 
 // ReplyPDU overrides the response PDU function code and data payload and skips
-// any register/coil mutation. The last call among [Exchange.Drop],
-// [Exchange.ReplyException], ReplyPDU, and [Exchange.SendRaw] wins. If
-// len(data) exceeds the uint16 MBAP framing limit (65533 bytes), encoding fails
-// with [ErrFrameTooLarge], [Exchange.Delay] is skipped, no reply is written,
-// the TCP connection is closed, and [RecordedRequest] records Dropped: true
-// with a zero Response.
+// any register/coil mutation. Subsequent direct edits to Response.Function or
+// Response.Data are preserved while keeping writes suppressed. The last call
+// among [Exchange.Drop], [Exchange.ReplyException], ReplyPDU, and
+// [Exchange.SendRaw] wins. If len(data) exceeds the uint16 MBAP framing limit
+// (65533 bytes), encoding fails with [ErrFrameTooLarge], [Exchange.Delay] is
+// skipped, no reply is written, the TCP connection is closed, and
+// [RecordedRequest] records Dropped: true with a zero Response.
 func (e *Exchange) ReplyPDU(fn FunctionCode, data []byte) {
 	e.action = actionCustomPDU
 	e.rawResp = nil
