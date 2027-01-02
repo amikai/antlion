@@ -176,6 +176,11 @@ func (w *watchdog) check(gen uint64, iter *iterState) {
 func runOnStallCallback(fn func(), iter *iterState) {
 	defer func() {
 		if r := recover(); r != nil {
+			if cp, ok := r.(apiContractPanic); ok {
+				msg := cp.msg
+				iter.contractPanic.CompareAndSwap(nil, &msg)
+				return
+			}
 			iter.recordStallCallbackPanic(fmt.Sprintf("explore: OnStall callback panicked: %v", r))
 		}
 	}()

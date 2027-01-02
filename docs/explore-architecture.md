@@ -37,6 +37,7 @@ flowchart LR
 	subgraph Control["Control layer"]
 		ReplayMode["Replay (static single plan)"]
 		IoCMode["WithChooser (Layer 1 single dynamic run)"]
+		RegressMode["WithRegress (pre-strategy pinned plans)"]
 		StratMode["WithStrategy / NewBFSStrategy (Layer 2 ask-tell)"]
 	end
 
@@ -62,10 +63,12 @@ flowchart LR
 	Run --> Check
 	Check --> ReplayMode
 	Check --> IoCMode
+	Check --> RegressMode
 	Check --> StratMode
 
 	ReplayMode --> Engine
 	IoCMode --> Engine
+	RegressMode --> Engine
 	StratMode --> Engine
 
 	Engine --> Reconstruct
@@ -96,18 +99,20 @@ flowchart LR
 
 `WithStrategy(newStrategy func(SearchConfig) Strategy)` replaces the default search loop in `Run` and `Check`. On each `Check` call, `explore` resolves all options into `SearchConfig{MaxFaults, MaxPerSite, MaxPlans}` and calls `newStrategy(cfg)` once.
 
-Each call to `Strategy.Next()` returns an `Attempt`:
+Each call to `Strategy.Next()` returns an `Attempt` whose `Plan` and `Chooser` fields are mutually exclusive (returning both a non-empty `Plan` and a non-nil `Chooser` panics):
 
 - When `Attempt.Chooser != nil`, the iteration runs dynamically and reconstructs `Outcome.Plan` from committed injections.
 - When `Attempt.Chooser == nil`, the iteration executes the static `Attempt.Plan`.
 
-After every iteration (passing, skipped, or failing), `Check` calls `Strategy.Observe(Outcome)`. `Outcome` carries the executed or reconstructed `Plan`, `Failures`, `AllTargetsFired`, `Observed` points within `MaxPerSite`, compact `Trace`, and `ReachedGoals`. The built-in shortest-first search is implemented on top of this same interface as `NewBFSStrategy(SearchConfig)` with no special-case BFS branch in `Check`.
+After every iteration (passing, skipped, or failing), `Check` calls `Strategy.Observe(Outcome)`. `Outcome` carries the executed or reconstructed `Plan`, `Failures`, `AllTargetsFired`, `Observed` points within `MaxPerSite`, compact `Trace`, `ReachedGoals`, and per-iteration `Watermarks` (lazily allocated from `T.Maximize` / `T.Minimize`). The built-in shortest-first search is implemented on top of this same interface as `NewBFSStrategy(SearchConfig)` with no special-case BFS branch in `Check`.
+
+`WithRegress(plans...)` runs static regression plans sequentially before instantiating or polling `Strategy`, committing `T.Goal` hits on non-skipped passing runs with zero unfired steps, merging `Watermarks` into `Report.Watermarks` on non-skipped runs, and failing fast (even under `WithKeepGoing`) without invoking `Strategy.Observe` or `WithShrink`.
 
 ### Orthogonal plan shrinking (`WithShrink` and `WithShrinkMatch`)
 
-`WithShrink()` runs a post-failure minimization pass whenever a failing iteration has `Plan.Len() > 1`, is not an unrecovered stall, and is not `FailureReplay`, `FailureSometimes`, or `FailureNoFaults`. Shrinking is ignored in single-plan replay mode, passing `WithShrink()` after `WithShrinkMatch(...)` resets the custom matcher (last option wins), and shrink candidate runs are excluded from `Report.Runs` and `Error.TotalRuns`.
+`WithShrink()` runs a post-failure minimization pass whenever a failing iteration has `Plan.Len() > 1`, is not an unrecovered stall, and is not `FailureReplay`, `FailureSometimes`, or `FailureNoFaults`. Shrinking is ignored in single-plan replay mode, passing `WithShrink()` after `WithShrinkMatch(...)` resets the custom matcher (last option wins), and shrink candidate runs are excluded from `Report.Runs`.
 
-The minimizer checks the 0-fault baseline (`Plan{}`) first, then runs Zeller's delta-debugging (`ddmin`) over `Plan.Steps()` up to `max(64, 4*n*n)` candidate runs. By default it accepts a candidate only when the first failure has the same `FailureKind`. `WithShrinkMatch(match func(orig, cand Failure) bool)` allows callers to pin a stricter predicate, such as matching a specific assertion message so shrinking cannot collapse bug A into an unrelated bug B.
+The minimizer checks the 0-fault baseline (`Plan{}`) first, then runs Zeller's delta-debugging (`ddmin`) over `Plan.Steps()` up to `max(64, 4*n*n)` candidate runs. By default (`defaultShrinkMatch`), it accepts a candidate only when `(Kind, File, Line)` match the original failure, falling back to `Kind` when caller location is unavailable (`FailureDeadlock`, `FailureStall`). `WithShrinkMatch(match func(orig, cand Failure) bool)` allows callers to pin a custom predicate (passing `WithShrink()` afterward resets to the default matcher). Each shrunk `Failure` records `ShrinkRuns` and `ShrinkTruncated` (true whenever the budget or a candidate stall interrupted minimization before proving 1-minimality).
 
 ## Key design decisions and tradeoffs
 
@@ -154,7 +159,7 @@ If a scenario calls `recover()` internally (as `gosnmp` does on send paths) or i
 The current design separates three concerns cleanly:
 
 1. **Core data representation (`Plan`, `Step`, JSON)**: `Plan` is constructed in Go from `Step{Site string, At uint64, Action string}` values via `NewPlan` or `MustPlan`. `Plan` implements `json.Marshaler` and `json.Unmarshaler` as a JSON array of `Step` objects (`[]` for baseline, with HTML escaping disabled so `->` stays readable). `WIRETEST_EXPLORE_REPLAY` decodes that standard JSON array with `DisallowUnknownFields` and `NewPlan` validation.
-2. **Why `Step.Site` and `Step.Action` stay `string` in core**: Fault sites are an open set across operations, UDP packets, TCP accepts, dials, streams, and custom `T.Point` sites. Turning `Step.Site` into a fat struct would pull transport fields (`From`, `To`, `Dir`) back into core and allow invalid field combinations. Turning it into an interface would require JSON type tags and a registry. Keeping `Site` and `Action` as opaque strings preserves Go map-key comparability, deterministic lexicographic sorting, and zero `wiretest` imports in all core files (`explore.go`, `iter.go`, `t.go`, `op.go`, `plan.go`, `report.go`, `chooser.go`, `strategy.go`, `watchdog.go`).
+2. **Why `Step.Site` and `Step.Action` stay `string` in core**: Fault sites are an open set across operations, UDP packets, TCP accepts, dials, streams, and custom `T.Point` sites. Turning `Step.Site` into a fat struct would pull transport fields (`From`, `To`, `Dir`) back into core and allow invalid field combinations. Turning it into an interface would require JSON type tags and a registry. Keeping `Site` and `Action` as opaque strings preserves Go map-key comparability, deterministic lexicographic sorting, and zero `wiretest` imports in all core files (`explore.go`, `iter.go`, `t.go`, `op.go`, `plan.go`, `report.go`, `chooser.go`, `strategy.go`, `watermark.go`, `watchdog.go`).
 3. **Outer typed `*Step` builders (`net.go`, `stream.go`, `op.go`)**: To catch misspelled action tokens (`"cut-out:32:reset"`, `"partial-reset:6"`) and site suffixes (`"udp:"`, `"tcp:"`, `":conn:read"`) at compile time without changing core types, each adapter layer exposes flat constructors that reuse the existing fault types and share the runtime site-naming helpers:
    - `PacketStep(from, to, at, PacketFault)` and `AcceptStep(client, server, at, AcceptFault)` normalize endpoints idempotently (bracketed IPv6 hosts, IPv4-mapped IPv6 unmapping, zone stripping, and client port stripping on accept).
    - `DialStep`, `DialWriteStep`, `DialReadStep`, `WriteStep`, `ReadStep`, and `OpStep` align directly with `WrapDialContext`, `WrapConn`, and `Op`/`BeginOp` (where `OpAction` is a closed `uint8` enum marshaled to `"fail-before"` / `"fail-after"` wire tokens). Every `*Step` builder rejects `at == 0` immediately. Providing `DialWriteStep` and `DialReadStep` alongside `DialStep` aligns with `WithDialSite` propagating `<dialSite>:conn` into `WithDialStreamOptions` and avoids colliding with the dial site itself.
@@ -171,15 +176,17 @@ Core exploration files have zero `github.com/amikai/antlion/wiretest` imports, z
 
 ## Core runtime invariants
 
-1. **Mode precedence**: `WithReplay` > `WIRETEST_EXPLORE_REPLAY` (JSON `[]Step`) > `WithChooser` / `WithStrategy` > default `NewBFSStrategy`. Passing both `WithChooser` and `WithStrategy` panics immediately.
-2. **Strict lock ordering**: `iterState.chooserMu` (allocated inside `runBody` as a bubble-local `lock.ChanMutex` so waiters stay durably blocked in `testing/synctest`) is always acquired outside `iterState.mu`. `watchdog`, `Log`, `Fatal`, and `Cleanup` acquire only `iterState.mu`, so a slow or stalled `Chooser` never blocks stall diagnostics.
-3. **Boundary enforcement**: `decideChooser` short-circuits to pass without invoking `Chooser` when `maxFaults == 0`, `len(fired)+pendingFaults >= maxFaults`, or `maxPerSite > 0 && at > maxPerSite`. Returning a non-empty action outside `cp.Actions` stores the message in `iterState.contractPanic` before panicking, so `Check` always re-panics even if an intermediate child goroutine runs `recover()`.
+1. **Mode precedence**: `WithReplay` > `WIRETEST_EXPLORE_REPLAY` (JSON `[]Step`) > `WithChooser` or (`WithRegress` + `WithStrategy` / default `NewBFSStrategy`). Combining `WithChooser` with either `WithStrategy` or `WithRegress` panics immediately.
+2. **Strict lock ordering**: `iterState.chooserMu` (allocated inside `runBody` as a bubble-local `lock.ChanMutex` so waiters stay durably blocked in `testing/synctest`) is always acquired outside `iterState.mu`. `watchdog`, `Log`, `Fatal`, and `Cleanup` acquire only `iterState.mu`, so a slow or stalled `Chooser` never blocks stall diagnostics. `watermarkDirs.mu` is acquired and released before `iterState.mu`, so the two locks never nest.
+3. **Boundary enforcement**: `decideChooser` short-circuits to pass without invoking `Chooser` when `maxFaults == 0`, `len(fired)+pendingFaults >= maxFaults`, or `maxPerSite > 0 && at > maxPerSite`. Contract violations (invalid `Chooser` action, empty watermark name, or reusing a watermark name with the opposite direction) store the message in `iterState.contractPanic` and panic via `apiContractPanic`, so `Check` always re-panics even if an intermediate child goroutine runs `recover()`.
 4. **Unique `(Site, At)` replay fidelity**:
+   - `Plan.Equal` compares plans as unordered sets of `(Site, At, Action)` targets matching `iterState.targets` and `planner.canonicalKey()`, while `NewPlan`, `UnmarshalJSON`, `Steps()`, `String()`, and `MarshalJSON` preserve step order.
    - `BeginOp(site, opts...)` evaluates `FailBefore()` (`["fail-before"]`) and `FailAfter()` (`["fail-after"]`) under one `(Site, At)` counter, respecting `ReadOnly()` / `WithOpActions(...)` both during exploration and replay, counting a fault point only when an enabled boundary is evaluated, injecting at most once, and panicking on duplicate or out-of-order calls.
    - Deferred `TransferDropSilent` on `Conn.Read` reserves `pendingFaults++` before `raw.Read` and refunds via `defer` on `n == 0` (EOF or error) or a recovered panic in `raw.Read`, so unfired reads never consume `MaxFaults` or pollute the reconstructed `Plan`.
    - `effectivePlanLocked()` builds the `Plan` from committed `s.injected` entries in `recordFailure`, `ensureFailureRecorded`, `recordStall`, `collectIterResult`, `x.Plan()`, and `x.Name()`. Stalls and deadlocks under dynamic `Chooser` mode report the exact faults that fired before the hang.
 5. **Watchdog and scenario exit safety**: `watchdog` schedules a `time.AfterFunc` timer at `poll := min(max(timeout/4, 1ms), 25ms)` and re-arms only while the iteration runs. Fast iterations finish before the first timer fires with zero background goroutines; stalled iterations fire within `timeout + poll`. Each `OnStall` callback runs under its own `defer recover()` so a panicking hook records its failure in the stall logs without crashing the test binary or skipping later hooks. `stop()` waits for any in-flight callback so `leaktest` reports zero leaked goroutines. Scenario goroutines track normal completion across `runScenario` and `runCleanups` so a bare `runtime.Goexit()` (such as calling `Fatal` on the outer `*testing.T`) fails with `FailureAssertion` instead of passing silently.
-6. **Shrinker isolation**: `shrinkFailure` uses a fresh `sometimesTable` (preventing shrink candidates from mutating `Report.Sometimes`), excludes shrink candidate runs from `Report.Runs` and `Error.TotalRuns`, allocates unique `run-<idx>-<n>` `ArtifactDir` subdirectories via `hostStateGuard.usedRunDirs`, and halts immediately (including `WithKeepGoing`) if any candidate hits an unrecovered stall.
+6. **Shrinker isolation**: `shrinkFailure` uses a fresh `sometimesTable` (preventing shrink candidates from mutating `Report.Sometimes`), shares the `Check`-wide `watermarkDirs` registry (so direction conflicts inside shrink candidates still panic immediately) while never merging shrink candidate watermarks into `Report.Watermarks`, excludes shrink candidate runs from `Report.Runs`, allocates unique `run-<idx>-<n>` `ArtifactDir` subdirectories via `hostStateGuard.usedRunDirs`, and halts immediately (including `WithKeepGoing`) if any candidate hits an unrecovered stall.
+7. **Watermark monotonicity and merge semantics**: `Watermark` stores `{Direction, Best, Hits}` with no `Last` field so concurrent goroutine observations form a schedule-invariant commutative monoid. Per-iteration maps are allocated lazily (`Outcome.Watermarks` is `nil` when unused); `Report.Watermarks` is initialized non-nil and merges across all non-skipped main runs (passing and failing, excluding shrink candidates).
 
 ## Non-goals and future boundaries
 

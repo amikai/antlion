@@ -2,6 +2,8 @@ package explore_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -239,15 +241,6 @@ func TestTypedStepBuildersAndNormalization(t *testing.T) {
 }
 
 func TestOpActionEnumAndValidation(t *testing.T) {
-	if !explore.OpPass.IsPass() || explore.OpPass.IsFailBefore() || explore.OpPass.IsFailAfter() {
-		t.Fatal("OpPass predicates mismatched")
-	}
-	if explore.OpFailBefore.IsPass() || !explore.OpFailBefore.IsFailBefore() || explore.OpFailBefore.IsFailAfter() {
-		t.Fatal("OpFailBefore predicates mismatched")
-	}
-	if explore.OpFailAfter.IsPass() || explore.OpFailAfter.IsFailBefore() || !explore.OpFailAfter.IsFailAfter() {
-		t.Fatal("OpFailAfter predicates mismatched")
-	}
 	if got := explore.OpPass.String(); got != "pass" {
 		t.Fatalf("OpPass.String() = %q, want \"pass\"", got)
 	}
@@ -265,6 +258,63 @@ func TestOpActionEnumAndValidation(t *testing.T) {
 	mustPanic(t, "WithOpActions OpPass", func() { explore.WithOpActions(explore.OpPass) })
 	mustPanic(t, "WithOpActions out-of-range", func() { explore.WithOpActions(explore.OpAction(99)) })
 	mustPanic(t, "WithOpActions duplicate", func() { explore.WithOpActions(explore.OpFailBefore, explore.OpFailBefore) })
+}
+
+func TestPlanEqualIsOrderIndependentAndPreservesOrder(t *testing.T) {
+	s1 := explore.Step{Site: "b", At: 1, Action: "drop"}
+	s2 := explore.Step{Site: "a", At: 2, Action: "reset"}
+	s3 := explore.Step{Site: "c", At: 1, Action: "fault"}
+
+	p1 := explore.MustPlan(s1, s2, s3)
+	p2 := explore.MustPlan(s3, s1, s2)
+	pDiffAction := explore.MustPlan(s1, s2, explore.Step{Site: "c", At: 1, Action: "drop"})
+	pDiffLen := explore.MustPlan(s1, s2)
+
+	if !p1.Equal(p2) || !p2.Equal(p1) {
+		t.Fatalf("Equal returned false for reordered plans:\n%s\n%s", p1, p2)
+	}
+	if p1.Equal(pDiffAction) || p1.Equal(pDiffLen) {
+		t.Fatal("Equal returned true for non-equal plans")
+	}
+	if !slices.Equal(p1.Steps(), []explore.Step{s1, s2, s3}) {
+		t.Fatalf("Steps() did not preserve input order: %+v", p1.Steps())
+	}
+	if !strings.HasPrefix(p1.String(), `[{"site":"b"`) {
+		t.Fatalf("String() did not preserve input order: %s", p1.String())
+	}
+	raw, err := json.Marshal(p1)
+	if err != nil {
+		t.Fatalf("MarshalJSON: %v", err)
+	}
+	if string(raw) != p1.String() {
+		t.Fatalf("MarshalJSON = %s, want %s", raw, p1.String())
+	}
+
+	// Verify map fallback path (> 8 steps).
+	var forward, reverse []explore.Step
+	for i := range 12 {
+		forward = append(forward, explore.Step{
+			Site:   fmt.Sprintf("s%02d", i),
+			At:     uint64(i + 1),
+			Action: "fault",
+		})
+	}
+	reverse = slices.Clone(forward)
+	slices.Reverse(reverse)
+
+	largeA := explore.MustPlan(forward...)
+	largeB := explore.MustPlan(reverse...)
+	if !largeA.Equal(largeB) || !largeB.Equal(largeA) {
+		t.Fatal("Equal returned false for reordered 12-step plans")
+	}
+	reverse[5].Action = "other"
+	largeMismatch := explore.MustPlan(reverse...)
+	if largeA.Equal(largeMismatch) {
+		t.Fatal("Equal returned true for mismatched 12-step plans")
+	}
+	if !slices.Equal(largeA.Steps(), forward) {
+		t.Fatal("Steps() did not preserve order for 12-step plan")
+	}
 }
 
 func TestTypedStepBuildersReplayAgainstLiveHooks(t *testing.T) {

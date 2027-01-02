@@ -76,6 +76,8 @@ type iterState struct {
 	stallCbDone    <-chan struct{}
 	failures       []Failure
 	stagedTrue     map[string]int
+	watermarks     map[string]Watermark
+	wmDirs         *watermarkDirs
 	startTime      time.Time
 	progressSeq    atomic.Uint64
 	contractPanic  atomic.Pointer[string]
@@ -85,11 +87,11 @@ type iterState struct {
 	hookClaims     map[any]struct{}
 }
 
-type chooserContractPanic struct {
+type apiContractPanic struct {
 	msg string
 }
 
-func newIterState(runIdx int, plan Plan, chooser Chooser, isReplay bool, cfg *config) *iterState {
+func newIterState(runIdx int, plan Plan, chooser Chooser, isReplay bool, cfg *config, wmDirs *watermarkDirs) *iterState {
 	var targets map[stepTarget]string
 	if chooser == nil {
 		targets = make(map[stepTarget]string, len(plan.steps))
@@ -109,6 +111,7 @@ func newIterState(runIdx int, plan Plan, chooser Chooser, isReplay bool, cfg *co
 		siteCounts: make(map[string]uint64),
 		helperPCs:  make(map[uintptr]struct{}),
 		stagedTrue: make(map[string]int),
+		wmDirs:     wmDirs,
 		stallCh:    make(chan stallNotification, 1),
 	}
 }
@@ -175,7 +178,7 @@ func (s *iterState) decideChooser(
 			chosen, target.site, target.at, strings.Join(actions, ", "))
 		s.contractPanic.CompareAndSwap(nil, &msg)
 		s.mu.Unlock()
-		panic(chooserContractPanic{msg: msg})
+		panic(apiContractPanic{msg: msg})
 	}
 	return chosen, false
 }
@@ -379,6 +382,7 @@ type iterResult struct {
 	observed         []ObservedPoint
 	perSiteCapped    bool
 	stagedTrue       map[string]int
+	watermarks       map[string]Watermark
 	faultPoints      uint64
 	allTargetsFired  bool
 	unfired          []Step
@@ -399,9 +403,10 @@ func executeIteration(
 	cfg *config,
 	st *sometimesTable,
 	wd *watchdog,
+	wmDirs *watermarkDirs,
 	hostGuard *hostStateGuard,
 ) iterResult {
-	iter := newIterState(runIdx, plan, chooser, isReplay, cfg)
+	iter := newIterState(runIdx, plan, chooser, isReplay, cfg, wmDirs)
 	defer iter.finishHostState(hostGuard)
 
 	if wd != nil {
@@ -447,7 +452,7 @@ func executeIteration(
 			finished := false
 			defer func() {
 				if r := recover(); r != nil {
-					if cp, ok := r.(chooserContractPanic); ok {
+					if cp, ok := r.(apiContractPanic); ok {
 						msg := cp.msg
 						iter.contractPanic.CompareAndSwap(nil, &msg)
 						return
@@ -566,9 +571,16 @@ func executeIteration(
 					stallFail = latest
 				}
 				iter.finishHostState(hostGuard)
+				if msg := iter.contractPanic.Load(); msg != nil {
+					panic(*msg)
+				}
+				iter.mu.Lock()
+				wm := maps.Clone(iter.watermarks)
+				iter.mu.Unlock()
 				return iterResult{
 					plan:             stallFail.Plan,
 					failures:         []Failure{stallFail},
+					watermarks:       wm,
 					injected:         stallFail.Injected,
 					trace:            stallFail.Trace,
 					logs:             stallFail.Logs,
@@ -626,6 +638,7 @@ func collectIterResult(iter *iterState) iterResult {
 		observed:        slices.Clone(iter.observed),
 		perSiteCapped:   iter.perSiteCapped,
 		stagedTrue:      maps.Clone(iter.stagedTrue),
+		watermarks:      maps.Clone(iter.watermarks),
 		faultPoints:     iter.faultPoints,
 		allTargetsFired: iter.chooser != nil || len(iter.fired) == len(iter.plan.steps),
 		unfired:         unfired,

@@ -91,9 +91,29 @@ func (p Plan) IsBaseline() bool {
 	return len(p.steps) == 0
 }
 
-// Equal reports whether p and other contain the same steps in the same order.
+// Equal reports whether p and other contain the same set of steps regardless of order.
 func (p Plan) Equal(other Plan) bool {
-	return slices.Equal(p.steps, other.steps)
+	if len(p.steps) != len(other.steps) {
+		return false
+	}
+	if len(p.steps) <= 8 {
+		for _, a := range p.steps {
+			if !slices.Contains(other.steps, a) {
+				return false
+			}
+		}
+		return true
+	}
+	seen := make(map[Step]struct{}, len(p.steps))
+	for _, a := range p.steps {
+		seen[a] = struct{}{}
+	}
+	for _, b := range other.steps {
+		if _, ok := seen[b]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // MarshalJSON encodes p as a JSON array of [Step] objects ("[]" for baseline).

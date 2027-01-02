@@ -19,11 +19,16 @@
 //     [ByteChooser] adapting byte slices from [testing.F]. [WithStrategy]
 //     replaces the default [NewBFSStrategy] with a factory accepting
 //     [SearchConfig] and returning a custom ask-tell [Strategy] receiving
-//     [Outcome] feedback. [WithShrink] and [WithShrinkMatch] run
-//     delta-debugging plan minimization after a multi-fault failure.
+//     [Outcome] feedback (including per-iteration [Watermark] guidance from
+//     [T.Maximize] and [T.Minimize]). [WithRegress] pins static regression
+//     plans to run before the strategy starts. [WithShrink] and
+//     [WithShrinkMatch] run delta-debugging plan minimization after a
+//     multi-fault failure, reporting [Failure.ShrinkRuns] and
+//     [Failure.ShrinkTruncated].
 //   - Per-run handle. Each iteration receives an isolated [*T] implementing
 //     [testing.TB] with buffered logs emitted only on failure, [T.Goal] and
-//     [T.Sometimes] reachability checks, and a wall-clock stall watchdog
+//     [T.Sometimes] reachability checks, [T.Maximize] and [T.Minimize]
+//     guidance watermarks, and a wall-clock stall watchdog
 //     ([WithStallTimeout]).
 //   - Transport hooks. Attach [*T] to [wiretest.Net], dialers, or connections
 //     ([T.HookPackets], [T.HookAccept], [T.WrapDialContext], [T.WrapConn]) to

@@ -1,9 +1,12 @@
 package explore
 
 import (
+	"net"
 	"net/netip"
 	"runtime"
 	"testing"
+
+	"github.com/amikai/antlion/wiretest"
 )
 
 func TestIsInternalFrameSkipsWiretestSubpackages(t *testing.T) {
@@ -88,5 +91,33 @@ func TestNormalizeAddrPortStripsIPv6Zone(t *testing.T) {
 	wantMapped := netip.MustParseAddrPort("10.0.0.1:8080")
 	if gotMapped != wantMapped {
 		t.Fatalf("normalizeAddrPort(%v) = %v, want %v", mapped, gotMapped, wantMapped)
+	}
+}
+
+func TestDefaultAcceptSiteNormalizesServerAddr(t *testing.T) {
+	mappedInfo := wiretest.ConnInfo{
+		ClientAddr: net.TCPAddrFromAddrPort(netip.MustParseAddrPort("[::ffff:10.0.0.10]:54321")),
+		ServerAddr: net.TCPAddrFromAddrPort(netip.MustParseAddrPort("[::ffff:10.0.1.1]:830")),
+	}
+	got, ok := defaultAcceptSite(mappedInfo)
+	if !ok {
+		t.Fatal("defaultAcceptSite returned ok=false")
+	}
+	wantStep := AcceptStep("[::ffff:10.0.0.10]:54321", "[::ffff:10.0.1.1]:830", 1, AcceptReset())
+	if got != wantStep.Site {
+		t.Fatalf("defaultAcceptSite(mapped) = %q, want %q", got, wantStep.Site)
+	}
+
+	zonedInfo := wiretest.ConnInfo{
+		ClientAddr: net.TCPAddrFromAddrPort(netip.MustParseAddrPort("[fe80::10%eth0]:54321")),
+		ServerAddr: net.TCPAddrFromAddrPort(netip.MustParseAddrPort("[fe80::1%eth0]:830")),
+	}
+	gotZoned, ok := defaultAcceptSite(zonedInfo)
+	if !ok {
+		t.Fatal("defaultAcceptSite(zoned) returned ok=false")
+	}
+	wantZoned := AcceptStep("fe80::10%eth0", "[fe80::1%eth0]:830", 1, AcceptReset())
+	if gotZoned != wantZoned.Site {
+		t.Fatalf("defaultAcceptSite(zoned) = %q, want %q", gotZoned, wantZoned.Site)
 	}
 }

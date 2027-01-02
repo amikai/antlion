@@ -7,12 +7,14 @@ import (
 )
 
 // Attempt selects how the next iteration makes fault decisions.
-// When Chooser is non-nil, the iteration runs dynamically and reconstructs Plan
-// from committed injections. Otherwise it executes static Plan.
+// Plan and Chooser are mutually exclusive: set Chooser for a dynamic iteration
+// (reconstructing Plan from committed injections), or leave Chooser nil to
+// execute static Plan. Returning an Attempt with both a non-empty Plan and a
+// non-nil Chooser panics.
 type Attempt struct {
 	// Plan is the static fault plan executed when Chooser is nil.
 	Plan Plan
-	// Chooser dynamically chooses fault actions when non-nil.
+	// Chooser dynamically chooses fault actions when non-nil (Plan must be empty).
 	Chooser Chooser
 }
 
@@ -44,6 +46,9 @@ type Outcome struct {
 	Trace []PointEvent
 	// ReachedGoals lists Sometimes or Goal names satisfied on a passing, non-skipped run.
 	ReachedGoals []string
+	// Watermarks maps each numeric guidance metric observed during the iteration
+	// to its per-iteration summary (nil when no watermark was recorded).
+	Watermarks map[string]Watermark
 }
 
 // Strategy drives multi-iteration exploration in [Run] and [Check].
@@ -82,10 +87,13 @@ func WithStrategy(newStrategy func(SearchConfig) Strategy) Option {
 
 // WithShrink runs delta-debugging plan minimization after a failing iteration
 // whose executed [Plan] has more than one step, replacing the reported failure
-// with the smallest reproducing [Plan] of the same [FailureKind]. Passing
-// WithShrink resets any earlier [WithShrinkMatch] predicate (last option wins).
-// Shrinking is ignored in single-plan replay mode, and shrink candidate runs
-// are excluded from Report.Runs and Error.TotalRuns.
+// with the smallest reproducing [Plan]. By default it accepts a candidate
+// failure only when it matches the original failure's (Kind, File, Line), or
+// Kind alone when caller location is unavailable (for example,
+// [FailureDeadlock] or [FailureStall]). Passing WithShrink resets any earlier
+// [WithShrinkMatch] predicate (last option wins). Shrinking is ignored in
+// single-plan replay mode, and shrink candidate runs are excluded from
+// Report.Runs.
 func WithShrink() Option {
 	return Option{apply: func(cfg *config) {
 		cfg.shrink = true
@@ -97,7 +105,7 @@ func WithShrink() Option {
 // accepting a candidate failure only when match(orig, cand) returns true for
 // the original failure and the candidate's first failure. Shrinking is ignored
 // in single-plan replay mode, and shrink candidate runs are excluded from
-// Report.Runs and Error.TotalRuns. It panics if match is nil.
+// Report.Runs. It panics if match is nil.
 func WithShrinkMatch(match func(orig, cand Failure) bool) Option {
 	if match == nil {
 		panic("explore: nil shrink matcher")
@@ -192,16 +200,32 @@ func isShrinkableKind(kind FailureKind) bool {
 	}
 }
 
+func defaultShrinkMatch(orig, cand Failure) bool {
+	if cand.Kind != orig.Kind {
+		return false
+	}
+	origHasLoc := orig.File != "" && orig.Line > 0
+	candHasLoc := cand.File != "" && cand.Line > 0
+	if origHasLoc != candHasLoc {
+		return false
+	}
+	if origHasLoc {
+		return cand.File == orig.File && cand.Line == orig.Line
+	}
+	return true
+}
+
 // shrinkFailure performs ddmin delta-debugging on origFailures[0].Plan to
-// produce a 1-minimal reproducing failure set of the same FailureKind. It
-// returns true as its second value if any shrink attempt encountered an
-// unrecovered stall.
+// produce a 1-minimal reproducing failure set matching cfg.shrinkMatch (or
+// defaultShrinkMatch). It returns true as its second value if any shrink
+// attempt encountered an unrecovered stall.
 func shrinkFailure(
 	outerT testing.TB,
 	outerName string,
 	fn func(x *T),
 	cfg *config,
 	wd *watchdog,
+	wmDirs *watermarkDirs,
 	hostGuard *hostStateGuard,
 	origFailures []Failure,
 ) ([]Failure, bool) {
@@ -212,14 +236,20 @@ func shrinkFailure(
 	}
 
 	shrinkST := newSometimesTable()
-	for _, name := range cfg.sometimesNames {
-		shrinkST.register(name, orig.File, orig.Line)
-	}
 
 	maxRuns := max(64, 4*len(steps)*len(steps))
 	runs := 0
 	best := origFailures
 	n := 2
+
+	finish := func(out []Failure, stalled bool, minimal bool) ([]Failure, bool) {
+		out = slices.Clone(out)
+		for i := range out {
+			out[i].ShrinkRuns = runs
+			out[i].ShrinkTruncated = !minimal
+		}
+		return out, stalled
+	}
 
 	const (
 		candReject = iota
@@ -230,9 +260,7 @@ func shrinkFailure(
 
 	match := cfg.shrinkMatch
 	if match == nil {
-		match = func(orig, cand Failure) bool {
-			return cand.Kind == orig.Kind
-		}
+		match = defaultShrinkMatch
 	}
 
 	tryCandidate := func(candSteps []Step) ([]Failure, int) {
@@ -241,7 +269,7 @@ func shrinkFailure(
 		}
 		runs++
 		candPlan := Plan{steps: slices.Clone(candSteps)}
-		res := executeIteration(outerT, outerName, fn, best[0].RunIndex, candPlan, nil, false, cfg, shrinkST, wd, hostGuard)
+		res := executeIteration(outerT, outerName, fn, best[0].RunIndex, candPlan, nil, false, cfg, shrinkST, wd, wmDirs, hostGuard)
 		if res.unrecoveredStall {
 			return nil, candStall
 		}
@@ -254,11 +282,11 @@ func shrinkFailure(
 	// Check the 0-fault baseline first so bugs that need no faults shrink to "none".
 	switch f, status := tryCandidate(nil); status {
 	case candAccept:
-		return f, false
+		return finish(f, false, true)
 	case candStall:
-		return best, true
+		return finish(best, true, false)
 	case candBudget:
-		return best, false
+		return finish(best, false, false)
 	}
 
 	type span struct{ start, end int }
@@ -290,9 +318,9 @@ func shrinkFailure(
 			f, status := tryCandidate(cand)
 			switch status {
 			case candBudget:
-				return best, false
+				return finish(best, false, false)
 			case candStall:
-				return best, true
+				return finish(best, true, false)
 			case candAccept:
 				steps = cand
 				best = f
@@ -314,9 +342,9 @@ func shrinkFailure(
 				f, status := tryCandidate(cand)
 				switch status {
 				case candBudget:
-					return best, false
+					return finish(best, false, n == len(steps))
 				case candStall:
-					return best, true
+					return finish(best, true, false)
 				case candAccept:
 					steps = cand
 					best = f
@@ -333,10 +361,10 @@ func shrinkFailure(
 		}
 
 		if n >= len(steps) {
-			break
+			return finish(best, false, true)
 		}
 		n = min(n*2, len(steps))
 	}
 
-	return best, false
+	return finish(best, false, len(steps) == 1)
 }
