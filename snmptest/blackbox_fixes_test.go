@@ -2,6 +2,7 @@ package snmptest
 
 import (
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -407,6 +408,7 @@ func TestNegativeEngineBootsAndTimeRejected(t *testing.T) {
 		{"foreign negative time", foreignEngine, PDUTrapV2, 0, -1, ErrNotInTimeWindow},
 		{"foreign valid zero after negatives", foreignEngine, PDUTrapV2, 0, 0, nil},
 		{"own engine negative boots trap", recv.EngineID(), PDUTrapV2, -1, 0, ErrNotInTimeWindow},
+		{"own engine latched max boots trap", recv.EngineID(), PDUTrapV2, math.MaxInt32, 0, ErrNotInTimeWindow},
 		{"own engine negative time trap", recv.EngineID(), PDUTrapV2, 1, -1, ErrNotInTimeWindow},
 		{"own engine negative time inform", recv.EngineID(), PDUInformRequest, 1, -1, ErrNotInTimeWindow},
 	} {
