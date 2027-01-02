@@ -3,6 +3,7 @@ package radius_test
 import (
 	"context"
 	"errors"
+	"net"
 	"testing"
 	"time"
 
@@ -62,18 +63,23 @@ func TestExploreDogfoodRadiusFailover(t *testing.T) {
 				),
 			)
 
-			req := radius.New(radius.CodeAccessRequest, []byte(testSecret))
-			if err := rfc2865.UserName_SetString(req, testUser); err != nil {
-				x.Fatalf("set User-Name: %v", err)
-			}
-			if err := rfc2865.UserPassword_SetString(req, testPass); err != nil {
-				x.Fatalf("set User-Password: %v", err)
+			newReq := func(id byte) *radius.Packet {
+				req := radius.New(radius.CodeAccessRequest, []byte(testSecret))
+				req.Identifier = id
+				if err := rfc2865.UserName_SetString(req, testUser); err != nil {
+					x.Fatalf("set User-Name: %v", err)
+				}
+				if err := rfc2865.UserPassword_SetString(req, testPass); err != nil {
+					x.Fatalf("set User-Password: %v", err)
+				}
+				return req
 			}
 
-			resp, source, sawBadAuth, err := radiusDogfoodExchangeWithFailover(
+			res, err := radiusDogfoodExchangePairWithFailover(
 				x.Context(),
 				cliHost.DialContext,
-				req,
+				newReq(1),
+				newReq(2),
 				primaryConn.LocalAddr().String(),
 				backupConn.LocalAddr().String(),
 				primaryAttempts,
@@ -82,22 +88,24 @@ func TestExploreDogfoodRadiusFailover(t *testing.T) {
 			if err != nil {
 				x.Fatalf("RADIUS failover failed (primary=%d backup=%d): %v", primaryAttempts, backupAttempts, err)
 			}
-			if resp.Code != radius.CodeAccessAccept {
-				x.Fatalf("RADIUS response code = %v, want Access-Accept", resp.Code)
-			}
-			gotMsg, err := rfc2865.ReplyMessage_LookupString(resp)
-			if err != nil {
-				x.Fatalf("lookup Reply-Message: %v", err)
-			}
-			wantMsg := "from-" + source
-			if gotMsg != wantMsg {
-				x.Fatalf("Reply-Message = %q, want %q", gotMsg, wantMsg)
+			for i, resp := range []*radius.Packet{res.first, res.second} {
+				if resp.Code != radius.CodeAccessAccept {
+					x.Fatalf("RADIUS response %d code = %v, want Access-Accept", i+1, resp.Code)
+				}
+				gotMsg, err := rfc2865.ReplyMessage_LookupString(resp)
+				if err != nil {
+					x.Fatalf("lookup Reply-Message %d: %v", i+1, err)
+				}
+				wantMsg := "from-" + res.source
+				if gotMsg != wantMsg {
+					x.Fatalf("Reply-Message %d = %q, want %q", i+1, gotMsg, wantMsg)
+				}
 			}
 
-			rejectedBadAuth.ReachIf(sawBadAuth)
-			survivedDup.ReachIf(vnet.PacketStats().Duplicated > 0)
-			if source == "primary" {
-				retriedPrimary.ReachIf(x.InjectedFaults() > 0)
+			rejectedBadAuth.ReachIf(res.sawBadAuth)
+			survivedDup.ReachIf(res.sawStaleDup && vnet.PacketStats().Duplicated > 0 && vnet.InFlightPackets() == 0)
+			if res.source == "primary" {
+				retriedPrimary.ReachIf(res.sawPrimaryRetry || res.sawStaleDup)
 				return
 			}
 			failedOver.Reach()
@@ -139,7 +147,8 @@ func TestExploreDogfoodRadiusFailover(t *testing.T) {
 		assert.Equal(t, 1, repCorrupt.Runs)
 		assert.Greater(t, repCorrupt.Sometimes["rejected-corrupt-authenticator"].TrueCount, 0)
 
-		// Duplicate reply must be handled cleanly without corrupting the response.
+		// Delayed duplicate of reply #1 lands before request #2; the client must
+		// discard the stale Identifier and match reply #2.
 		repDup := explore.Replay(t, pinnedRADIUSDupPlan, runScenario(2, 1))
 		assert.True(t, repDup.Replay)
 		assert.Equal(t, 1, repDup.Runs)
@@ -147,7 +156,7 @@ func TestExploreDogfoodRadiusFailover(t *testing.T) {
 	})
 
 	t.Run("PassesWithRetryAndFailover", func(t *testing.T) {
-		rep := explore.Run(t, runScenario(1, 2), explore.WithMaxFaults(2), explore.WithMaxPerSite(2))
+		rep := explore.Run(t, runScenario(2, 2), explore.WithMaxFaults(2), explore.WithMaxPerSite(2))
 		assert.Greater(t, rep.FaultPlans, 0)
 		for _, goal := range []string{
 			"succeeded-on-primary-after-fault",
@@ -162,18 +171,32 @@ func TestExploreDogfoodRadiusFailover(t *testing.T) {
 	})
 }
 
-func radiusDogfoodExchangeWithFailover(
+type radiusPairResult struct {
+	first           *radius.Packet
+	second          *radius.Packet
+	source          string
+	sawBadAuth      bool
+	sawStaleDup     bool
+	sawPrimaryRetry bool
+}
+
+func radiusDogfoodExchangePairWithFailover(
 	ctx context.Context,
 	dial explore.DialFunc,
-	req *radius.Packet,
+	req1 *radius.Packet,
+	req2 *radius.Packet,
 	primaryAddr string,
 	backupAddr string,
 	primaryAttempts int,
 	backupAttempts int,
-) (resp *radius.Packet, source string, sawBadAuth bool, err error) {
-	reqWire, err := req.Encode()
+) (radiusPairResult, error) {
+	wire1, err := req1.Encode()
 	if err != nil {
-		return nil, "", false, err
+		return radiusPairResult{}, err
+	}
+	wire2, err := req2.Encode()
+	if err != nil {
+		return radiusPairResult{}, err
 	}
 
 	targets := []struct {
@@ -185,57 +208,106 @@ func radiusDogfoodExchangeWithFailover(
 		{name: "backup", addr: backupAddr, attempts: backupAttempts},
 	}
 
+	var out radiusPairResult
 	var lastErr error
 	for _, tgt := range targets {
-		for range tgt.attempts {
-			r, badAuth, exErr := radiusDogfoodExchangeOnce(ctx, dial, tgt.addr, reqWire, req.Secret)
-			if badAuth {
-				sawBadAuth = true
-			}
-			if exErr == nil {
-				return r, tgt.name, sawBadAuth, nil
-			}
-			lastErr = exErr
+		if tgt.attempts <= 0 {
+			continue
 		}
+		conn, derr := dial(ctx, "udp", tgt.addr)
+		if derr != nil {
+			lastErr = derr
+			continue
+		}
+
+		first, badAuth1, stale1, retried1, err1 := radiusDogfoodExchangeOnConn(conn, req1.Identifier, wire1, req1.Secret, tgt.attempts)
+		if badAuth1 {
+			out.sawBadAuth = true
+		}
+		if stale1 {
+			out.sawStaleDup = true
+		}
+		if err1 != nil {
+			_ = conn.Close()
+			lastErr = err1
+			continue
+		}
+
+		// Let any 2ms delayed duplicate of reply #1 arrive in the UDP receive
+		// queue before issuing request #2 on the same socket.
+		time.Sleep(3 * time.Millisecond)
+
+		second, badAuth2, stale2, retried2, err2 := radiusDogfoodExchangeOnConn(conn, req2.Identifier, wire2, req2.Secret, tgt.attempts)
+		_ = conn.Close()
+		if badAuth2 {
+			out.sawBadAuth = true
+		}
+		if stale2 {
+			out.sawStaleDup = true
+		}
+		if err2 != nil {
+			lastErr = err2
+			continue
+		}
+
+		out.first = first
+		out.second = second
+		out.source = tgt.name
+		if tgt.name == "primary" && (retried1 || retried2) {
+			out.sawPrimaryRetry = true
+		}
+		return out, nil
 	}
 	if lastErr == nil {
 		lastErr = errors.New("no RADIUS servers attempted")
 	}
-	return nil, "", sawBadAuth, lastErr
+	return out, lastErr
 }
 
-func radiusDogfoodExchangeOnce(
-	ctx context.Context,
-	dial explore.DialFunc,
-	addr string,
+func radiusDogfoodExchangeOnConn(
+	conn net.Conn,
+	wantID byte,
 	reqWire []byte,
 	secret []byte,
-) (resp *radius.Packet, sawBadAuth bool, err error) {
-	qCtx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
-	defer cancel()
-
-	conn, err := dial(qCtx, "udp", addr)
-	if err != nil {
-		return nil, false, err
-	}
-	defer func() { _ = conn.Close() }()
-
-	if _, err := conn.Write(reqWire); err != nil {
-		return nil, false, err
-	}
-	_ = conn.SetReadDeadline(time.Now().Add(40 * time.Millisecond))
-
+	attempts int,
+) (resp *radius.Packet, sawBadAuth, sawStaleDup, retried bool, err error) {
 	var buf [radius.MaxPacketLength]byte
-	n, rerr := conn.Read(buf[:])
-	if rerr != nil {
-		return nil, false, rerr
+	var lastErr error
+	for attempt := range attempts {
+		if attempt > 0 {
+			retried = true
+		}
+		if _, werr := conn.Write(reqWire); werr != nil {
+			lastErr = werr
+			continue
+		}
+		deadline := time.Now().Add(40 * time.Millisecond)
+		_ = conn.SetReadDeadline(deadline)
+
+		for {
+			n, rerr := conn.Read(buf[:])
+			if rerr != nil {
+				lastErr = rerr
+				break
+			}
+			// Discard stale replies whose RADIUS Identifier does not match the active request.
+			if n >= 2 && buf[1] != wantID {
+				sawStaleDup = true
+				continue
+			}
+			if !radius.IsAuthenticResponse(buf[:n], reqWire, secret) {
+				sawBadAuth = true
+				lastErr = &radius.NonAuthenticResponseError{}
+				break
+			}
+			pkt, perr := radius.Parse(buf[:n], secret)
+			if perr != nil {
+				sawBadAuth = true
+				lastErr = perr
+				break
+			}
+			return pkt, sawBadAuth, sawStaleDup, retried, nil
+		}
 	}
-	if !radius.IsAuthenticResponse(buf[:n], reqWire, secret) {
-		return nil, true, &radius.NonAuthenticResponseError{}
-	}
-	pkt, perr := radius.Parse(buf[:n], secret)
-	if perr != nil {
-		return nil, true, perr
-	}
-	return pkt, false, nil
+	return nil, sawBadAuth, sawStaleDup, retried, lastErr
 }

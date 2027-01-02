@@ -143,6 +143,21 @@ func TestExploreDogfoodNemithNetconfTxRetry(t *testing.T) {
 					reacquiredOK = true
 				}
 
+				// Verify RFC 6241 §8.3.5.2 candidate rollback after any prior
+				// mid-transaction disconnect before applying the edit.
+				candCfg, err := (rpc.GetConfig{Source: rpc.Candidate}).Call(ctx, sess)
+				if err != nil {
+					_ = sess.Close(ctx)
+					cancel()
+					sawDisconnect = true
+					continue
+				}
+				if string(candCfg) != runningCfg {
+					_ = sess.Close(ctx)
+					cancel()
+					x.Fatalf("candidate datastore leaked uncommitted edit after disconnect: got %q, want %q", string(candCfg), runningCfg)
+				}
+
 				if err := (rpc.EditConfig{Target: rpc.Candidate, Config: editedCfg}).Call(ctx, sess); err != nil {
 					_ = sess.Close(ctx)
 					cancel()

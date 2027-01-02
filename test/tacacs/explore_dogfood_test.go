@@ -2,8 +2,8 @@ package tacacs_test
 
 import (
 	"context"
-	"errors"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,9 +59,17 @@ func TestExploreDogfoodTACACSFailover(t *testing.T) {
 				),
 			)
 
+			var clientResetCount atomic.Int64
 			cliHost := vnet.NewHost("10.0.0.10")
+			rawDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+				c, err := cliHost.DialContext(ctx, network, addr)
+				if err != nil {
+					return nil, err
+				}
+				return &tacacsObsConn{Conn: c, resetCount: &clientResetCount}, nil
+			}
 			dial := x.WrapDialContext(
-				cliHost.DialContext,
+				rawDial,
 				"dial:tacacs",
 				explore.WithDialFaults(
 					explore.DialTimeout(),
@@ -93,6 +101,7 @@ func TestExploreDogfoodTACACSFailover(t *testing.T) {
 				targetIdx := attempt % len(targets)
 				srv := targets[targetIdx]
 
+				var dialFailed atomic.Bool
 				cli := &tacplus.Client{
 					Addr: srv.Addr,
 					ConnConfig: tacplus.ConnConfig{
@@ -103,11 +112,15 @@ func TestExploreDogfoodTACACSFailover(t *testing.T) {
 						Log:          func(...interface{}) {},
 					},
 					DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-						return dial(ctx, network, addr)
+						c, err := dial(ctx, network, addr)
+						if err != nil {
+							dialFailed.Store(true)
+						}
+						return c, err
 					},
 				}
 
-				reqBefore := srv.RequestCount()
+				resetsBefore := clientResetCount.Load()
 				rep, _, err := cli.SendAuthenStart(x.Context(), &tacplus.AuthenStart{
 					Action:        tacplus.AuthenActionLogin,
 					AuthenType:    tacplus.AuthenTypePAP,
@@ -117,16 +130,13 @@ func TestExploreDogfoodTACACSFailover(t *testing.T) {
 				})
 				if err != nil {
 					cli.Close()
-					var opErr *net.OpError
 					switch {
-					case isTimeoutOrRefused(err):
+					case dialFailed.Load():
 						sawDialErr = true
-					case errors.As(err, &opErr) && opErr.Op == "write":
+					case clientResetCount.Load() > resetsBefore:
 						sawStreamErr = true
-					case srv.RequestCount() == reqBefore:
-						sawAcceptErr = true
 					default:
-						sawStreamErr = true
+						sawAcceptErr = true
 					}
 					continue
 				}
@@ -144,7 +154,11 @@ func TestExploreDogfoodTACACSFailover(t *testing.T) {
 				})
 				cli.Close()
 				if err != nil {
-					sawStreamErr = true
+					if clientResetCount.Load() > resetsBefore {
+						sawStreamErr = true
+					} else {
+						sawAcceptErr = true
+					}
 					continue
 				}
 				if authResp.Status != tacplus.AuthorStatusPassAdd {
@@ -219,6 +233,7 @@ func TestExploreDogfoodTACACSFailover(t *testing.T) {
 		assert.True(t, repTwo.Replay)
 		assert.Equal(t, 1, repTwo.Runs)
 		assert.Greater(t, repTwo.Sometimes["recovered-after-dial-fault"].TrueCount, 0)
+		assert.Greater(t, repTwo.Sometimes["recovered-after-accept-fault"].TrueCount, 0)
 	})
 
 	t.Run("PassesWithFailoverAndRetry", func(t *testing.T) {
@@ -240,13 +255,15 @@ func TestExploreDogfoodTACACSFailover(t *testing.T) {
 	})
 }
 
-func isTimeoutOrRefused(err error) bool {
-	if errors.Is(err, context.DeadlineExceeded) {
-		return true
+type tacacsObsConn struct {
+	net.Conn
+	resetCount *atomic.Int64
+}
+
+func (c *tacacsObsConn) Reset() error {
+	c.resetCount.Add(1)
+	if r, ok := c.Conn.(interface{ Reset() error }); ok {
+		return r.Reset()
 	}
-	var opErr *net.OpError
-	if errors.As(err, &opErr) && opErr.Op == "dial" {
-		return true
-	}
-	return false
+	return c.Conn.Close()
 }

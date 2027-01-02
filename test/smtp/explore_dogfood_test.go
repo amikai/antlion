@@ -2,7 +2,10 @@ package smtp_test
 
 import (
 	"context"
+	"errors"
+	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,9 +58,21 @@ func TestExploreDogfoodEmersionSMTPFailover(t *testing.T) {
 			backup.SetUser(user, pass)
 			backup.Start()
 
-			cliHost := vnet.NewHost("10.0.0.10")
+			var (
+				lastPrimaryObs *smtpObsConn
+				cliHost        = vnet.NewHost("10.0.0.10")
+			)
+			primaryRawDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+				c, err := cliHost.DialContext(ctx, network, addr)
+				if err != nil {
+					return nil, err
+				}
+				obs := &smtpObsConn{Conn: c}
+				lastPrimaryObs = obs
+				return obs, nil
+			}
 			primaryDial := x.WrapDialContext(
-				cliHost.DialContext,
+				primaryRawDial,
 				"dial:smtp-primary",
 				explore.WithDialFaults(explore.DialRefused(), explore.DialTimeout()),
 				explore.WithDialStreamOptions(
@@ -68,9 +83,6 @@ func TestExploreDogfoodEmersionSMTPFailover(t *testing.T) {
 				cliHost.DialContext,
 				"dial:smtp-backup",
 				explore.WithDialFaults(explore.DialRefused(), explore.DialTimeout()),
-				explore.WithDialStreamOptions(
-					explore.WithWriteFaults(explore.TransferReset()),
-				),
 			)
 
 			type mxTarget struct {
@@ -84,15 +96,18 @@ func TestExploreDogfoodEmersionSMTPFailover(t *testing.T) {
 			}
 
 			var (
-				delivered   bool
-				deliveredBy string
-				sawPrimary  bool
-				sawTimeout  bool
-				sawStream   bool
-				sawBackup   bool
+				delivered       bool
+				deliveredBy     string
+				sawPrimary      bool
+				sawTimeout      bool
+				sawPartialReset bool
+				sawBackupCut    bool
 			)
 			for range maxRounds {
 				for _, mx := range targets {
+					if mx.name == "primary" {
+						lastPrimaryObs = nil
+					}
 					ctx, cancel := context.WithTimeout(x.Context(), 500*time.Millisecond)
 					conn, err := mx.dial(ctx, "tcp", mx.addr)
 					cancel()
@@ -100,7 +115,7 @@ func TestExploreDogfoodEmersionSMTPFailover(t *testing.T) {
 						if mx.name == "primary" {
 							sawPrimary = true
 						}
-						if strings.Contains(err.Error(), "timeout") {
+						if errors.Is(err, context.DeadlineExceeded) {
 							sawTimeout = true
 						}
 						continue
@@ -121,9 +136,11 @@ func TestExploreDogfoodEmersionSMTPFailover(t *testing.T) {
 					if err != nil {
 						if mx.name == "primary" {
 							sawPrimary = true
-							sawStream = true
+							if lastPrimaryObs != nil && lastPrimaryObs.clientReset.Load() && lastPrimaryObs.bytesWritten.Load() > 0 {
+								sawPartialReset = true
+							}
 						} else {
-							sawBackup = true
+							sawBackupCut = true
 						}
 						continue
 					}
@@ -140,18 +157,16 @@ func TestExploreDogfoodEmersionSMTPFailover(t *testing.T) {
 				x.Fatalf("SMTP delivery did not succeed within %d rounds", maxRounds)
 			}
 			allMsgs := append(primary.Messages(), backup.Messages()...)
-			if len(allMsgs) == 0 {
-				x.Fatal("expected at least one accepted message on primary or backup")
+			if len(allMsgs) != 1 {
+				x.Fatalf("accepted message count = %d, want 1", len(allMsgs))
 			}
-			for _, m := range allMsgs {
-				if string(m.Data) != emersionData {
-					x.Fatalf("accepted message data = %q, want %q", string(m.Data), emersionData)
-				}
+			if string(allMsgs[0].Data) != emersionData {
+				x.Fatalf("accepted message data = %q, want %q", string(allMsgs[0].Data), emersionData)
 			}
 
 			failedOverToBackup.ReachIf(deliveredBy == "backup" && sawPrimary)
-			recoveredPartialReset.ReachIf(sawStream)
-			recoveredAcceptCut.ReachIf(sawBackup)
+			recoveredPartialReset.ReachIf(sawPartialReset)
+			recoveredAcceptCut.ReachIf(sawBackupCut)
 			recoveredDialTimeout.ReachIf(sawTimeout)
 		}
 	}
@@ -201,4 +216,24 @@ func TestExploreDogfoodEmersionSMTPFailover(t *testing.T) {
 		t.Logf("explore summary: runs=%d faultPlans=%d discovered=%d truncated=%v goals=%+v",
 			rep.Runs, rep.FaultPlans, rep.DiscoveredPlans, rep.Truncated, rep.Sometimes)
 	})
+}
+
+type smtpObsConn struct {
+	net.Conn
+	bytesWritten atomic.Int64
+	clientReset  atomic.Bool
+}
+
+func (c *smtpObsConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.bytesWritten.Add(int64(n))
+	return n, err
+}
+
+func (c *smtpObsConn) Reset() error {
+	c.clientReset.Store(true)
+	if r, ok := c.Conn.(interface{ Reset() error }); ok {
+		return r.Reset()
+	}
+	return c.Conn.Close()
 }

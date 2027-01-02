@@ -62,7 +62,7 @@ func TestExploreDogfoodMiekgDNSFallback(t *testing.T) {
 				),
 			)
 
-			transport, sawTC, sawTCPDialErr, err := dnsDogfoodResolve(
+			transport, sawUDPRetry, sawTC, sawTCPDialErr, err := dnsDogfoodResolve(
 				x.Context(),
 				cliHost.DialContext,
 				tcpDial,
@@ -75,7 +75,7 @@ func TestExploreDogfoodMiekgDNSFallback(t *testing.T) {
 			}
 
 			if transport == "udp" {
-				retriedUDP.ReachIf(x.InjectedFaults() > 0)
+				retriedUDP.ReachIf(sawUDPRetry)
 				return
 			}
 			fellBackTCP.Reach()
@@ -103,6 +103,12 @@ func TestExploreDogfoodMiekgDNSFallback(t *testing.T) {
 		_, err := explore.Check(t, runScenario(1, 0), explore.WithReplay(pinnedDNSUDPDropPlan))
 		require.Error(t, err)
 
+		// A second UDP attempt recovers from a single UDP drop without TCP fallback.
+		repUDPRetry := explore.Replay(t, pinnedDNSUDPDropPlan, runScenario(2, 0))
+		assert.True(t, repUDPRetry.Replay)
+		assert.Equal(t, 1, repUDPRetry.Runs)
+		assert.Greater(t, repUDPRetry.Sometimes["udp-succeeded-after-fault"].TrueCount, 0)
+
 		// A single UDP attempt with TC=1 corruption must fall back to TCP.
 		repTC := explore.Replay(t, pinnedDNSUDPTCFlipPlan, runScenario(1, 1))
 		assert.True(t, repTC.Replay)
@@ -129,7 +135,7 @@ func TestExploreDogfoodMiekgDNSFallback(t *testing.T) {
 	})
 
 	t.Run("PassesWithUDPFallbackAndTCPRetry", func(t *testing.T) {
-		rep := explore.Run(t, runScenario(1, 2), explore.WithMaxFaults(2), explore.WithMaxPerSite(2))
+		rep := explore.Run(t, runScenario(2, 2), explore.WithMaxFaults(2), explore.WithMaxPerSite(2))
 		assert.Greater(t, rep.FaultPlans, 0)
 		for _, goal := range []string{
 			"udp-succeeded-after-fault",
@@ -151,12 +157,15 @@ func dnsDogfoodResolve(
 	addr string,
 	udpAttempts int,
 	tcpAttempts int,
-) (transport string, sawTC bool, sawTCPDialErr bool, err error) {
+) (transport string, sawUDPRetry, sawTC, sawTCPDialErr bool, err error) {
 	q := new(dns.Msg)
 	q.SetQuestion("api.example.com.", dns.TypeA)
 
 	var lastErr error
-	for range udpAttempts {
+	for attempt := range udpAttempts {
+		if attempt > 0 {
+			sawUDPRetry = true
+		}
 		qCtx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
 		conn, derr := udpDial(qCtx, "udp", addr)
 		if derr != nil {
@@ -178,7 +187,7 @@ func dnsDogfoodResolve(
 			break
 		}
 		if a, ok := dnsDogfoodExtractA(resp); ok && a == "192.0.2.10" {
-			return "udp", false, false, nil
+			return "udp", sawUDPRetry, false, false, nil
 		}
 		lastErr = errors.New("unexpected DNS answer")
 	}
@@ -202,7 +211,7 @@ func dnsDogfoodResolve(
 		}
 		if !resp.Truncated {
 			if a, ok := dnsDogfoodExtractA(resp); ok && a == "192.0.2.10" {
-				return "tcp", sawTC, sawTCPDialErr, nil
+				return "tcp", sawUDPRetry, sawTC, sawTCPDialErr, nil
 			}
 		}
 		lastErr = errors.New("unexpected TCP DNS answer")
@@ -211,7 +220,7 @@ func dnsDogfoodResolve(
 	if lastErr == nil {
 		lastErr = errors.New("no DNS attempts configured")
 	}
-	return "", sawTC, sawTCPDialErr, lastErr
+	return "", sawUDPRetry, sawTC, sawTCPDialErr, lastErr
 }
 
 func dnsDogfoodExtractA(m *dns.Msg) (string, bool) {

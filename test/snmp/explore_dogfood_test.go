@@ -62,11 +62,14 @@ func TestExploreDogfoodGoSNMPFailover(t *testing.T) {
 				if err != nil {
 					x.Fatalf("dial %s: %v", remote, err)
 				}
+				cli.SetRequestID(1)
+				cli.SetMsgID(1)
 				cli.Context = x.Context()
 				cli.Conn = conn
 				x.Cleanup(func() {
 					_ = conn.Close()
 					cli.Conn = nil
+					cli.Context = nil
 				})
 				return cli
 			}

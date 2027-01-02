@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -41,6 +42,7 @@ func TestExploreDogfoodRESTCONFEtagRetry(t *testing.T) {
 		return func(x *explore.T) {
 			recoveredDial := x.Goal("recovered-after-dial-fault")
 			recoveredAccept := x.Goal("recovered-after-accept-fault")
+			recoveredStreamReset := x.Goal("recovered-after-stream-reset")
 			recoveredReadStall := x.Goal("recovered-after-read-stall")
 			recoveredPutBefore := x.Goal("recovered-after-put-fail-before")
 			recoveredPutAfter := x.Goal("recovered-after-put-fail-after")
@@ -132,6 +134,7 @@ func TestExploreDogfoodRESTCONFEtagRetry(t *testing.T) {
 				}
 			})
 
+			var droppedReqCount atomic.Int64
 			srv := restconftest.NewUnstartedServer(x, mux)
 			srv.Listener = ln
 			srv.SetOnRequest(func(ex *restconftest.Exchange) {
@@ -144,14 +147,23 @@ func TestExploreDogfoodRESTCONFEtagRetry(t *testing.T) {
 				delete(dropAfterReq, vals[0])
 				mu.Unlock()
 				if drop {
+					droppedReqCount.Add(1)
 					ex.Drop()
 				}
 			})
 			srv.Start()
 
+			var clientResetCount atomic.Int64
 			cliHost := vnet.NewHost("10.0.0.10")
+			rawDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+				c, err := cliHost.DialContext(ctx, network, addr)
+				if err != nil {
+					return nil, err
+				}
+				return &restconfObsConn{Conn: c, resetCount: &clientResetCount}, nil
+			}
 			dial := x.WrapDialContext(
-				cliHost.DialContext,
+				rawDial,
 				"dial:restconf",
 				explore.WithDialFaults(explore.DialRefused()),
 				explore.WithDialStreamOptions(
@@ -174,11 +186,12 @@ func TestExploreDogfoodRESTCONFEtagRetry(t *testing.T) {
 			}
 
 			var (
-				etag         string
-				sawDialErr   bool
-				sawReadStall bool
-				sawAcceptErr bool
-				converged    bool
+				etag           string
+				sawDialErr     bool
+				sawStreamReset bool
+				sawReadStall   bool
+				sawAcceptErr   bool
+				converged      bool
 			)
 			for attempt := 1; attempt <= maxAttempts; attempt++ {
 				if etag == "" {
@@ -187,12 +200,15 @@ func TestExploreDogfoodRESTCONFEtagRetry(t *testing.T) {
 						x.Fatal(err)
 					}
 					getReq.Header.Set("Accept", restconftest.MediaTypeJSON)
+					resetsBefore := clientResetCount.Load()
 					start := time.Now()
 					resp, err := cli.Do(getReq)
 					if err != nil {
 						switch {
 						case errors.Is(err, syscall.ECONNREFUSED):
 							sawDialErr = true
+						case clientResetCount.Load() > resetsBefore:
+							sawStreamReset = true
 						case time.Since(start) >= 150*time.Millisecond:
 							sawReadStall = true
 						default:
@@ -204,7 +220,11 @@ func TestExploreDogfoodRESTCONFEtagRetry(t *testing.T) {
 					decodeErr := json.NewDecoder(resp.Body).Decode(&doc)
 					_ = resp.Body.Close()
 					if decodeErr != nil || resp.StatusCode != http.StatusOK {
-						sawAcceptErr = true
+						if clientResetCount.Load() > resetsBefore {
+							sawStreamReset = true
+						} else {
+							sawAcceptErr = true
+						}
 						continue
 					}
 					if doc.MTU == 9000 {
@@ -226,14 +246,20 @@ func TestExploreDogfoodRESTCONFEtagRetry(t *testing.T) {
 				putReq.Header.Set("If-Match", etag)
 				putReq.Header.Set("X-Req-ID", strconv.Itoa(attempt))
 
+				resetsBefore := clientResetCount.Load()
+				dropsBefore := droppedReqCount.Load()
 				start := time.Now()
 				resp, err := cli.Do(putReq)
 				if err != nil {
 					switch {
 					case errors.Is(err, syscall.ECONNREFUSED):
 						sawDialErr = true
+					case clientResetCount.Load() > resetsBefore:
+						sawStreamReset = true
 					case time.Since(start) >= 150*time.Millisecond:
 						sawReadStall = true
+					case droppedReqCount.Load() > dropsBefore:
+						// Post-commit ex.Drop() is tracked via putAfterHit.
 					default:
 						sawAcceptErr = true
 					}
@@ -262,16 +288,19 @@ func TestExploreDogfoodRESTCONFEtagRetry(t *testing.T) {
 			}
 			mu.Lock()
 			gotMTU := mtu
+			beforeHit := putBeforeHit
+			afterHit := putAfterHit
 			mu.Unlock()
 			if gotMTU != 9000 {
 				x.Fatalf("final MTU = %d, want 9000", gotMTU)
 			}
 
 			recoveredDial.ReachIf(sawDialErr)
-			recoveredAccept.ReachIf(sawAcceptErr && !putAfterHit)
+			recoveredAccept.ReachIf(sawAcceptErr)
+			recoveredStreamReset.ReachIf(sawStreamReset)
 			recoveredReadStall.ReachIf(sawReadStall)
-			recoveredPutBefore.ReachIf(putBeforeHit)
-			recoveredPutAfter.ReachIf(putAfterHit)
+			recoveredPutBefore.ReachIf(beforeHit)
+			recoveredPutAfter.ReachIf(afterHit)
 		}
 	}
 
@@ -292,7 +321,7 @@ func TestExploreDogfoodRESTCONFEtagRetry(t *testing.T) {
 	t.Run("ReplayRegression", func(t *testing.T) {
 		// Without re-GET on 412, a post-commit reply drop leaves the client
 		// retrying with a stale ETag until attempts are exhausted.
-		_, err := explore.Check(t, runScenario(3, false), explore.WithReplay(pinnedRestconfPutAfterPlan))
+		_, err := explore.Check(t, runScenario(4, false), explore.WithReplay(pinnedRestconfPutAfterPlan))
 		require.Error(t, err)
 
 		for _, tc := range []struct {
@@ -317,6 +346,7 @@ func TestExploreDogfoodRESTCONFEtagRetry(t *testing.T) {
 		for _, goal := range []string{
 			"recovered-after-dial-fault",
 			"recovered-after-accept-fault",
+			"recovered-after-stream-reset",
 			"recovered-after-read-stall",
 			"recovered-after-put-fail-before",
 			"recovered-after-put-fail-after",
@@ -326,4 +356,17 @@ func TestExploreDogfoodRESTCONFEtagRetry(t *testing.T) {
 		t.Logf("explore summary: runs=%d faultPlans=%d discovered=%d truncated=%v goals=%+v",
 			rep.Runs, rep.FaultPlans, rep.DiscoveredPlans, rep.Truncated, rep.Sometimes)
 	})
+}
+
+type restconfObsConn struct {
+	net.Conn
+	resetCount *atomic.Int64
+}
+
+func (c *restconfObsConn) Reset() error {
+	c.resetCount.Add(1)
+	if r, ok := c.Conn.(interface{ Reset() error }); ok {
+		return r.Reset()
+	}
+	return c.Conn.Close()
 }

@@ -96,6 +96,10 @@ func TestExploreDogfoodDTLSHandshake(t *testing.T) {
 					hsTimeout, flightInterval, sErr, cErr)
 			}
 
+			// Let any 5ms delayed duplicate flight arrive on the live DTLS session
+			// before application I/O so replay protection actually processes it.
+			time.Sleep(6 * time.Millisecond)
+
 			// Exchange one application message in both directions.
 			echoDone := make(chan struct{})
 			go func() {
@@ -131,7 +135,7 @@ func TestExploreDogfoodDTLSHandshake(t *testing.T) {
 			stats := vnet.PacketStats()
 			survivedDrop.ReachIf(stats.Dropped > 0)
 			survivedDelay.ReachIf(hsElapsed >= 15*time.Millisecond && stats.Dropped == 0)
-			survivedDup.ReachIf(stats.Duplicated > 0)
+			survivedDup.ReachIf(stats.Duplicated > 0 && vnet.InFlightPackets() == 0)
 		}
 	}
 
@@ -236,14 +240,16 @@ func TestExploreDogfoodYamuxReconnect(t *testing.T) {
 						cfg := yamux.DefaultConfig()
 						cfg.LogOutput = io.Discard
 						cfg.EnableKeepAlive = false
-						cfg.StreamOpenTimeout = 60 * time.Millisecond
-						cfg.ConnectionWriteTimeout = 60 * time.Millisecond
+						cfg.StreamOpenTimeout = 2 * time.Second
+						cfg.ConnectionWriteTimeout = 2 * time.Second
 						sess, err := yamux.Server(conn, cfg)
 						if err != nil {
 							return
 						}
 						defer sess.Close()
+						srvWG.Add(1)
 						go func() {
+							defer srvWG.Done()
 							select {
 							case <-srvDone:
 								_ = sess.Close()
@@ -302,61 +308,50 @@ func TestExploreDogfoodYamuxReconnect(t *testing.T) {
 				cfg := yamux.DefaultConfig()
 				cfg.LogOutput = io.Discard
 				cfg.EnableKeepAlive = false
-				cfg.StreamOpenTimeout = 200 * time.Millisecond
-				cfg.ConnectionWriteTimeout = 200 * time.Millisecond
+				cfg.StreamOpenTimeout = 2 * time.Second
+				cfg.ConnectionWriteTimeout = 100 * time.Millisecond
 				cliSess, err := yamux.Client(raw, cfg)
 				if err != nil {
 					_ = raw.Close()
 					continue
 				}
 
-				// Bound the stream RPC so TransferStall on yamux's internal
-				// send goroutine cannot hang the caller forever.
-				type rpcResult struct {
-					got []byte
-					err error
+				s, err := cliSess.OpenStream()
+				if err != nil {
+					_ = cliSess.Close()
+					if errors.Is(err, yamux.ErrConnectionWriteTimeout) {
+						sawStall = true
+					} else {
+						sawReset = true
+					}
+					continue
 				}
-				resCh := make(chan rpcResult, 1)
-				go func() {
-					s, err := cliSess.OpenStream()
-					if err != nil {
-						resCh <- rpcResult{err: err}
-						return
+				_ = s.SetReadDeadline(time.Now().Add(2 * time.Second))
+				if _, err := s.Write(want); err != nil {
+					_ = cliSess.Close()
+					_ = s.Close()
+					if errors.Is(err, yamux.ErrConnectionWriteTimeout) {
+						sawStall = true
+					} else {
+						sawReset = true
 					}
-					defer s.Close()
-					if _, err := s.Write(want); err != nil {
-						resCh <- rpcResult{err: err}
-						return
-					}
-					got := make([]byte, len(want))
-					if _, err := io.ReadFull(s, got); err != nil {
-						resCh <- rpcResult{err: err}
-						return
-					}
-					resCh <- rpcResult{got: got}
-				}()
-
-				timer := time.NewTimer(50 * time.Millisecond)
-				var res rpcResult
-				var timedOut bool
-				select {
-				case res = <-resCh:
-					timer.Stop()
-				case <-timer.C:
-					timedOut = true
+					continue
 				}
+				got := make([]byte, len(want))
+				if _, err := io.ReadFull(s, got); err != nil {
+					_ = cliSess.Close()
+					_ = s.Close()
+					if errors.Is(err, yamux.ErrConnectionWriteTimeout) {
+						sawStall = true
+					} else {
+						sawReset = true
+					}
+					continue
+				}
+				_ = s.Close()
 				_ = cliSess.Close()
-				if timedOut {
-					<-resCh
-					sawStall = true
-					continue
-				}
-				if res.err != nil {
-					sawReset = true
-					continue
-				}
-				if !bytes.Equal(res.got, want) {
-					x.Fatalf("yamux echo mismatch: got %q, want %q", res.got, want)
+				if !bytes.Equal(got, want) {
+					x.Fatalf("yamux echo mismatch: got %q, want %q", got, want)
 				}
 				succeeded = true
 			}
