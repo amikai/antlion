@@ -64,6 +64,15 @@ func TestStrategyGuardsAndPrecedence(t *testing.T) {
 			explore.WithChooser(dummyChooser),
 		)
 	})
+	mustPanic(t, "Attempt with both Plan and Chooser", func() {
+		st := &sliceStrategy{
+			attempts: []explore.Attempt{{
+				Plan:    explore.MustPlan(explore.Step{Site: "op:a", At: 1, Action: "fault"}),
+				Chooser: dummyChooser,
+			}},
+		}
+		_, _ = explore.Check(t, func(*explore.T) {}, explore.WithStrategy(fixedStrategy(st)))
+	})
 
 	scenario := func(x *explore.T) {
 		if x.Fault("op:a") {

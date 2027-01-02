@@ -62,7 +62,6 @@ type config struct {
 	onStall         []func()
 	realTime        bool
 	allowNoFaults   bool
-	sometimesNames  []string
 	assertSometimes bool
 	keepGoing       bool
 	maxFailures     int
@@ -155,21 +154,6 @@ func WithAllowNoFaults() Option {
 	return Option{apply: func(c *config) { c.allowNoFaults = true }}
 }
 
-// WithSometimes pre-registers named reachability assertions before Run 0 so
-// expectations placed inside unreached branches still fail when never hit.
-// It panics if any name is empty.
-func WithSometimes(names ...string) Option {
-	for _, name := range names {
-		if name == "" {
-			panic("explore: empty Sometimes name")
-		}
-	}
-	cloned := slices.Clone(names)
-	return Option{apply: func(c *config) {
-		c.sometimesNames = append(c.sometimesNames, cloned...)
-	}}
-}
-
 // WithAssertSometimes enforces registered [T.Sometimes] and [T.Goal] checks
 // during single-plan replay and single-run [WithChooser] mode in addition to
 // full exploration.
@@ -178,8 +162,11 @@ func WithAssertSometimes() Option {
 }
 
 // WithKeepGoing continues exploring after a failing plan until maxFailures
-// failing plans are recorded (or all plans when maxFailures <= 0).
+// failing plans are recorded (0 means unlimited). It panics if maxFailures < 0.
 func WithKeepGoing(maxFailures int) Option {
+	if maxFailures < 0 {
+		panic("explore: negative maxFailures")
+	}
 	return Option{apply: func(c *config) {
 		c.keepGoing = true
 		c.maxFailures = maxFailures
@@ -287,9 +274,6 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 	}
 
 	st := newSometimesTable()
-	for _, name := range cfg.sometimesNames {
-		st.register(name, entryFrame.File, entryFrame.Line)
-	}
 
 	rep := &Report{
 		Sometimes: make(map[string]SometimesStat),
@@ -398,7 +382,7 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 
 		rep.Sometimes = st.snapshot()
 		if len(failures) > 0 {
-			return rep, &Error{TestName: outerName, TotalRuns: rep.Runs, Failures: failures}
+			return rep, &Error{TestName: outerName, Failures: failures}
 		}
 		return rep, nil
 	}
@@ -436,7 +420,7 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 		}
 		rep.Sometimes = st.snapshot()
 		if len(failures) > 0 {
-			return rep, &Error{TestName: outerName, TotalRuns: rep.Runs, Failures: failures}
+			return rep, &Error{TestName: outerName, Failures: failures}
 		}
 		return rep, nil
 	}
@@ -465,6 +449,9 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 		attempt, ok := strat.Next()
 		if !ok {
 			break
+		}
+		if attempt.Chooser != nil && !attempt.Plan.IsBaseline() {
+			panic("explore: Strategy.Next returned Attempt with both non-empty Plan and Chooser")
 		}
 		isNonBaseline := attempt.Chooser != nil || !attempt.Plan.IsBaseline() || sawBaseline
 		if isNonBaseline && cfg.maxPlans > 0 && executedNonBaseline >= cfg.maxPlans {
@@ -583,7 +570,7 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 
 	rep.Sometimes = st.snapshot()
 	if len(failures) > 0 {
-		return rep, &Error{TestName: outerName, TotalRuns: rep.Runs, Failures: failures}
+		return rep, &Error{TestName: outerName, Failures: failures}
 	}
 	return rep, nil
 }

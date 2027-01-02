@@ -85,7 +85,7 @@ func WithStrategy(newStrategy func(SearchConfig) Strategy) Option {
 // with the smallest reproducing [Plan] of the same [FailureKind]. Passing
 // WithShrink resets any earlier [WithShrinkMatch] predicate (last option wins).
 // Shrinking is ignored in single-plan replay mode, and shrink candidate runs
-// are excluded from Report.Runs and Error.TotalRuns.
+// are excluded from Report.Runs.
 func WithShrink() Option {
 	return Option{apply: func(cfg *config) {
 		cfg.shrink = true
@@ -97,7 +97,7 @@ func WithShrink() Option {
 // accepting a candidate failure only when match(orig, cand) returns true for
 // the original failure and the candidate's first failure. Shrinking is ignored
 // in single-plan replay mode, and shrink candidate runs are excluded from
-// Report.Runs and Error.TotalRuns. It panics if match is nil.
+// Report.Runs. It panics if match is nil.
 func WithShrinkMatch(match func(orig, cand Failure) bool) Option {
 	if match == nil {
 		panic("explore: nil shrink matcher")
@@ -212,9 +212,6 @@ func shrinkFailure(
 	}
 
 	shrinkST := newSometimesTable()
-	for _, name := range cfg.sometimesNames {
-		shrinkST.register(name, orig.File, orig.Line)
-	}
 
 	maxRuns := max(64, 4*len(steps)*len(steps))
 	runs := 0

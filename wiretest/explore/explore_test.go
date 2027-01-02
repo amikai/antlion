@@ -444,7 +444,7 @@ func TestSkippedBaselineEnforcesSometimesAndPropagatesOuterSkip(t *testing.T) {
 			if !x.Fault("write") {
 				x.Skip("skip baseline")
 			}
-		}, explore.WithSometimes("recovery"))
+		})
 		if err != nil {
 			t.Fatalf("Check err = %v, want nil when all iterations skip", err)
 		}
@@ -453,15 +453,15 @@ func TestSkippedBaselineEnforcesSometimesAndPropagatesOuterSkip(t *testing.T) {
 		}
 
 		var outerSkipped bool
-		t.Run("outer_run_skip_with_goal_and_sometimes", func(st *testing.T) {
+		t.Run("outer_run_skip_with_goal", func(st *testing.T) {
 			defer func() { outerSkipped = st.Skipped() }()
 			explore.Run(st, func(x *explore.T) {
 				_ = x.Goal("never-reached-when-skipped")
 				x.Skip("missing external tool")
-			}, explore.WithSometimes("also-unreached"))
+			})
 		})
 		if !outerSkipped {
-			t.Fatal("Run did not skip outer *testing.T when all iterations skipped with Goal/WithSometimes")
+			t.Fatal("Run did not skip outer *testing.T when all iterations skipped with Goal")
 		}
 	})
 
@@ -469,7 +469,7 @@ func TestSkippedBaselineEnforcesSometimesAndPropagatesOuterSkip(t *testing.T) {
 		rep, err := explore.Check(t, func(x *explore.T) {
 			_ = x.Goal("replay-goal")
 			x.Skip("skip replay")
-		}, explore.WithReplay(explore.Plan{}), explore.WithSometimes("replay-sometimes"), explore.WithAssertSometimes())
+		}, explore.WithReplay(explore.Plan{}), explore.WithAssertSometimes())
 		if err != nil {
 			t.Fatalf("Replay Check err = %v, want nil on skipped run", err)
 		}
@@ -483,7 +483,7 @@ func TestSkippedBaselineEnforcesSometimesAndPropagatesOuterSkip(t *testing.T) {
 			explore.Replay(st, explore.Plan{}, func(x *explore.T) {
 				_ = x.Goal("replay-goal")
 				x.Skip("missing external tool")
-			}, explore.WithSometimes("replay-sometimes"), explore.WithAssertSometimes())
+			}, explore.WithAssertSometimes())
 		})
 		if !replayOuterSkipped {
 			t.Fatal("Replay did not skip outer *testing.T when skipped with WithAssertSometimes")
@@ -493,7 +493,6 @@ func TestSkippedBaselineEnforcesSometimesAndPropagatesOuterSkip(t *testing.T) {
 			_ = x.Goal("chooser-goal")
 			x.Skip("skip chooser")
 		}, explore.WithChooser(func(explore.ChoicePoint) string { return "" }),
-			explore.WithSometimes("chooser-sometimes"),
 			explore.WithAssertSometimes())
 		if errCh != nil {
 			t.Fatalf("Chooser Check err = %v, want nil on skipped run", errCh)
@@ -509,7 +508,6 @@ func TestSkippedBaselineEnforcesSometimesAndPropagatesOuterSkip(t *testing.T) {
 				_ = x.Goal("chooser-goal")
 				x.Skip("missing external tool")
 			}, explore.WithChooser(func(explore.ChoicePoint) string { return "" }),
-				explore.WithSometimes("chooser-sometimes"),
 				explore.WithAssertSometimes())
 		})
 		if !chooserOuterSkipped {
@@ -681,6 +679,25 @@ func TestWithKeepGoingCountsFailedPlansSeparatelyFromAssertions(t *testing.T) {
 	}
 	if len(expErr.Failures) != 3 {
 		t.Fatalf("len(Failures) = %d, want 3 assertion records across 2 failing plans", len(expErr.Failures))
+	}
+	mustPanic(t, "WithKeepGoing negative", func() {
+		explore.WithKeepGoing(-1)
+	})
+}
+
+func TestWithOpActionsRestrictsExploredModes(t *testing.T) {
+	var seen []explore.OpAction
+	rep := explore.Run(t, func(x *explore.T) {
+		seen = append(seen, x.Op("op:write", explore.WithOpActions(explore.OpFailAfter)))
+	}, explore.WithMaxFaults(1))
+	if rep.Runs != 2 || rep.FaultPlans != 1 {
+		t.Fatalf("report = %+v, want Runs=2 FaultPlans=1", rep)
+	}
+	if !slices.Equal(seen, []explore.OpAction{explore.OpPass, explore.OpFailAfter}) {
+		t.Fatalf("seen = %v, want [pass fail-after]", seen)
+	}
+	if explore.OpPass.String() != "pass" || explore.OpFailBefore.String() != "fail-before" || explore.OpFailAfter.String() != "fail-after" {
+		t.Fatal("unexpected OpAction.String() output")
 	}
 }
 

@@ -393,6 +393,9 @@ func newAcceptConfig(opts []AcceptOption) *acceptConfig {
 func defaultAcceptSite(info wiretest.ConnInfo) (string, bool) {
 	clientHost := stripPortOrRaw(addrString(info.ClientAddr))
 	serverAddr := addrString(info.ServerAddr)
+	if ap, err := netip.ParseAddrPort(serverAddr); err == nil {
+		serverAddr = normalizeAddrPort(ap).String()
+	}
 	return "tcp:" + clientHost + "->" + serverAddr, true
 }
 

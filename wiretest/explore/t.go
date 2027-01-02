@@ -121,9 +121,8 @@ func (x *T) OnStall(fn func()) {
 // Sometimes asserts that cond is true in at least one passing, non-skipped run
 // across a full exploration. During single-plan replay or single-run
 // [WithChooser] mode, unsatisfied checks stay non-fatal unless
-// [WithAssertSometimes] is passed. Call [T.Goal] at run setup or pass
-// [WithSometimes] for conditional branches that might never be reached on any
-// run. It panics if name is empty.
+// [WithAssertSometimes] is passed. Call [T.Goal] at run setup for conditional
+// branches that might never be reached on any run. It panics if name is empty.
 func (x *T) Sometimes(name string, cond bool) {
 	if name == "" {
 		panic("explore: empty Sometimes name")

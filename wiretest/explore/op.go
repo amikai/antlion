@@ -24,15 +24,6 @@ const (
 	opFailAfterToken  = "fail-after"
 )
 
-// IsPass reports whether a is [OpPass].
-func (a OpAction) IsPass() bool { return a == OpPass }
-
-// IsFailBefore reports whether a is [OpFailBefore].
-func (a OpAction) IsFailBefore() bool { return a == OpFailBefore }
-
-// IsFailAfter reports whether a is [OpFailAfter].
-func (a OpAction) IsFailAfter() bool { return a == OpFailAfter }
-
 // String returns "pass" for [OpPass], the JSON plan action token for
 // [OpFailBefore] ("fail-before") or [OpFailAfter] ("fail-after"), or a
 // diagnostic representation for out-of-range values.

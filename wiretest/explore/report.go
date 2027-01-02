@@ -119,9 +119,6 @@ type Failure struct {
 type Error struct {
 	// TestName is the outer testing.TB name (empty in headless mode).
 	TestName string
-	// TotalRuns is the number of iterations executed before Check returned
-	// (excluding shrink candidate runs).
-	TotalRuns int
 	// Failures lists every recorded iteration or post-exploration failure.
 	Failures []Failure
 }
