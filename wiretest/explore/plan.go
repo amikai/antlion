@@ -1,101 +1,35 @@
 package explore
 
 import (
+	"bytes"
 	"cmp"
+	"encoding/json"
 	"fmt"
+	"io"
 	"slices"
-	"strconv"
-	"strings"
 )
 
 // Step schedules Action on the At-th (1-based) occurrence of Site within a run.
 type Step struct {
 	// Site is the fault site identifier.
-	Site string
+	Site string `json:"site"`
 	// At is the 1-based occurrence count of Site at which Action fires.
-	At uint64
+	At uint64 `json:"at"`
 	// Action is the fault action token to inject (for example, "drop" or "reset").
-	Action string
+	Action string `json:"action"`
 }
 
-// String formats s as "<site>@<at>=<action>" with reserved delimiters escaped.
+// String formats s as compact JSON.
 func (s Step) String() string {
-	return escapeToken(s.Site) + "@" + strconv.FormatUint(s.At, 10) + "=" + escapeToken(s.Action)
-}
-
-// ParseStep parses one "<site>@<at>=<action>" token.
-func ParseStep(raw string) (Step, error) {
-	if raw == "" {
-		return Step{}, fmt.Errorf("explore: empty step token")
-	}
-	for i := 0; i < len(raw); i++ {
-		b := raw[i]
-		if b <= 0x20 || b == 0x7f || b == ',' || b == '#' {
-			return Step{}, fmt.Errorf("explore: invalid unescaped byte 0x%02x in step %q", b, raw)
-		}
-	}
-
-	eq := strings.IndexByte(raw, '=')
-	if eq < 0 {
-		return Step{}, fmt.Errorf("explore: missing '=' in step %q", raw)
-	}
-	if strings.IndexByte(raw[eq+1:], '=') >= 0 {
-		return Step{}, fmt.Errorf("explore: unexpected second '=' in step %q", raw)
-	}
-
-	left := raw[:eq]
-	actRaw := raw[eq+1:]
-	if strings.IndexByte(actRaw, '@') >= 0 {
-		return Step{}, fmt.Errorf("explore: unescaped '@' in action of step %q", raw)
-	}
-
-	atIdx := strings.IndexByte(left, '@')
-	if atIdx < 0 {
-		return Step{}, fmt.Errorf("explore: missing '@' in step %q", raw)
-	}
-	if strings.IndexByte(left[atIdx+1:], '@') >= 0 {
-		return Step{}, fmt.Errorf("explore: unexpected second '@' in step %q", raw)
-	}
-
-	siteRaw := left[:atIdx]
-	atRaw := left[atIdx+1:]
-	if atRaw == "" {
-		return Step{}, fmt.Errorf("explore: missing occurrence count after '@' in step %q", raw)
-	}
-
-	site, err := unescapeToken(siteRaw)
-	if err != nil {
-		return Step{}, fmt.Errorf("explore: invalid site in step %q: %w", raw, err)
-	}
-	if site == "" {
-		return Step{}, fmt.Errorf("explore: empty site in step %q", raw)
-	}
-
-	at, err := strconv.ParseUint(atRaw, 10, 64)
-	if err != nil || at == 0 {
-		return Step{}, fmt.Errorf("explore: invalid 1-based occurrence %q in step %q", atRaw, raw)
-	}
-
-	action, err := unescapeToken(actRaw)
-	if err != nil {
-		return Step{}, fmt.Errorf("explore: invalid action in step %q: %w", raw, err)
-	}
-	if action == "" {
-		return Step{}, fmt.Errorf("explore: empty action in step %q", raw)
-	}
-
-	return Step{Site: site, At: at, Action: action}, nil
+	return marshalCompactJSON(s)
 }
 
 // Plan is an immutable sequence of fault steps for one iteration.
-// The zero value is the 0-fault baseline plan ("none").
+// The zero value is the 0-fault baseline plan.
 //
-// [Plan.String] formats the baseline plan as "none" and non-empty plans as
-// comma-separated "<site>@<at>=<action>" [Step] tokens where at is the 1-based
-// site occurrence count and reserved delimiter bytes are escaped as uppercase
-// %XX. Set [ReplayEnvVar] ("WIRETEST_EXPLORE_REPLAY") or call [Replay] to run
-// a single plan; replay fails with [FailureReplay] if any scheduled step goes
-// unfired during a passing run.
+// Construct plans in Go with [NewPlan] or [MustPlan] from [Step] values. Plan
+// marshals to and from a standard JSON array of [Step] objects ("[]" for the
+// baseline plan), which is also the format accepted by [ReplayEnvVar].
 type Plan struct {
 	steps []Step
 }
@@ -142,40 +76,6 @@ func MustPlan(steps ...Step) Plan {
 	return p
 }
 
-// ParsePlan parses a single-line plan token ("none" for the 0-fault baseline,
-// or comma-separated "<site>@<at>=<action>" tokens). An empty string returns an
-// error.
-func ParsePlan(raw string) (Plan, error) {
-	if raw == "" {
-		return Plan{}, fmt.Errorf("explore: empty plan string (use \"none\" for baseline)")
-	}
-	if raw == "none" {
-		return Plan{}, nil
-	}
-	parts := strings.Split(raw, ",")
-	steps := make([]Step, 0, len(parts))
-	for _, part := range parts {
-		if part == "" {
-			return Plan{}, fmt.Errorf("explore: empty step segment in plan %q", raw)
-		}
-		s, err := ParseStep(part)
-		if err != nil {
-			return Plan{}, err
-		}
-		steps = append(steps, s)
-	}
-	return NewPlan(steps...)
-}
-
-// MustParsePlan is like [ParsePlan] but panics on error.
-func MustParsePlan(raw string) Plan {
-	p, err := ParsePlan(raw)
-	if err != nil {
-		panic(err)
-	}
-	return p
-}
-
 // Steps returns a copy of the scheduled steps in p.
 func (p Plan) Steps() []Step {
 	return slices.Clone(p.steps)
@@ -191,22 +91,51 @@ func (p Plan) IsBaseline() bool {
 	return len(p.steps) == 0
 }
 
-// String formats p as "none" when empty or comma-separated Step tokens.
-func (p Plan) String() string {
+// Equal reports whether p and other contain the same steps in the same order.
+func (p Plan) Equal(other Plan) bool {
+	return slices.Equal(p.steps, other.steps)
+}
+
+// MarshalJSON encodes p as a JSON array of [Step] objects ("[]" for baseline).
+func (p Plan) MarshalJSON() ([]byte, error) {
 	if len(p.steps) == 0 {
-		return "none"
+		return []byte("[]"), nil
 	}
-	if len(p.steps) == 1 {
-		return p.steps[0].String()
+	return marshalCompactJSONBytes(p.steps)
+}
+
+// UnmarshalJSON decodes a JSON array of [Step] objects into p and validates it
+// via [NewPlan].
+func (p *Plan) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return fmt.Errorf("explore: plan must be a JSON array of Step objects")
 	}
-	var b strings.Builder
-	for i, s := range p.steps {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(s.String())
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	var steps []Step
+	if err := dec.Decode(&steps); err != nil {
+		return fmt.Errorf("explore: invalid plan JSON: %w", err)
 	}
-	return b.String()
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return fmt.Errorf("explore: unexpected trailing data in plan JSON")
+	}
+	parsed, err := NewPlan(steps...)
+	if err != nil {
+		return err
+	}
+	*p = parsed
+	return nil
+}
+
+// String formats p as a compact JSON array ("[]" for baseline).
+func (p Plan) String() string {
+	b, err := p.MarshalJSON()
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
 }
 
 func (p Plan) canonicalKey() string {
@@ -224,74 +153,22 @@ func (p Plan) canonicalKey() string {
 	return Plan{steps: sorted}.String()
 }
 
-const upperHex = "0123456789ABCDEF"
-
-func isEscapedByte(b byte) bool {
-	return b <= 0x20 || b == 0x7f || b == '%' || b == ',' || b == '@' || b == '=' || b == '#'
+func marshalCompactJSONBytes(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte{'\n'}), nil
 }
 
-func escapeToken(s string) string {
-	needEscape := false
-	for i := 0; i < len(s); i++ {
-		if isEscapedByte(s[i]) {
-			needEscape = true
-			break
-		}
+func marshalCompactJSON(v any) string {
+	b, err := marshalCompactJSONBytes(v)
+	if err != nil {
+		return ""
 	}
-	if !needEscape {
-		return s
-	}
-	var b strings.Builder
-	b.Grow(len(s) + 6)
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if isEscapedByte(c) {
-			b.WriteByte('%')
-			b.WriteByte(upperHex[c>>4])
-			b.WriteByte(upperHex[c&0x0f])
-		} else {
-			b.WriteByte(c)
-		}
-	}
-	return b.String()
-}
-
-func unescapeToken(s string) (string, error) {
-	if strings.IndexByte(s, '%') < 0 {
-		return s, nil
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		if s[i] != '%' {
-			b.WriteByte(s[i])
-			continue
-		}
-		if i+2 >= len(s) {
-			return "", fmt.Errorf("truncated percent escape in %q", s)
-		}
-		hi, ok1 := fromHex(s[i+1])
-		lo, ok2 := fromHex(s[i+2])
-		if !ok1 || !ok2 {
-			return "", fmt.Errorf("invalid percent escape %%%c%c in %q", s[i+1], s[i+2], s)
-		}
-		b.WriteByte((hi << 4) | lo)
-		i += 2
-	}
-	return b.String(), nil
-}
-
-func fromHex(c byte) (byte, bool) {
-	switch {
-	case c >= '0' && c <= '9':
-		return c - '0', true
-	case c >= 'a' && c <= 'f':
-		return c - 'a' + 10, true
-	case c >= 'A' && c <= 'F':
-		return c - 'A' + 10, true
-	default:
-		return 0, false
-	}
+	return string(b)
 }
 
 type oneFaultRecord struct {
@@ -316,7 +193,7 @@ func newPlanner(maxFaults int) *planner {
 		maxFaults: maxFaults,
 		buckets:   buckets,
 		heads:     heads,
-		seen:      map[string]bool{"none": true},
+		seen:      map[string]bool{"[]": true},
 	}
 }
 

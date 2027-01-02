@@ -97,7 +97,7 @@ func TestVaultBodyBytesCorruptedToNullOnRedirect(t *testing.T) {
 		t.Skip("upstream bug in hashicorp/vault/api v1.23.0 (https://github.com/hashicorp/vault/issues/32281): ResetJSONBody overwrites Request.BodyBytes with \"null\" on 307 redirect when Request.Obj is nil")
 	}
 
-	const plan = "standby:route@1=307-abs"
+	plan := explore.MustPlan(explore.Step{Site: "standby:route", At: 1, Action: "307-abs"})
 
 	explore.Replay(t, plan, func(x *explore.T) {
 		var mu sync.Mutex
@@ -146,7 +146,7 @@ func TestVaultRaftLoadLocalSnapshotLostOnRedirect(t *testing.T) {
 		t.Skip("upstream bug in hashicorp/vault/api v1.23.0 (https://github.com/hashicorp/vault/issues/32282): non-seekable Request.Body in RaftLoadLocalSnapshotWithContext is drained on attempt 1 and sent empty on 307 redirect")
 	}
 
-	const plan = "standby:body@1=307-abs"
+	plan := explore.MustPlan(explore.Step{Site: "standby:body", At: 1, Action: "307-abs"})
 
 	explore.Replay(t, plan, func(x *explore.T) {
 		var mu sync.Mutex
@@ -189,7 +189,7 @@ func TestVaultStaleHostHeaderOnRedirect(t *testing.T) {
 		t.Skip("upstream bug in hashicorp/vault/api v1.23.0 (https://github.com/hashicorp/vault/issues/32283): rawRequestWithContext updates r.URL on 307 redirect without updating r.Host, sending a stale Host header to the active node")
 	}
 
-	const plan = "standby:hdr@1=307-same-path"
+	plan := explore.MustPlan(explore.Step{Site: "standby:hdr", At: 1, Action: "307-same-path"})
 
 	explore.Replay(t, plan, func(x *explore.T) {
 		var mu sync.Mutex

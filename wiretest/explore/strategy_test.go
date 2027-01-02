@@ -72,8 +72,8 @@ func TestStrategyGuardsAndPrecedence(t *testing.T) {
 	}
 
 	t.Run("WithReplay_overrides_WithStrategy", func(t *testing.T) {
-		st := &sliceStrategy{attempts: []explore.Attempt{{Plan: explore.MustParsePlan("op:a@1=fault")}}}
-		_, err := explore.Check(t, scenario, explore.WithStrategy(fixedStrategy(st)), explore.WithReplay("none"))
+		st := &sliceStrategy{attempts: []explore.Attempt{{Plan: explore.MustPlan(explore.Step{Site: "op:a", At: 1, Action: "fault"})}}}
+		_, err := explore.Check(t, scenario, explore.WithStrategy(fixedStrategy(st)), explore.WithReplay(explore.Plan{}))
 		if err != nil {
 			t.Fatalf("Check: %v", err)
 		}
@@ -82,20 +82,9 @@ func TestStrategyGuardsAndPrecedence(t *testing.T) {
 		}
 	})
 
-	t.Run("WithReplayPlan_overrides_WithStrategy", func(t *testing.T) {
-		st := &sliceStrategy{attempts: []explore.Attempt{{Plan: explore.MustParsePlan("op:a@1=fault")}}}
-		_, err := explore.Check(t, scenario, explore.WithStrategy(fixedStrategy(st)), explore.WithReplayPlan(explore.Plan{}))
-		if err != nil {
-			t.Fatalf("Check: %v", err)
-		}
-		if st.idx != 0 {
-			t.Fatalf("strategy invoked despite WithReplayPlan")
-		}
-	})
-
 	t.Run("ReplayEnvVar_overrides_WithStrategy", func(t *testing.T) {
-		t.Setenv(explore.ReplayEnvVar, "none")
-		st := &sliceStrategy{attempts: []explore.Attempt{{Plan: explore.MustParsePlan("op:a@1=fault")}}}
+		t.Setenv(explore.ReplayEnvVar, "[]")
+		st := &sliceStrategy{attempts: []explore.Attempt{{Plan: explore.MustPlan(explore.Step{Site: "op:a", At: 1, Action: "fault"})}}}
 		_, err := explore.Check(t, scenario, explore.WithStrategy(fixedStrategy(st)))
 		if err != nil {
 			t.Fatalf("Check: %v", err)
@@ -149,7 +138,7 @@ func TestCustomStrategyContractAndMaxPlans(t *testing.T) {
 					return ""
 				}},
 				// 2: static plan injecting "fail"
-				{Plan: explore.MustParsePlan("op:a@1=fail")},
+				{Plan: explore.MustPlan(explore.Step{Site: "op:a", At: 1, Action: "fail"})},
 				// 3: dynamic chooser injecting "pass" (never reached without KeepGoing)
 				{Chooser: func(explore.ChoicePoint) string { return "" }},
 			},
@@ -194,14 +183,16 @@ func TestCustomStrategyContractAndMaxPlans(t *testing.T) {
 
 		// Skipped dynamic outcome.
 		o1 := st.outcomes[1]
-		if !o1.Skipped || o1.Failed || o1.Plan.String() != "op:a@1=skip" || len(o1.ReachedGoals) != 0 {
-			t.Fatalf("outcome[1] = %+v, want skipped op:a@1=skip with no ReachedGoals", o1)
+		wantSkip := explore.MustPlan(explore.Step{Site: "op:a", At: 1, Action: "skip"})
+		if !o1.Skipped || o1.Failed || !o1.Plan.Equal(wantSkip) || len(o1.ReachedGoals) != 0 {
+			t.Fatalf("outcome[1] = %+v, want skipped %s with no ReachedGoals", o1, wantSkip)
 		}
 
 		// Failing static outcome.
 		o2 := st.outcomes[2]
-		if !o2.Failed || len(o2.Failures) != 1 || o2.Plan.String() != "op:a@1=fail" {
-			t.Fatalf("outcome[2] = %+v, want failed op:a@1=fail", o2)
+		wantFail := explore.MustPlan(explore.Step{Site: "op:a", At: 1, Action: "fail"})
+		if !o2.Failed || len(o2.Failures) != 1 || !o2.Plan.Equal(wantFail) {
+			t.Fatalf("outcome[2] = %+v, want failed %s", o2, wantFail)
 		}
 	})
 
@@ -209,9 +200,9 @@ func TestCustomStrategyContractAndMaxPlans(t *testing.T) {
 		st := &sliceStrategy{
 			attempts: []explore.Attempt{
 				{Plan: explore.Plan{}},
-				{Plan: explore.MustParsePlan("op:a@1=f1")},
+				{Plan: explore.MustPlan(explore.Step{Site: "op:a", At: 1, Action: "f1"})},
 				{Chooser: func(cp explore.ChoicePoint) string { return cp.Actions[0] }},
-				{Plan: explore.MustParsePlan("op:a@1=f2")},
+				{Plan: explore.MustPlan(explore.Step{Site: "op:a", At: 1, Action: "f2"})},
 			},
 		}
 		rep, err := explore.Check(t, func(x *explore.T) {
@@ -337,9 +328,13 @@ func TestWithShrinkMinimizesPlanAndRespectsGuards(t *testing.T) {
 		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 {
 			t.Fatalf("err = %v, want 1 Failure", err)
 		}
-		gotPlan := expErr.Failures[0].Plan.String()
-		if gotPlan != "op:s1@1=fault,op:s4@1=fault" {
-			t.Fatalf("shrunk plan = %q, want op:s1@1=fault,op:s4@1=fault", gotPlan)
+		gotPlan := expErr.Failures[0].Plan
+		wantShrunk := explore.MustPlan(
+			explore.Step{Site: "op:s1", At: 1, Action: "fault"},
+			explore.Step{Site: "op:s4", At: 1, Action: "fault"},
+		)
+		if !gotPlan.Equal(wantShrunk) {
+			t.Fatalf("shrunk plan = %s, want %s", gotPlan, wantShrunk)
 		}
 		if rep.Sometimes["baseline-ok"].EvalCount != 0 {
 			t.Fatalf("shrink polluted Report.Sometimes EvalCount: %+v", rep.Sometimes["baseline-ok"])
@@ -379,8 +374,13 @@ func TestWithShrinkMinimizesPlanAndRespectsGuards(t *testing.T) {
 		if f.Kind != explore.FailureAssertion {
 			t.Fatalf("kind = %v, want FailureAssertion (must not shrink into panic)", f.Kind)
 		}
-		if f.Plan.String() != "op:a@1=fault,op:b@1=fault,op:c@1=fault" {
-			t.Fatalf("plan = %q, want original 3-fault plan", f.Plan.String())
+		wantOrig := explore.MustPlan(
+			explore.Step{Site: "op:a", At: 1, Action: "fault"},
+			explore.Step{Site: "op:b", At: 1, Action: "fault"},
+			explore.Step{Site: "op:c", At: 1, Action: "fault"},
+		)
+		if !f.Plan.Equal(wantOrig) {
+			t.Fatalf("plan = %s, want %s", f.Plan, wantOrig)
 		}
 	})
 
@@ -405,8 +405,12 @@ func TestWithShrinkMinimizesPlanAndRespectsGuards(t *testing.T) {
 
 		st := &sliceStrategy{
 			attempts: []explore.Attempt{
-				{Plan: explore.MustParsePlan("op:a@1=fault,op:b@1=fault,op:c@1=fault")},
-				{Plan: explore.MustParsePlan("op:second@1=fault")},
+				{Plan: explore.MustPlan(
+					explore.Step{Site: "op:a", At: 1, Action: "fault"},
+					explore.Step{Site: "op:b", At: 1, Action: "fault"},
+					explore.Step{Site: "op:c", At: 1, Action: "fault"},
+				)},
+				{Plan: explore.MustPlan(explore.Step{Site: "op:second", At: 1, Action: "fault"})},
 			},
 		}
 
@@ -532,8 +536,8 @@ func TestWithShrinkMinimizesPlanAndRespectsGuards(t *testing.T) {
 			t.Fatalf("err = %v, want 2 Failures", err)
 		}
 		for i, f := range expErr.Failures {
-			if got := f.Plan.String(); got != "none" {
-				t.Fatalf("failure[%d].Plan = %q, want none", i, got)
+			if !f.Plan.IsBaseline() {
+				t.Fatalf("failure[%d].Plan = %s, want baseline", i, f.Plan)
 			}
 		}
 	})
@@ -567,8 +571,9 @@ func TestWithShrinkMinimizesPlanAndRespectsGuards(t *testing.T) {
 		if !errors.As(errDefault, &expDefault) || len(expDefault.Failures) != 1 {
 			t.Fatalf("default err = %v, want 1 Failure", errDefault)
 		}
-		if got := expDefault.Failures[0].Plan.String(); got != "op:b@1=fault" {
-			t.Fatalf("default shrunk plan = %q, want op:b@1=fault", got)
+		wantB := explore.MustPlan(explore.Step{Site: "op:b", At: 1, Action: "fault"})
+		if got := expDefault.Failures[0].Plan; !got.Equal(wantB) {
+			t.Fatalf("default shrunk plan = %s, want %s", got, wantB)
 		}
 		if got := expDefault.Failures[0].Message; got != "bug B: unrelated single" {
 			t.Fatalf("default shrunk message = %q, want bug B", got)
@@ -586,8 +591,12 @@ func TestWithShrinkMinimizesPlanAndRespectsGuards(t *testing.T) {
 		if !errors.As(errMatch, &expMatch) || len(expMatch.Failures) != 1 {
 			t.Fatalf("match err = %v, want 1 Failure", errMatch)
 		}
-		if got := expMatch.Failures[0].Plan.String(); got != "op:a1@1=fault,op:a2@1=fault" {
-			t.Fatalf("matched shrunk plan = %q, want op:a1@1=fault,op:a2@1=fault", got)
+		wantA := explore.MustPlan(
+			explore.Step{Site: "op:a1", At: 1, Action: "fault"},
+			explore.Step{Site: "op:a2", At: 1, Action: "fault"},
+		)
+		if got := expMatch.Failures[0].Plan; !got.Equal(wantA) {
+			t.Fatalf("matched shrunk plan = %s, want %s", got, wantA)
 		}
 		if got := expMatch.Failures[0].Message; got != "bug A: target pair" {
 			t.Fatalf("matched shrunk message = %q, want bug A", got)
@@ -606,8 +615,8 @@ func TestWithShrinkMinimizesPlanAndRespectsGuards(t *testing.T) {
 		if !errors.As(errReset, &expReset) || len(expReset.Failures) != 1 {
 			t.Fatalf("reset err = %v, want 1 Failure", errReset)
 		}
-		if got := expReset.Failures[0].Plan.String(); got != "op:b@1=fault" {
-			t.Fatalf("reset shrunk plan = %q, want op:b@1=fault", got)
+		if got := expReset.Failures[0].Plan; !got.Equal(wantB) {
+			t.Fatalf("reset shrunk plan = %s, want %s", got, wantB)
 		}
 	})
 

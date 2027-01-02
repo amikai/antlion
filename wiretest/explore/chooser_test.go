@@ -1,6 +1,7 @@
 package explore_test
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -34,13 +35,13 @@ func TestChooserAndTBGuardsPanic(t *testing.T) {
 		explore.Run(nil, func(*explore.T) {})
 	})
 	mustPanic(t, "Replay(nil)", func() {
-		explore.Replay(nil, "none", func(*explore.T) {})
+		explore.Replay(nil, explore.Plan{}, func(*explore.T) {})
 	})
 	mustPanic(t, "Run((*testing.T)(nil))", func() {
 		explore.Run((*testing.T)(nil), func(*explore.T) {})
 	})
 	mustPanic(t, "Replay((*testing.T)(nil))", func() {
-		explore.Replay((*testing.T)(nil), "none", func(*explore.T) {})
+		explore.Replay((*testing.T)(nil), explore.Plan{}, func(*explore.T) {})
 	})
 	for _, tc := range []struct {
 		name string
@@ -126,8 +127,12 @@ func TestChooserShortCircuitsBudgetAndPerSite(t *testing.T) {
 			if x.IsReplay() {
 				x.Fatal("expected IsReplay=false in chooser mode")
 			}
-			if got := x.Plan().String(); got != "op:step@1=fault,op:step@2=fault" {
-				x.Fatalf("x.Plan() = %q, want first two faults", got)
+			wantFirstTwo := explore.MustPlan(
+				explore.Step{Site: "op:step", At: 1, Action: "fault"},
+				explore.Step{Site: "op:step", At: 2, Action: "fault"},
+			)
+			if got := x.Plan(); !got.Equal(wantFirstTwo) {
+				x.Fatalf("x.Plan() = %s, want %s", got, wantFirstTwo)
 			}
 		}, explore.WithMaxFaults(2), explore.WithMaxPerSite(10), explore.WithChooser(func(cp explore.ChoicePoint) string {
 			calls++
@@ -197,7 +202,7 @@ func TestChooserBeginOpAndReplayRoundTrip(t *testing.T) {
 	cases := []struct {
 		name     string
 		choose   func(explore.ChoicePoint) string
-		wantPlan string
+		wantPlan explore.Plan
 		wantRes  string
 	}{
 		{
@@ -208,7 +213,7 @@ func TestChooserBeginOpAndReplayRoundTrip(t *testing.T) {
 				}
 				return ""
 			},
-			wantPlan: "op:write@1=fail-before",
+			wantPlan: explore.MustPlan(explore.Step{Site: "op:write", At: 1, Action: "fail-before"}),
 			wantRes:  "before",
 		},
 		{
@@ -219,7 +224,7 @@ func TestChooserBeginOpAndReplayRoundTrip(t *testing.T) {
 				}
 				return ""
 			},
-			wantPlan: "op:write@1=fail-after",
+			wantPlan: explore.MustPlan(explore.Step{Site: "op:write", At: 1, Action: "fail-after"}),
 			wantRes:  "after",
 		},
 		{
@@ -227,7 +232,7 @@ func TestChooserBeginOpAndReplayRoundTrip(t *testing.T) {
 			choose: func(explore.ChoicePoint) string {
 				return ""
 			},
-			wantPlan: "none",
+			wantPlan: explore.Plan{},
 			wantRes:  "ok",
 		},
 	}
@@ -242,16 +247,16 @@ func TestChooserBeginOpAndReplayRoundTrip(t *testing.T) {
 				} else if op.FailAfter() {
 					got = "after"
 				}
-				if got == tc.wantRes && tc.wantPlan != "none" {
+				if got == tc.wantRes && !tc.wantPlan.IsBaseline() {
 					x.Fatalf("hit %s", got)
 				}
-				if tc.wantPlan == "none" && got != "ok" {
+				if tc.wantPlan.IsBaseline() && got != "ok" {
 					x.Fatalf("got %s, want ok", got)
 				}
 			}
 
 			_, err := explore.Check(t, scenario, explore.WithChooser(tc.choose))
-			if tc.wantPlan == "none" {
+			if tc.wantPlan.IsBaseline() {
 				if err != nil {
 					t.Fatalf("unexpected err: %v", err)
 				}
@@ -261,9 +266,9 @@ func TestChooserBeginOpAndReplayRoundTrip(t *testing.T) {
 			if !errors.As(err, &expErr) || len(expErr.Failures) != 1 {
 				t.Fatalf("err = %v, want single Failure", err)
 			}
-			gotPlan := expErr.Failures[0].Plan.String()
-			if gotPlan != tc.wantPlan {
-				t.Fatalf("plan = %q, want %q", gotPlan, tc.wantPlan)
+			gotPlan := expErr.Failures[0].Plan
+			if !gotPlan.Equal(tc.wantPlan) {
+				t.Fatalf("plan = %s, want %s", gotPlan, tc.wantPlan)
 			}
 
 			_, repErr := explore.Check(t, scenario, explore.WithReplay(gotPlan))
@@ -319,8 +324,9 @@ func TestChooserDeferredDropSilentEOFRefundsBudget(t *testing.T) {
 		if !x.Fault("op:after-eof") {
 			x.Fatal("expected op:after-eof to receive refunded fault budget")
 		}
-		if got := x.Plan().String(); got != "op:after-eof@1=fault" {
-			x.Fatalf("x.Plan() = %q, want op:after-eof@1=fault (EOF drop must not enter plan)", got)
+		wantAfterEOF := explore.MustPlan(explore.Step{Site: "op:after-eof", At: 1, Action: "fault"})
+		if got := x.Plan(); !got.Equal(wantAfterEOF) {
+			x.Fatalf("x.Plan() = %s, want %s (EOF drop must not enter plan)", got, wantAfterEOF)
 		}
 	}, explore.WithMaxFaults(1), explore.WithChooser(func(cp explore.ChoicePoint) string {
 		calls++
@@ -398,8 +404,9 @@ func TestChooserSerializesConcurrentCallsAndDoesNotBlockWatchdog(t *testing.T) {
 		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 || expErr.Failures[0].Kind != explore.FailureStall {
 			t.Fatalf("err = %v, want FailureStall", err)
 		}
-		if got := expErr.Failures[0].Plan.String(); got != "op:first@1=fault" {
-			t.Fatalf("stalled Plan = %q, want op:first@1=fault", got)
+		wantFirst := explore.MustPlan(explore.Step{Site: "op:first", At: 1, Action: "fault"})
+		if got := expErr.Failures[0].Plan; !got.Equal(wantFirst) {
+			t.Fatalf("stalled Plan = %s, want %s", got, wantFirst)
 		}
 	})
 
@@ -409,6 +416,10 @@ func TestChooserSerializesConcurrentCallsAndDoesNotBlockWatchdog(t *testing.T) {
 }
 
 func TestChooserReconstructsPlanAcrossAllFailureKindsAndReplays(t *testing.T) {
+	wantAB := explore.MustPlan(
+		explore.Step{Site: "op:a", At: 1, Action: "fault"},
+		explore.Step{Site: "op:b", At: 1, Action: "fault"},
+	)
 	if os.Getenv("WIRETEST_EXPLORE_CHOOSER_DEADLOCK_SUBPROC") == "1" {
 		scenario := func(x *explore.T) {
 			if x.Fault("op:a") && x.Fault("op:b") {
@@ -416,7 +427,7 @@ func TestChooserReconstructsPlanAcrossAllFailureKindsAndReplays(t *testing.T) {
 				<-ch
 			}
 		}
-		checkChooserAndReplay(t, scenario, explore.FailureDeadlock, "op:a@1=fault,op:b@1=fault", nil)
+		checkChooserAndReplay(t, scenario, explore.FailureDeadlock, wantAB, nil)
 		os.Exit(0)
 	}
 
@@ -430,7 +441,7 @@ func TestChooserReconstructsPlanAcrossAllFailureKindsAndReplays(t *testing.T) {
 				x.Fatal("boom-assertion")
 			}
 		}
-		checkChooserAndReplay(t, scenario, explore.FailureAssertion, "op:a@1=fault,op:b@1=fault", nil)
+		checkChooserAndReplay(t, scenario, explore.FailureAssertion, wantAB, nil)
 	})
 
 	t.Run("panic", func(t *testing.T) {
@@ -439,7 +450,7 @@ func TestChooserReconstructsPlanAcrossAllFailureKindsAndReplays(t *testing.T) {
 				panic("boom-panic")
 			}
 		}
-		checkChooserAndReplay(t, scenario, explore.FailurePanic, "op:a@1=fault,op:b@1=fault", nil)
+		checkChooserAndReplay(t, scenario, explore.FailurePanic, wantAB, nil)
 	})
 
 	t.Run("deadlock", func(t *testing.T) {
@@ -478,7 +489,7 @@ func TestChooserReconstructsPlanAcrossAllFailureKindsAndReplays(t *testing.T) {
 				<-getUnblock()
 			}
 		}
-		checkChooserAndReplay(t, scenario, explore.FailureStall, "op:a@1=fault,op:b@1=fault", []explore.Option{
+		checkChooserAndReplay(t, scenario, explore.FailureStall, wantAB, []explore.Option{
 			explore.WithStallTimeout(25 * time.Millisecond),
 			explore.WithOnStall(release),
 		})
@@ -493,7 +504,7 @@ func checkChooserAndReplay(
 	t *testing.T,
 	scenario func(*explore.T),
 	wantKind explore.FailureKind,
-	wantPlan string,
+	wantPlan explore.Plan,
 	extra []explore.Option,
 ) {
 	t.Helper()
@@ -509,15 +520,15 @@ func checkChooserAndReplay(
 	if f.Kind != wantKind {
 		t.Fatalf("kind = %v, want %v (err=%v)", f.Kind, wantKind, err)
 	}
-	if f.Plan.String() != wantPlan {
-		t.Fatalf("plan = %q, want %q", f.Plan.String(), wantPlan)
+	if !f.Plan.Equal(wantPlan) {
+		t.Fatalf("plan = %s, want %s", f.Plan, wantPlan)
 	}
 
-	parsed, parseErr := explore.ParsePlan(f.Plan.String())
-	if parseErr != nil {
-		t.Fatalf("ParsePlan(%q): %v", f.Plan.String(), parseErr)
+	var parsed explore.Plan
+	if parseErr := json.Unmarshal([]byte(f.Plan.String()), &parsed); parseErr != nil {
+		t.Fatalf("json.Unmarshal(%q): %v", f.Plan.String(), parseErr)
 	}
-	replayOpts := append(append([]explore.Option(nil), extra...), explore.WithReplayPlan(parsed))
+	replayOpts := append(append([]explore.Option(nil), extra...), explore.WithReplay(parsed))
 	_, repErr := explore.Check(t, scenario, replayOpts...)
 	var repExpErr *explore.Error
 	if !errors.As(repErr, &repExpErr) || len(repExpErr.Failures) == 0 {
@@ -543,7 +554,7 @@ func TestReplayOverridesWithChooser(t *testing.T) {
 				chooserCalled = true
 				return "fault"
 			}),
-			explore.WithReplay("none"),
+			explore.WithReplay(explore.Plan{}),
 		)
 		if err != nil {
 			t.Fatalf("Check: %v", err)
@@ -553,25 +564,8 @@ func TestReplayOverridesWithChooser(t *testing.T) {
 		}
 	})
 
-	t.Run("WithReplayPlan", func(t *testing.T) {
-		chooserCalled = false
-		_, err := explore.Check(t, scenario,
-			explore.WithChooser(func(explore.ChoicePoint) string {
-				chooserCalled = true
-				return "fault"
-			}),
-			explore.WithReplayPlan(explore.Plan{}),
-		)
-		if err != nil {
-			t.Fatalf("Check: %v", err)
-		}
-		if chooserCalled {
-			t.Fatal("Chooser was called despite WithReplayPlan")
-		}
-	})
-
 	t.Run("ReplayEnvVar", func(t *testing.T) {
-		t.Setenv(explore.ReplayEnvVar, "none")
+		t.Setenv(explore.ReplayEnvVar, "[]")
 		chooserCalled = false
 		_, err := explore.Check(t, scenario,
 			explore.WithChooser(func(explore.ChoicePoint) string {
@@ -662,8 +656,8 @@ func TestHeadlessCheckAndBenchmarkTB(t *testing.T) {
 			if err != nil {
 				t.Fatalf("headless Check: %v", err)
 			}
-			if gotName != "headless/run#0[none]" {
-				t.Fatalf("x.Name() = %q, want headless/run#0[none]", gotName)
+			if gotName != "headless/run#0[[]]" {
+				t.Fatalf("x.Name() = %q, want headless/run#0[[]]", gotName)
 			}
 			if rep.Sometimes["reached-headless"].TrueCount == 0 || rep.Sometimes["always-true"].TrueCount == 0 {
 				t.Fatalf("sometimes = %+v, want both reached", rep.Sometimes)
@@ -702,8 +696,9 @@ func TestHeadlessCheckAndBenchmarkTB(t *testing.T) {
 		if strings.Contains(msg, "-run ") {
 			t.Fatalf("headless replay CLI unexpectedly included -run:\n%s", msg)
 		}
-		if !strings.Contains(msg, "WIRETEST_EXPLORE_REPLAY='op:fail@1=fault' go test -v") {
-			t.Fatalf("headless replay CLI missing expected command:\n%s", msg)
+		wantHeadlessCLI := "WIRETEST_EXPLORE_REPLAY='" + explore.MustPlan(explore.Step{Site: "op:fail", At: 1, Action: "fault"}).String() + "' go test -v"
+		if !strings.Contains(msg, wantHeadlessCLI) {
+			t.Fatalf("headless replay CLI missing expected command %q:\n%s", wantHeadlessCLI, msg)
 		}
 	})
 }
@@ -793,12 +788,17 @@ func FuzzByteChooser(f *testing.F) {
 			explore.WithChooser(explore.ByteChooser(data)),
 		)
 		if err != nil {
+			wantFuzzPlan := explore.MustPlan(
+				explore.Step{Site: "op:step", At: 1, Action: "a"},
+				explore.Step{Site: "op:step", At: 2, Action: "b"},
+				explore.Step{Site: "op:step", At: 3, Action: "a"},
+			)
 			var expErr *explore.Error
-			if !errors.As(err, &expErr) || expErr.Failures[0].Plan.String() != "op:step@1=a,op:step@2=b,op:step@3=a" {
+			if !errors.As(err, &expErr) || !expErr.Failures[0].Plan.Equal(wantFuzzPlan) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 			// Verify replay round-trip for every discovered failure.
-			_, repErr := explore.Check(t, scenario, explore.WithReplayPlan(expErr.Failures[0].Plan))
+			_, repErr := explore.Check(t, scenario, explore.WithReplay(expErr.Failures[0].Plan))
 			var repExpErr *explore.Error
 			if !errors.As(repErr, &repExpErr) || repExpErr.Failures[0].Kind != explore.FailureAssertion {
 				t.Fatalf("replay failed to reproduce: %v", repErr)

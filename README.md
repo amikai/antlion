@@ -122,7 +122,7 @@ func TestClientOutage(t *testing.T) {
 - **Per-connection TCP accept fault hooks.** Rewrite faults or apply live controls to selected accepted connections.
 - **Seeded packet and stream faults.** Delay, jitter, bimodal tail latency, loss, duplication, truncation, corruption, stream segmentation, mid-connection disconnects, and TCP resets.
 - **Point-to-point wrappers.** Wrap virtual or real sockets directly in `wiretest` (`WrapConn`, `WrapListener`, `WrapPacketConn` with `StreamFault`/`PacketFault`) for single-link faults (fail, stall, drop next reply, or reset) without a separate package.
-- **`wiretest/explore`** (experimental; [source](./wiretest/explore), [guide](./docs/explore.md), [reference](https://pkg.go.dev/github.com/amikai/antlion/wiretest/explore)): automated bounded fault-plan exploration (`explore.Run`), single-line replay (`explore.Replay` / `WIRETEST_EXPLORE_REPLAY`), `Goal` reachability checks, and an out-of-bubble stall watchdog for `testing/synctest`.
+- **`wiretest/explore`** (experimental; [source](./wiretest/explore), [guide](./docs/explore.md), [reference](https://pkg.go.dev/github.com/amikai/antlion/wiretest/explore)): automated bounded fault-plan exploration (`explore.Run`), deterministic plan replay (`explore.Replay` / `WIRETEST_EXPLORE_REPLAY`), `Goal` reachability checks, and an out-of-bubble stall watchdog for `testing/synctest`.
 
 See the [wiretest package reference](https://pkg.go.dev/github.com/amikai/antlion/wiretest) for the full API and single-link wrapper examples.
 

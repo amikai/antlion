@@ -4,12 +4,14 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"reflect"
 	"slices"
 	"time"
 
-	"github.com/amikai/antlion/internal/lock"
 	"github.com/amikai/antlion/wiretest"
 )
+
+var wiretestPkgPath = reflect.TypeFor[wiretest.Net]().PkgPath()
 
 // PacketFault defines a named UDP [wiretest.PacketAction] fault candidate for
 // [T.HookPackets]. It is distinct from [wiretest.PacketFault], which configures
@@ -453,77 +455,16 @@ func WithAcceptSite(classify func(wiretest.ConnInfo) (site string, ok bool)) Acc
 	return AcceptOption{apply: func(c *acceptConfig) { c.classify = classify }}
 }
 
-type netBinding struct {
-	x      *T
-	vnet   *wiretest.Net
-	mu     lock.Mutex
-	pktCfg *packetConfig
-	accCfg *acceptConfig
-}
+type netHookKind uint8
 
-func (x *T) ensureNetBinding(vnet *wiretest.Net) *netBinding {
-	if vnet == nil {
-		panic("explore: nil *wiretest.Net")
-	}
-	x.iter.netMu.Lock()
-	b, exists := x.iter.nets[vnet]
-	if !exists {
-		b = &netBinding{x: x, vnet: vnet}
-		x.iter.nets[vnet] = b
-	}
-	x.iter.netMu.Unlock()
+const (
+	netHookPacket netHookKind = iota + 1
+	netHookAccept
+)
 
-	if !exists {
-		removePkt := vnet.AddPacketHook(b.onPacket)
-		removeConn := vnet.AddConnHook(wiretest.ConnHook{OnAccept: b.onAccept})
-		x.Cleanup(func() {
-			removePkt()
-			removeConn()
-		})
-	}
-	return b
-}
-
-func (b *netBinding) onPacket(info wiretest.PacketInfo) wiretest.PacketAction {
-	b.mu.Lock()
-	cfg := b.pktCfg
-	b.mu.Unlock()
-	if cfg == nil {
-		return wiretest.PacketAction{}
-	}
-	if cfg.filter != nil && !cfg.filter(info) {
-		return wiretest.PacketAction{}
-	}
-	site, ok := cfg.classify(info)
-	if !ok || site == "" {
-		return wiretest.PacketAction{}
-	}
-	act := b.x.Point(site, cfg.names...)
-	if act == "" {
-		return wiretest.PacketAction{}
-	}
-	return cfg.byName[act](info)
-}
-
-func (b *netBinding) onAccept(info wiretest.ConnInfo) {
-	b.mu.Lock()
-	cfg := b.accCfg
-	b.mu.Unlock()
-	if cfg == nil {
-		return
-	}
-	if cfg.filter != nil && !cfg.filter(info) {
-		return
-	}
-	site, ok := cfg.classify(info)
-	if !ok || site == "" {
-		return
-	}
-	act := b.x.Point(site, cfg.names...)
-	if act == "" {
-		return
-	}
-	cfg.byName[act].apply(info)
+type netHookKey struct {
+	vnet *wiretest.Net
+	kind netHookKind
 }
 
 // HookPackets enables systematic UDP packet fault exploration on vnet. Pass
@@ -536,14 +477,27 @@ func (b *netBinding) onAccept(info wiretest.ConnInfo) {
 // vnet within one iteration.
 func (x *T) HookPackets(vnet *wiretest.Net, opts ...PacketOption) {
 	cfg := newPacketConfig(opts)
-	b := x.ensureNetBinding(vnet)
-	b.mu.Lock()
-	if b.pktCfg != nil {
-		b.mu.Unlock()
+	if vnet == nil {
+		panic("explore: nil *wiretest.Net")
+	}
+	if !x.iter.claimHook(netHookKey{vnet: vnet, kind: netHookPacket}) {
 		panic("explore: HookPackets already registered on this *wiretest.Net")
 	}
-	b.pktCfg = cfg
-	b.mu.Unlock()
+	remove := vnet.AddPacketHook(func(info wiretest.PacketInfo) wiretest.PacketAction {
+		if cfg.filter != nil && !cfg.filter(info) {
+			return wiretest.PacketAction{}
+		}
+		site, ok := cfg.classify(info)
+		if !ok || site == "" {
+			return wiretest.PacketAction{}
+		}
+		act := x.point(site, wiretestPkgPath, cfg.names...)
+		if act == "" {
+			return wiretest.PacketAction{}
+		}
+		return cfg.byName[act](info)
+	})
+	x.Cleanup(remove)
 }
 
 // HookAccept enables systematic TCP connection fault exploration on vnet. Use
@@ -552,12 +506,27 @@ func (x *T) HookPackets(vnet *wiretest.Net, opts ...PacketOption) {
 // within one iteration.
 func (x *T) HookAccept(vnet *wiretest.Net, opts ...AcceptOption) {
 	cfg := newAcceptConfig(opts)
-	b := x.ensureNetBinding(vnet)
-	b.mu.Lock()
-	if b.accCfg != nil {
-		b.mu.Unlock()
+	if vnet == nil {
+		panic("explore: nil *wiretest.Net")
+	}
+	if !x.iter.claimHook(netHookKey{vnet: vnet, kind: netHookAccept}) {
 		panic("explore: HookAccept already registered on this *wiretest.Net")
 	}
-	b.accCfg = cfg
-	b.mu.Unlock()
+	remove := vnet.AddConnHook(wiretest.ConnHook{
+		OnAccept: func(info wiretest.ConnInfo) {
+			if cfg.filter != nil && !cfg.filter(info) {
+				return
+			}
+			site, ok := cfg.classify(info)
+			if !ok || site == "" {
+				return
+			}
+			act := x.point(site, wiretestPkgPath, cfg.names...)
+			if act == "" {
+				return
+			}
+			cfg.byName[act].apply(info)
+		},
+	})
+	x.Cleanup(remove)
 }

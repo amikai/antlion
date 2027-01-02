@@ -15,11 +15,17 @@ import (
 	"github.com/amikai/antlion/wiretest/explore"
 )
 
-const (
-	pinnedDNSUDPDropPlan      = "udp:10.0.0.10->10.0.1.1:5300@1=drop"
-	pinnedDNSUDPTCFlipPlan    = "udp:10.0.1.1:5300->10.0.0.10@1=corrupt:2:0x02"
-	pinnedDNSTCFlipAndTimeout = "udp:10.0.1.1:5300->10.0.0.10@1=corrupt:2:0x02,dial:dns@1=timeout"
-	pinnedDNSDropAndRefused   = "udp:10.0.0.10->10.0.1.1:5300@1=drop,dial:dns@1=refused"
+var (
+	pinnedDNSUDPDropPlan      = explore.MustPlan(explore.Step{Site: "udp:10.0.0.10->10.0.1.1:5300", At: 1, Action: "drop"})
+	pinnedDNSUDPTCFlipPlan    = explore.MustPlan(explore.Step{Site: "udp:10.0.1.1:5300->10.0.0.10", At: 1, Action: "corrupt:2:0x02"})
+	pinnedDNSTCFlipAndTimeout = explore.MustPlan(
+		explore.Step{Site: "udp:10.0.1.1:5300->10.0.0.10", At: 1, Action: "corrupt:2:0x02"},
+		explore.Step{Site: "dial:dns", At: 1, Action: "timeout"},
+	)
+	pinnedDNSDropAndRefused = explore.MustPlan(
+		explore.Step{Site: "udp:10.0.0.10->10.0.1.1:5300", At: 1, Action: "drop"},
+		explore.Step{Site: "dial:dns", At: 1, Action: "refused"},
+	)
 )
 
 func TestExploreDogfoodMiekgDNSFallback(t *testing.T) {
@@ -95,7 +101,7 @@ func TestExploreDogfoodMiekgDNSFallback(t *testing.T) {
 		f := expErr.Failures[0]
 		assert.Equal(t, explore.FailureAssertion, f.Kind)
 		assert.Equal(t, 1, f.Plan.Len())
-		assert.Equal(t, pinnedDNSUDPDropPlan, f.Plan.String())
+		assert.True(t, f.Plan.Equal(pinnedDNSUDPDropPlan), "got plan %s, want %s", f.Plan, pinnedDNSUDPDropPlan)
 	})
 
 	t.Run("ReplayRegression", func(t *testing.T) {

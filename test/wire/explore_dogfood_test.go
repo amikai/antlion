@@ -17,15 +17,21 @@ import (
 	"github.com/amikai/antlion/wiretest/explore"
 )
 
-const (
-	pinnedDTLSOneDropPlan       = "udp:10.1.0.2->10.1.0.1:4433@1=drop"
-	pinnedDTLSDelayPlan         = "udp:10.1.0.2->10.1.0.1:4433@1=delay:15ms"
-	pinnedDTLSDupPlan           = "udp:10.1.0.1:4433->10.1.0.2@1=dup:5ms"
-	pinnedDTLSTwoDropPlan       = "udp:10.1.0.2->10.1.0.1:4433@1=drop,udp:10.1.0.1:4433->10.1.0.2@1=drop"
-	pinnedYamuxOneFaultDialPlan = "dial:yamux@1=refused"
-	pinnedYamuxWriteResetPlan   = "dial:yamux:conn@1=reset"
-	pinnedYamuxWriteStallPlan   = "dial:yamux:conn@1=stall"
-	pinnedYamuxTwoFaultPlan     = "dial:yamux@1=refused,dial:yamux:conn@1=stall"
+var (
+	pinnedDTLSOneDropPlan = explore.MustPlan(explore.Step{Site: "udp:10.1.0.2->10.1.0.1:4433", At: 1, Action: "drop"})
+	pinnedDTLSDelayPlan   = explore.MustPlan(explore.Step{Site: "udp:10.1.0.2->10.1.0.1:4433", At: 1, Action: "delay:15ms"})
+	pinnedDTLSDupPlan     = explore.MustPlan(explore.Step{Site: "udp:10.1.0.1:4433->10.1.0.2", At: 1, Action: "dup:5ms"})
+	pinnedDTLSTwoDropPlan = explore.MustPlan(
+		explore.Step{Site: "udp:10.1.0.2->10.1.0.1:4433", At: 1, Action: "drop"},
+		explore.Step{Site: "udp:10.1.0.1:4433->10.1.0.2", At: 1, Action: "drop"},
+	)
+	pinnedYamuxOneFaultDialPlan = explore.MustPlan(explore.Step{Site: "dial:yamux", At: 1, Action: "refused"})
+	pinnedYamuxWriteResetPlan   = explore.MustPlan(explore.Step{Site: "dial:yamux:conn", At: 1, Action: "reset"})
+	pinnedYamuxWriteStallPlan   = explore.MustPlan(explore.Step{Site: "dial:yamux:conn", At: 1, Action: "stall"})
+	pinnedYamuxTwoFaultPlan     = explore.MustPlan(
+		explore.Step{Site: "dial:yamux", At: 1, Action: "refused"},
+		explore.Step{Site: "dial:yamux:conn", At: 1, Action: "stall"},
+	)
 )
 
 func TestExploreDogfoodDTLSHandshake(t *testing.T) {
@@ -159,8 +165,8 @@ func TestExploreDogfoodDTLSHandshake(t *testing.T) {
 		if f.Kind != explore.FailureAssertion {
 			t.Fatalf("failure kind = %v, want %v", f.Kind, explore.FailureAssertion)
 		}
-		if f.Plan.Len() != 1 || f.Plan.String() != pinnedDTLSOneDropPlan {
-			t.Fatalf("minimal plan = %q (len=%d), want %q", f.Plan.String(), f.Plan.Len(), pinnedDTLSOneDropPlan)
+		if f.Plan.Len() != 1 || !f.Plan.Equal(pinnedDTLSOneDropPlan) {
+			t.Fatalf("minimal plan = %s (len=%d), want %s", f.Plan, f.Plan.Len(), pinnedDTLSOneDropPlan)
 		}
 	})
 
@@ -172,7 +178,7 @@ func TestExploreDogfoodDTLSHandshake(t *testing.T) {
 
 		for _, tc := range []struct {
 			name string
-			plan string
+			plan explore.Plan
 			goal string
 		}{
 			{name: "drop", plan: pinnedDTLSOneDropPlan, goal: "survived-packet-drop"},
@@ -390,8 +396,8 @@ func TestExploreDogfoodYamuxReconnect(t *testing.T) {
 		if f.Kind != explore.FailureAssertion {
 			t.Fatalf("failure kind = %v, want %v", f.Kind, explore.FailureAssertion)
 		}
-		if f.Plan.Len() != 1 || f.Plan.String() != pinnedYamuxOneFaultDialPlan {
-			t.Fatalf("minimal plan = %q (len=%d), want %q", f.Plan.String(), f.Plan.Len(), pinnedYamuxOneFaultDialPlan)
+		if f.Plan.Len() != 1 || !f.Plan.Equal(pinnedYamuxOneFaultDialPlan) {
+			t.Fatalf("minimal plan = %s (len=%d), want %s", f.Plan, f.Plan.Len(), pinnedYamuxOneFaultDialPlan)
 		}
 	})
 

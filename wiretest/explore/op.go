@@ -136,7 +136,7 @@ func (x *T) BeginOp(site string) *OpScope {
 // mutation.
 func (o *OpScope) FailBefore() bool {
 	o.x.bumpProgress()
-	frame := o.x.caller(true)
+	frame := o.x.caller()
 	iter := o.x.iter
 	target := stepTarget{site: o.site, at: o.at}
 
@@ -214,7 +214,7 @@ func (o *OpScope) FailBefore() bool {
 // committed.
 func (o *OpScope) FailAfter() bool {
 	o.x.bumpProgress()
-	frame := o.x.caller(true)
+	frame := o.x.caller()
 	iter := o.x.iter
 	target := stepTarget{site: o.site, at: o.at}
 

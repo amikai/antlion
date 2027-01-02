@@ -14,10 +14,13 @@ import (
 	"github.com/amikai/antlion/wiretest/explore"
 )
 
-const (
-	pinnedModbusDialFailPlan   = "dial:modbus@1=refused"
-	pinnedModbusReplyResetPlan = "modbus:reply@1=reset"
-	pinnedModbusTwoFaultPlan   = "modbus:reply@1=reset,dial:modbus:conn@2=reset"
+var (
+	pinnedModbusDialFailPlan   = explore.MustPlan(explore.Step{Site: "dial:modbus", At: 1, Action: "refused"})
+	pinnedModbusReplyResetPlan = explore.MustPlan(explore.Step{Site: "modbus:reply", At: 1, Action: "reset"})
+	pinnedModbusTwoFaultPlan   = explore.MustPlan(
+		explore.Step{Site: "modbus:reply", At: 1, Action: "reset"},
+		explore.Step{Site: "dial:modbus:conn", At: 2, Action: "reset"},
+	)
 )
 
 type acceptWrapListener struct {
@@ -125,8 +128,8 @@ func TestExploreDogfoodGridXModbusWriteRetry(t *testing.T) {
 		if f.Kind != explore.FailureAssertion {
 			t.Fatalf("failure kind = %v, want %v", f.Kind, explore.FailureAssertion)
 		}
-		if f.Plan.Len() != 1 || f.Plan.String() != pinnedModbusDialFailPlan {
-			t.Fatalf("minimal plan = %q (len=%d), want %q", f.Plan.String(), f.Plan.Len(), pinnedModbusDialFailPlan)
+		if f.Plan.Len() != 1 || !f.Plan.Equal(pinnedModbusDialFailPlan) {
+			t.Fatalf("minimal plan = %s (len=%d), want %s", f.Plan, f.Plan.Len(), pinnedModbusDialFailPlan)
 		}
 	})
 

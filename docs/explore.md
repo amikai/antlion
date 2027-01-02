@@ -34,7 +34,7 @@ func TestClientRetriesPacketLoss(t *testing.T) {
 
 Pick the testing layer that matches the bug class you want to catch:
 
-- **Use `explore`** for bounded, deterministic shortest-first fault search on packet drops, dial failures, TCP accept faults, stream transfer resets, and operation hooks (`Op`, `RunOp`, `BeginOp`). Every failure prints a single-line plan that replays in one iteration.
+- **Use `explore`** for bounded, deterministic shortest-first fault search on packet drops, dial failures, TCP accept faults, stream transfer resets, and operation hooks (`Op`, `RunOp`, `BeginOp`). Every failure prints copy-pasteable Go (`explore.MustPlan`) and CLI (`WIRETEST_EXPLORE_REPLAY` JSON) replay snippets.
 - **Use hand-written `wiretest` scripts** for topology scenarios that `explore` does not search yet (multi-node partitions, host crashes, link holds, or exact virtual-time sequences like [`TestK8sLeaderElection`](../test/examples/k8s_leaderelection_test.go)).
 - **Use `rapid`** for arbitrary stateful interleavings across concurrent actions and clock advances (like [`TestRapidFencedLeaseSafety`](../test/examples/rapid_fencing_test.go)).
 
@@ -58,7 +58,7 @@ Keep three lifecycle rules in mind:
 In [`TestExploreSNMPFailover`](../test/examples/explore_snmp_failover_test.go), a `gosnmp` client queries a primary agent and falls back to a backup agent. With `Retries: 0` on both, any single drop succeeds via the backup. `explore.Check` with `WithMaxFaults(2)` runs shortest-first and stops at the first 2-fault failure:
 
 ```text
-explore: TestExploreSNMPFailover/FindsMinimalTwoFaultCounterexample failed on run 3 [assertion] (plan: udp:10.0.0.10->10.0.1.1:16100@1=drop,udp:10.0.0.10->10.0.1.2:16100@1=drop)
+explore: TestExploreSNMPFailover/FindsMinimalTwoFaultCounterexample failed on run 3 [assertion] (plan: [{"site":"udp:10.0.0.10->10.0.1.1:16100","at":1,"action":"drop"},{"site":"udp:10.0.0.10->10.0.1.2:16100","at":1,"action":"drop"}])
   assertion failed at explore_snmp_failover_test.go:67: failover query failed (primaryRetries=0 backupRetries=0): request timeout (after 0 retries): max retries exceeded
   injected faults (2/2 fired):
     [1] t=+0s udp:10.0.0.10->10.0.1.1:16100@1=drop at marshal.go:277 (github.com/gosnmp/gosnmp.(*GoSNMP).sendOneRequest)
@@ -67,15 +67,15 @@ explore: TestExploreSNMPFailover/FindsMinimalTwoFaultCounterexample failed on ru
     1. t=+0s udp:10.0.0.10->10.0.1.1:16100@1 -> drop (marshal.go:277) [FAULT 1]
     2. t=+40ms udp:10.0.0.10->10.0.1.2:16100@1 -> drop (marshal.go:277) [FAULT 2]
   replay (CLI):
-    WIRETEST_EXPLORE_REPLAY='udp:10.0.0.10->10.0.1.1:16100@1=drop,udp:10.0.0.10->10.0.1.2:16100@1=drop' go test -v -run '^TestExploreSNMPFailover$/^FindsMinimalTwoFaultCounterexample$'
+    WIRETEST_EXPLORE_REPLAY='[{"site":"udp:10.0.0.10->10.0.1.1:16100","at":1,"action":"drop"},{"site":"udp:10.0.0.10->10.0.1.2:16100","at":1,"action":"drop"}]' go test -v -run '^TestExploreSNMPFailover$/^FindsMinimalTwoFaultCounterexample$'
   replay (Go):
-    explore.Replay(t, "udp:10.0.0.10->10.0.1.1:16100@1=drop,udp:10.0.0.10->10.0.1.2:16100@1=drop", fn)
+    explore.Replay(t, explore.MustPlan(explore.Step{Site: "udp:10.0.0.10->10.0.1.1:16100", At: 1, Action: "drop"}, explore.Step{Site: "udp:10.0.0.10->10.0.1.2:16100", At: 1, Action: "drop"}), fn)
 ```
 
 In [`TestExploreMQTTQoS2Reconnect`](../test/examples/explore_mqtt_qos2_test.go), a publisher talks to a real `comqtt` v2 broker (which includes the fix for [wind-c/comqtt#246](https://github.com/wind-c/comqtt/issues/246)). A publisher that stops retrying after a mid-handshake reset fails on run 4 with a 1-fault counterexample:
 
 ```text
-explore: TestExploreMQTTQoS2Reconnect/FindsMinimalOneFaultCounterexample failed on run 4 [assertion] (plan: dial:mqtt:conn@3=reset)
+explore: TestExploreMQTTQoS2Reconnect/FindsMinimalOneFaultCounterexample failed on run 4 [assertion] (plan: [{"site":"dial:mqtt:conn","at":3,"action":"reset"}])
   assertion failed at explore_mqtt_qos2_test.go:129: QoS 2 publish did not complete
   injected faults (1/1 fired):
     [1] t=+0s dial:mqtt:conn@3=reset at net.go:858 (net.(*Buffers).WriteTo)
@@ -88,13 +88,16 @@ explore: TestExploreMQTTQoS2Reconnect/FindsMinimalOneFaultCounterexample failed 
 
 ## Replaying a plan
 
-Set `WIRETEST_EXPLORE_REPLAY` to reproduce one plan from the command line, or pin it as a regression test with `explore.Replay`:
+Set `WIRETEST_EXPLORE_REPLAY` to a JSON array of `explore.Step` objects (`[]` for baseline) to reproduce one plan from the command line, or pin a struct `Plan` as a regression test with `explore.Replay`:
 
 ```go
-explore.Replay(t, "udp:10.0.0.10->10.0.1.1:16100@1=drop,udp:10.0.0.10->10.0.1.2:16100@1=drop", runScenario(0, 1))
+explore.Replay(t, explore.MustPlan(
+	explore.Step{Site: "udp:10.0.0.10->10.0.1.1:16100", At: 1, Action: "drop"},
+	explore.Step{Site: "udp:10.0.0.10->10.0.1.2:16100", At: 1, Action: "drop"},
+), runScenario(0, 1))
 ```
 
-`Replay` fails with `FailureReplay` if any scheduled step never fires during a passing run. In the SNMP example, setting `primaryRetries=1` recovers from the first drop on primary and never contacts backup, so `udp:10.0.0.10->10.0.1.2:16100@1=drop` goes unfired and `Replay` flags the mismatch instead of silently passing. Pinning `(0, 1)` keeps both steps live: primary drops and fails over, backup drops attempt 1 and succeeds on retry.
+`Replay` fails with `FailureReplay` if any scheduled step never fires during a passing run. In the SNMP example, setting `primaryRetries=1` recovers from the first drop on primary and never contacts backup, so the second step (`Site: "udp:10.0.0.10->10.0.1.2:16100", At: 1, Action: "drop"`) goes unfired and `Replay` flags the mismatch instead of silently passing. Pinning `(0, 1)` keeps both steps live: primary drops and fails over, backup drops attempt 1 and succeeds on retry.
 
 ## Preventing false greens with `Sometimes` and `Goal`
 

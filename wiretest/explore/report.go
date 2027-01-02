@@ -242,8 +242,25 @@ func formatFailure(b *strings.Builder, testName string, f Failure) {
 			fmt.Fprintf(b, "  replay (CLI):\n    %s=%s go test -v -run %s\n",
 				ReplayEnvVar, shellQuote(planStr), shellQuote(formatRunPattern(testName)))
 		}
-		fmt.Fprintf(b, "  replay (Go):\n    explore.Replay(t, %q, fn)\n", planStr)
+		fmt.Fprintf(b, "  replay (Go):\n    explore.Replay(t, %s, fn)\n", formatGoPlanExpr(f.Plan))
 	}
+}
+
+func formatGoPlanExpr(p Plan) string {
+	steps := p.Steps()
+	if len(steps) == 0 {
+		return "explore.Plan{}"
+	}
+	var b strings.Builder
+	b.WriteString("explore.MustPlan(")
+	for i, s := range steps {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		fmt.Fprintf(&b, "explore.Step{Site: %q, At: %d, Action: %q}", s.Site, s.At, s.Action)
+	}
+	b.WriteByte(')')
+	return b.String()
 }
 
 func shellQuote(s string) string {

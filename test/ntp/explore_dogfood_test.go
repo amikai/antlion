@@ -14,10 +14,13 @@ import (
 	"github.com/amikai/antlion/wiretest/explore"
 )
 
-const (
-	pinnedNTPTwoDropPlan     = "udp:10.0.0.10->10.0.1.1:12300@1=drop,udp:10.0.0.10->10.0.1.2:12300@1=drop"
-	pinnedNTPCorruptModePlan = "udp:10.0.1.1:12300->10.0.0.10@1=corrupt:0:0x07"
-	pinnedNTPDelayPlan       = "udp:10.0.1.1:12300->10.0.0.10@1=delay:60ms"
+var (
+	pinnedNTPTwoDropPlan = explore.MustPlan(
+		explore.Step{Site: "udp:10.0.0.10->10.0.1.1:12300", At: 1, Action: "drop"},
+		explore.Step{Site: "udp:10.0.0.10->10.0.1.2:12300", At: 1, Action: "drop"},
+	)
+	pinnedNTPCorruptModePlan = explore.MustPlan(explore.Step{Site: "udp:10.0.1.1:12300->10.0.0.10", At: 1, Action: "corrupt:0:0x07"})
+	pinnedNTPDelayPlan       = explore.MustPlan(explore.Step{Site: "udp:10.0.1.1:12300->10.0.0.10", At: 1, Action: "delay:60ms"})
 )
 
 func TestExploreDogfoodBeevikNTPFailover(t *testing.T) {
@@ -98,7 +101,7 @@ func TestExploreDogfoodBeevikNTPFailover(t *testing.T) {
 		f := expErr.Failures[0]
 		assert.Equal(t, explore.FailureAssertion, f.Kind)
 		assert.Equal(t, 2, f.Plan.Len())
-		assert.Equal(t, pinnedNTPTwoDropPlan, f.Plan.String())
+		assert.True(t, f.Plan.Equal(pinnedNTPTwoDropPlan), "got plan %s, want %s", f.Plan, pinnedNTPTwoDropPlan)
 	})
 
 	t.Run("ReplayRegression", func(t *testing.T) {

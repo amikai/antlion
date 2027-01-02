@@ -16,9 +16,13 @@ import (
 	"github.com/wind-c/comqtt/v2/mqtt/listeners"
 )
 
-const (
-	pinnedMQTTPublishResetPlan = "dial:mqtt:conn@3=reset"
-	pinnedMQTTPubrelResetPlan  = "dial:mqtt:conn@6=reset"
+var (
+	pinnedMQTTPublishResetPlan = explore.MustPlan(
+		explore.Step{Site: "dial:mqtt:conn", At: 3, Action: "reset"},
+	)
+	pinnedMQTTPubrelResetPlan = explore.MustPlan(
+		explore.Step{Site: "dial:mqtt:conn", At: 6, Action: "reset"},
+	)
 )
 
 type mqttQoS2Phase uint8
@@ -142,7 +146,7 @@ func TestExploreMQTTQoS2Reconnect(t *testing.T) {
 		f := expErr.Failures[0]
 		assert.Equal(t, explore.FailureAssertion, f.Kind)
 		assert.Equal(t, 1, f.Plan.Len(), "expected minimal 1-fault counterexample, got plan %s", f.Plan)
-		assert.Equal(t, pinnedMQTTPublishResetPlan, f.Plan.String())
+		assert.True(t, f.Plan.Equal(pinnedMQTTPublishResetPlan), "got plan %s, want %s", f.Plan, pinnedMQTTPublishResetPlan)
 		t.Logf("minimal counterexample:\n%s", expErr.Error())
 	})
 

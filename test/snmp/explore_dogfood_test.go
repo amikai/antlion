@@ -14,10 +14,16 @@ import (
 	"github.com/amikai/antlion/wiretest/explore"
 )
 
-const (
-	pinnedSNMPDogfoodTwoDropPlan = "udp:10.0.0.10->10.0.1.1:16100@1=drop,udp:10.0.0.10->10.0.1.2:16100@1=drop"
-	pinnedSNMPDogfoodDupPlan     = "udp:10.0.1.1:16100->10.0.0.10@1=dup:2ms"
-	pinnedSNMPDogfoodDropDupPlan = "udp:10.0.0.10->10.0.1.1:16100@1=drop,udp:10.0.1.1:16100->10.0.0.10@1=dup:2ms"
+var (
+	pinnedSNMPDogfoodTwoDropPlan = explore.MustPlan(
+		explore.Step{Site: "udp:10.0.0.10->10.0.1.1:16100", At: 1, Action: "drop"},
+		explore.Step{Site: "udp:10.0.0.10->10.0.1.2:16100", At: 1, Action: "drop"},
+	)
+	pinnedSNMPDogfoodDupPlan     = explore.MustPlan(explore.Step{Site: "udp:10.0.1.1:16100->10.0.0.10", At: 1, Action: "dup:2ms"})
+	pinnedSNMPDogfoodDropDupPlan = explore.MustPlan(
+		explore.Step{Site: "udp:10.0.0.10->10.0.1.1:16100", At: 1, Action: "drop"},
+		explore.Step{Site: "udp:10.0.1.1:16100->10.0.0.10", At: 1, Action: "dup:2ms"},
+	)
 )
 
 func TestExploreDogfoodGoSNMPFailover(t *testing.T) {
@@ -111,7 +117,7 @@ func TestExploreDogfoodGoSNMPFailover(t *testing.T) {
 		f := expErr.Failures[0]
 		assert.Equal(t, explore.FailureAssertion, f.Kind)
 		assert.Equal(t, 2, f.Plan.Len(), "expected minimal 2-fault counterexample, got plan %s", f.Plan)
-		assert.Equal(t, pinnedSNMPDogfoodTwoDropPlan, f.Plan.String())
+		assert.True(t, f.Plan.Equal(pinnedSNMPDogfoodTwoDropPlan), "got plan %s, want %s", f.Plan, pinnedSNMPDogfoodTwoDropPlan)
 	})
 
 	t.Run("ReplayRegression", func(t *testing.T) {

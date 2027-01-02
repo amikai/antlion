@@ -21,7 +21,7 @@ type ChoicePoint struct {
 type Chooser func(cp ChoicePoint) string
 
 // WithChooser executes a single iteration driven by c unless overridden by
-// [WithReplay], [WithReplayPlan], or [ReplayEnvVar]. It panics if c is nil or
+// [WithReplay] or [ReplayEnvVar]. It panics if c is nil or
 // combined with [WithStrategy].
 func WithChooser(c Chooser) Option {
 	if c == nil {

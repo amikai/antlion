@@ -248,14 +248,14 @@ func TestInfluxDBQueryLeaksResponseBodyAndGoroutine(t *testing.T) {
 
 	cases := []struct {
 		name     string
-		plan     string
+		plan     explore.Plan
 		mode     string
 		callKind string
 	}{
-		{"QueryWithParams_gzip_ok", "none", "gzip-ok", "QueryWithParams"},
-		{"QueryWithParams_gzip_corrupt", "srv:mode@1=gzip-corrupt", "gzip-ok", "QueryWithParams"},
-		{"QueryRawWithParams_gzip_ok", "none", "gzip-ok", "QueryRawWithParams"},
-		{"QueryRawWithParams_plain_ok", "srv:mode@1=plain-ok", "gzip-ok", "QueryRawWithParams"},
+		{"QueryWithParams_gzip_ok", explore.Plan{}, "gzip-ok", "QueryWithParams"},
+		{"QueryWithParams_gzip_corrupt", explore.MustPlan(explore.Step{Site: "srv:mode", At: 1, Action: "gzip-corrupt"}), "gzip-ok", "QueryWithParams"},
+		{"QueryRawWithParams_gzip_ok", explore.Plan{}, "gzip-ok", "QueryRawWithParams"},
+		{"QueryRawWithParams_plain_ok", explore.MustPlan(explore.Step{Site: "srv:mode", At: 1, Action: "plain-ok"}), "gzip-ok", "QueryRawWithParams"},
 	}
 
 	for _, tc := range cases {
@@ -443,12 +443,12 @@ func TestInfluxDBWriteRetryQueuePoisonedBy4xx(t *testing.T) {
 
 	cases := []struct {
 		name string
-		plan string
+		plan explore.Plan
 	}{
-		{"503_then_400", "srv:b0@1=503,srv:b0@2=400"},
-		{"503_then_401", "srv:b0@1=503,srv:b0@2=401"},
-		{"503_then_422", "srv:b0@1=503,srv:b0@2=422"},
-		{"refused_then_400", "dial:srv@1=refused,srv:b0@1=400"},
+		{"503_then_400", explore.MustPlan(explore.Step{Site: "srv:b0", At: 1, Action: "503"}, explore.Step{Site: "srv:b0", At: 2, Action: "400"})},
+		{"503_then_401", explore.MustPlan(explore.Step{Site: "srv:b0", At: 1, Action: "503"}, explore.Step{Site: "srv:b0", At: 2, Action: "401"})},
+		{"503_then_422", explore.MustPlan(explore.Step{Site: "srv:b0", At: 1, Action: "503"}, explore.Step{Site: "srv:b0", At: 2, Action: "422"})},
+		{"refused_then_400", explore.MustPlan(explore.Step{Site: "dial:srv", At: 1, Action: "refused"}, explore.Step{Site: "srv:b0", At: 1, Action: "400"})},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

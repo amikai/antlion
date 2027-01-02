@@ -88,7 +88,7 @@ func TestPahoV5StaleClientStealsReceiveMaxLivelock(t *testing.T) {
 		t.Logf("SPEEDUP [TestPahoV5StaleClientStealsReceiveMaxLivelock]: virtual=%v wall=%v speedup=%.1fx", vElapsed, wall, float64(vElapsed)/float64(wall))
 	}()
 
-	explore.Replay(t, "queue:read-drop@1=drop", func(x *explore.T) {
+	explore.Replay(t, explore.MustPlan(explore.Step{Site: "queue:read-drop", At: 1, Action: "drop"}), func(x *explore.T) {
 		vStart := time.Now()
 		defer func() { vElapsed = time.Since(vStart) }()
 
@@ -229,7 +229,7 @@ func TestPahoV5AutoRPCUnbufferedDropsReplyAndLeaks(t *testing.T) {
 		t.Logf("SPEEDUP [TestPahoV5AutoRPCUnbufferedDropsReplyAndLeaks]: virtual=%v wall=%v speedup=%.1fx", vElapsed, wall, float64(vElapsed)/float64(wall))
 	}()
 
-	explore.Replay(t, "rpc:reply-order@1=fail-before", func(x *explore.T) {
+	explore.Replay(t, explore.MustPlan(explore.Step{Site: "rpc:reply-order", At: 1, Action: "fail-before"}), func(x *explore.T) {
 		vStart := time.Now()
 		defer func() { vElapsed = time.Since(vStart) }()
 

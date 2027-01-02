@@ -339,7 +339,7 @@ func TestUhahaLevelDBRestartLosesTermVote(t *testing.T) {
 		t.Skip("upstream bug in tidwall/uhaha v0.14.4 (https://github.com/tidwall/uhaha/issues/21): default LevelDB restart drops stable.json, wiping CurrentTerm/LastVoteTerm/LastVoteCand and allowing a conflicting second RequestVote in the same Raft term")
 	}
 
-	explore.Replay(t, "node:restart@1=restart-isolated", func(x *explore.T) {
+	explore.Replay(t, explore.MustPlan(explore.Step{Site: "node:restart", At: 1, Action: "restart-isolated"}), func(x *explore.T) {
 		dir := t.TempDir()
 		vnet := wiretest.NewNet(1)
 		x.Cleanup(func() { _ = vnet.Close() })
@@ -516,7 +516,7 @@ func TestUhahaRestoreDataRace(t *testing.T) {
 		t.Skip("upstream bug in tidwall/uhaha v0.14.4 (https://github.com/tidwall/uhaha/issues/22): (*machine).Restore mutates m.start/m.ts/m.seed/m.data without m.mu.Lock(), causing a data race during InstallSnapshot")
 	}
 
-	explore.Replay(t, "snapshot:install@1=concurrent-reads", func(x *explore.T) {
+	explore.Replay(t, explore.MustPlan(explore.Step{Site: "snapshot:install", At: 1, Action: "concurrent-reads"}), func(x *explore.T) {
 		dir := t.TempDir()
 		vnet := wiretest.NewNet(1)
 		x.Cleanup(func() { _ = vnet.Close() })

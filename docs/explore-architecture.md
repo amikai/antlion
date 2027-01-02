@@ -149,7 +149,7 @@ If a scenario calls `recover()` internally (as `gosnmp` does on send paths) or i
 
 ## Core runtime invariants
 
-1. **Mode precedence**: `WithReplay` / `WithReplayPlan` > `WIRETEST_EXPLORE_REPLAY` > `WithChooser` / `WithStrategy` > default `NewBFSStrategy`. Passing both `WithChooser` and `WithStrategy` panics immediately.
+1. **Mode precedence**: `WithReplay` > `WIRETEST_EXPLORE_REPLAY` (JSON `[]Step`) > `WithChooser` / `WithStrategy` > default `NewBFSStrategy`. Passing both `WithChooser` and `WithStrategy` panics immediately.
 2. **Strict lock ordering**: `iterState.chooserMu` (allocated inside `runBody` as a bubble-local `lock.ChanMutex` so waiters stay durably blocked in `testing/synctest`) is always acquired outside `iterState.mu`. `watchdog`, `Log`, `Fatal`, and `Cleanup` acquire only `iterState.mu`, so a slow or stalled `Chooser` never blocks stall diagnostics.
 3. **Boundary enforcement**: `decideChooser` short-circuits to pass without invoking `Chooser` when `maxFaults == 0`, `len(fired)+pendingFaults >= maxFaults`, or `maxPerSite > 0 && at > maxPerSite`. Returning a non-empty action outside `cp.Actions` stores the message in `iterState.contractPanic` before panicking, so `Check` always re-panics even if an intermediate child goroutine runs `recover()`.
 4. **Unique `(Site, At)` replay fidelity**:

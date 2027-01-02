@@ -100,7 +100,7 @@ func TestValkeyStandaloneDoMultiRedirectDoubleIncr(t *testing.T) {
 
 	const hello3 = "%3\r\n$6\r\nserver\r\n$6\r\nvalkey\r\n$7\r\nversion\r\n$5\r\n8.0.0\r\n$5\r\nproto\r\n:3\r\n"
 
-	explore.Replay(t, "standalone:redir:s1@1=fail-before", func(x *explore.T) {
+	explore.Replay(t, explore.MustPlan(explore.Step{Site: "standalone:redir:s1", At: 1, Action: "fail-before"}), func(x *explore.T) {
 		vnet := wiretest.NewNet(1)
 		x.Cleanup(func() { _ = vnet.Close() })
 
@@ -186,7 +186,7 @@ func TestValkeyClusterInitLeakOnFailedNewClient(t *testing.T) {
 
 	const hello3 = "%3\r\n$6\r\nserver\r\n$6\r\nvalkey\r\n$7\r\nversion\r\n$5\r\n7.2.0\r\n$5\r\nproto\r\n:3\r\n"
 
-	explore.Replay(t, "cluster:init:B:slow@1=fail-before", func(x *explore.T) {
+	explore.Replay(t, explore.MustPlan(explore.Step{Site: "cluster:init:B:slow", At: 1, Action: "fail-before"}), func(x *explore.T) {
 		vnet := wiretest.NewNet(1)
 		x.Cleanup(func() { _ = vnet.Close() })
 

@@ -1,21 +1,22 @@
 package explore_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/amikai/antlion/wiretest/explore"
 )
 
-func TestPlanRoundTripAndEscaping(t *testing.T) {
+func TestPlanJSONRoundTrip(t *testing.T) {
 	var zero explore.Plan
-	if !zero.IsBaseline() || zero.Len() != 0 || zero.String() != "none" {
-		t.Fatalf("zero plan = (baseline=%v, len=%d, str=%q), want (true, 0, \"none\")",
+	if !zero.IsBaseline() || zero.Len() != 0 || zero.String() != "[]" {
+		t.Fatalf("zero plan = (baseline=%v, len=%d, str=%q), want (true, 0, \"[]\")",
 			zero.IsBaseline(), zero.Len(), zero.String())
 	}
-	parsedZero, err := explore.ParsePlan("none")
-	if err != nil || !parsedZero.IsBaseline() {
-		t.Fatalf("ParsePlan(\"none\") = (%v, %v), want baseline", parsedZero, err)
+	var parsedZero explore.Plan
+	if err := json.Unmarshal([]byte("[]"), &parsedZero); err != nil || !parsedZero.IsBaseline() {
+		t.Fatalf("json.Unmarshal(\"[]\") = (%v, %v), want baseline", parsedZero, err)
 	}
 
 	cases := []struct {
@@ -24,19 +25,19 @@ func TestPlanRoundTripAndEscaping(t *testing.T) {
 		want  string
 	}{
 		{
-			name: "ipv4_ipv6_and_protocol_tags_stay_unescaped",
+			name: "ipv4_ipv6_and_protocol_tags_preserve_arrows",
 			steps: []explore.Step{
 				{Site: "udp:10.0.0.10->10.0.0.53:53", At: 1, Action: "truncate:12"},
 				{Site: "tcp:[2001:db8::1]->[2001:db8::2]:830", At: 2, Action: "drop-out:reset"},
 			},
-			want: "udp:10.0.0.10->10.0.0.53:53@1=truncate:12,tcp:[2001:db8::1]->[2001:db8::2]:830@2=drop-out:reset",
+			want: `[{"site":"udp:10.0.0.10->10.0.0.53:53","at":1,"action":"truncate:12"},{"site":"tcp:[2001:db8::1]->[2001:db8::2]:830","at":2,"action":"drop-out:reset"}]`,
 		},
 		{
-			name: "reserved_delimiters_and_whitespace_percent_encoded",
+			name: "special_characters_use_standard_json_escaping",
 			steps: []explore.Step{
-				{Site: "site@with=delims,and space%pct", At: 3, Action: "act=1,2@3%4\tend"},
+				{Site: "site@with=delims,and space#pct", At: 3, Action: "act=1,2@3\tend"},
 			},
-			want: "site%40with%3Ddelims%2Cand%20space%25pct@3=act%3D1%2C2%403%254%09end",
+			want: `[{"site":"site@with=delims,and space#pct","at":3,"action":"act=1,2@3\tend"}]`,
 		},
 	}
 
@@ -49,54 +50,47 @@ func TestPlanRoundTripAndEscaping(t *testing.T) {
 			if got := plan.String(); got != tc.want {
 				t.Fatalf("Plan.String() = %q, want %q", got, tc.want)
 			}
-			roundTrip, err := explore.ParsePlan(plan.String())
+			data, err := json.Marshal(plan)
 			if err != nil {
-				t.Fatalf("ParsePlan(%q): %v", plan.String(), err)
+				t.Fatalf("json.Marshal: %v", err)
 			}
-			gotSteps := roundTrip.Steps()
-			if len(gotSteps) != len(tc.steps) {
-				t.Fatalf("len(Steps) = %d, want %d", len(gotSteps), len(tc.steps))
+			var roundTrip explore.Plan
+			if err := json.Unmarshal(data, &roundTrip); err != nil {
+				t.Fatalf("json.Unmarshal(%q): %v", string(data), err)
 			}
-			for i := range tc.steps {
-				if gotSteps[i] != tc.steps[i] {
-					t.Fatalf("Step[%d] = %+v, want %+v", i, gotSteps[i], tc.steps[i])
-				}
+			if !roundTrip.Equal(plan) {
+				t.Fatalf("roundTrip = %+v, want %+v", roundTrip.Steps(), plan.Steps())
+			}
+			var fromString explore.Plan
+			if err := json.Unmarshal([]byte(plan.String()), &fromString); err != nil {
+				t.Fatalf("json.Unmarshal(Plan.String()): %v", err)
+			}
+			if !fromString.Equal(plan) {
+				t.Fatalf("fromString = %+v, want %+v", fromString.Steps(), plan.Steps())
 			}
 		})
 	}
-
-	lowerHex, err := explore.ParsePlan("op%20name@1=fail%2dbefore")
-	if err != nil {
-		t.Fatalf("ParsePlan lowercase hex: %v", err)
-	}
-	if got := lowerHex.Steps()[0]; got.Site != "op name" || got.Action != "fail-before" {
-		t.Fatalf("lowercase hex parsed = %+v", got)
-	}
 }
 
-func TestParsePlanAndNewPlanRejectInvalidInputs(t *testing.T) {
-	badStrings := []string{
-		"",
-		"   ",
-		"op:write=fail-before",
-		"op:write@0=fail-before",
-		"op:write@-1=fail-before",
-		"op:write@abc=fail-before",
-		"op:write@1=",
-		"@1=fail-before",
-		"op:write@1=fail-before,",
-		",op:write@1=fail-before",
-		"op:write@1=fail-before,op:write@1=fail-after",
-		"op:write@1@2=fail-before",
-		"op:write@1=a=b",
-		"op:write@1=bad@act",
-		"op:write@1=bad act",
-		"op:write@1=bad%2",
-		"op:write@1=bad%ZZ",
+func TestPlanRejectsInvalidInputs(t *testing.T) {
+	badJSON := []string{
+		``,
+		`   `,
+		`null`,
+		`{}`,
+		`"none"`,
+		`[] trailing`,
+		`[{"site":"","at":1,"action":"drop"}]`,
+		`[{"site":"op:write","at":0,"action":"fail-before"}]`,
+		`[{"site":"op:write","at":-1,"action":"fail-before"}]`,
+		`[{"site":"op:write","at":1,"action":""}]`,
+		`[{"site":"op:write","at":1,"action":"drop","extra":true}]`,
+		`[{"site":"op:write","at":1,"action":"fail-before"},{"site":"op:write","at":1,"action":"fail-after"}]`,
 	}
-	for _, raw := range badStrings {
-		if p, err := explore.ParsePlan(raw); err == nil {
-			t.Errorf("ParsePlan(%q) = %v, want error", raw, p)
+	for _, raw := range badJSON {
+		var p explore.Plan
+		if err := json.Unmarshal([]byte(raw), &p); err == nil {
+			t.Errorf("json.Unmarshal(%q) = %v, want error", raw, p)
 		}
 	}
 
@@ -114,29 +108,5 @@ func TestParsePlanAndNewPlanRejectInvalidInputs(t *testing.T) {
 		explore.Step{Site: "s", At: 1, Action: "b"},
 	); err == nil || !strings.Contains(err.Error(), "duplicate") {
 		t.Errorf("NewPlan duplicate target err = %v, want duplicate error", err)
-	}
-}
-
-func TestPlanEscapesAndRejectsRawHashCommentByte(t *testing.T) {
-	plan := explore.MustPlan(explore.Step{Site: "rpc#frag", At: 1, Action: "err#1"})
-	const want = "rpc%23frag@1=err%231"
-	if got := plan.String(); got != want {
-		t.Fatalf("Plan.String() = %q, want %q", got, want)
-	}
-	parsed, err := explore.ParsePlan(want)
-	if err != nil {
-		t.Fatalf("ParsePlan(%q): %v", want, err)
-	}
-	if got := parsed.Steps()[0]; got.Site != "rpc#frag" || got.Action != "err#1" {
-		t.Fatalf("round-trip step = %+v, want Site=\"rpc#frag\" Action=\"err#1\"", got)
-	}
-
-	for _, raw := range []string{
-		"rpc#frag@1=fault",
-		"rpc@1=fault#trailing",
-	} {
-		if p, err := explore.ParsePlan(raw); err == nil {
-			t.Fatalf("ParsePlan(%q) = %v, want error rejecting raw '#'", raw, p)
-		}
 	}
 }

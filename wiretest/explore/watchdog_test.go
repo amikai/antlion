@@ -57,8 +57,9 @@ func TestWatchdogDetectsUnbubbledChanAndSyncMutexStallsCleanly(t *testing.T) {
 			t.Fatalf("err = %v, want FailureStall", err)
 		}
 		f := expErr.Failures[0]
-		if f.Plan.String() != "op:step@1=fault" {
-			t.Fatalf("stalled Plan = %q, want op:step@1=fault", f.Plan.String())
+		wantPlan := explore.MustPlan(explore.Step{Site: "op:step", At: 1, Action: "fault"})
+		if !f.Plan.Equal(wantPlan) {
+			t.Fatalf("stalled Plan = %s, want %s", f.Plan, wantPlan)
 		}
 		nonDurableIdx := strings.Index(f.Stack, "stalled non-durable bubble goroutines (clock blockers):")
 		durableIdx := strings.Index(f.Stack, "durably blocked bubble goroutines:")
@@ -186,8 +187,9 @@ func TestWatchdogRecordsStallBeforeHooksAndBoundsStuckCallbacks(t *testing.T) {
 		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 || expErr.Failures[0].Kind != explore.FailureStall {
 			t.Fatalf("err = %v, want FailureStall when OnStall sleeps after unblocking", err)
 		}
-		if got := expErr.Failures[0].Plan.String(); got != "op:slow-hook@1=fault" {
-			t.Fatalf("stalled Plan = %q, want op:slow-hook@1=fault", got)
+		wantPlan := explore.MustPlan(explore.Step{Site: "op:slow-hook", At: 1, Action: "fault"})
+		if got := expErr.Failures[0].Plan; !got.Equal(wantPlan) {
+			t.Fatalf("stalled Plan = %s, want %s", got, wantPlan)
 		}
 	})
 
@@ -285,10 +287,11 @@ func TestWatchdogUnrecoverableStallAndNativeDeadlockSubprocess(t *testing.T) {
 			t.Fatalf("subprocess took %s; want fast abort < 2s:\n%s", elapsed, out)
 		}
 		text := string(out)
+		wantPlan := explore.MustPlan(explore.Step{Site: "wedge", At: 1, Action: "fault"}).String()
 		for _, want := range []string{
-			"[stall] (plan: wedge@1=fault)",
+			"[stall] (plan: " + wantPlan + ")",
 			"stalled non-durable bubble goroutines (clock blockers):",
-			"WIRETEST_EXPLORE_REPLAY='wedge@1=fault'",
+			"WIRETEST_EXPLORE_REPLAY='" + wantPlan + "'",
 		} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("subprocess output missing %q:\n%s", want, text)
@@ -307,10 +310,11 @@ func TestWatchdogUnrecoverableStallAndNativeDeadlockSubprocess(t *testing.T) {
 			t.Fatalf("subprocess exited 0; want non-zero deadlock failure:\n%s", out)
 		}
 		text := string(out)
+		wantPlan := explore.MustPlan(explore.Step{Site: "deadlock-trigger", At: 1, Action: "fault"}).String()
 		for _, want := range []string{
-			"[deadlock] (plan: deadlock-trigger@1=fault)",
+			"[deadlock] (plan: " + wantPlan + ")",
 			"deadlock: all goroutines in bubble are blocked",
-			"WIRETEST_EXPLORE_REPLAY='deadlock-trigger@1=fault'",
+			"WIRETEST_EXPLORE_REPLAY='" + wantPlan + "'",
 		} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("subprocess output missing %q:\n%s", want, text)

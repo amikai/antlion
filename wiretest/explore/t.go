@@ -15,8 +15,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/amikai/antlion/wiretest"
 )
 
 var initialWD, _ = os.Getwd()
@@ -129,7 +127,7 @@ func (x *T) Sometimes(name string, cond bool) {
 		panic("explore: empty Sometimes name")
 	}
 	x.bumpProgress()
-	frame := x.caller(false)
+	frame := x.caller()
 	x.sometimes.recordEval(name, frame.File, frame.Line)
 	if cond {
 		x.iter.stageSometimesHit(name)
@@ -146,7 +144,7 @@ func (x *T) Goal(name string) *Goal {
 		panic("explore: empty Goal name")
 	}
 	x.bumpProgress()
-	frame := x.caller(false)
+	frame := x.caller()
 	x.sometimes.register(name, frame.File, frame.Line)
 	return &Goal{
 		x:    x,
@@ -168,7 +166,13 @@ func (x *T) Fault(site string) bool {
 // is empty or invalid.
 func (x *T) Point(site string, actions ...string) string {
 	x.Helper()
-	act, _ := x.evalPointMaybeDeferred(site, actions, nil)
+	act, _ := x.evalPoint(site, "", actions, nil)
+	return act
+}
+
+func (x *T) point(site, skipPkg string, actions ...string) string {
+	x.Helper()
+	act, _ := x.evalPoint(site, skipPkg, actions, nil)
 	return act
 }
 
@@ -177,12 +181,21 @@ func (x *T) evalPointMaybeDeferred(
 	actions []string,
 	shouldDefer func(action string) bool,
 ) (string, func(applied bool)) {
+	return x.evalPoint(site, "", actions, shouldDefer)
+}
+
+func (x *T) evalPoint(
+	site string,
+	skipPkg string,
+	actions []string,
+	shouldDefer func(action string) bool,
+) (string, func(applied bool)) {
 	if site == "" {
 		panic("explore: empty fault site")
 	}
 	validated := validateCandidateActions(actions)
 	x.bumpProgress()
-	frame := x.caller(true)
+	frame := x.callerSkipping(skipPkg)
 
 	if x.iter.chooser != nil {
 		return x.evalPointChooser(site, validated, frame, shouldDefer)
@@ -350,7 +363,7 @@ func (x *T) Helper() {
 // Log formats args like [fmt.Sprintln] into the iteration's buffered log.
 func (x *T) Log(args ...any) {
 	x.bumpProgress()
-	frame := x.caller(false)
+	frame := x.caller()
 	msg := strings.TrimSuffix(fmt.Sprintln(args...), "\n")
 	x.appendLog(frame, msg)
 }
@@ -358,7 +371,7 @@ func (x *T) Log(args ...any) {
 // Logf formats args like [fmt.Sprintf] into the iteration's buffered log.
 func (x *T) Logf(format string, args ...any) {
 	x.bumpProgress()
-	frame := x.caller(false)
+	frame := x.caller()
 	msg := strings.TrimSuffix(fmt.Sprintf(format, args...), "\n")
 	x.appendLog(frame, msg)
 }
@@ -366,7 +379,7 @@ func (x *T) Logf(format string, args ...any) {
 // Attr records a key-value attribute in the iteration's buffered log.
 func (x *T) Attr(key, value string) {
 	x.bumpProgress()
-	frame := x.caller(false)
+	frame := x.caller()
 	x.appendLog(frame, fmt.Sprintf("attr %s=%s", key, value))
 }
 
@@ -405,7 +418,7 @@ func (x *T) Output() io.Writer {
 // Error records a non-fatal assertion failure on the current iteration.
 func (x *T) Error(args ...any) {
 	x.bumpProgress()
-	frame := x.caller(false)
+	frame := x.caller()
 	msg := strings.TrimSuffix(fmt.Sprintln(args...), "\n")
 	x.iter.recordFailure(FailureAssertion, msg, frame.File, frame.Line, "")
 }
@@ -413,7 +426,7 @@ func (x *T) Error(args ...any) {
 // Errorf records a formatted non-fatal assertion failure on the current iteration.
 func (x *T) Errorf(format string, args ...any) {
 	x.bumpProgress()
-	frame := x.caller(false)
+	frame := x.caller()
 	msg := strings.TrimSuffix(fmt.Sprintf(format, args...), "\n")
 	x.iter.recordFailure(FailureAssertion, msg, frame.File, frame.Line, "")
 }
@@ -421,7 +434,7 @@ func (x *T) Errorf(format string, args ...any) {
 // Fail marks the current iteration as failed without stopping execution.
 func (x *T) Fail() {
 	x.bumpProgress()
-	frame := x.caller(false)
+	frame := x.caller()
 	x.iter.ensureFailureRecorded(frame.File, frame.Line)
 }
 
@@ -434,7 +447,7 @@ func (x *T) Failed() bool {
 // goroutine in the current iteration.
 func (x *T) Fatal(args ...any) {
 	x.bumpProgress()
-	frame := x.caller(false)
+	frame := x.caller()
 	msg := strings.TrimSuffix(fmt.Sprintln(args...), "\n")
 	x.iter.recordFailure(FailureAssertion, msg, frame.File, frame.Line, "")
 	runtime.Goexit()
@@ -444,7 +457,7 @@ func (x *T) Fatal(args ...any) {
 // calling goroutine in the current iteration.
 func (x *T) Fatalf(format string, args ...any) {
 	x.bumpProgress()
-	frame := x.caller(false)
+	frame := x.caller()
 	msg := strings.TrimSuffix(fmt.Sprintf(format, args...), "\n")
 	x.iter.recordFailure(FailureAssertion, msg, frame.File, frame.Line, "")
 	runtime.Goexit()
@@ -454,7 +467,7 @@ func (x *T) Fatalf(format string, args ...any) {
 // calling goroutine in the current iteration.
 func (x *T) FailNow() {
 	x.bumpProgress()
-	frame := x.caller(false)
+	frame := x.caller()
 	x.iter.ensureFailureRecorded(frame.File, frame.Line)
 	runtime.Goexit()
 }
@@ -463,7 +476,7 @@ func (x *T) FailNow() {
 func (x *T) Skip(args ...any) {
 	x.bumpProgress()
 	if len(args) > 0 {
-		frame := x.caller(false)
+		frame := x.caller()
 		msg := strings.TrimSuffix(fmt.Sprintln(args...), "\n")
 		x.appendLog(frame, msg)
 		x.iter.mu.Lock()
@@ -476,7 +489,7 @@ func (x *T) Skip(args ...any) {
 // Skipf logs a formatted message and skips the current iteration via [T.SkipNow].
 func (x *T) Skipf(format string, args ...any) {
 	x.bumpProgress()
-	frame := x.caller(false)
+	frame := x.caller()
 	msg := strings.TrimSuffix(fmt.Sprintf(format, args...), "\n")
 	x.appendLog(frame, msg)
 	x.iter.mu.Lock()
@@ -502,7 +515,7 @@ func (x *T) Skipped() bool {
 // after the iteration completes.
 func (x *T) TempDir() string {
 	x.bumpProgress()
-	frame := x.caller(false)
+	frame := x.caller()
 
 	x.hostGuard.mu.Lock()
 	defer x.hostGuard.mu.Unlock()
@@ -637,7 +650,7 @@ func (g *hostStateGuard) ensureArtifactDir(iter *iterState, checkRetired bool) (
 // directory.
 func (x *T) ArtifactDir() string {
 	x.bumpProgress()
-	frame := x.caller(false)
+	frame := x.caller()
 
 	dir, _, retired, err := x.hostGuard.ensureArtifactDir(x.iter, true)
 	if retired {
@@ -741,7 +754,11 @@ func (x *T) Chdir(dir string) {
 	x.iter.mu.Unlock()
 }
 
-func (x *T) caller(forFaultPoint bool) runtime.Frame {
+func (x *T) caller() runtime.Frame {
+	return x.callerSkipping("")
+}
+
+func (x *T) callerSkipping(skipPkg string) runtime.Frame {
 	x.iter.mu.Lock()
 	if x.iter.helperNames == nil && len(x.iter.helperPCs) > 0 {
 		names := make(map[string]struct{}, len(x.iter.helperPCs))
@@ -755,7 +772,7 @@ func (x *T) caller(forFaultPoint bool) runtime.Frame {
 	helpers := maps.Clone(x.iter.helperNames)
 	x.iter.mu.Unlock()
 
-	return externalCallerFrame(helpers, forFaultPoint)
+	return externalCallerFrame(helpers, skipPkg)
 }
 
 func pcToFuncName(pc uintptr) string {
@@ -782,15 +799,12 @@ func stripRangeSuffix(fn string) string {
 }
 
 var (
-	explorePkgPath       = reflect.TypeFor[T]().PkgPath()
-	explorePkgPrefix     = explorePkgPath + "."
-	wiretestPkgPath      = reflect.TypeFor[wiretest.Net]().PkgPath()
-	wiretestPkgPrefix    = wiretestPkgPath + "."
-	wiretestSubPkgPrefix = wiretestPkgPath + "/"
-	scenarioEntryFunc    = explorePkgPrefix + "runScenario"
+	explorePkgPath    = reflect.TypeFor[T]().PkgPath()
+	explorePkgPrefix  = explorePkgPath + "."
+	scenarioEntryFunc = explorePkgPrefix + "runScenario"
 )
 
-func externalCallerFrame(helpers map[string]struct{}, forFaultPoint bool) runtime.Frame {
+func externalCallerFrame(helpers map[string]struct{}, skipPkg string) runtime.Frame {
 	var pcs [64]uintptr
 	n := runtime.Callers(2, pcs[:])
 	if n == 0 {
@@ -809,7 +823,7 @@ func externalCallerFrame(helpers map[string]struct{}, forFaultPoint bool) runtim
 			return firstExternal
 		}
 
-		if isInternalFrame(frame, fn, forFaultPoint) {
+		if isInternalFrame(frame, fn, skipPkg) {
 			if !more {
 				break
 			}
@@ -834,7 +848,7 @@ func externalCallerFrame(helpers map[string]struct{}, forFaultPoint bool) runtim
 	return firstExternal
 }
 
-func isInternalFrame(frame runtime.Frame, fn string, forFaultPoint bool) bool {
+func isInternalFrame(frame runtime.Frame, fn, skipPkg string) bool {
 	if strings.HasPrefix(fn, "runtime.") || strings.HasPrefix(fn, "testing.") {
 		return true
 	}
@@ -842,7 +856,8 @@ func isInternalFrame(frame runtime.Frame, fn string, forFaultPoint bool) bool {
 	if strings.HasPrefix(fn, explorePkgPrefix) && !isTestFile {
 		return true
 	}
-	if forFaultPoint && !isTestFile && (strings.HasPrefix(fn, wiretestPkgPrefix) || strings.HasPrefix(fn, wiretestSubPkgPrefix)) {
+	if skipPkg != "" && !isTestFile &&
+		(strings.HasPrefix(fn, skipPkg+".") || strings.HasPrefix(fn, skipPkg+"/")) {
 		return true
 	}
 	return false

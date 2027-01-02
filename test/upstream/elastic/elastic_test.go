@@ -98,7 +98,7 @@ func clusterNodesJSON(includeN3 bool) []byte {
 func TestElasticPoolZombieResurrectionAndDuplicates(t *testing.T) {
 	skipElasticBug(t, "https://github.com/elastic/elastic-transport-go/issues/116", "statusConnectionPool.Update/OnFailure leaves scheduleResurrect timer running, resurrecting removed nodes and creating duplicate live URLs after 60s")
 
-	const plan = "dial:10.0.1.3:9200@1=refused"
+	plan := explore.MustPlan(explore.Step{Site: "dial:10.0.1.3:9200", At: 1, Action: "refused"})
 
 	t.Run("RemovedWhileDead", func(t *testing.T) {
 		wallStart := time.Now()
@@ -291,7 +291,7 @@ func TestElasticPoolZombieResurrectionAndDuplicates(t *testing.T) {
 func TestElasticPoolDuplicateResurrectBypassesBackoff(t *testing.T) {
 	skipElasticBug(t, "https://github.com/elastic/elastic-transport-go/issues/116", "Next() force-revival leaves prior 60s scheduleResurrect timer active, bypassing 120s backoff and leaking timer goroutines")
 
-	const plan = "dial:10.0.1.1:9200@1=refused,dial:10.0.1.2:9200@1=refused"
+	plan := explore.MustPlan(explore.Step{Site: "dial:10.0.1.1:9200", At: 1, Action: "refused"}, explore.Step{Site: "dial:10.0.1.2:9200", At: 1, Action: "refused"})
 	wallStart := time.Now()
 	var virt time.Duration
 	defer func() {
@@ -364,7 +364,7 @@ func TestElasticPoolDuplicateResurrectBypassesBackoff(t *testing.T) {
 func TestElasticPoolCloseOnFailureWaitGroupRace(t *testing.T) {
 	skipElasticBug(t, "https://github.com/elastic/elastic-transport-go/issues/117", "statusConnectionPool.Close() races with OnFailure()/scheduleResurrect() on resurrectWaitGroup (DATA RACE / WaitGroup reuse panic)")
 
-	const plan = "dial:10.0.1.2:9200@1=refused"
+	plan := explore.MustPlan(explore.Step{Site: "dial:10.0.1.2:9200", At: 1, Action: "refused"})
 	wallStart := time.Now()
 	var virt time.Duration
 	defer func() {

@@ -43,7 +43,7 @@ func TestPahoMQTTDisconnectDeadlocksQueuedQoSTokens(t *testing.T) {
 			t.Logf("SPEEDUP [TestPahoMQTTDisconnectDeadlocksQueuedQoSTokens/ConnectRetry]: virtual=%v wall=%v speedup=%.1fx", vElapsed, wall, float64(vElapsed)/float64(wall))
 		}()
 
-		explore.Replay(t, "dial:broker@1=refused", func(x *explore.T) {
+		explore.Replay(t, explore.MustPlan(explore.Step{Site: "dial:broker", At: 1, Action: "refused"}), func(x *explore.T) {
 			vStart := time.Now()
 			defer func() { vElapsed = time.Since(vStart) }()
 
@@ -103,7 +103,7 @@ func TestPahoMQTTDisconnectDeadlocksQueuedQoSTokens(t *testing.T) {
 			t.Logf("SPEEDUP [TestPahoMQTTDisconnectDeadlocksQueuedQoSTokens/AutoReconnect]: virtual=%v wall=%v speedup=%.1fx", vElapsed, wall, float64(vElapsed)/float64(wall))
 		}()
 
-		explore.Replay(t, "dial:broker@2=refused", func(x *explore.T) {
+		explore.Replay(t, explore.MustPlan(explore.Step{Site: "dial:broker", At: 2, Action: "refused"}), func(x *explore.T) {
 			vStart := time.Now()
 			defer func() { vElapsed = time.Since(vStart) }()
 
@@ -187,7 +187,7 @@ func TestPahoMQTTDisconnectCannotCancel10mBackoff(t *testing.T) {
 		t.Logf("SPEEDUP [TestPahoMQTTDisconnectCannotCancel10mBackoff]: virtual=%v wall=%v speedup=%.1fx", vElapsed, wall, float64(vElapsed)/float64(wall))
 	}()
 
-	explore.Replay(t, "broker:rapid_drop@1=drop", func(x *explore.T) {
+	explore.Replay(t, explore.MustPlan(explore.Step{Site: "broker:rapid_drop", At: 1, Action: "drop"}), func(x *explore.T) {
 		vStart := time.Now()
 		defer func() { vElapsed = time.Since(vStart) }()
 
