@@ -146,7 +146,7 @@ func TestSpiffeServerCanceledFreezesX509Source(t *testing.T) {
 	}
 
 	v1, v2, ser2 := makeTestX509Resps()
-	const plan = "srv:x509:sc@1=cancel-after-v1"
+	plan := explore.MustPlan(explore.Step{Site: "srv:x509:sc", At: 1, Action: "cancel-after-v1"})
 
 	explore.Replay(t, plan, func(x *explore.T) {
 		vnet := wiretest.NewNet(1)

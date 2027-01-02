@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -156,8 +157,9 @@ func TestDNSTestUDPToTCPFallbackRetryOnlySecondFault(t *testing.T) {
 	if failPlan.Len() != 2 {
 		t.Fatalf("failPlan = %s, want 2-fault UDP + TCP fallback plan", failPlan)
 	}
-	if !strings.Contains(failPlan.String(), "tcp:10.0.0.10->10.0.0.53:53@1=reset") {
-		t.Fatalf("failPlan = %s, want retry-only tcp accept reset step", failPlan)
+	wantTCPStep := explore.Step{Site: "tcp:10.0.0.10->10.0.0.53:53", At: 1, Action: "reset"}
+	if !slices.Contains(failPlan.Steps(), wantTCPStep) {
+		t.Fatalf("failPlan = %s, want retry-only tcp accept reset step %+v", failPlan, wantTCPStep)
 	}
 
 	rep := explore.Run(t, func(x *explore.T) {
@@ -345,9 +347,9 @@ func TestCustomBatchServerCatchesInjectedTwoFaultRetryBug(t *testing.T) {
 
 	repReplay, errReplay := explore.Check(t, func(x *explore.T) {
 		runBatchScenario(x, false)
-	}, explore.WithReplayPlan(f.Plan))
+	}, explore.WithReplay(f.Plan))
 	if errReplay == nil || repReplay.Runs != 1 {
-		t.Fatalf("WithReplayPlan(%s) = (runs=%d, err=%v), want 1 failing run", f.Plan, repReplay.Runs, errReplay)
+		t.Fatalf("WithReplay(%s) = (runs=%d, err=%v), want 1 failing run", f.Plan, repReplay.Runs, errReplay)
 	}
 
 	explore.Run(t, func(x *explore.T) {
@@ -545,21 +547,23 @@ func TestPacketAcceptStreamAndDialFaultVariants(t *testing.T) {
 
 			rawConn, err := dial(x.Context(), "tcp", "10.0.0.2:9100")
 			if err != nil {
-				switch x.Plan().String() {
-				case "cli:dial@1=refused":
-					if !errors.Is(err, syscall.ECONNREFUSED) {
-						x.Fatalf("DialRefused err = %v, want ECONNREFUSED", err)
-					}
-				case "cli:dial@1=timeout":
-					var ne net.Error
-					if !errors.As(err, &ne) || !ne.Timeout() ||
-						!errors.Is(err, context.DeadlineExceeded) ||
-						!errors.Is(err, os.ErrDeadlineExceeded) {
-						x.Fatalf("DialTimeout err = %v, want timeout matching DeadlineExceeded", err)
-					}
-				case "cli:dial@1=custom":
-					if !errors.Is(err, customDialErr) {
-						x.Fatalf("DialCustom err = %v, want customDialErr", err)
+				if steps := x.Plan().Steps(); len(steps) == 1 && steps[0].Site == "cli:dial" && steps[0].At == 1 {
+					switch steps[0].Action {
+					case "refused":
+						if !errors.Is(err, syscall.ECONNREFUSED) {
+							x.Fatalf("DialRefused err = %v, want ECONNREFUSED", err)
+						}
+					case "timeout":
+						var ne net.Error
+						if !errors.As(err, &ne) || !ne.Timeout() ||
+							!errors.Is(err, context.DeadlineExceeded) ||
+							!errors.Is(err, os.ErrDeadlineExceeded) {
+							x.Fatalf("DialTimeout err = %v, want timeout matching DeadlineExceeded", err)
+						}
+					case "custom":
+						if !errors.Is(err, customDialErr) {
+							x.Fatalf("DialCustom err = %v, want customDialErr", err)
+						}
 					}
 				}
 				_ = ln.Close()
@@ -606,11 +610,13 @@ func TestPacketAcceptStreamAndDialFaultVariants(t *testing.T) {
 			t.Fatalf("FaultPlans = %d, want 10 (seen: %v)", rep.FaultPlans, seenPlans)
 		}
 		// Verify writeSite stayed "cli:dial:conn" even with WithReadFaults enabled.
-		if !slices.Contains(seenPlans, "cli:dial:conn@1=close") {
-			t.Fatalf("seenPlans %v missing stable write site cli:dial:conn@1=close", seenPlans)
+		wantWrite := explore.MustPlan(explore.Step{Site: "cli:dial:conn", At: 1, Action: "close"}).String()
+		if !slices.Contains(seenPlans, wantWrite) {
+			t.Fatalf("seenPlans %v missing stable write site %s", seenPlans, wantWrite)
 		}
-		if !slices.Contains(seenPlans, "cli:dial:conn:read@1=reset") {
-			t.Fatalf("seenPlans %v missing read site cli:dial:conn:read@1=reset", seenPlans)
+		wantRead := explore.MustPlan(explore.Step{Site: "cli:dial:conn:read", At: 1, Action: "reset"}).String()
+		if !slices.Contains(seenPlans, wantRead) {
+			t.Fatalf("seenPlans %v missing read site %s", seenPlans, wantRead)
 		}
 	})
 }
@@ -680,8 +686,9 @@ func TestWrapDialContextOptionsAndUDPPassthrough(t *testing.T) {
 			_, _ = c.Write([]byte("PING"))
 			_ = c.Close()
 		}, explore.WithMaxFaults(1))
-		if rep.FaultPlans != 1 || !slices.Contains(seen, "tx:PING@1=reset") {
-			t.Fatalf("seen=%v FaultPlans=%d, want only tx:PING@1=reset", seen, rep.FaultPlans)
+		wantTX := explore.MustPlan(explore.Step{Site: "tx:PING", At: 1, Action: "reset"}).String()
+		if rep.FaultPlans != 1 || !slices.Contains(seen, wantTX) {
+			t.Fatalf("seen=%v FaultPlans=%d, want only %s", seen, rep.FaultPlans, wantTX)
 		}
 	})
 }
@@ -712,6 +719,55 @@ func TestDuplicateHookPacketsAndHookAcceptPanic(t *testing.T) {
 			t.Fatalf("err = %v, want panic for duplicate HookAccept", err)
 		}
 	})
+
+	t.Run("concurrent_hook_packets_and_hook_accept_on_same_net", func(t *testing.T) {
+		rep := explore.Run(t, func(x *explore.T) {
+			vnet := wiretest.NewNet(1)
+			x.Cleanup(func() { _ = vnet.Close() })
+
+			udpSrv := vnet.MustListenPacket("udp", "10.0.1.1:9000")
+			tcpLn := vnet.MustListen("tcp", "10.0.1.1:9001")
+
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				x.HookPackets(vnet, explore.WithPacketServers(udpSrv.LocalAddr()))
+			}()
+			go func() {
+				defer wg.Done()
+				x.HookAccept(vnet, explore.WithAcceptFaults(explore.AcceptClose()))
+			}()
+			wg.Wait()
+
+			udpCli, err := vnet.DialFromContext(x.Context(), "udp", "10.0.0.10:0", udpSrv.LocalAddr().String())
+			if err != nil {
+				x.Fatalf("udp dial: %v", err)
+			}
+			x.Cleanup(func() { _ = udpCli.Close() })
+			if _, err := udpCli.Write([]byte("hi")); err != nil {
+				x.Fatalf("udp write: %v", err)
+			}
+
+			acceptDone := make(chan struct{})
+			go func() {
+				defer close(acceptDone)
+				c, err := tcpLn.Accept()
+				if err == nil {
+					_ = c.Close()
+				}
+			}()
+			tcpCli, err := vnet.DialFromContext(x.Context(), "tcp", "10.0.0.10:0", tcpLn.Addr().String())
+			if err == nil {
+				_ = tcpCli.Close()
+			}
+			<-acceptDone
+		}, explore.WithMaxFaults(1))
+
+		if rep.DiscoveredPlans < 2 {
+			t.Fatalf("DiscoveredPlans = %d, want at least 2 (UDP + TCP accept)", rep.DiscoveredPlans)
+		}
+	})
 }
 
 func TestTransferPartialResetFallsBackToCloseWhenResetUnsupported(t *testing.T) {
@@ -723,7 +779,7 @@ func TestTransferPartialResetFallsBackToCloseWhenResetUnsupported(t *testing.T) 
 	}()
 
 	t.Run("write_partial_reset_on_net_pipe_closes_connection", func(t *testing.T) {
-		explore.Replay(t, "pipe:write@1=partial-reset:2", func(x *explore.T) {
+		explore.Replay(t, explore.MustPlan(explore.Step{Site: "pipe:write", At: 1, Action: "partial-reset:2"}), func(x *explore.T) {
 			c1, c2 := net.Pipe()
 			x.Cleanup(func() {
 				_ = c1.Close()
@@ -752,7 +808,7 @@ func TestTransferPartialResetFallsBackToCloseWhenResetUnsupported(t *testing.T) 
 	})
 
 	t.Run("read_zero_partial_reset_on_net_pipe_closes_connection", func(t *testing.T) {
-		explore.Replay(t, "pipe:read:read@1=partial-reset:0", func(x *explore.T) {
+		explore.Replay(t, explore.MustPlan(explore.Step{Site: "pipe:read:read", At: 1, Action: "partial-reset:0"}), func(x *explore.T) {
 			c1, c2 := net.Pipe()
 			x.Cleanup(func() {
 				_ = c1.Close()
@@ -788,7 +844,7 @@ func TestConnSurfaceIsPureNetConnPlusTCPForwarding(t *testing.T) {
 		}
 	}
 
-	explore.Replay(t, "none", func(x *explore.T) {
+	explore.Replay(t, explore.Plan{}, func(x *explore.T) {
 		p1, p2 := net.Pipe()
 		x.Cleanup(func() {
 			_ = p1.Close()
@@ -852,12 +908,12 @@ func TestWithPacketServersBracketsIPv6Hosts(t *testing.T) {
 		<-srvDone
 	}, explore.WithMaxFaults(1))
 
-	for _, want := range []string{
-		"udp:[2001:db8::10]->[2001:db8::53]:5353@1=drop",
-		"udp:[2001:db8::53]:5353->[2001:db8::10]@1=drop",
+	for _, want := range []explore.Plan{
+		explore.MustPlan(explore.Step{Site: "udp:[2001:db8::10]->[2001:db8::53]:5353", At: 1, Action: "drop"}),
+		explore.MustPlan(explore.Step{Site: "udp:[2001:db8::53]:5353->[2001:db8::10]", At: 1, Action: "drop"}),
 	} {
-		if !slices.Contains(executedPlans, want) {
-			t.Fatalf("executedPlans %v missing bracketed IPv6 site %q", executedPlans, want)
+		if !slices.Contains(executedPlans, want.String()) {
+			t.Fatalf("executedPlans %v missing bracketed IPv6 site %s", executedPlans, want)
 		}
 	}
 }
@@ -876,12 +932,12 @@ func TestWrapConnFaultAttributionSkipsWiretestSubpackages(t *testing.T) {
 			_ = c1.Close()
 			_ = c2.Close()
 		})
-		fc := wiretest.WrapConn(c1, wiretest.StreamFault{})
-		ec := x.WrapConn(fc, "out", explore.WithWriteFaults(explore.TransferReset()))
-		if _, wErr := ec.Write([]byte("HELLO")); wErr != nil {
+		ec := x.WrapConn(c1, "out", explore.WithWriteFaults(explore.TransferReset()))
+		fc := wiretest.WrapConn(ec, wiretest.StreamFault{MaxSegment: 4})
+		if _, wErr := fc.Write([]byte("HELLO")); wErr != nil {
 			x.Fatalf("write failed: %v", wErr)
 		}
-	}, explore.WithReplay("out@1=reset"))
+	}, explore.WithReplay(explore.MustPlan(explore.Step{Site: "out", At: 1, Action: "reset"})))
 
 	var expErr *explore.Error
 	if !errors.As(err, &expErr) || len(expErr.Failures) == 0 || len(expErr.Failures[0].Injected) == 0 {
@@ -951,12 +1007,12 @@ func TestWithPacketServersUnspecifiedAndZonedIPv6(t *testing.T) {
 			"10.0.0.10",
 			"10.0.0.2:5353",
 		)
-		for _, want := range []string{
-			"udp:10.0.0.10->10.0.0.2:5353@1=drop",
-			"udp:10.0.0.2:5353->10.0.0.10@1=drop",
+		for _, want := range []explore.Plan{
+			explore.MustPlan(explore.Step{Site: "udp:10.0.0.10->10.0.0.2:5353", At: 1, Action: "drop"}),
+			explore.MustPlan(explore.Step{Site: "udp:10.0.0.2:5353->10.0.0.10", At: 1, Action: "drop"}),
 		} {
-			if !slices.Contains(v4Plans, want) {
-				t.Fatalf("v4Plans %v missing %q", v4Plans, want)
+			if !slices.Contains(v4Plans, want.String()) {
+				t.Fatalf("v4Plans %v missing %s", v4Plans, want)
 			}
 		}
 
@@ -967,7 +1023,8 @@ func TestWithPacketServersUnspecifiedAndZonedIPv6(t *testing.T) {
 			"2001:db8::10",
 			"[2001:db8::2]:5353",
 		)
-		if slices.Contains(v6Plans, "udp:[2001:db8::10]->[2001:db8::2]:5353@1=drop") {
+		unexpectedV6 := explore.MustPlan(explore.Step{Site: "udp:[2001:db8::10]->[2001:db8::2]:5353", At: 1, Action: "drop"}).String()
+		if slices.Contains(v6Plans, unexpectedV6) {
 			t.Fatalf("0.0.0.0:5353 unexpectedly matched IPv6 server: %v", v6Plans)
 		}
 	})
@@ -976,22 +1033,22 @@ func TestWithPacketServersUnspecifiedAndZonedIPv6(t *testing.T) {
 		anyAddr := []net.Addr{&net.UDPAddr{IP: net.IPv6unspecified, Port: 5353}}
 
 		v4Plans := runUDPExchange(t, anyAddr, "10.0.0.2:5353", "10.0.0.10", "10.0.0.2:5353")
-		for _, want := range []string{
-			"udp:10.0.0.10->10.0.0.2:5353@1=drop",
-			"udp:10.0.0.2:5353->10.0.0.10@1=drop",
+		for _, want := range []explore.Plan{
+			explore.MustPlan(explore.Step{Site: "udp:10.0.0.10->10.0.0.2:5353", At: 1, Action: "drop"}),
+			explore.MustPlan(explore.Step{Site: "udp:10.0.0.2:5353->10.0.0.10", At: 1, Action: "drop"}),
 		} {
-			if !slices.Contains(v4Plans, want) {
-				t.Fatalf("v4Plans %v missing %q", v4Plans, want)
+			if !slices.Contains(v4Plans, want.String()) {
+				t.Fatalf("v4Plans %v missing %s", v4Plans, want)
 			}
 		}
 
 		v6Plans := runUDPExchange(t, anyAddr, "[2001:db8::2]:5353", "2001:db8::10", "[2001:db8::2]:5353")
-		for _, want := range []string{
-			"udp:[2001:db8::10]->[2001:db8::2]:5353@1=drop",
-			"udp:[2001:db8::2]:5353->[2001:db8::10]@1=drop",
+		for _, want := range []explore.Plan{
+			explore.MustPlan(explore.Step{Site: "udp:[2001:db8::10]->[2001:db8::2]:5353", At: 1, Action: "drop"}),
+			explore.MustPlan(explore.Step{Site: "udp:[2001:db8::2]:5353->[2001:db8::10]", At: 1, Action: "drop"}),
 		} {
-			if !slices.Contains(v6Plans, want) {
-				t.Fatalf("v6Plans %v missing %q", v6Plans, want)
+			if !slices.Contains(v6Plans, want.String()) {
+				t.Fatalf("v6Plans %v missing %s", v6Plans, want)
 			}
 		}
 	})
@@ -999,12 +1056,12 @@ func TestWithPacketServersUnspecifiedAndZonedIPv6(t *testing.T) {
 	t.Run("zoned_ipv6_server_strips_zone", func(t *testing.T) {
 		zoned := []net.Addr{&net.UDPAddr{IP: net.ParseIP("fe80::53"), Port: 5353, Zone: "eth0"}}
 		plans := runUDPExchange(t, zoned, "[fe80::53]:5353", "fe80::10", "[fe80::53]:5353")
-		for _, want := range []string{
-			"udp:[fe80::10]->[fe80::53]:5353@1=drop",
-			"udp:[fe80::53]:5353->[fe80::10]@1=drop",
+		for _, want := range []explore.Plan{
+			explore.MustPlan(explore.Step{Site: "udp:[fe80::10]->[fe80::53]:5353", At: 1, Action: "drop"}),
+			explore.MustPlan(explore.Step{Site: "udp:[fe80::53]:5353->[fe80::10]", At: 1, Action: "drop"}),
 		} {
-			if !slices.Contains(plans, want) {
-				t.Fatalf("zoned IPv6 plans %v missing %q", plans, want)
+			if !slices.Contains(plans, want.String()) {
+				t.Fatalf("zoned IPv6 plans %v missing %s", plans, want)
 			}
 		}
 	})
@@ -1021,19 +1078,19 @@ func TestWrapConnPR141Regressions(t *testing.T) {
 	t.Run("reset_and_partial_reset_close_faultconn_wrapping_net_pipe", func(t *testing.T) {
 		for _, tc := range []struct {
 			name     string
-			plan     string
+			plan     explore.Plan
 			fault    explore.TransferFault
 			wantPeer string
 		}{
 			{
 				name:     "reset",
-				plan:     "s@1=reset",
+				plan:     explore.MustPlan(explore.Step{Site: "s", At: 1, Action: "reset"}),
 				fault:    explore.TransferReset(),
 				wantPeer: "",
 			},
 			{
 				name:     "partial_reset",
-				plan:     "s@1=partial-reset:2",
+				plan:     explore.MustPlan(explore.Step{Site: "s", At: 1, Action: "partial-reset:2"}),
 				fault:    explore.TransferPartialReset(2),
 				wantPeer: "AB",
 			},
@@ -1091,7 +1148,7 @@ func TestWrapConnPR141Regressions(t *testing.T) {
 			if n != 0 || !errors.Is(rErr, os.ErrDeadlineExceeded) {
 				x.Fatalf("idle Read = (%d, %v), want (0, os.ErrDeadlineExceeded)", n, rErr)
 			}
-		}, explore.WithReplay("s:read@1=drop-silent"))
+		}, explore.WithReplay(explore.MustPlan(explore.Step{Site: "s:read", At: 1, Action: "drop-silent"})))
 
 		var expErr *explore.Error
 		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 || expErr.Failures[0].Kind != explore.FailureReplay {
@@ -1100,7 +1157,7 @@ func TestWrapConnPR141Regressions(t *testing.T) {
 
 		// Positive control: when bytes arrive, drop-silent discards the first
 		// chunk, credits the replay step, and returns the subsequent chunk.
-		explore.Replay(t, "s:read@1=drop-silent", func(x *explore.T) {
+		explore.Replay(t, explore.MustPlan(explore.Step{Site: "s:read", At: 1, Action: "drop-silent"}), func(x *explore.T) {
 			a, b := wiretest.NewPipePair()
 			x.Cleanup(func() {
 				_ = a.Close()
@@ -1137,7 +1194,7 @@ func TestWrapConnPR141Regressions(t *testing.T) {
 			if n != 0 || wErr == nil {
 				x.Fatalf("Write after Close = (%d, %v), want (0, non-nil error)", n, wErr)
 			}
-		}, explore.WithReplay("s@1=drop-silent"))
+		}, explore.WithReplay(explore.MustPlan(explore.Step{Site: "s", At: 1, Action: "drop-silent"})))
 
 		var expErr *explore.Error
 		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 || expErr.Failures[0].Kind != explore.FailureReplay {
@@ -1146,7 +1203,7 @@ func TestWrapConnPR141Regressions(t *testing.T) {
 	})
 
 	t.Run("stall_is_scoped_to_selected_transfer_and_preserves_healthy_retry", func(t *testing.T) {
-		explore.Replay(t, "s@1=stall", func(x *explore.T) {
+		explore.Replay(t, explore.MustPlan(explore.Step{Site: "s", At: 1, Action: "stall"}), func(x *explore.T) {
 			a, b := wiretest.NewPipePair()
 			x.Cleanup(func() {
 				_ = a.Close()
@@ -1187,7 +1244,7 @@ func TestWrapConnPR141Regressions(t *testing.T) {
 
 		// Pre-existing StreamConn.Stall state on the underlying connection must
 		// remain intact after explore's TransferStall finishes.
-		explore.Replay(t, "s@1=stall", func(x *explore.T) {
+		explore.Replay(t, explore.MustPlan(explore.Step{Site: "s", At: 1, Action: "stall"}), func(x *explore.T) {
 			a, b := wiretest.NewPipePair()
 			x.Cleanup(func() {
 				_ = a.Close()
@@ -1210,7 +1267,7 @@ func TestWrapConnPR141Regressions(t *testing.T) {
 	})
 
 	t.Run("stall_without_deadline_unblocks_on_iteration_context_cancel", func(t *testing.T) {
-		explore.Replay(t, "s@1=stall", func(x *explore.T) {
+		explore.Replay(t, explore.MustPlan(explore.Step{Site: "s", At: 1, Action: "stall"}), func(x *explore.T) {
 			a, b := wiretest.NewPipePair()
 			// Registered first (runs last in LIFO) so cleanup joins the writer
 			// before closing the underlying pipe.
@@ -1271,7 +1328,7 @@ func TestWrapConnPR141Regressions(t *testing.T) {
 				x.Fatalf("Read after drop-silent = %q, want %q", got, "KEEP")
 			}
 			x.Fatalf("inspect trace order")
-		}, explore.WithReplay("s:read@1=drop-silent"))
+		}, explore.WithReplay(explore.MustPlan(explore.Step{Site: "s:read", At: 1, Action: "drop-silent"})))
 
 		var expErr *explore.Error
 		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 {
@@ -1298,7 +1355,7 @@ func TestWrapConnPR141Regressions(t *testing.T) {
 
 	t.Run("half_close_unblocks_matching_stall_and_preserves_other_direction", func(t *testing.T) {
 		t.Run("close_write", func(t *testing.T) {
-			explore.Replay(t, "s@1=stall", func(x *explore.T) {
+			explore.Replay(t, explore.MustPlan(explore.Step{Site: "s", At: 1, Action: "stall"}), func(x *explore.T) {
 				a, b := wiretest.NewPipePair()
 				x.Cleanup(func() {
 					_ = a.Close()
@@ -1333,7 +1390,7 @@ func TestWrapConnPR141Regressions(t *testing.T) {
 		})
 
 		t.Run("close_read", func(t *testing.T) {
-			explore.Replay(t, "s:read@1=stall", func(x *explore.T) {
+			explore.Replay(t, explore.MustPlan(explore.Step{Site: "s:read", At: 1, Action: "stall"}), func(x *explore.T) {
 				a, b := wiretest.NewPipePair()
 				x.Cleanup(func() {
 					_ = a.Close()
@@ -1381,7 +1438,7 @@ func TestWrapConnPR141Regressions(t *testing.T) {
 	})
 
 	t.Run("rejected_deadline_does_not_overwrite_stall_timeout", func(t *testing.T) {
-		explore.Replay(t, "s@1=stall", func(x *explore.T) {
+		explore.Replay(t, explore.MustPlan(explore.Step{Site: "s", At: 1, Action: "stall"}), func(x *explore.T) {
 			a, b := net.Pipe()
 			x.Cleanup(func() {
 				_ = a.Close()

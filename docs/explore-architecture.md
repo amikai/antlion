@@ -50,7 +50,7 @@ flowchart LR
 	subgraph Post["Post-processing (strategy.go, report.go)"]
 		Reconstruct["effectivePlanLocked() Plan reconstruction"]
 		Shrink["WithShrink / WithShrinkMatch (ddmin)"]
-		Output["Report / *Error with single-line Replay command"]
+		Output["Report / *Error with Replay snippets"]
 	end
 
 	TTest --> Run
@@ -147,9 +147,31 @@ Dense 1-byte-per-point encoding forces a fuzzer to synthesize 50+ bytes to reach
 
 If a scenario calls `recover()` internally (as `gosnmp` does on send paths) or invokes a fault point from a worker goroutine (as `snmptest` or `sync.WaitGroup.Go` does), a lazy `Draw` inside `Chooser` will either have its overrun panic swallowed by the client library or crash the test process from the worker goroutine. Pre-drawing a decision slice on the main goroutine before calling `explore.Check` eliminates both hazards while keeping shrinking deterministic.
 
+### Why `Plan` uses structs, standard JSON, and typed `*Step` builders instead of a custom DSL
+
+`Plan` previously used a custom single-line token grammar (`<site>@<at>=<action>`, comma separators, `"none"` for baseline, and `%XX` percent escaping). That grammar required a hand-written parser, escaped IPv6 and reserved delimiters, and deferred spelling and syntax errors to runtime.
+
+The current design separates three concerns cleanly:
+
+1. **Core data representation (`Plan`, `Step`, JSON)**: `Plan` is constructed in Go from `Step{Site string, At uint64, Action string}` values via `NewPlan` or `MustPlan`. `Plan` implements `json.Marshaler` and `json.Unmarshaler` as a JSON array of `Step` objects (`[]` for baseline, with HTML escaping disabled so `->` stays readable). `WIRETEST_EXPLORE_REPLAY` decodes that standard JSON array with `DisallowUnknownFields` and `NewPlan` validation.
+2. **Why `Step.Site` and `Step.Action` stay `string` in core**: Fault sites are an open set across operations, UDP packets, TCP accepts, dials, streams, and custom `T.Point` sites. Turning `Step.Site` into a fat struct would pull transport fields (`From`, `To`, `Dir`) back into core and allow invalid field combinations. Turning it into an interface would require JSON type tags and a registry. Keeping `Site` and `Action` as opaque strings preserves Go map-key comparability, deterministic lexicographic sorting, and zero `wiretest` imports in all core files (`explore.go`, `iter.go`, `t.go`, `op.go`, `plan.go`, `report.go`, `chooser.go`, `strategy.go`, `watchdog.go`).
+3. **Outer typed `*Step` builders (`net.go`, `stream.go`, `op.go`)**: To catch misspelled action tokens (`"cut-out:32:reset"`, `"partial-reset:6"`) and site suffixes (`"udp:"`, `"tcp:"`, `":conn:read"`) at compile time without changing core types, each adapter layer exposes flat constructors that reuse the existing fault types and share the runtime site-naming helpers:
+   - `PacketStep(from, to, at, PacketFault)` and `AcceptStep(client, server, at, AcceptFault)` normalize endpoints idempotently (bracketed IPv6 hosts, IPv4-mapped IPv6 unmapping, zone stripping, and client port stripping on accept).
+   - `DialStep`, `DialWriteStep`, `DialReadStep`, `WriteStep`, `ReadStep`, and `OpStep` align directly with `WrapDialContext`, `WrapConn`, and `Op`/`BeginOp`. Providing `DialWriteStep` and `DialReadStep` alongside `DialStep` avoids passing a dial site name to `WriteStep` by mistake (which would collide with the dial site itself).
+   - Custom `T.Point` and custom site classifiers still construct `explore.Step{Site: ..., At: ..., Action: ...}` directly.
+4. **Why failure reports emit raw `explore.Step{...}`**: `report.go` formats `replay (Go)` as `explore.Replay(t, explore.MustPlan(explore.Step{...}), fn)` rather than reverse-parsing `Site` and `Action` strings back into `*Step(...)` calls. Reverse parsing would re-introduce a partial string parser, couple `report.go` to adapter symbol names, and break 1:1 visual correspondence with the trace and `WIRETEST_EXPLORE_REPLAY` JSON.
+
+### Internal `wiretest` adapter boundary
+
+Core exploration files have zero `github.com/amikai/antlion/wiretest` imports, zero `init()` hooks, and zero package-global mutable state:
+
+- `net.go` registers `HookPackets` and `HookAccept` independently using `iterState.claimHook(netHookKey{vnet, kind})`, attaching only the requested hook (`AddPacketHook` or `AddConnHook`) and its cleanup.
+- `net.go` and `stream.go` pass `wiretestPkgPath` explicitly into `T.point` / `T.evalPoint` so stack-frame attribution skips `wiretest` frames across `wiretest.Net` callbacks and outer `wiretest.WrapConn` compositions without coupling core files to `wiretest`.
+- `stream.go` wraps standard `net.Conn` and `DialFunc` values and imports `wiretest` only for `wiretest.Direction` in its public `TransferInfo` and `TransferCustom` types (plus sharing `wiretestPkgPath` for stack-frame attribution).
+
 ## Core runtime invariants
 
-1. **Mode precedence**: `WithReplay` / `WithReplayPlan` > `WIRETEST_EXPLORE_REPLAY` > `WithChooser` / `WithStrategy` > default `NewBFSStrategy`. Passing both `WithChooser` and `WithStrategy` panics immediately.
+1. **Mode precedence**: `WithReplay` > `WIRETEST_EXPLORE_REPLAY` (JSON `[]Step`) > `WithChooser` / `WithStrategy` > default `NewBFSStrategy`. Passing both `WithChooser` and `WithStrategy` panics immediately.
 2. **Strict lock ordering**: `iterState.chooserMu` (allocated inside `runBody` as a bubble-local `lock.ChanMutex` so waiters stay durably blocked in `testing/synctest`) is always acquired outside `iterState.mu`. `watchdog`, `Log`, `Fatal`, and `Cleanup` acquire only `iterState.mu`, so a slow or stalled `Chooser` never blocks stall diagnostics.
 3. **Boundary enforcement**: `decideChooser` short-circuits to pass without invoking `Chooser` when `maxFaults == 0`, `len(fired)+pendingFaults >= maxFaults`, or `maxPerSite > 0 && at > maxPerSite`. Returning a non-empty action outside `cp.Actions` stores the message in `iterState.contractPanic` before panicking, so `Check` always re-panics even if an intermediate child goroutine runs `recover()`.
 4. **Unique `(Site, At)` replay fidelity**:

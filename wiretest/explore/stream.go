@@ -254,6 +254,104 @@ type Conn struct {
 
 var _ net.Conn = (*Conn)(nil)
 
+func streamReadSite(site string) string {
+	return site + ":read"
+}
+
+func dialConnSite(site string) string {
+	return site + ":conn"
+}
+
+// WriteStep builds a [Step] targeting the at-th outbound Write on a connection
+// wrapped directly with [T.WrapConn] under site. For connections wrapped via
+// [T.WrapDialContext] with [WithDialStreamOptions], use [DialWriteStep]. It
+// panics if site is empty or fault is a zero-value [TransferFault].
+func WriteStep(site string, at uint64, fault TransferFault) Step {
+	if site == "" {
+		panic("explore: empty site in WriteStep")
+	}
+	if fault.kind == 0 {
+		panic("explore: zero-value TransferFault in WriteStep")
+	}
+	return Step{
+		Site:   site,
+		At:     at,
+		Action: fault.name,
+	}
+}
+
+// ReadStep builds a [Step] targeting the at-th inbound Read on a connection
+// wrapped directly with [T.WrapConn] under site ("<site>:read"). For
+// connections wrapped via [T.WrapDialContext] with [WithDialStreamOptions],
+// use [DialReadStep]. It panics if site is empty or fault is a zero-value
+// [TransferFault].
+func ReadStep(site string, at uint64, fault TransferFault) Step {
+	if site == "" {
+		panic("explore: empty site in ReadStep")
+	}
+	if fault.kind == 0 {
+		panic("explore: zero-value TransferFault in ReadStep")
+	}
+	return Step{
+		Site:   streamReadSite(site),
+		At:     at,
+		Action: fault.name,
+	}
+}
+
+// DialStep builds a [Step] targeting the at-th dial attempt on a dialer
+// wrapped with [T.WrapDialContext] under site. It panics if site is empty or
+// fault is a zero-value [DialFault].
+func DialStep(site string, at uint64, fault DialFault) Step {
+	if site == "" {
+		panic("explore: empty site in DialStep")
+	}
+	if fault.errFn == nil {
+		panic("explore: zero-value DialFault in DialStep")
+	}
+	return Step{
+		Site:   site,
+		At:     at,
+		Action: fault.name,
+	}
+}
+
+// DialWriteStep builds a [Step] targeting the at-th outbound Write on a stream
+// connection wrapped via [T.WrapDialContext] with [WithDialStreamOptions] under
+// site ("<site>:conn"). It panics if site is empty or fault is a zero-value
+// [TransferFault].
+func DialWriteStep(site string, at uint64, fault TransferFault) Step {
+	if site == "" {
+		panic("explore: empty site in DialWriteStep")
+	}
+	if fault.kind == 0 {
+		panic("explore: zero-value TransferFault in DialWriteStep")
+	}
+	return Step{
+		Site:   dialConnSite(site),
+		At:     at,
+		Action: fault.name,
+	}
+}
+
+// DialReadStep builds a [Step] targeting the at-th inbound Read on a stream
+// connection wrapped via [T.WrapDialContext] with [WithDialStreamOptions] under
+// site ("<site>:conn:read"). It panics if site is empty or fault is a
+// zero-value [TransferFault].
+func DialReadStep(site string, at uint64, fault TransferFault) Step {
+	if site == "" {
+		panic("explore: empty site in DialReadStep")
+	}
+	if fault.kind == 0 {
+		panic("explore: zero-value TransferFault in DialReadStep")
+	}
+	return Step{
+		Site:   streamReadSite(dialConnSite(site)),
+		At:     at,
+		Action: fault.name,
+	}
+}
+
 // WrapConn wraps c so non-empty Write (and optional Read) calls act as
 // systematic fault points under site (with Read faults under "<site>:read"
 // unless overridden by [WithTransferSite]). Unlike [wiretest.WrapConn], which
@@ -274,7 +372,7 @@ func (x *T) WrapConn(c net.Conn, site string, opts ...StreamOption) *Conn {
 		raw:          c,
 		cfg:          cfg,
 		writeSite:    site,
-		readSite:     site + ":read",
+		readSite:     streamReadSite(site),
 		closedCh:     make(chan struct{}),
 		deadlineWake: make(chan struct{}),
 	}
@@ -360,7 +458,7 @@ func (c *Conn) transfer(isRead bool, buf []byte) (int, error) {
 			return byName[act].kind == transferDropSilent
 		}
 	}
-	act, commit := c.x.evalPointMaybeDeferred(site, names, deferPred)
+	act, commit := c.x.evalPoint(site, wiretestPkgPath, names, deferPred)
 	if act == "" {
 		return c.rawIO(isRead, buf)
 	}
@@ -808,7 +906,8 @@ func WithDialStreamOptions(opts ...StreamOption) DialOption {
 
 // WrapDialContext wraps dial to explore client dial failures under site and
 // optionally wrap dialed stream connections when [WithDialStreamOptions] is
-// passed.
+// passed (using "<site>:conn" for Write faults and "<site>:conn:read" for Read
+// faults unless overridden by [WithTransferSite]).
 func (x *T) WrapDialContext(dial DialFunc, site string, opts ...DialOption) DialFunc {
 	if dial == nil {
 		panic("explore: nil DialFunc in WrapDialContext")
@@ -837,7 +936,7 @@ func (x *T) WrapDialContext(dial DialFunc, site string, opts ...DialOption) Dial
 				dialSite, ok = cfg.classify(info)
 			}
 			if ok && dialSite != "" {
-				if act := x.Point(dialSite, cfg.names...); act != "" {
+				if act := x.point(dialSite, wiretestPkgPath, cfg.names...); act != "" {
 					err := cfg.byName[act](ctx, info)
 					if err == nil {
 						panic(fmt.Sprintf("explore: DialFault %q returned nil error", act))
@@ -852,7 +951,7 @@ func (x *T) WrapDialContext(dial DialFunc, site string, opts ...DialOption) Dial
 		}
 		if cfg.hasStreamOpts {
 			if _, isPacket := conn.(net.PacketConn); !isPacket {
-				return x.WrapConn(conn, site+":conn", cfg.streamOpts...), nil
+				return x.WrapConn(conn, dialConnSite(site), cfg.streamOpts...), nil
 			}
 		}
 		return conn, nil

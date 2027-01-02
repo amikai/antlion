@@ -14,12 +14,15 @@ import (
 	"github.com/amikai/antlion/wiretest/explore"
 )
 
-const (
-	pinnedSyslogDialRefusedPlan   = "dial:syslog@1=refused"
-	pinnedSyslogPartialResetPlan  = "dial:syslog:conn@1=partial-reset:6"
-	pinnedSyslogAcceptResetPlan   = "tcp:10.0.0.10->10.0.1.1:5140@1=reset"
-	pinnedSyslogAcceptCutPlan     = "tcp:10.0.0.10->10.0.1.1:5140@1=cut-in:8:reset"
-	pinnedSyslogTwoFaultResetPlan = "dial:syslog@1=refused,tcp:10.0.0.10->10.0.1.1:5140@1=reset"
+var (
+	pinnedSyslogDialRefusedPlan   = explore.MustPlan(explore.Step{Site: "dial:syslog", At: 1, Action: "refused"})
+	pinnedSyslogPartialResetPlan  = explore.MustPlan(explore.Step{Site: "dial:syslog:conn", At: 1, Action: "partial-reset:6"})
+	pinnedSyslogAcceptResetPlan   = explore.MustPlan(explore.Step{Site: "tcp:10.0.0.10->10.0.1.1:5140", At: 1, Action: "reset"})
+	pinnedSyslogAcceptCutPlan     = explore.MustPlan(explore.Step{Site: "tcp:10.0.0.10->10.0.1.1:5140", At: 1, Action: "cut-in:8:reset"})
+	pinnedSyslogTwoFaultResetPlan = explore.MustPlan(
+		explore.Step{Site: "dial:syslog", At: 1, Action: "refused"},
+		explore.Step{Site: "tcp:10.0.0.10->10.0.1.1:5140", At: 1, Action: "reset"},
+	)
 )
 
 func TestExploreDogfoodSyslogTCPRetry(t *testing.T) {
@@ -141,11 +144,11 @@ func TestExploreDogfoodSyslogTCPRetry(t *testing.T) {
 		f := expErr.Failures[0]
 		assert.Equal(t, explore.FailureAssertion, f.Kind)
 		assert.Equal(t, 1, f.Plan.Len())
-		assert.Equal(t, pinnedSyslogDialRefusedPlan, f.Plan.String())
+		assert.True(t, f.Plan.Equal(pinnedSyslogDialRefusedPlan), "got plan %s, want %s", f.Plan, pinnedSyslogDialRefusedPlan)
 	})
 
 	t.Run("ReplayRegression", func(t *testing.T) {
-		for _, plan := range []string{
+		for _, plan := range []explore.Plan{
 			pinnedSyslogDialRefusedPlan,
 			pinnedSyslogPartialResetPlan,
 			pinnedSyslogAcceptResetPlan,

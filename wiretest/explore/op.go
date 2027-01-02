@@ -34,6 +34,24 @@ func (a OpAction) String() string {
 	return string(a)
 }
 
+// OpStep builds a [Step] targeting the at-th operation evaluated via [T.Op],
+// [T.RunOp], or [T.BeginOp] under site. It panics if site is empty or action
+// is [OpPass] or an invalid action name (such as "pass").
+func OpStep(site string, at uint64, action OpAction) Step {
+	if site == "" {
+		panic("explore: empty site in OpStep")
+	}
+	if action == OpPass {
+		panic("explore: OpPass is not a fault action in OpStep")
+	}
+	_ = validateCandidateActions([]string{string(action)})
+	return Step{
+		Site:   site,
+		At:     at,
+		Action: string(action),
+	}
+}
+
 type opConfig struct {
 	actions []string
 }
@@ -136,7 +154,7 @@ func (x *T) BeginOp(site string) *OpScope {
 // mutation.
 func (o *OpScope) FailBefore() bool {
 	o.x.bumpProgress()
-	frame := o.x.caller(true)
+	frame := o.x.caller()
 	iter := o.x.iter
 	target := stepTarget{site: o.site, at: o.at}
 
@@ -214,7 +232,7 @@ func (o *OpScope) FailBefore() bool {
 // committed.
 func (o *OpScope) FailAfter() bool {
 	o.x.bumpProgress()
-	frame := o.x.caller(true)
+	frame := o.x.caller()
 	iter := o.x.iter
 	target := stepTarget{site: o.site, at: o.at}
 

@@ -29,7 +29,7 @@ func TestDynamicRetrySecondFaultAndBFSMinimality(t *testing.T) {
 	}()
 
 	var failLine int
-	var executedPlans []string
+	var executedPlans []explore.Plan
 
 	runClient := func(x *explore.T) {
 		var committed int
@@ -65,7 +65,7 @@ func TestDynamicRetrySecondFaultAndBFSMinimality(t *testing.T) {
 	}
 
 	rep, err := explore.Check(t, func(x *explore.T) {
-		executedPlans = append(executedPlans, x.Plan().String())
+		executedPlans = append(executedPlans, x.Plan())
 		runClient(x)
 	})
 	if err == nil {
@@ -83,21 +83,26 @@ func TestDynamicRetrySecondFaultAndBFSMinimality(t *testing.T) {
 	if f.Kind != explore.FailureAssertion {
 		t.Fatalf("Kind = %v, want FailureAssertion", f.Kind)
 	}
-	const wantPlan = "op:primary@1=fail-before,op:fallback@1=fail-after"
-	if f.Plan.String() != wantPlan {
-		t.Fatalf("Plan = %q, want %q (executed: %v)", f.Plan.String(), wantPlan, executedPlans)
+	wantPlan := explore.MustPlan(
+		explore.Step{Site: "op:primary", At: 1, Action: "fail-before"},
+		explore.Step{Site: "op:fallback", At: 1, Action: "fail-after"},
+	)
+	if !f.Plan.Equal(wantPlan) {
+		t.Fatalf("Plan = %s, want %s (executed: %v)", f.Plan, wantPlan, executedPlans)
 	}
 	if !strings.HasSuffix(f.File, "explore_test.go") || f.Line != failLine {
 		t.Fatalf("failure loc = %s:%d, want explore_test.go:%d", f.File, f.Line, failLine)
 	}
-	if !strings.Contains(expErr.Error(), "WIRETEST_EXPLORE_REPLAY='"+wantPlan+"'") {
+	if !strings.Contains(expErr.Error(), "WIRETEST_EXPLORE_REPLAY='"+wantPlan.String()+"'") {
 		t.Fatalf("error output missing CLI replay:\n%s", expErr.Error())
+	}
+	wantGoReplay := `explore.Replay(t, explore.MustPlan(explore.Step{Site: "op:primary", At: 1, Action: "fail-before"}, explore.Step{Site: "op:fallback", At: 1, Action: "fail-after"}), fn)`
+	if !strings.Contains(expErr.Error(), wantGoReplay) {
+		t.Fatalf("error output missing Go struct replay %q:\n%s", wantGoReplay, expErr.Error())
 	}
 
 	for i := 1; i < len(executedPlans); i++ {
-		prev := explore.MustParsePlan(executedPlans[i-1]).Len()
-		curr := explore.MustParsePlan(executedPlans[i]).Len()
-		if curr < prev {
+		if executedPlans[i].Len() < executedPlans[i-1].Len() {
 			t.Fatalf("non-monotonic BFS fault count: %v", executedPlans)
 		}
 	}
@@ -105,7 +110,7 @@ func TestDynamicRetrySecondFaultAndBFSMinimality(t *testing.T) {
 		t.Fatalf("rep.Runs = %d, want %d", rep.Runs, len(executedPlans))
 	}
 
-	t.Setenv(explore.ReplayEnvVar, wantPlan)
+	t.Setenv(explore.ReplayEnvVar, wantPlan.String())
 	replayRep, replayErr := explore.Check(t, func(x *explore.T) {
 		if !x.IsReplay() {
 			x.Fatal("IsReplay() = false during env replay")
@@ -119,10 +124,10 @@ func TestDynamicRetrySecondFaultAndBFSMinimality(t *testing.T) {
 }
 
 func TestConcurrentPreFirstFaultRaceClosure(t *testing.T) {
+	planA := explore.MustPlan(explore.Step{Site: "A", At: 1, Action: "fault"})
 	_, err := explore.Check(t, func(x *explore.T) {
-		planStr := x.Plan().String()
 		var aFault, bFault bool
-		if planStr == "A@1=fault" {
+		if x.Plan().Equal(planA) {
 			bFault = x.Fault("B")
 			aFault = x.Fault("A")
 		} else {
@@ -174,13 +179,13 @@ func TestBeginOpFailBeforeAndFailAfter(t *testing.T) {
 		}
 	}, explore.WithMaxFaults(1))
 
-	for _, want := range []string{
-		"none",
-		"op:set@1=fail-before",
-		"op:set@1=fail-after",
+	for _, want := range []explore.Plan{
+		{},
+		explore.MustPlan(explore.Step{Site: "op:set", At: 1, Action: "fail-before"}),
+		explore.MustPlan(explore.Step{Site: "op:set", At: 1, Action: "fail-after"}),
 	} {
-		if !slices.Contains(seenPlans, want) {
-			t.Fatalf("seenPlans %v missing %q", seenPlans, want)
+		if !slices.Contains(seenPlans, want.String()) {
+			t.Fatalf("seenPlans %v missing %s", seenPlans, want)
 		}
 	}
 	if rep.Sometimes["recovered-before"].TrueCount == 0 || rep.Sometimes["recovered-after"].TrueCount == 0 {
@@ -237,7 +242,7 @@ func TestSometimesAndGoalSemantics(t *testing.T) {
 		t.Fatalf("TrueCount = %d, want 0 when only skipped run reached goal", rep.Sometimes["only-on-skip"].TrueCount)
 	}
 
-	explore.Replay(t, "none", func(x *explore.T) {
+	explore.Replay(t, explore.Plan{}, func(x *explore.T) {
 		_ = x.Fault("step")
 		x.Sometimes("fault-recovery-branch", false)
 	})
@@ -245,7 +250,7 @@ func TestSometimesAndGoalSemantics(t *testing.T) {
 	_, errReplayAssert := explore.Check(t, func(x *explore.T) {
 		_ = x.Fault("step")
 		x.Sometimes("fault-recovery-branch", false)
-	}, explore.WithReplay("none"), explore.WithAssertSometimes())
+	}, explore.WithReplay(explore.Plan{}), explore.WithAssertSometimes())
 	if !errors.As(errReplayAssert, &expErr) || expErr.Failures[0].Kind != explore.FailureSometimes {
 		t.Fatalf("WithAssertSometimes err = %v, want FailureSometimes", errReplayAssert)
 	}
@@ -254,7 +259,7 @@ func TestSometimesAndGoalSemantics(t *testing.T) {
 func TestReplayFailuresAndHelperCallerLocation(t *testing.T) {
 	_, err := explore.Check(t, func(x *explore.T) {
 		_ = x.Fault("op:connect")
-	}, explore.WithReplay("op:connect@99=fault"))
+	}, explore.WithReplay(explore.MustPlan(explore.Step{Site: "op:connect", At: 99, Action: "fault"})))
 	var expErr *explore.Error
 	if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureReplay {
 		t.Fatalf("unfired replay err = %v, want FailureReplay", err)
@@ -265,7 +270,7 @@ func TestReplayFailuresAndHelperCallerLocation(t *testing.T) {
 
 	_, err = explore.Check(t, func(x *explore.T) {
 		_ = x.Op("op:write", explore.ReadOnly())
-	}, explore.WithReplay("op:write@1=fail-after"))
+	}, explore.WithReplay(explore.MustPlan(explore.Step{Site: "op:write", At: 1, Action: "fail-after"})))
 	if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureReplay {
 		t.Fatalf("unknown action err = %v, want FailureReplay", err)
 	}
@@ -324,7 +329,8 @@ func TestPanicIsolationMaxPlansRealTimeAndTBMethods(t *testing.T) {
 	if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailurePanic {
 		t.Fatalf("panic err = %v, want FailurePanic", err)
 	}
-	if !strings.Contains(expErr.Error(), "injected boom") || !strings.Contains(expErr.Error(), "starting plan boom@1=fault") {
+	wantBoomPlan := explore.MustPlan(explore.Step{Site: "boom", At: 1, Action: "fault"}).String()
+	if !strings.Contains(expErr.Error(), "injected boom") || !strings.Contains(expErr.Error(), "starting plan "+wantBoomPlan) {
 		t.Fatalf("panic Error() missing panic text or buffered log:\n%s", expErr.Error())
 	}
 
@@ -340,7 +346,7 @@ func TestPanicIsolationMaxPlansRealTimeAndTBMethods(t *testing.T) {
 	var ctxErrInCleanup error
 	var dirPath string
 
-	explore.Replay(t, "rt@1=fault", func(x *explore.T) {
+	explore.Replay(t, explore.MustPlan(explore.Step{Site: "rt", At: 1, Action: "fault"}), func(x *explore.T) {
 		x.Heartbeat()
 		dirPath = x.TempDir()
 		x.Setenv(envKey, "active")
@@ -378,8 +384,15 @@ func TestPlannerPreFirstTracksActionAndUnfiredPlansDoNotCommitSometimes(t *testi
 			}
 		}, explore.WithMaxFaults(2))
 
-		if slices.Contains(executedPlans, "transport@1=fault,op@1=fail-after") ||
-			slices.Contains(executedPlans, "op@1=fail-after,transport@1=fault") {
+		bad1 := explore.MustPlan(
+			explore.Step{Site: "transport", At: 1, Action: "fault"},
+			explore.Step{Site: "op", At: 1, Action: "fail-after"},
+		).String()
+		bad2 := explore.MustPlan(
+			explore.Step{Site: "op", At: 1, Action: "fail-after"},
+			explore.Step{Site: "transport", At: 1, Action: "fault"},
+		).String()
+		if slices.Contains(executedPlans, bad1) || slices.Contains(executedPlans, bad2) {
 			t.Fatalf("planner enqueued unreachable 2-fault plan in %v", executedPlans)
 		}
 	})
@@ -388,7 +401,7 @@ func TestPlannerPreFirstTracksActionAndUnfiredPlansDoNotCommitSometimes(t *testi
 		rep, err := explore.Check(t, func(x *explore.T) {
 			x.Sometimes("reached-on-unfired-replay", true)
 			_ = x.Fault("step")
-		}, explore.WithReplay("step@99=fault"))
+		}, explore.WithReplay(explore.MustPlan(explore.Step{Site: "step", At: 99, Action: "fault"})))
 
 		var expErr *explore.Error
 		if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureReplay {
@@ -400,9 +413,10 @@ func TestPlannerPreFirstTracksActionAndUnfiredPlansDoNotCommitSometimes(t *testi
 	})
 
 	t.Run("partially_fired_explore_plan_does_not_commit_sometimes", func(t *testing.T) {
+		planA := explore.MustPlan(explore.Step{Site: "A", At: 1, Action: "fault"})
 		rep, err := explore.Check(t, func(x *explore.T) {
 			plan := x.Plan()
-			if plan.String() == "A@1=fault" {
+			if plan.Equal(planA) {
 				_ = x.Fault("B")
 				_ = x.Fault("A")
 			} else {
@@ -456,7 +470,7 @@ func TestSkippedBaselineEnforcesSometimesAndPropagatesOuterSkip(t *testing.T) {
 			defer func() {
 				replayOuterSkipped = st.Skipped()
 			}()
-			explore.Replay(st, "none", func(x *explore.T) {
+			explore.Replay(st, explore.Plan{}, func(x *explore.T) {
 				x.Skip("missing external tool")
 			})
 		})
@@ -477,7 +491,7 @@ func TestReplayCommandEscapesRegexSegmentsAndShellQuotes(t *testing.T) {
 		if !errors.As(err, &expErr) {
 			st.Fatalf("err = %v, want *explore.Error", err)
 		}
-		wantCLI := `WIRETEST_EXPLORE_REPLAY='op'\''quote@1=fault' go test -v -run '^TestReplayCommandEscapesRegexSegmentsAndShellQuotes$/^v\[1\]\+\(a'\''b\)$'`
+		wantCLI := `WIRETEST_EXPLORE_REPLAY='[{"site":"op'\''quote","at":1,"action":"fault"}]' go test -v -run '^TestReplayCommandEscapesRegexSegmentsAndShellQuotes$/^v\[1\]\+\(a'\''b\)$'`
 		if !strings.Contains(expErr.Error(), wantCLI) {
 			st.Fatalf("Error() missing properly escaped CLI replay:\nwant: %s\ngot:\n%s", wantCLI, expErr.Error())
 		}
@@ -696,7 +710,7 @@ func TestHostStateGuardInvalidCallsConcurrencyFDCountAndArtifactDir(t *testing.T
 			return n
 		}
 
-		explore.Replay(st, "none", func(x *explore.T) {
+		explore.Replay(st, explore.Plan{}, func(x *explore.T) {
 			x.Chdir(x.TempDir())
 		})
 
@@ -743,14 +757,14 @@ func TestHostStateGuardInvalidCallsConcurrencyFDCountAndArtifactDir(t *testing.T
 
 	t.Run("separate_explorations_on_same_test_get_distinct_artifact_dirs", func(st *testing.T) {
 		var dir1, dir1Again, dir2 string
-		explore.Replay(st, "none", func(x *explore.T) {
+		explore.Replay(st, explore.Plan{}, func(x *explore.T) {
 			dir1 = x.ArtifactDir()
 			dir1Again = x.ArtifactDir()
 			if err := os.WriteFile(filepath.Join(dir1, "out.txt"), []byte("first"), 0o644); err != nil {
 				x.Fatalf("WriteFile first: %v", err)
 			}
 		})
-		explore.Replay(st, "none", func(x *explore.T) {
+		explore.Replay(st, explore.Plan{}, func(x *explore.T) {
 			dir2 = x.ArtifactDir()
 			if err := os.WriteFile(filepath.Join(dir2, "out.txt"), []byte("second"), 0o644); err != nil {
 				x.Fatalf("WriteFile second: %v", err)
@@ -995,7 +1009,7 @@ func TestBoundedPassTraceRetention(t *testing.T) {
 		)
 
 		var beforeAlloc, afterAlloc uint64
-		explore.Replay(st, "none", func(x *explore.T) {
+		explore.Replay(st, explore.Plan{}, func(x *explore.T) {
 			for range warmupPasses {
 				_ = x.Fault("pass")
 			}
@@ -1070,13 +1084,13 @@ func TestBoundedPassTraceRetention(t *testing.T) {
 
 		for _, tc := range cases {
 			st.Run(tc.name, func(t *testing.T) {
-				planStr := "none"
+				var plan explore.Plan
 				if len(tc.injected) > 0 {
-					parts := make([]string, len(tc.injected))
+					steps := make([]explore.Step, len(tc.injected))
 					for i, at := range tc.injected {
-						parts[i] = "op@" + strconv.Itoa(at) + "=fault"
+						steps[i] = explore.Step{Site: "op", At: uint64(at), Action: "fault"}
 					}
-					planStr = strings.Join(parts, ",")
+					plan = explore.MustPlan(steps...)
 				}
 
 				_, err := explore.Check(t, func(x *explore.T) {
@@ -1084,7 +1098,7 @@ func TestBoundedPassTraceRetention(t *testing.T) {
 						_ = x.Fault("op")
 					}
 					x.Fatal("inspect trace")
-				}, explore.WithReplay(planStr), explore.WithRealTime())
+				}, explore.WithReplay(plan), explore.WithRealTime())
 
 				var expErr *explore.Error
 				if !errors.As(err, &expErr) || len(expErr.Failures) != 1 {

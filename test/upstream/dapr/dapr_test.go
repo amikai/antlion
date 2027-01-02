@@ -137,7 +137,7 @@ func TestDaprPlacementGhostHostOnDisconnect(t *testing.T) {
 		t.Skip("upstream bug in dapr/dapr v1.19.3 (https://github.com/dapr/dapr/issues/11418): handleCloseStream returns early when len(d.streams) == 0 without deleting from d.store, disseminating closed hostA as live")
 	}
 
-	const plan = "streamA:lock-phase@1=close_while_B_queued"
+	plan := explore.MustPlan(explore.Step{Site: "streamA:lock-phase", At: 1, Action: "close_while_B_queued"})
 
 	explore.Replay(t, plan, func(x *explore.T) {
 		ctx := x.Context()
@@ -238,10 +238,8 @@ func TestDaprPlacementNoActorCloseStall(t *testing.T) {
 		t.Skip("upstream bug in dapr/dapr v1.19.3 (https://github.com/dapr/dapr/issues/11419): handleCloseStream returns early when !d.store.Has before calling advancePhase, stalling the namespace for DisseminateTimeout")
 	}
 
-	const (
-		dissTimeout = 3 * time.Second
-		plan        = "streamB:lock-ack@1=disconnect"
-	)
+	const dissTimeout = 3 * time.Second
+	plan := explore.MustPlan(explore.Step{Site: "streamB:lock-ack", At: 1, Action: "disconnect"})
 
 	explore.Replay(t, plan, func(x *explore.T) {
 		ctx := x.Context()
@@ -357,7 +355,7 @@ func TestDaprPlacementCoalesceTimerPoolRace(t *testing.T) {
 		t.Skip("upstream bug in dapr/dapr v1.19.3 (https://github.com/dapr/dapr/issues/11420): pooled *disseminator coalesceTimer callback races on d.loop with disseminator.New and can enqueue stale CoalesceFire into another namespace")
 	}
 
-	const plan = "coalesce:shutdown@1=close_at_timer_edge"
+	plan := explore.MustPlan(explore.Step{Site: "coalesce:shutdown", At: 1, Action: "close_at_timer_edge"})
 
 	explore.Replay(t, plan, func(x *explore.T) {
 		ctx := x.Context()

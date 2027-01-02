@@ -17,11 +17,14 @@ import (
 	"github.com/amikai/antlion/wiretest/explore"
 )
 
-const (
-	pinnedSSHOneFaultDialPlan = "dial:ssh@1=timeout"
-	pinnedSSHCutBannerPlan    = "tcp:10.0.0.10->10.0.1.1:2222@1=cut-out:16:close"
-	pinnedSSHAcceptStallPlan  = "tcp:10.0.0.10->10.0.1.1:2222@1=stall-out"
-	pinnedSSHTwoFaultPlan     = "dial:ssh@1=timeout,tcp:10.0.0.10->10.0.1.1:2222@1=stall-out"
+var (
+	pinnedSSHOneFaultDialPlan = explore.MustPlan(explore.Step{Site: "dial:ssh", At: 1, Action: "timeout"})
+	pinnedSSHCutBannerPlan    = explore.MustPlan(explore.Step{Site: "tcp:10.0.0.10->10.0.1.1:2222", At: 1, Action: "cut-out:16:close"})
+	pinnedSSHAcceptStallPlan  = explore.MustPlan(explore.Step{Site: "tcp:10.0.0.10->10.0.1.1:2222", At: 1, Action: "stall-out"})
+	pinnedSSHTwoFaultPlan     = explore.MustPlan(
+		explore.Step{Site: "dial:ssh", At: 1, Action: "timeout"},
+		explore.Step{Site: "tcp:10.0.0.10->10.0.1.1:2222", At: 1, Action: "stall-out"},
+	)
 )
 
 func TestExploreDogfoodSSHExecReconnect(t *testing.T) {
@@ -136,7 +139,7 @@ func TestExploreDogfoodSSHExecReconnect(t *testing.T) {
 		f := expErr.Failures[0]
 		assert.Equal(t, explore.FailureAssertion, f.Kind)
 		assert.Equal(t, 1, f.Plan.Len())
-		assert.Equal(t, pinnedSSHOneFaultDialPlan, f.Plan.String())
+		assert.True(t, f.Plan.Equal(pinnedSSHOneFaultDialPlan), "got plan %s, want %s", f.Plan, pinnedSSHOneFaultDialPlan)
 	})
 
 	t.Run("ReplayRegression", func(t *testing.T) {

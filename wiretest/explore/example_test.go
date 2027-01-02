@@ -92,7 +92,10 @@ func Example_operationAndReplay() {
 	}
 
 	full := explore.Run(&t, scenario)
-	replayed := explore.Replay(&t, "op:write@1=fail-after,op:write@2=fail-before", scenario)
+	replayed := explore.Replay(&t, explore.MustPlan(
+		explore.OpStep("op:write", 1, explore.OpFailAfter),
+		explore.OpStep("op:write", 2, explore.OpFailBefore),
+	), scenario)
 	fmt.Printf("explored=%d replayed=%d\n", full.Runs, replayed.Runs)
 	// Output:
 	// explored=7 replayed=1
@@ -134,7 +137,11 @@ func ExampleRun() {
 func ExampleReplay() {
 	// Doc-only placeholder: pass the *testing.T from func TestXxx(t *testing.T).
 	var t testing.T
-	rep := explore.Replay(&t, "op:write@1=fail-after,op:write@2=fail-before", func(x *explore.T) {
+	plan := explore.MustPlan(
+		explore.OpStep("op:write", 1, explore.OpFailAfter),
+		explore.OpStep("op:write", 2, explore.OpFailBefore),
+	)
+	rep := explore.Replay(&t, plan, func(x *explore.T) {
 		commits := 0
 		seenTx := false
 		for range 3 {

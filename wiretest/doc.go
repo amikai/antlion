@@ -20,8 +20,8 @@
 //     [PacketFault], [FaultConn], [FaultListener], and [FaultPacketConn]).
 //
 // Package [github.com/amikai/antlion/wiretest/explore] (experimental) builds
-// on these transports to search multi-fault combinations and replay failures
-// from a single-line plan.
+// on these transports to search multi-fault combinations and replay failing
+// plans deterministically.
 //
 // # Reproducible event order
 //

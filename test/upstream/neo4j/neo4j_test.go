@@ -35,7 +35,7 @@ func TestNeo4jRouterSliceRace(t *testing.T) {
 		t.Skip("upstream bug in neo4j/neo4j-go-driver v6.4.0 (https://github.com/neo4j/neo4j-go-driver/issues/736): Router.removeServerFromList mutates live routing-table slices in place without synchronization, causing a data race under -race")
 	}
 
-	explore.Replay(t, "srv:n0:run@1=db-unavail", func(x *explore.T) {
+	explore.Replay(t, explore.MustPlan(explore.Step{Site: "srv:n0:run", At: 1, Action: "db-unavail"}), func(x *explore.T) {
 		var addrsMu sync.RWMutex
 		var addrs [3]string
 
@@ -218,7 +218,7 @@ func TestNeo4jSocketConnectTimeoutAbortsFailover(t *testing.T) {
 		t.Skip("upstream bug in neo4j/neo4j-go-driver v6.4.0 (https://github.com/neo4j/neo4j-go-driver/issues/737): Pool.Borrow misclassifies per-node SocketConnectTimeout as non-retryable PoolTimeout, aborting failover to healthy writers")
 	}
 
-	explore.Replay(t, "dial:192.0.2.1:7687@1=timeout", func(x *explore.T) {
+	explore.Replay(t, explore.MustPlan(explore.Step{Site: "dial:192.0.2.1:7687", At: 1, Action: "timeout"}), func(x *explore.T) {
 		var healthyWriterReached atomic.Bool
 		var writerAddr string
 

@@ -65,10 +65,10 @@ func TestDskitMemberlistExpiredTombstoneDropsWatch(t *testing.T) {
 
 	cases := []struct {
 		name string
-		plan string
+		plan explore.Plan
 	}{
-		{name: "cache=false", plan: "cache@1=disabled,delivery@1=push-pull"},
-		{name: "cache=true", plan: "cache@1=enabled,delivery@1=push-pull"},
+		{name: "cache=false", plan: explore.MustPlan(explore.Step{Site: "cache", At: 1, Action: "disabled"}, explore.Step{Site: "delivery", At: 1, Action: "push-pull"})},
+		{name: "cache=true", plan: explore.MustPlan(explore.Step{Site: "cache", At: 1, Action: "enabled"}, explore.Step{Site: "delivery", At: 1, Action: "push-pull"})},
 	}
 
 	for _, tc := range cases {
@@ -189,7 +189,7 @@ func TestDskitLifecyclerInitRingJoiningValueCopy(t *testing.T) {
 		t.Skip("upstream bug in grafana/dskit 89b1f36eeaa7 (https://github.com/grafana/dskit/issues/1234): ring.Lifecycler.initRing mutates map value copy instanceDesc.State = PENDING, failing 10 memberlist CAS retries into services.Failed")
 	}
 
-	explore.Replay(t, "restart:state@1=joining", func(x *explore.T) {
+	explore.Replay(t, explore.MustPlan(explore.Step{Site: "restart:state", At: 1, Action: "joining"}), func(x *explore.T) {
 		ctx := x.Context()
 		c := ring.GetCodec()
 		cfg := newDefaultKVConfig(c)

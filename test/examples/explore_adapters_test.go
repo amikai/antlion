@@ -263,10 +263,10 @@ func TestExploreAdapterTestingF(t *testing.T) {
 	scenario := newSNMPFailoverScenario(t, 0, 0)
 	_, err := explore.Check(t, scenario, explore.WithChooser(explore.ByteChooser([]byte{0, 0, 0, 0})), explore.WithMaxFaults(2))
 	plan := assertReplaysFailure(t, err, scenario, explore.FailureAssertion)
-	assert.Equal(t, pinnedSNMPFailoverPlan, plan.String())
+	assert.True(t, plan.Equal(pinnedSNMPFailoverPlan), "got plan %s, want %s", plan, pinnedSNMPFailoverPlan)
 
 	// Adding backup retry lets both steps fire and pass under Replay.
-	rep := explore.Replay(t, plan.String(), newSNMPFailoverScenario(t, 0, 1))
+	rep := explore.Replay(t, plan, newSNMPFailoverScenario(t, 0, 1))
 	assert.Equal(t, 1, rep.Runs)
 }
 
@@ -357,7 +357,7 @@ func TestExploreAdapterRapid(t *testing.T) {
 		require.True(t, capTB.failed, "rapid headless check should have found the SNMP 2-fault bug")
 		plan, ok := caughtPlan.Load().(explore.Plan)
 		require.True(t, ok)
-		assert.Equal(t, pinnedSNMPFailoverPlan, plan.String())
+		assert.True(t, plan.Equal(pinnedSNMPFailoverPlan), "got plan %s, want %s", plan, pinnedSNMPFailoverPlan)
 		assertReplayPlanFails(t, plan, scenario, explore.FailureAssertion)
 	})
 }
@@ -380,7 +380,7 @@ func TestExploreAdapterHomun(t *testing.T) {
 			}
 		}, homun.WithSeed(1), homun.WithChecks(64), homun.WithNoCache())
 		require.False(t, res.Passed, "homun should have found the SNMP 2-fault bug")
-		assert.Equal(t, pinnedSNMPFailoverPlan, caught.String())
+		assert.True(t, caught.Equal(pinnedSNMPFailoverPlan), "got plan %s, want %s", caught, pinnedSNMPFailoverPlan)
 		assertReplayPlanFails(t, caught, scenario, explore.FailureAssertion)
 	})
 
@@ -452,13 +452,13 @@ func assertReplaysFailure(t *testing.T, err error, scenario func(x *explore.T), 
 
 func assertReplayPlanFails(t *testing.T, plan explore.Plan, scenario func(x *explore.T), wantKind explore.FailureKind) {
 	t.Helper()
-	_, err := explore.Check(t, scenario, explore.WithReplayPlan(plan))
+	_, err := explore.Check(t, scenario, explore.WithReplay(plan))
 	require.Error(t, err, "plan %s did not replay failure", plan)
 	var expErr *explore.Error
 	require.ErrorAs(t, err, &expErr)
 	require.NotEmpty(t, expErr.Failures)
 	assert.Equal(t, wantKind, expErr.Failures[0].Kind)
-	assert.Equal(t, plan.String(), expErr.Failures[0].Plan.String())
+	assert.True(t, plan.Equal(expErr.Failures[0].Plan), "got plan %s, want %s", expErr.Failures[0].Plan, plan)
 }
 
 type captureRapidTB struct {

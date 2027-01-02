@@ -17,10 +17,13 @@ import (
 	"github.com/amikai/antlion/wiretest/explore"
 )
 
-const (
-	pinnedRADIUSTwoDropPlan     = "udp:10.0.0.10->10.0.1.1:1812@1=drop,udp:10.0.0.10->10.0.1.2:1812@1=drop"
-	pinnedRADIUSCorruptAuthPlan = "udp:10.0.1.1:1812->10.0.0.10@1=corrupt:4:0xff"
-	pinnedRADIUSDupPlan         = "udp:10.0.1.1:1812->10.0.0.10@1=dup:2ms"
+var (
+	pinnedRADIUSTwoDropPlan = explore.MustPlan(
+		explore.Step{Site: "udp:10.0.0.10->10.0.1.1:1812", At: 1, Action: "drop"},
+		explore.Step{Site: "udp:10.0.0.10->10.0.1.2:1812", At: 1, Action: "drop"},
+	)
+	pinnedRADIUSCorruptAuthPlan = explore.MustPlan(explore.Step{Site: "udp:10.0.1.1:1812->10.0.0.10", At: 1, Action: "corrupt:4:0xff"})
+	pinnedRADIUSDupPlan         = explore.MustPlan(explore.Step{Site: "udp:10.0.1.1:1812->10.0.0.10", At: 1, Action: "dup:2ms"})
 )
 
 func TestExploreDogfoodRadiusFailover(t *testing.T) {
@@ -123,7 +126,7 @@ func TestExploreDogfoodRadiusFailover(t *testing.T) {
 		f := expErr.Failures[0]
 		assert.Equal(t, explore.FailureAssertion, f.Kind)
 		assert.Equal(t, 2, f.Plan.Len())
-		assert.Equal(t, pinnedRADIUSTwoDropPlan, f.Plan.String())
+		assert.True(t, f.Plan.Equal(pinnedRADIUSTwoDropPlan), "got plan %s, want %s", f.Plan, pinnedRADIUSTwoDropPlan)
 	})
 
 	t.Run("ReplayRegression", func(t *testing.T) {

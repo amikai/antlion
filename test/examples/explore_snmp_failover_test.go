@@ -14,7 +14,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const pinnedSNMPFailoverPlan = "udp:10.0.0.10->10.0.1.1:16100@1=drop,udp:10.0.0.10->10.0.1.2:16100@1=drop"
+var pinnedSNMPFailoverPlan = explore.MustPlan(
+	explore.PacketStep("10.0.0.10", "10.0.1.1:16100", 1, explore.PacketDrop()),
+	explore.PacketStep("10.0.0.10", "10.0.1.2:16100", 1, explore.PacketDrop()),
+)
 
 func newSNMPFailoverScenario(t *testing.T, primaryRetries, backupRetries int) func(x *explore.T) {
 	t.Helper()
@@ -99,7 +102,7 @@ func TestExploreSNMPFailover(t *testing.T) {
 		f := expErr.Failures[0]
 		assert.Equal(t, explore.FailureAssertion, f.Kind)
 		assert.Equal(t, 2, f.Plan.Len(), "expected minimal 2-fault counterexample, got plan %s", f.Plan)
-		assert.Equal(t, pinnedSNMPFailoverPlan, f.Plan.String())
+		assert.True(t, f.Plan.Equal(pinnedSNMPFailoverPlan), "got plan %s, want %s", f.Plan, pinnedSNMPFailoverPlan)
 		t.Logf("minimal counterexample:\n%s", expErr.Error())
 	})
 

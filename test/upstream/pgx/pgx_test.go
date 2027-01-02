@@ -261,7 +261,7 @@ func TestPgxCopyFromReaderGoroutineLeak(t *testing.T) {
 		var virt time.Duration
 		defer func() { logReplayMetrics(t, "server_eof", virt, time.Since(wallStart)) }()
 
-		explore.Replay(t, "copy:srv@1=fail-before", func(x *explore.T) {
+		explore.Replay(t, explore.MustPlan(explore.Step{Site: "copy:srv", At: 1, Action: "fail-before"}), func(x *explore.T) {
 			vStart := time.Now()
 			defer func() { virt = time.Since(vStart) }()
 
@@ -324,7 +324,7 @@ func TestPgxCopyFromReaderGoroutineLeak(t *testing.T) {
 		var virt time.Duration
 		defer func() { logReplayMetrics(t, "fatal_default_on_pg_error", virt, time.Since(wallStart)) }()
 
-		explore.Replay(t, "copy:fatal@1=fail-after", func(x *explore.T) {
+		explore.Replay(t, explore.MustPlan(explore.Step{Site: "copy:fatal", At: 1, Action: "fail-after"}), func(x *explore.T) {
 			vStart := time.Now()
 			defer func() { virt = time.Since(vStart) }()
 
@@ -393,7 +393,7 @@ func TestPgxCopyFromReaderGoroutineLeak(t *testing.T) {
 		var virt time.Duration
 		defer func() { logReplayMetrics(t, "caller_buffer_race", virt, time.Since(wallStart)) }()
 
-		explore.Replay(t, "copy:fatal@1=fail-after", func(x *explore.T) {
+		explore.Replay(t, explore.MustPlan(explore.Step{Site: "copy:fatal", At: 1, Action: "fail-after"}), func(x *explore.T) {
 			vStart := time.Now()
 			defer func() { virt = time.Since(vStart) }()
 
@@ -475,7 +475,7 @@ func TestPgxPoolCheckConnsHealthIgnoresMinIdleConns(t *testing.T) {
 		var virt time.Duration
 		defer func() { logReplayMetrics(t, "idle_churn_65m", virt, time.Since(wallStart)) }()
 
-		explore.Replay(t, "none", func(x *explore.T) {
+		explore.Replay(t, explore.Plan{}, func(x *explore.T) {
 			vStart := time.Now()
 			defer func() { virt = time.Since(vStart) }()
 
@@ -521,7 +521,7 @@ func TestPgxPoolCheckConnsHealthIgnoresMinIdleConns(t *testing.T) {
 		var virt time.Duration
 		defer func() { logReplayMetrics(t, "active_load_35m", virt, time.Since(wallStart)) }()
 
-		explore.Replay(t, "none", func(x *explore.T) {
+		explore.Replay(t, explore.Plan{}, func(x *explore.T) {
 			vStart := time.Now()
 			defer func() { virt = time.Since(vStart) }()
 
@@ -578,7 +578,7 @@ func TestPgxPoolCheckConnsHealthIgnoresMinIdleConns(t *testing.T) {
 		var virt time.Duration
 		defer func() { logReplayMetrics(t, "excess_and_lifetime_70m", virt, time.Since(wallStart)) }()
 
-		explore.Replay(t, "none", func(x *explore.T) {
+		explore.Replay(t, explore.Plan{}, func(x *explore.T) {
 			vStart := time.Now()
 			defer func() { virt = time.Since(vStart) }()
 

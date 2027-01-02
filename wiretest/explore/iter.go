@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/amikai/antlion/internal/lock"
-	"github.com/amikai/antlion/wiretest"
 )
 
 type envRestore struct {
@@ -83,9 +82,7 @@ type iterState struct {
 	stallCh        chan stallNotification
 	failed         atomic.Bool
 	skipped        atomic.Bool
-
-	netMu lock.Mutex
-	nets  map[*wiretest.Net]*netBinding
+	hookClaims     map[any]struct{}
 }
 
 type chooserContractPanic struct {
@@ -113,8 +110,20 @@ func newIterState(runIdx int, plan Plan, chooser Chooser, isReplay bool, cfg *co
 		helperPCs:  make(map[uintptr]struct{}),
 		stagedTrue: make(map[string]int),
 		stallCh:    make(chan stallNotification, 1),
-		nets:       make(map[*wiretest.Net]*netBinding),
 	}
+}
+
+func (s *iterState) claimHook(key any) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.hookClaims[key]; exists {
+		return false
+	}
+	if s.hookClaims == nil {
+		s.hookClaims = make(map[any]struct{})
+	}
+	s.hookClaims[key] = struct{}{}
+	return true
 }
 
 func (s *iterState) effectivePlanLocked() Plan {
@@ -429,7 +438,7 @@ func executeIteration(
 						iter.contractPanic.CompareAndSwap(nil, &msg)
 						return
 					}
-					frame := x.caller(false)
+					frame := x.caller()
 					iter.recordFailure(
 						FailurePanic,
 						fmt.Sprintf("panic: %v", r),

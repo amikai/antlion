@@ -19,10 +19,16 @@ import (
 	"github.com/amikai/antlion/wiretest/explore"
 )
 
-const (
-	pinnedSMTPBothDialFailPlan  = "dial:smtp-primary@1=refused,dial:smtp-backup@1=refused"
-	pinnedSMTPPartialResetPlan  = "dial:smtp-primary:conn@1=partial-reset:4"
-	pinnedSMTPTimeoutAndCutPlan = "dial:smtp-primary@1=timeout,tcp:10.0.0.10->10.0.1.2:2525@1=cut-in:48:reset"
+var (
+	pinnedSMTPBothDialFailPlan = explore.MustPlan(
+		explore.Step{Site: "dial:smtp-primary", At: 1, Action: "refused"},
+		explore.Step{Site: "dial:smtp-backup", At: 1, Action: "refused"},
+	)
+	pinnedSMTPPartialResetPlan  = explore.MustPlan(explore.Step{Site: "dial:smtp-primary:conn", At: 1, Action: "partial-reset:4"})
+	pinnedSMTPTimeoutAndCutPlan = explore.MustPlan(
+		explore.Step{Site: "dial:smtp-primary", At: 1, Action: "timeout"},
+		explore.Step{Site: "tcp:10.0.0.10->10.0.1.2:2525", At: 1, Action: "cut-in:48:reset"},
+	)
 )
 
 func TestExploreDogfoodEmersionSMTPFailover(t *testing.T) {
@@ -182,7 +188,7 @@ func TestExploreDogfoodEmersionSMTPFailover(t *testing.T) {
 		f := expErr.Failures[0]
 		assert.Equal(t, explore.FailureAssertion, f.Kind)
 		assert.Equal(t, 2, f.Plan.Len())
-		assert.Equal(t, pinnedSMTPBothDialFailPlan, f.Plan.String())
+		assert.True(t, f.Plan.Equal(pinnedSMTPBothDialFailPlan), "got plan %s, want %s", f.Plan, pinnedSMTPBothDialFailPlan)
 	})
 
 	t.Run("ReplayRegression", func(t *testing.T) {

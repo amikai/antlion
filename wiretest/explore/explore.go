@@ -1,6 +1,7 @@
 package explore
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"reflect"
@@ -12,9 +13,9 @@ import (
 )
 
 const (
-	// ReplayEnvVar selects a single fault plan when set to a non-empty plan
-	// string (for example, "op:bulkWrite@1=fail-after,op:bulkWrite@2=fail-before"
-	// or "none") unless overridden by [Replay], [WithReplay], or [WithReplayPlan].
+	// ReplayEnvVar selects a single fault plan when set to a JSON array of
+	// [Step] objects (for example, `[{"site":"op:write","at":1,"action":"fail-after"}]`
+	// or `[]` for baseline) unless overridden by [Replay] or [WithReplay].
 	ReplayEnvVar = "WIRETEST_EXPLORE_REPLAY"
 
 	// StallEnvVar overrides the wall-clock stall watchdog timeout using
@@ -36,14 +37,6 @@ const (
 	maxRecentPassTrace = 256
 )
 
-type replayKind uint8
-
-const (
-	replayNone replayKind = iota
-	replayRaw
-	replayParsed
-)
-
 type exploreMode uint8
 
 const (
@@ -56,8 +49,7 @@ type config struct {
 	maxFaults       int
 	maxPerSite      uint64
 	maxPlans        int
-	replayMode      replayKind
-	replayRaw       string
+	hasReplay       bool
 	replayPlan      Plan
 	exploreMode     exploreMode
 	chooser         Chooser
@@ -114,21 +106,11 @@ func WithMaxPlans(n int) Option {
 	return Option{apply: func(c *config) { c.maxPlans = n }}
 }
 
-// WithReplay parses plan and runs only that single plan, overriding [ReplayEnvVar].
-func WithReplay(plan string) Option {
+// WithReplay runs only plan, overriding [ReplayEnvVar].
+func WithReplay(plan Plan) Option {
 	return Option{apply: func(c *config) {
-		c.replayMode = replayRaw
-		c.replayRaw = plan
-		c.replayPlan = Plan{}
-	}}
-}
-
-// WithReplayPlan runs only plan, overriding [ReplayEnvVar].
-func WithReplayPlan(plan Plan) Option {
-	return Option{apply: func(c *config) {
-		c.replayMode = replayParsed
+		c.hasReplay = true
 		c.replayPlan = plan
-		c.replayRaw = ""
 	}}
 }
 
@@ -209,9 +191,9 @@ func normalizeTB(t testing.TB) testing.TB {
 }
 
 // Run systematically runs fn across bounded fault plans (or replays one
-// plan when configured via [WithReplay], [WithReplayPlan], or [ReplayEnvVar]).
-// On failure, Run calls t.Fatalf with caller file:line traces and a
-// single-line replay command.
+// plan when configured via [WithReplay] or [ReplayEnvVar]).
+// On failure, Run calls t.Fatalf with caller file:line traces and replay
+// snippets.
 //
 // Run executes the 0-fault baseline, all discovered 1-fault plans, and up to
 // [DefaultMaxFaults] (2) faults per plan in breadth-first order, capping
@@ -244,10 +226,9 @@ func Run(t testing.TB, fn func(x *T), opts ...Option) *Report {
 	return rep
 }
 
-// Replay executes fn once against plan (parsed via [ParsePlan]) and fails t if
-// fn fails, plan is invalid, or any step in plan goes unfired during a passing
-// run. Replay overrides [ReplayEnvVar].
-func Replay(t testing.TB, plan string, fn func(x *T), opts ...Option) *Report {
+// Replay executes fn once against plan and fails t if fn fails or any step in
+// plan goes unfired during a passing run. Replay overrides [ReplayEnvVar].
+func Replay(t testing.TB, plan Plan, fn func(x *T), opts ...Option) *Report {
 	t = normalizeTB(t)
 	if t == nil {
 		panic("explore: nil testing.TB")
@@ -284,7 +265,7 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 	if t != nil {
 		outerName = t.Name()
 	}
-	entryFrame := externalCallerFrame(nil, false)
+	entryFrame := externalCallerFrame(nil, "")
 
 	cfg := defaultConfig()
 	for _, opt := range opts {
@@ -593,20 +574,18 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 }
 
 func resolveReplayPlan(cfg *config) (bool, Plan, error) {
-	switch cfg.replayMode {
-	case replayParsed:
+	if cfg.hasReplay {
 		return true, cfg.replayPlan, nil
-	case replayRaw:
-		p, err := ParsePlan(cfg.replayRaw)
-		return true, p, err
-	default:
-		raw := os.Getenv(ReplayEnvVar)
-		if raw == "" {
-			return false, Plan{}, nil
-		}
-		p, err := ParsePlan(raw)
-		return true, p, err
 	}
+	raw := os.Getenv(ReplayEnvVar)
+	if raw == "" {
+		return false, Plan{}, nil
+	}
+	var p Plan
+	if err := json.Unmarshal([]byte(raw), &p); err != nil {
+		return true, Plan{}, err
+	}
+	return true, p, nil
 }
 
 type sometimesTable struct {

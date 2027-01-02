@@ -18,11 +18,11 @@ import (
 	"github.com/amikai/antlion/wiretest/explore"
 )
 
-const (
-	pinnedNetconfDialFailPlan   = "dial:netconf@1=refused"
-	pinnedNetconfAcceptCutPlan  = "tcp:10.0.0.10->10.0.1.1:830@1=cut-out:32:reset"
-	pinnedNetconfEditAfterPlan  = "netconf:edit@1=fail-after"
-	pinnedNetconfEditBeforePlan = "netconf:edit@1=fail-before"
+var (
+	pinnedNetconfDialFailPlan   = explore.MustPlan(explore.Step{Site: "dial:netconf", At: 1, Action: "refused"})
+	pinnedNetconfAcceptCutPlan  = explore.MustPlan(explore.Step{Site: "tcp:10.0.0.10->10.0.1.1:830", At: 1, Action: "cut-out:32:reset"})
+	pinnedNetconfEditAfterPlan  = explore.MustPlan(explore.Step{Site: "netconf:edit", At: 1, Action: "fail-after"})
+	pinnedNetconfEditBeforePlan = explore.MustPlan(explore.Step{Site: "netconf:edit", At: 1, Action: "fail-before"})
 )
 
 func TestExploreDogfoodNemithNetconfTxRetry(t *testing.T) {
@@ -208,11 +208,11 @@ func TestExploreDogfoodNemithNetconfTxRetry(t *testing.T) {
 		f := expErr.Failures[0]
 		assert.Equal(t, explore.FailureAssertion, f.Kind)
 		assert.Equal(t, 1, f.Plan.Len())
-		assert.Equal(t, pinnedNetconfDialFailPlan, f.Plan.String())
+		assert.True(t, f.Plan.Equal(pinnedNetconfDialFailPlan), "got plan %s, want %s", f.Plan, pinnedNetconfDialFailPlan)
 	})
 
 	t.Run("ReplayRegression", func(t *testing.T) {
-		for _, plan := range []string{
+		for _, plan := range []explore.Plan{
 			pinnedNetconfAcceptCutPlan,
 			pinnedNetconfEditBeforePlan,
 			pinnedNetconfEditAfterPlan,

@@ -35,7 +35,7 @@ func TestCoreDNSDoHTLSConfigRace(t *testing.T) {
 		t.Skip("upstream bug in coredns/coredns v1.15.0 (https://github.com/coredns/coredns/issues/9045): DoH SetTLSConfig shares a mutable *tls.Config across http.Transports, causing a data race under -race")
 	}
 
-	const plan = "u1:http@1=500-text"
+	plan := explore.MustPlan(explore.Step{Site: "u1:http", At: 1, Action: "500-text"})
 
 	explore.Replay(t, plan, func(x *explore.T) {
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -112,7 +112,7 @@ func TestCoreDNSDoHNon2xxAccepted(t *testing.T) {
 	}
 
 	t.Run("forward_client_500_dns_body", func(t *testing.T) {
-		explore.Replay(t, "u1:http@1=500-dns-noerror", func(x *explore.T) {
+		explore.Replay(t, explore.MustPlan(explore.Step{Site: "u1:http", At: 1, Action: "500-dns-noerror"}), func(x *explore.T) {
 			var saw500 atomic.Bool
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				msg, err := doh.RequestToMsg(r)
@@ -165,7 +165,7 @@ func TestCoreDNSDoHNon2xxAccepted(t *testing.T) {
 	})
 
 	t.Run("healthcheck_503_dns_body", func(t *testing.T) {
-		explore.Replay(t, "doh:hc@1=503-dns-body", func(x *explore.T) {
+		explore.Replay(t, explore.MustPlan(explore.Step{Site: "doh:hc", At: 1, Action: "503-dns-body"}), func(x *explore.T) {
 			var status atomic.Int32
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				msg, err := doh.RequestToMsg(r)
@@ -201,7 +201,7 @@ func TestCoreDNSDoHNon2xxAccepted(t *testing.T) {
 	})
 
 	t.Run("healthcheck_500_no_response_body", func(t *testing.T) {
-		explore.Replay(t, "doh:hc@1=500-no-response", func(x *explore.T) {
+		explore.Replay(t, explore.MustPlan(explore.Step{Site: "doh:hc", At: 1, Action: "500-no-response"}), func(x *explore.T) {
 			var status atomic.Int32
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				msg, err := doh.RequestToMsg(r)

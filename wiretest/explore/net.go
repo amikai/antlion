@@ -4,12 +4,15 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"reflect"
 	"slices"
+	"strings"
 	"time"
 
-	"github.com/amikai/antlion/internal/lock"
 	"github.com/amikai/antlion/wiretest"
 )
+
+var wiretestPkgPath = reflect.TypeFor[wiretest.Net]().PkgPath()
 
 // PacketFault defines a named UDP [wiretest.PacketAction] fault candidate for
 // [T.HookPackets]. It is distinct from [wiretest.PacketFault], which configures
@@ -413,7 +416,116 @@ func stripPortOrRaw(raw string) string {
 		}
 		return host
 	}
+	trimmed := raw
+	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+		trimmed = trimmed[1 : len(trimmed)-1]
+	}
+	if ip, err := netip.ParseAddr(trimmed); err == nil {
+		return formatHostAddr(ip)
+	}
 	return raw
+}
+
+func parseHostAddr(raw string) (netip.Addr, bool) {
+	bracketed := strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]")
+	trimmed := raw
+	if bracketed {
+		trimmed = raw[1 : len(raw)-1]
+	}
+	ip, err := netip.ParseAddr(trimmed)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	if bracketed && !ip.Is6() {
+		return netip.Addr{}, false
+	}
+	return ip, true
+}
+
+func parsePacketEndpoint(raw string) (string, bool) {
+	if ap, err := netip.ParseAddrPort(raw); err == nil {
+		return normalizeAddrPort(ap).String(), true
+	}
+	if ip, ok := parseHostAddr(raw); ok {
+		return formatHostAddr(ip), true
+	}
+	return "", false
+}
+
+func parseAcceptClient(raw string) (string, bool) {
+	if ap, err := netip.ParseAddrPort(raw); err == nil {
+		return formatHostAddr(ap.Addr()), true
+	}
+	if ip, ok := parseHostAddr(raw); ok {
+		return formatHostAddr(ip), true
+	}
+	return "", false
+}
+
+func parseAcceptServer(raw string) (string, bool) {
+	ap, err := netip.ParseAddrPort(raw)
+	if err != nil {
+		return "", false
+	}
+	return normalizeAddrPort(ap).String(), true
+}
+
+// PacketStep builds a [Step] targeting the at-th UDP datagram from from to to
+// as classified by [T.HookPackets] ("udp:<from>-><to>", omitting the client
+// port when [WithPacketServers] is used). Each endpoint must parse as a valid
+// IP address (optionally bracketed for IPv6) or ip:port and is normalized
+// idempotently to match [T.HookPackets] site keys (including bracketed IPv6
+// hosts, IPv4-mapped IPv6 unmapping, and zone stripping). It panics if from or
+// to is empty or invalid, or if fault is a zero-value [PacketFault].
+func PacketStep(from, to string, at uint64, fault PacketFault) Step {
+	if from == "" || to == "" {
+		panic("explore: empty endpoint in PacketStep")
+	}
+	if fault.apply == nil {
+		panic("explore: zero-value PacketFault in PacketStep")
+	}
+	normFrom, ok := parsePacketEndpoint(from)
+	if !ok {
+		panic(fmt.Sprintf("explore: invalid from endpoint %q in PacketStep (want IP or ip:port)", from))
+	}
+	normTo, ok := parsePacketEndpoint(to)
+	if !ok {
+		panic(fmt.Sprintf("explore: invalid to endpoint %q in PacketStep (want IP or ip:port)", to))
+	}
+	return Step{
+		Site:   "udp:" + normFrom + "->" + normTo,
+		At:     at,
+		Action: fault.name,
+	}
+}
+
+// AcceptStep builds a [Step] targeting the at-th TCP connection accepted from
+// client on server as classified by [T.HookAccept]
+// ("tcp:<clientIP>-><serverIP:port>"). client must parse as a valid IP address
+// (optionally bracketed for IPv6) or ip:port (any port is stripped), and server
+// must parse as a valid ip:port. Both are normalized idempotently to match
+// [T.HookAccept] site keys. It panics if client or server is empty or invalid,
+// or if fault is a zero-value [AcceptFault].
+func AcceptStep(client, server string, at uint64, fault AcceptFault) Step {
+	if client == "" || server == "" {
+		panic("explore: empty endpoint in AcceptStep")
+	}
+	if fault.apply == nil {
+		panic("explore: zero-value AcceptFault in AcceptStep")
+	}
+	normClient, ok := parseAcceptClient(client)
+	if !ok {
+		panic(fmt.Sprintf("explore: invalid client endpoint %q in AcceptStep (want IP or ip:port)", client))
+	}
+	normServer, ok := parseAcceptServer(server)
+	if !ok {
+		panic(fmt.Sprintf("explore: invalid server endpoint %q in AcceptStep (want ip:port)", server))
+	}
+	return Step{
+		Site:   "tcp:" + normClient + "->" + normServer,
+		At:     at,
+		Action: fault.name,
+	}
 }
 
 func normalizeAddrPort(ap netip.AddrPort) netip.AddrPort {
@@ -453,82 +565,24 @@ func WithAcceptSite(classify func(wiretest.ConnInfo) (site string, ok bool)) Acc
 	return AcceptOption{apply: func(c *acceptConfig) { c.classify = classify }}
 }
 
-type netBinding struct {
-	x      *T
-	vnet   *wiretest.Net
-	mu     lock.Mutex
-	pktCfg *packetConfig
-	accCfg *acceptConfig
+type netHookKind uint8
+
+const (
+	netHookPacket netHookKind = iota + 1
+	netHookAccept
+)
+
+type netHookKey struct {
+	vnet *wiretest.Net
+	kind netHookKind
 }
 
-func (x *T) ensureNetBinding(vnet *wiretest.Net) *netBinding {
-	if vnet == nil {
-		panic("explore: nil *wiretest.Net")
-	}
-	x.iter.netMu.Lock()
-	b, exists := x.iter.nets[vnet]
-	if !exists {
-		b = &netBinding{x: x, vnet: vnet}
-		x.iter.nets[vnet] = b
-	}
-	x.iter.netMu.Unlock()
-
-	if !exists {
-		removePkt := vnet.AddPacketHook(b.onPacket)
-		removeConn := vnet.AddConnHook(wiretest.ConnHook{OnAccept: b.onAccept})
-		x.Cleanup(func() {
-			removePkt()
-			removeConn()
-		})
-	}
-	return b
-}
-
-func (b *netBinding) onPacket(info wiretest.PacketInfo) wiretest.PacketAction {
-	b.mu.Lock()
-	cfg := b.pktCfg
-	b.mu.Unlock()
-	if cfg == nil {
-		return wiretest.PacketAction{}
-	}
-	if cfg.filter != nil && !cfg.filter(info) {
-		return wiretest.PacketAction{}
-	}
-	site, ok := cfg.classify(info)
-	if !ok || site == "" {
-		return wiretest.PacketAction{}
-	}
-	act := b.x.Point(site, cfg.names...)
-	if act == "" {
-		return wiretest.PacketAction{}
-	}
-	return cfg.byName[act](info)
-}
-
-func (b *netBinding) onAccept(info wiretest.ConnInfo) {
-	b.mu.Lock()
-	cfg := b.accCfg
-	b.mu.Unlock()
-	if cfg == nil {
-		return
-	}
-	if cfg.filter != nil && !cfg.filter(info) {
-		return
-	}
-	site, ok := cfg.classify(info)
-	if !ok || site == "" {
-		return
-	}
-	act := b.x.Point(site, cfg.names...)
-	if act == "" {
-		return
-	}
-	cfg.byName[act].apply(info)
-}
-
-// HookPackets enables systematic UDP packet fault exploration on vnet. Pass
-// [WithPacketServers] whenever clients open fresh ephemeral UDP sockets on
-// retry so retries share one deterministic site key. HookPackets uses
+// HookPackets enables systematic UDP packet fault exploration on vnet. By
+// default each datagram is classified as "udp:<fromIP:port>-><toIP:port>"
+// (overridable via [WithPacketSite]). Pass [WithPacketServers] whenever clients
+// open fresh ephemeral UDP sockets on retry so retries share one deterministic
+// site key ("udp:<clientIP>-><serverIP:port>" for requests and
+// "udp:<serverIP:port>-><clientIP>" for replies). HookPackets uses
 // [wiretest.Net.AddPacketHook], so custom [wiretest.Net.AddPacketHook]
 // callbacks that return an explicit action before HookPackets is registered
 // will short-circuit exploration (use [wiretest.Net.AddPacketPolicy] to chain
@@ -536,28 +590,58 @@ func (b *netBinding) onAccept(info wiretest.ConnInfo) {
 // vnet within one iteration.
 func (x *T) HookPackets(vnet *wiretest.Net, opts ...PacketOption) {
 	cfg := newPacketConfig(opts)
-	b := x.ensureNetBinding(vnet)
-	b.mu.Lock()
-	if b.pktCfg != nil {
-		b.mu.Unlock()
+	if vnet == nil {
+		panic("explore: nil *wiretest.Net")
+	}
+	if !x.iter.claimHook(netHookKey{vnet: vnet, kind: netHookPacket}) {
 		panic("explore: HookPackets already registered on this *wiretest.Net")
 	}
-	b.pktCfg = cfg
-	b.mu.Unlock()
+	remove := vnet.AddPacketHook(func(info wiretest.PacketInfo) wiretest.PacketAction {
+		if cfg.filter != nil && !cfg.filter(info) {
+			return wiretest.PacketAction{}
+		}
+		site, ok := cfg.classify(info)
+		if !ok || site == "" {
+			return wiretest.PacketAction{}
+		}
+		act := x.point(site, wiretestPkgPath, cfg.names...)
+		if act == "" {
+			return wiretest.PacketAction{}
+		}
+		return cfg.byName[act](info)
+	})
+	x.Cleanup(remove)
 }
 
-// HookAccept enables systematic TCP connection fault exploration on vnet. Use
-// [WithAcceptFilter] to target a specific listener address when multiple
-// listeners share vnet. It panics if called more than once on the same vnet
-// within one iteration.
+// HookAccept enables systematic TCP connection fault exploration on vnet. By
+// default each accepted connection is classified as
+// "tcp:<clientIP>-><serverIP:port>" (with the client's ephemeral port stripped,
+// overridable via [WithAcceptSite]). Use [WithAcceptFilter] to target a
+// specific listener address when multiple listeners share vnet. It panics if
+// called more than once on the same vnet within one iteration.
 func (x *T) HookAccept(vnet *wiretest.Net, opts ...AcceptOption) {
 	cfg := newAcceptConfig(opts)
-	b := x.ensureNetBinding(vnet)
-	b.mu.Lock()
-	if b.accCfg != nil {
-		b.mu.Unlock()
+	if vnet == nil {
+		panic("explore: nil *wiretest.Net")
+	}
+	if !x.iter.claimHook(netHookKey{vnet: vnet, kind: netHookAccept}) {
 		panic("explore: HookAccept already registered on this *wiretest.Net")
 	}
-	b.accCfg = cfg
-	b.mu.Unlock()
+	remove := vnet.AddConnHook(wiretest.ConnHook{
+		OnAccept: func(info wiretest.ConnInfo) {
+			if cfg.filter != nil && !cfg.filter(info) {
+				return
+			}
+			site, ok := cfg.classify(info)
+			if !ok || site == "" {
+				return
+			}
+			act := x.point(site, wiretestPkgPath, cfg.names...)
+			if act == "" {
+				return
+			}
+			cfg.byName[act].apply(info)
+		},
+	})
+	x.Cleanup(remove)
 }

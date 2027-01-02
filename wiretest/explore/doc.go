@@ -1,16 +1,19 @@
 // Package explore runs a scenario across systematic fault combinations inside
-// [testing/synctest] bubbles, replays any failing sequence from a single-line
-// [Plan], and checks branch reachability.
+// [testing/synctest] bubbles, replays any failing [Plan], and checks branch
+// reachability.
 //
 // Experimental: the API in this package may change before v1.
 //
 //   - Runners. [Run] executes a callback across the 0-fault baseline and
 //     bounded multi-fault plans shortest-first, failing the test with a
-//     minimum-fault counterexample and single-line replay command. [Replay]
-//     executes one named plan in a regression test, and [Check] returns
-//     (*[Report], error) (concrete [*Error]) without failing the outer
-//     [testing.TB]. Passing a nil [testing.TB] to [Check] runs in headless
-//     mode (for example inside rapid.MakeFuzz or a standalone CLI).
+//     minimum-fault counterexample and copy-pasteable replay snippets. [Replay]
+//     executes one [Plan] (built with [NewPlan] or [MustPlan] from [Step] or
+//     typed builders such as [PacketStep], [AcceptStep], [DialStep],
+//     [DialWriteStep], [DialReadStep], [WriteStep], [ReadStep], and [OpStep])
+//     in a regression test, and [Check] returns (*[Report], error) (concrete
+//     [*Error]) without failing the outer [testing.TB]. Passing a nil
+//     [testing.TB] to [Check] runs in headless mode (for example inside
+//     rapid.MakeFuzz or a standalone CLI).
 //   - Pluggable exploration. [WithChooser] runs one dynamic iteration driven
 //     by an external [Chooser] (serialized across concurrent goroutines), with
 //     [ByteChooser] adapting byte slices from [testing.F]. [WithStrategy]

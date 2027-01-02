@@ -16,11 +16,14 @@ import (
 	"github.com/amikai/antlion/wiretest/explore"
 )
 
-const (
-	pinnedTACACSOneFaultPlan     = "dial:tacacs@1=timeout"
-	pinnedTACACSPartialReset     = "dial:tacacs:conn@1=partial-reset:6"
-	pinnedTACACSAcceptDropPlan   = "tcp:10.0.0.10->10.0.1.1:4900@1=drop-in:reset"
-	pinnedTACACSTwoFaultFailover = "dial:tacacs@1=timeout,tcp:10.0.0.10->10.0.1.2:4900@1=reset"
+var (
+	pinnedTACACSOneFaultPlan     = explore.MustPlan(explore.Step{Site: "dial:tacacs", At: 1, Action: "timeout"})
+	pinnedTACACSPartialReset     = explore.MustPlan(explore.Step{Site: "dial:tacacs:conn", At: 1, Action: "partial-reset:6"})
+	pinnedTACACSAcceptDropPlan   = explore.MustPlan(explore.Step{Site: "tcp:10.0.0.10->10.0.1.1:4900", At: 1, Action: "drop-in:reset"})
+	pinnedTACACSTwoFaultFailover = explore.MustPlan(
+		explore.Step{Site: "dial:tacacs", At: 1, Action: "timeout"},
+		explore.Step{Site: "tcp:10.0.0.10->10.0.1.2:4900", At: 1, Action: "reset"},
+	)
 )
 
 func TestExploreDogfoodTACACSFailover(t *testing.T) {
@@ -198,7 +201,7 @@ func TestExploreDogfoodTACACSFailover(t *testing.T) {
 		f := expErr.Failures[0]
 		assert.Equal(t, explore.FailureAssertion, f.Kind)
 		assert.Equal(t, 1, f.Plan.Len())
-		assert.Equal(t, pinnedTACACSOneFaultPlan, f.Plan.String())
+		assert.True(t, f.Plan.Equal(pinnedTACACSOneFaultPlan), "got plan %s, want %s", f.Plan, pinnedTACACSOneFaultPlan)
 	})
 
 	t.Run("ReplayRegression", func(t *testing.T) {

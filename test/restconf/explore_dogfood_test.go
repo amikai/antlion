@@ -24,12 +24,12 @@ import (
 	"github.com/amikai/antlion/wiretest/explore"
 )
 
-const (
-	pinnedRestconfDialFailPlan   = "dial:restconf@1=refused"
-	pinnedRestconfReadStallPlan  = "dial:restconf:conn:read@1=stall"
-	pinnedRestconfAcceptCutPlan  = "tcp:10.0.0.10->10.0.1.1:8080@1=cut-out:24:reset"
-	pinnedRestconfPutBeforePlan  = "restconf:put@1=fail-before"
-	pinnedRestconfPutAfterPlan   = "restconf:put@1=fail-after"
+var (
+	pinnedRestconfDialFailPlan   = explore.MustPlan(explore.Step{Site: "dial:restconf", At: 1, Action: "refused"})
+	pinnedRestconfReadStallPlan  = explore.MustPlan(explore.Step{Site: "dial:restconf:conn:read", At: 1, Action: "stall"})
+	pinnedRestconfAcceptCutPlan  = explore.MustPlan(explore.Step{Site: "tcp:10.0.0.10->10.0.1.1:8080", At: 1, Action: "cut-out:24:reset"})
+	pinnedRestconfPutBeforePlan  = explore.MustPlan(explore.Step{Site: "restconf:put", At: 1, Action: "fail-before"})
+	pinnedRestconfPutAfterPlan   = explore.MustPlan(explore.Step{Site: "restconf:put", At: 1, Action: "fail-after"})
 	restconfInterfaceResourceURI = "/restconf/data/example:interface=eth0"
 )
 
@@ -315,7 +315,7 @@ func TestExploreDogfoodRESTCONFEtagRetry(t *testing.T) {
 		f := expErr.Failures[0]
 		assert.Equal(t, explore.FailureAssertion, f.Kind)
 		assert.Equal(t, 1, f.Plan.Len())
-		assert.Equal(t, pinnedRestconfDialFailPlan, f.Plan.String())
+		assert.True(t, f.Plan.Equal(pinnedRestconfDialFailPlan), "got plan %s, want %s", f.Plan, pinnedRestconfDialFailPlan)
 	})
 
 	t.Run("ReplayRegression", func(t *testing.T) {
@@ -325,7 +325,7 @@ func TestExploreDogfoodRESTCONFEtagRetry(t *testing.T) {
 		require.Error(t, err)
 
 		for _, tc := range []struct {
-			plan string
+			plan explore.Plan
 			goal string
 		}{
 			{pinnedRestconfReadStallPlan, "recovered-after-read-stall"},
