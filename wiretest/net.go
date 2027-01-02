@@ -157,6 +157,21 @@ type activeStream struct {
 	srvKeepAliveCfg     net.KeepAliveConfig
 }
 
+func (st *activeStream) isTerminatedLocked() bool {
+	if st.cliCrashed || st.srvCrashed || st.disconnected || st.cliConn.peerAborted.Load() || st.srvConn.peerAborted.Load() {
+		return true
+	}
+	cliState := st.cliConn.end.Snapshot().State
+	srvState := st.srvConn.end.Snapshot().State
+	if cliState == core.LifeDisconnected || srvState == core.LifeDisconnected {
+		return true
+	}
+	if cliState == core.LifeAborted || srvState == core.LifeAborted {
+		return true
+	}
+	return cliState != core.LifeOpen && srvState != core.LifeOpen
+}
+
 type hostPortKey struct {
 	host hostID
 	ip   netip.Addr
@@ -313,7 +328,7 @@ func (n *Net) finishPostUnlock(aborts []*StreamConn) {
 }
 
 // AddPacketPolicy appends a two-phase [PacketPolicy] and returns an idempotent
-// remove function.
+// remove function. Panics if p is nil.
 func (n *Net) AddPacketPolicy(p PacketPolicy) func() {
 	if p == nil {
 		panic("wiretest: nil PacketPolicy")
@@ -332,7 +347,7 @@ func (n *Net) AddPacketPolicy(p PacketPolicy) func() {
 
 // AddPacketHook appends a Post-Fanout callback to the packet policy chain and
 // returns an idempotent remove function. Returning a non-zero PacketAction
-// short-circuits subsequent policies.
+// short-circuits subsequent policies. Panics if fn is nil.
 func (n *Net) AddPacketHook(fn func(PacketInfo) PacketAction) func() {
 	if fn == nil {
 		panic("wiretest: nil packet hook")
@@ -364,7 +379,8 @@ func (n *Net) SetStreamPolicyFactory(f StreamPolicyFactory) {
 }
 
 // AddObserver appends a read-only [Observer] tap and returns an idempotent
-// remove function. When no observers are attached, zero trace allocations occur.
+// remove function. When no observers are attached, zero trace allocations
+// occur. Panics if obs is nil.
 func (n *Net) AddObserver(obs Observer) func() {
 	if obs == nil {
 		panic("wiretest: nil Observer")
@@ -582,40 +598,94 @@ func parseVirtualNetworkFamily(network, kind string) (family string, err error) 
 	}
 }
 
-func parseBindAddr(address, family string) (netip.AddrPort, bool, error) {
+type parsedBindAddr struct {
+	ap          netip.AddrPort
+	v6Only      bool
+	unspecified bool
+	localhost   bool
+}
+
+func parseBindSpec(address, family string) (parsedBindAddr, error) {
 	host, portStr, err := net.SplitHostPort(address)
 	if err != nil {
-		return netip.AddrPort{}, false, err
+		return parsedBindAddr{}, err
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port < 0 || port > 65535 {
-		return netip.AddrPort{}, false, fmt.Errorf("wiretest: invalid port %q", portStr)
+		return parsedBindAddr{}, fmt.Errorf("wiretest: invalid port %q", portStr)
 	}
 	var ip netip.Addr
 	switch {
 	case host == "":
 		switch family {
 		case "4":
-			ip = netip.IPv4Unspecified()
+			return parsedBindAddr{ap: netip.AddrPortFrom(netip.IPv4Unspecified(), uint16(port)), unspecified: true}, nil
 		case "6":
-			return netip.AddrPortFrom(netip.IPv6Unspecified(), uint16(port)), true, nil
+			return parsedBindAddr{ap: netip.AddrPortFrom(netip.IPv6Unspecified(), uint16(port)), v6Only: true, unspecified: true}, nil
 		default:
-			return netip.AddrPortFrom(netip.IPv6Unspecified(), uint16(port)), false, nil
+			return parsedBindAddr{ap: netip.AddrPortFrom(netip.IPv6Unspecified(), uint16(port)), unspecified: true}, nil
 		}
 	case strings.EqualFold(host, "localhost"):
 		if family == "6" {
-			ip = ipv6Loopback
-		} else {
-			ip = ipv4Loopback
+			return parsedBindAddr{ap: netip.AddrPortFrom(ipv6Loopback, uint16(port)), v6Only: true, localhost: true}, nil
 		}
+		return parsedBindAddr{ap: netip.AddrPortFrom(ipv4Loopback, uint16(port)), localhost: true}, nil
 	default:
 		parsed, perr := netip.ParseAddr(host)
 		if perr != nil {
-			return netip.AddrPort{}, false, fmt.Errorf("wiretest: invalid IP %q: %w", host, perr)
+			return parsedBindAddr{}, fmt.Errorf("wiretest: invalid IP %q: %w", host, perr)
 		}
 		ip = parsed.WithZone("").Unmap()
 	}
-	return normalizeBindAddr(netip.AddrPortFrom(ip, uint16(port)), family)
+	ap, v6Only, err := normalizeBindAddr(netip.AddrPortFrom(ip, uint16(port)), family)
+	if err != nil {
+		return parsedBindAddr{}, err
+	}
+	return parsedBindAddr{ap: ap, v6Only: v6Only}, nil
+}
+
+func (n *Net) resolveBindHostAndAddrLocked(explicit hostID, fam string, spec parsedBindAddr) (hostID, netip.AddrPort, bool, error) {
+	ap := spec.ap
+	v6Only := spec.v6Only
+	if explicit != 0 {
+		hs := n.hosts[explicit]
+		if hs != nil && len(hs.ips) > 0 {
+			allowV4 := hs.hasFamily(false)
+			allowV6 := hs.hasFamily(true)
+			if (fam == "4" && !allowV4) || (fam == "6" && !allowV6) {
+				return 0, netip.AddrPort{}, false, syscall.EAFNOSUPPORT
+			}
+			switch {
+			case spec.unspecified:
+				if fam == "" {
+					if allowV4 && !allowV6 {
+						ap = netip.AddrPortFrom(netip.IPv4Unspecified(), ap.Port())
+						v6Only = false
+					} else if !allowV4 && allowV6 {
+						ap = netip.AddrPortFrom(netip.IPv6Unspecified(), ap.Port())
+						v6Only = true
+					}
+				}
+			case spec.localhost:
+				if fam == "" && !allowV4 && allowV6 {
+					ap = netip.AddrPortFrom(ipv6Loopback, ap.Port())
+					v6Only = true
+				}
+			default:
+				if (ap.Addr().Is4() && !allowV4) || (ap.Addr().Is6() && !allowV6) {
+					return 0, netip.AddrPort{}, false, syscall.EAFNOSUPPORT
+				}
+				if !allowV4 && allowV6 && ap.Addr().IsUnspecified() {
+					v6Only = true
+				}
+			}
+		}
+	}
+	hid, err := n.resolveHostForAddrPortLocked(explicit, ap)
+	if err != nil {
+		return 0, netip.AddrPort{}, false, err
+	}
+	return hid, ap, v6Only, nil
 }
 
 func normalizeBindAddr(ap netip.AddrPort, family string) (netip.AddrPort, bool, error) {

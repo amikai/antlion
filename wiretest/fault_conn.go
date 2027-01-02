@@ -43,9 +43,10 @@ type FaultConn struct {
 	closedUnderlying bool
 	closeErr         error
 
-	pending    []byte
-	pendingErr error
-	deliverAt  time.Time
+	pending       []byte
+	pendingErr    error
+	pendingMaxSeg int
+	deliverAt     time.Time
 }
 
 // WrapConn returns a [FaultConn] that applies fault to c.
@@ -140,6 +141,7 @@ func (f *FaultConn) disconnectResetConn() error {
 	}
 	f.pending = nil
 	f.pendingErr = nil
+	f.pendingMaxSeg = 0
 	f.deliverAt = time.Time{}
 	f.mu.Unlock()
 	_, err := f.teardownUnderlying(true, true)
@@ -154,6 +156,7 @@ func (f *FaultConn) disconnectDropLocked(action DropAction) (needClose, useReset
 	}
 	f.pending = nil
 	f.pendingErr = nil
+	f.pendingMaxSeg = 0
 	f.deliverAt = time.Time{}
 	return needClose, useReset
 }
@@ -335,11 +338,15 @@ func (f *FaultConn) drainPendingLocked(b []byte) (int, error) {
 	if f.fault.Direction.includesRead() && maxCopy > 0 {
 		maxCopy = f.clampDisconnectLocked(maxCopy)
 	}
+	if f.pendingMaxSeg > 0 && maxCopy > f.pendingMaxSeg {
+		maxCopy = f.pendingMaxSeg
+	}
 	k := copy(b[:maxCopy], f.pending)
 	f.pending = f.pending[k:]
 	var err error
 	if len(f.pending) == 0 {
 		f.pending = nil
+		f.pendingMaxSeg = 0
 		err = f.pendingErr
 		f.pendingErr = nil
 	}
@@ -486,6 +493,11 @@ func (f *FaultConn) Read(b []byte) (int, error) {
 		if delay > 0 {
 			f.pending = append([]byte(nil), readBuf[:n]...)
 			f.pendingErr = err
+			if useScratch && enabled {
+				f.pendingMaxSeg = f.fault.MaxSegment
+			} else {
+				f.pendingMaxSeg = 0
+			}
 			f.deliverAt = time.Now().Add(delay)
 			f.mu.Unlock()
 			continue
@@ -497,6 +509,7 @@ func (f *FaultConn) Read(b []byte) (int, error) {
 			if retN < n {
 				f.pending = append([]byte(nil), readBuf[retN:n]...)
 				f.pendingErr = err
+				f.pendingMaxSeg = f.fault.MaxSegment
 				f.deliverAt = time.Time{}
 				retErr = nil
 			}
@@ -622,6 +635,7 @@ func (f *FaultConn) Close() error {
 	f.gate.MarkClosed()
 	f.pending = nil
 	f.pendingErr = nil
+	f.pendingMaxSeg = 0
 	f.deliverAt = time.Time{}
 	f.mu.Unlock()
 	_, err := f.teardownUnderlying(useReset, true)
@@ -677,6 +691,7 @@ func (f *FaultConn) Reset() error {
 	f.gate.MarkClosed()
 	f.pending = nil
 	f.pendingErr = nil
+	f.pendingMaxSeg = 0
 	f.deliverAt = time.Time{}
 	f.mu.Unlock()
 	return err
@@ -702,6 +717,7 @@ func (f *FaultConn) CloseRead() error {
 	f.gate.MarkReadClosed()
 	f.pending = nil
 	f.pendingErr = nil
+	f.pendingMaxSeg = 0
 	f.deliverAt = time.Time{}
 	f.mu.Unlock()
 	return nil

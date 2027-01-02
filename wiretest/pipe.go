@@ -175,7 +175,7 @@ func (l *PipeListener) Close() error {
 func (l *PipeListener) Addr() net.Addr { return pipeAddr{} }
 
 // DialContext pairs the caller with [PipeListener.Accept] over a fresh
-// [*StreamConn] stream.
+// [*StreamConn] stream. Panics if ctx is nil.
 func (l *PipeListener) DialContext(ctx context.Context, _, _ string) (net.Conn, error) {
 	if ctx == nil {
 		panic("wiretest: nil Context")
@@ -262,7 +262,7 @@ func (l *PipeListener) DialContext(ctx context.Context, _, _ string) (net.Conn, 
 //
 // StreamConn matches [*net.TCPConn] on deadlines, half-close draining, error
 // classes, and [StreamConn.SetLinger], while omitting OS file-descriptor
-// methods (File, SyscallConn). Four TCP behaviors intentionally differ from OS
+// methods (File, SyscallConn). Five TCP behaviors intentionally differ from OS
 // sockets for deterministic testing:
 //
 //   - Unlimited default receive buffer. Per-direction buffers are unbounded by
@@ -284,13 +284,18 @@ func (l *PipeListener) DialContext(ctx context.Context, _, _ string) (net.Conn, 
 //     bytes still drain before [io.EOF]. Call [StreamConn.SetLinger] with 0
 //     before Close, or call [StreamConn.Reset], to abort immediately with
 //     [syscall.ECONNRESET].
+//
+//   - Zero-length Read on an empty open pipe. Read([]byte{}) or Read(nil) on
+//     an empty open pipe blocks until the peer writes data, a read deadline
+//     expires, or the connection closes.
 type StreamConn struct {
-	end        *core.PipeEnd
-	peer       *StreamConn
-	gate       *streamctl.Gate
-	netName    string
-	localAddr  net.Addr
-	remoteAddr net.Addr
+	end         *core.PipeEnd
+	peer        *StreamConn
+	gate        *streamctl.Gate
+	netName     string
+	localAddr   net.Addr
+	remoteAddr  net.Addr
+	peerAborted atomic.Bool
 
 	ctrlMu            lock.Mutex
 	lingerZero        bool
@@ -422,7 +427,12 @@ func (c *StreamConn) SetLinger(sec int) error {
 
 // SetReadBufferSize dynamically resizes the inbound buffer capacity. A negative
 // value removes the cap; zero blocks non-empty peer writes until grown.
+// After the connection is closed, disconnected, or aborted, it returns a
+// [*net.OpError] wrapping [net.ErrClosed].
 func (c *StreamConn) SetReadBufferSize(size int) error {
+	if c.end.Snapshot().State != core.LifeOpen {
+		return c.setSockOptClosedErr()
+	}
 	c.end.SetReadBufferSize(size)
 	return nil
 }
@@ -522,9 +532,11 @@ func (c *StreamConn) SetKeepAliveConfig(cfg net.KeepAliveConfig) error {
 }
 
 // Fail sets dir to return err immediately on subsequent Read or Write calls
-// until cleared with a nil error or replaced by [StreamConn.Stall]. Passing nil
+// until cleared with a nil error or replaced by [StreamConn.Stall]. Unlike
+// [FaultConn.Fail], Fail wakes an already-blocked Read immediately. Passing nil
 // clears any active failure or stall in dir and wakes stalled callers. Closed
-// connections and expired deadlines take precedence over err.
+// connections and expired deadlines take precedence over err. Panics if dir is
+// invalid.
 func (c *StreamConn) Fail(dir Direction, err error) {
 	validateDirection(dir)
 	if dir.includesRead() {
@@ -537,7 +549,8 @@ func (c *StreamConn) Fail(dir Direction, err error) {
 
 // Stall blocks subsequent Read or Write calls in dir when on is true, until
 // resumed with on == false, replaced by [StreamConn.Fail], interrupted by a
-// deadline, or woken by closing or resetting the connection.
+// deadline, or woken by closing or resetting the connection. Panics if dir is
+// invalid.
 func (c *StreamConn) Stall(dir Direction, on bool) {
 	validateDirection(dir)
 	if dir.includesRead() {
@@ -549,7 +562,8 @@ func (c *StreamConn) Stall(dir Direction, on bool) {
 }
 
 // DropNext arms a one-shot drop action on the next non-empty transfer in dir.
-// Passing [DropNone] clears any pending drop.
+// Passing [DropNone] clears any pending drop. Panics if dir or action is
+// invalid.
 func (c *StreamConn) DropNext(dir Direction, action DropAction) {
 	validateDirection(dir)
 	validateDropAction(action)
@@ -562,8 +576,10 @@ func (c *StreamConn) DropNext(dir Direction, action DropAction) {
 }
 
 // CutAfterBytes configures a byte threshold after which the connection
-// disconnects cleanly (reset == false) or with TCP RST (reset == true).
-// Passing n == 0 clears the cut for dir; negative n panics.
+// disconnects cleanly (reset == false) or with TCP RST (reset == true). With
+// [DirBoth], inbound and outbound byte budgets are tracked independently.
+// Re-calling CutAfterBytes resets the remaining budget for dir; passing n == 0
+// clears the cut for dir. Panics if dir is invalid or n < 0.
 func (c *StreamConn) CutAfterBytes(dir Direction, n int64, reset bool) {
 	validateDirection(dir)
 	if n < 0 {
@@ -583,8 +599,10 @@ func (c *StreamConn) CutAfterBytes(dir Direction, n int64, reset bool) {
 	c.ctrlMu.Unlock()
 }
 
-// SetMaxSegment caps the bytes transferred per single Read and Write call.
-// Passing 0 disables the cap; negative values panic.
+// SetMaxSegment caps the bytes transferred per single Read call and splits
+// outbound Write payloads internally into segments of at most n bytes while
+// still returning (len(p), nil) per [io.Writer]. Passing 0 disables the cap;
+// negative values panic.
 func (c *StreamConn) SetMaxSegment(n int) {
 	if n < 0 {
 		panic("wiretest: negative SetMaxSegment")
@@ -633,7 +651,13 @@ func (c *StreamConn) abortLocal(err error) error {
 }
 
 func (c *StreamConn) abortPeer(err error, afterInflight bool) error {
-	return c.end.AbortPeer(err, afterInflight)
+	snap := c.end.Snapshot()
+	hasOpenHalf := !(snap.Read.Closed && snap.Write.Closed)
+	res := c.end.AbortPeer(err, afterInflight)
+	if res == nil && snap.State == core.LifeOpen && hasOpenHalf {
+		c.peerAborted.Store(true)
+	}
+	return res
 }
 
 // Close closes the connection. If SetLinger(0) was configured before closing
@@ -647,6 +671,9 @@ func (c *StreamConn) Close() error {
 		snap := c.end.Snapshot()
 		if !snap.Read.Closed || !snap.Write.Closed {
 			err = c.end.AbortPeer(syscall.ECONNRESET, false)
+			if err == nil {
+				c.peerAborted.Store(true)
+			}
 		} else {
 			err = c.end.Close()
 		}
@@ -674,10 +701,15 @@ func (c *StreamConn) CloseWrite() error {
 
 // Reset aborts both directions with syscall.ECONNRESET.
 func (c *StreamConn) Reset() error {
-	wasOpen := c.end.Snapshot().State == core.LifeOpen
+	snap := c.end.Snapshot()
+	wasOpen := snap.State == core.LifeOpen
+	hasOpenHalf := !(snap.Read.Closed && snap.Write.Closed)
 	err := c.end.AbortPeer(syscall.ECONNRESET, false)
 	c.gate.MarkClosed()
 	if wasOpen && err == nil {
+		if hasOpenHalf {
+			c.peerAborted.Store(true)
+		}
 		c.ctrlMu.Lock()
 		fn := c.onReset
 		c.ctrlMu.Unlock()

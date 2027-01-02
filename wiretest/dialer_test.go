@@ -187,10 +187,13 @@ func TestDialerNormalization(t *testing.T) {
 		}
 		_ = c4.Close()
 
-		d6 := vnet.NewHost("fe80::1%eth0")
+		mustPanic(t, "NewHost zoned IPv6", func() {
+			vnet.NewHost("fe80::1%eth0")
+		})
+		d6 := vnet.NewHost("fe80::1")
 		addr6 := d6.Addr().(*net.IPAddr)
 		if addr6.Zone != "" || addr6.String() != "fe80::1" {
-			t.Fatalf("zone-stripped Addr() = %#v (%q), want fe80::1 with empty zone", addr6, addr6.String())
+			t.Fatalf("IPv6 Addr() = %#v (%q), want fe80::1 with empty zone", addr6, addr6.String())
 		}
 		ln6 := vnet.MustListen("tcp6", "[fe80::10]:8080")
 		wg.Go(func() {
@@ -201,11 +204,11 @@ func TestDialerNormalization(t *testing.T) {
 		})
 		c6, err := d6.DialContext(t.Context(), "tcp6", ln6.Addr().String())
 		if err != nil {
-			t.Fatalf("zone-stripped IPv6 DialContext: %v", err)
+			t.Fatalf("IPv6 DialContext: %v", err)
 		}
 		la6 := c6.LocalAddr().(*net.TCPAddr)
 		if la6.Zone != "" || la6.IP.String() != "fe80::1" {
-			t.Fatalf("zone-stripped TCP LocalAddr = %v, want fe80::1 without zone", la6)
+			t.Fatalf("IPv6 TCP LocalAddr = %v, want fe80::1 without zone", la6)
 		}
 		_ = c6.Close()
 		wg.Wait()

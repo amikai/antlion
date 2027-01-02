@@ -25,7 +25,8 @@ type datagram struct {
 
 // PacketConn is a point-to-point in-memory datagram endpoint implementing
 // [net.PacketConn] and [net.Conn], compatible with [testing/synctest]. Each
-// endpoint buffers up to 64 datagrams before peer writes block.
+// endpoint buffers up to 64 datagrams before peer writes block. Writes to a
+// closed peer succeed silently returning (len(p), nil).
 type PacketConn struct {
 	mu                  *lock.Mutex
 	localAddr           *net.UDPAddr
@@ -40,8 +41,11 @@ type PacketConn struct {
 }
 
 // NewPacketPair returns a connected pair of in-memory loopback UDP endpoints
-// bound to srvPort and cliPort.
+// bound to srvPort and cliPort. Panics if either port is outside [0, 65535].
 func NewPacketPair(srvPort, cliPort int) (srv, cli *PacketConn) {
+	if srvPort < 0 || srvPort > 65535 || cliPort < 0 || cliPort > 65535 {
+		panic("wiretest: NewPacketPair port out of range [0, 65535]")
+	}
 	return NewPacketPairWithAddrs(
 		&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: srvPort},
 		&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: cliPort},
@@ -49,10 +53,14 @@ func NewPacketPair(srvPort, cliPort int) (srv, cli *PacketConn) {
 }
 
 // NewPacketPairWithAddrs returns a connected pair of in-memory UDP endpoints
-// with explicit local addresses. Both addresses must be non-nil.
+// with explicit local addresses. Panics if either address is nil or has a port
+// outside [0, 65535].
 func NewPacketPairWithAddrs(srvAddr, cliAddr *net.UDPAddr) (srv, cli *PacketConn) {
 	if srvAddr == nil || cliAddr == nil {
 		panic("wiretest: NewPacketPairWithAddrs requires non-nil addresses")
+	}
+	if srvAddr.Port < 0 || srvAddr.Port > 65535 || cliAddr.Port < 0 || cliAddr.Port > 65535 {
+		panic("wiretest: NewPacketPairWithAddrs port out of range [0, 65535]")
 	}
 	mu := &lock.Mutex{}
 	newEnd := func(addr *net.UDPAddr) *PacketConn {
@@ -88,7 +96,8 @@ func (c *PacketConn) RemoteAddr() net.Addr { return cloneUDPAddr(c.peer.localAdd
 // DialContext rejects dial requests on a point-to-point [PacketConn] with a
 // [*net.OpError] that does not wrap [errors.ErrUnsupported], preventing callers
 // from falling back to OS sockets. Use the paired [PacketConn] from
-// [NewPacketPair] or [Net.ListenPacket] when DialContext is needed.
+// [NewPacketPair] or [Net.ListenPacket] when DialContext is needed. Panics if
+// ctx is nil.
 func (c *PacketConn) DialContext(ctx context.Context, network, _ string) (net.Conn, error) {
 	if ctx == nil {
 		panic("wiretest: nil Context")
@@ -131,7 +140,9 @@ func (c *PacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	}
 }
 
-// WriteTo queues p for delivery to the paired endpoint, ignoring addr.
+// WriteTo queues p for delivery to the paired endpoint, ignoring addr. If the
+// paired peer is already closed, WriteTo drops the datagram silently and
+// returns (len(p), nil).
 func (c *PacketConn) WriteTo(p []byte, _ net.Addr) (int, error) {
 	msg := datagram{data: append([]byte(nil), p...), from: c.localAddr}
 	for {

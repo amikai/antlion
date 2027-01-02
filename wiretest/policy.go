@@ -115,7 +115,7 @@ type StreamConfig struct {
 	TailDelay time.Duration
 	// Bandwidth caps stream throughput per direction in bytes per second when positive.
 	Bandwidth int64
-	// MinSegment is the minimum per-transfer byte cap drawn at connection establishment when MaxSegment > 0 (0 means 1).
+	// MinSegment is the minimum per-transfer byte cap drawn at connection establishment when MaxSegment > 0 (0 means 1). Setting MinSegment > 0 with MaxSegment == 0 panics.
 	MinSegment int
 	// MaxSegment is the maximum per-transfer byte cap drawn from [max(MinSegment, 1), MaxSegment] when positive.
 	MaxSegment int
@@ -170,6 +170,9 @@ func validateStreamConfig(cfg StreamConfig) {
 	}
 	if cfg.MaxSegment < 0 {
 		panic("wiretest: negative MaxSegment")
+	}
+	if cfg.MinSegment > 0 && cfg.MaxSegment == 0 {
+		panic("wiretest: MinSegment requires positive MaxSegment")
 	}
 	if cfg.MaxSegment > 0 && cfg.MinSegment > cfg.MaxSegment {
 		panic("wiretest: MinSegment > MaxSegment")
@@ -478,7 +481,8 @@ func (p *defaultStreamPolicy) PlanChunk(now time.Time, chunk []byte) ChunkPlan {
 	}
 }
 
-// SetPacketConfig sets the switch-wide default [PacketConfig].
+// SetPacketConfig sets the switch-wide default [PacketConfig]. Panics if cfg
+// is invalid.
 func (n *Net) SetPacketConfig(cfg PacketConfig) {
 	validatePacketConfig(cfg)
 	n.mu.Lock()
@@ -495,7 +499,8 @@ func (n *Net) PacketConfig() PacketConfig {
 }
 
 // SetLinkPacketConfig overrides UDP [PacketConfig] for directed (from -> to)
-// traffic. Port 0 or [*net.IPAddr] matches all ports on that IP.
+// traffic. Port 0 or [*net.IPAddr] matches all ports on that IP. Panics if cfg
+// is invalid or from/to is nil or invalid.
 func (n *Net) SetLinkPacketConfig(from, to net.Addr, cfg PacketConfig) {
 	validatePacketConfig(cfg)
 	lk := linkKey{
@@ -509,7 +514,8 @@ func (n *Net) SetLinkPacketConfig(from, to net.Addr, cfg PacketConfig) {
 	n.mu.Unlock()
 }
 
-// ClearLinkPacketConfig removes the exact directed link override.
+// ClearLinkPacketConfig removes the exact directed link override. Panics if
+// from or to is nil or invalid.
 func (n *Net) ClearLinkPacketConfig(from, to net.Addr) {
 	lk := linkKey{
 		from: mustAddrSelector("ClearLinkPacketConfig", from),
@@ -522,7 +528,7 @@ func (n *Net) ClearLinkPacketConfig(from, to net.Addr) {
 
 // SetStreamConfig sets the switch-wide default [StreamConfig] and updates
 // active listeners and live stream buffer sizes and physics while preserving
-// more-specific per-link overrides.
+// more-specific per-link overrides. Panics if cfg is invalid.
 func (n *Net) SetStreamConfig(cfg StreamConfig) {
 	validateStreamConfig(cfg)
 	n.mu.Lock()
@@ -545,7 +551,8 @@ func (n *Net) StreamConfig() StreamConfig {
 
 // SetLinkStreamConfig overrides TCP [StreamConfig] for directed (from -> to)
 // traffic and updates matching active stream halves live while preserving
-// more-specific per-link overrides.
+// more-specific per-link overrides. Panics if cfg is invalid or from/to is nil
+// or invalid.
 func (n *Net) SetLinkStreamConfig(from, to net.Addr, cfg StreamConfig) {
 	validateStreamConfig(cfg)
 	lk := linkKey{
@@ -570,7 +577,8 @@ func (n *Net) SetLinkStreamConfig(from, to net.Addr, cfg StreamConfig) {
 
 // ClearLinkStreamConfig removes the exact directed TCP override and refreshes
 // live physical parameters and buffer sizes on matching active stream halves
-// while preserving dial-time one-shot fault draws.
+// while preserving dial-time one-shot fault draws. Panics if from or to is nil
+// or invalid.
 func (n *Net) ClearLinkStreamConfig(from, to net.Addr) {
 	lk := linkKey{
 		from: mustAddrSelector("ClearLinkStreamConfig", from),

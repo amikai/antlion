@@ -1924,11 +1924,14 @@ func TestWave2Regressions(t *testing.T) {
 				t.Fatalf("udp6 WriteTo IPv4 = %v, want EAFNOSUPPORT", err)
 			}
 
-			// Dual-stack wildcard on IPv4-only host writing to remote IPv6 host returns ENETUNREACH (no loopback fabrication).
-			epDual := h4.MustListenPacket("udp", ":6101")
-			defer epDual.Close()
-			if _, err := epDual.WriteTo([]byte("x"), udpAddr(t, "[fd00::2]:6100")); !errors.Is(err, syscall.ENETUNREACH) {
-				t.Fatalf("IPv4-only dual-stack WriteTo remote IPv6 = %v, want ENETUNREACH", err)
+			// Wildcard ":6101" on IPv4-only host resolves to 0.0.0.0:6101 and rejects IPv6 targets with EAFNOSUPPORT.
+			epWild := h4.MustListenPacket("udp", ":6101")
+			defer epWild.Close()
+			if got := epWild.LocalAddr().String(); got != "0.0.0.0:6101" {
+				t.Fatalf("IPv4-only wildcard UDP addr = %q, want 0.0.0.0:6101", got)
+			}
+			if _, err := epWild.WriteTo([]byte("x"), udpAddr(t, "[fd00::2]:6100")); !errors.Is(err, syscall.EAFNOSUPPORT) {
+				t.Fatalf("IPv4-only wildcard WriteTo remote IPv6 = %v, want EAFNOSUPPORT", err)
 			}
 		})
 	})

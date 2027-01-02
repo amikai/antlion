@@ -118,7 +118,10 @@ func parseHostPrefix(raw string) netip.Prefix {
 	if err != nil {
 		panic(fmt.Sprintf("wiretest: NewHost requires a valid IP or CIDR, got %q", raw))
 	}
-	ip = ip.WithZone("").Unmap()
+	if ip.Zone() != "" {
+		panic(fmt.Sprintf("wiretest: NewHost does not accept zoned IP, got %q", raw))
+	}
+	ip = ip.Unmap()
 	if ip.IsUnspecified() {
 		panic(fmt.Sprintf("wiretest: NewHost requires non-unspecified address, got %q", raw))
 	}
@@ -132,9 +135,9 @@ func parseHostPrefix(raw string) netip.Prefix {
 // namespace and optional CIDR/IP addresses (bare IPs default to /32 or /128).
 // Calling NewHost repeatedly with the same bare single IP (/32 or /128) is
 // idempotent and returns a handle to the existing single-IP host. Panics if n
-// is nil, any address is invalid, unspecified, or loopback, an IP is already
-// owned by another explicit host (or with a different prefix), or reclaiming
-// an implicit host would orphan active bindings.
+// is nil, any address is invalid, zoned, unspecified, or loopback, an IP is
+// already owned by another explicit host (or with a different prefix), or
+// reclaiming an implicit host would orphan active bindings.
 func (n *Net) NewHost(addrs ...string) *Host {
 	if n == nil {
 		panic("wiretest: NewHost requires non-nil Net")
@@ -287,7 +290,7 @@ func (h *Host) Prefixes() []netip.Prefix {
 }
 
 // WithTimeout returns a shallow handle copy bounding each Dial/DialContext call
-// by timeout without forking host state.
+// by timeout without forking host state. Panics if h is nil or timeout < 0.
 func (h *Host) WithTimeout(timeout time.Duration) *Host {
 	if h == nil {
 		panic("wiretest: WithTimeout requires non-nil Host")
@@ -305,7 +308,10 @@ func (h *Host) Timeout() time.Duration { return h.timeout }
 
 // Listen binds a TCP [StreamListener] inside h's namespace. Wildcard (:port,
 // 0.0.0.0:port, [::]:port) and loopback bindings never collide with other
-// hosts.
+// hosts. Unbracketed wildcard (":port") and "localhost:port" binds on "tcp"
+// resolve using h's configured address families at bind time; explicit
+// opposite-family literals or networks return a [*net.OpError] wrapping
+// [syscall.EAFNOSUPPORT].
 func (h *Host) Listen(network, address string) (*StreamListener, error) {
 	return h.net.listenOnHost(h.id, network, address)
 }
@@ -319,7 +325,10 @@ func (h *Host) MustListen(network, address string) *StreamListener {
 	return ln
 }
 
-// ListenPacket binds a UDP [PacketEndpoint] inside h's namespace.
+// ListenPacket binds a UDP [PacketEndpoint] inside h's namespace. Unbracketed
+// wildcard (":port") and "localhost:port" binds on "udp" resolve using h's
+// configured address families at bind time; explicit opposite-family literals
+// or networks return a [*net.OpError] wrapping [syscall.EAFNOSUPPORT].
 func (h *Host) ListenPacket(network, address string) (*PacketEndpoint, error) {
 	return h.net.listenPacketOnHost(h.id, network, address)
 }
@@ -339,7 +348,8 @@ func (h *Host) Dial(network, address string) (net.Conn, error) {
 }
 
 // DialContext connects to address on network from h, isolating loopback targets
-// to h and restricting targets to h's configured address families.
+// to h and restricting targets to h's configured address families. Panics if
+// ctx is nil.
 func (h *Host) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	if ctx == nil {
 		panic("wiretest: nil Context")
@@ -370,10 +380,18 @@ func (h *Host) JoinGroup(group netip.Addr) error {
 	return nil
 }
 
-// LeaveGroup leaves the multicast group addr on h.
+// LeaveGroup leaves the multicast group addr on h. Returns an error if group
+// is not a multicast address or [net.ErrClosed] if the owning [Net] is closed.
 func (h *Host) LeaveGroup(group netip.Addr) error {
 	group = group.WithZone("").Unmap()
+	if !group.IsMulticast() {
+		return errors.New("wiretest: LeaveGroup requires a multicast address")
+	}
 	h.net.mu.Lock()
+	if h.net.closed {
+		h.net.mu.Unlock()
+		return net.ErrClosed
+	}
 	if hs := h.net.hosts[h.id]; hs != nil {
 		delete(hs.groups, group)
 	}
@@ -464,8 +482,9 @@ func (h *Host) Resume() {
 
 // Crash atomically resets active connections touching h, discards unsent
 // queued packets/inflight buffers for h, and synchronously closes and unbinds
-// all listeners and UDP endpoints owned by h without leaving lingering
-// RefuseDials rules.
+// all listeners and UDP endpoints owned by h. Crash clears any active
+// [Host.Pause] state and leaves no lingering [Net.RefuseDials] rules, while
+// preserving [Host.Isolate] state and multicast [Host.JoinGroup] memberships.
 func (h *Host) Crash() {
 	h.net.crashHost(h.id)
 }

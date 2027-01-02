@@ -35,6 +35,7 @@ type FaultPacketConn struct {
 	hasPending  bool
 	pendingData []byte
 	pendingAddr net.Addr
+	pendingErr  error
 	deliverAt   time.Time
 }
 
@@ -118,15 +119,17 @@ func (f *FaultPacketConn) deliverPending(p []byte) (int, net.Addr, error) {
 	}
 	data := f.pendingData
 	addr := f.pendingAddr
+	perr := f.pendingErr
 	f.hasPending = false
 	f.pendingData = nil
 	f.pendingAddr = nil
+	f.pendingErr = nil
 	f.deliverAt = time.Time{}
 	f.mu.Unlock()
 
 	n := copy(p, data)
 	f.recordDelivered(true)
-	return n, addr, nil
+	return n, addr, perr
 }
 
 // ReadFrom reads a datagram with inbound faults applied. Concurrent ReadFrom
@@ -163,14 +166,11 @@ func (f *FaultPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 		f.mu.Unlock()
 
 		n, addr, err := f.pc.ReadFrom(buf)
-		if err != nil {
+		if n == 0 && err != nil {
 			if gateErr := f.gateErr(); gateErr != nil {
 				return 0, nil, gateErr
 			}
-			if n > 0 {
-				copy(p, buf[:n])
-			}
-			return n, addr, err
+			return 0, addr, err
 		}
 
 		f.mu.Lock()
@@ -181,11 +181,14 @@ func (f *FaultPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 		if !f.fault.Direction.includesRead() {
 			f.mu.Unlock()
 			copy(p, buf[:n])
-			return n, addr, nil
+			return n, addr, err
 		}
 		if f.shouldDropLocked(true) {
 			f.mu.Unlock()
 			clear(buf[:n])
+			if err != nil {
+				return 0, nil, err
+			}
 			continue
 		}
 		delay := nextDelay(f.inRNG, f.fault.Delay, f.fault.Jitter, f.fault.TailRate, f.fault.TailDelay)
@@ -198,6 +201,7 @@ func (f *FaultPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 			f.hasPending = true
 			f.pendingData = append([]byte(nil), stored...)
 			f.pendingAddr = addr
+			f.pendingErr = err
 			f.deliverAt = time.Now().Add(delay)
 			f.mu.Unlock()
 			clear(buf[:n])
@@ -210,7 +214,7 @@ func (f *FaultPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 		}
 		copy(p, buf[:n])
 		f.recordDelivered(true)
-		return n, addr, nil
+		return n, addr, err
 	}
 }
 
@@ -378,6 +382,7 @@ func (f *FaultPacketConn) Close() error {
 	f.hasPending = false
 	f.pendingData = nil
 	f.pendingAddr = nil
+	f.pendingErr = nil
 	f.deliverAt = time.Time{}
 	f.mu.Unlock()
 	return f.closeUnderlying()
