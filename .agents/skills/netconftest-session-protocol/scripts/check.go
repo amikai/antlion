@@ -811,8 +811,13 @@ func checkForeignLockGuard(file *ast.File) bool {
 		len(guard.Body.List) == 1 && strings.HasPrefix(syntax(guard.Body.List[0]), "return &RPCError{")
 }
 
+func checkClearCandidateHelper(file *ast.File) bool {
+	stmts := body(file, "Server", "clearCandidateLocked")
+	return len(stmts) == 1 && syntax(stmts[0]) == "s.candidate = nil"
+}
+
 func checkWritableGuards(file *ast.File) bool {
-	if !writableLockedChecksForeignLock(file) {
+	if !writableLockedChecksForeignLock(file) || !checkClearCandidateHelper(file) {
 		return false
 	}
 	if !datastoreWritersGuardTargets(body(file, "session", "editConfigLocked")) {
@@ -865,17 +870,11 @@ func writableLockedChecksForeignLock(file *ast.File) bool {
 }
 
 func datastoreWritersGuardTargets(stmts []ast.Stmt) bool {
-	pendingTarget, pendingErr := "", ""
-	guardedTargets := map[string]bool{}
 	sawWrite := false
-	for _, stmt := range stmts {
-		for _, field := range []string{"running", "candidate", "startup"} {
-			if stmtMutatesField(stmt, field) {
-				return false
-			}
-		}
-		invalidWrite := false
-		ast.Inspect(stmt, func(n ast.Node) bool {
+	var checkCalls func(node ast.Node, guardedTargets map[string]bool, candidateGuardVar string) bool
+	checkCalls = func(node ast.Node, guardedTargets map[string]bool, candidateGuardVar string) bool {
+		valid := true
+		ast.Inspect(node, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
 				return true
@@ -887,58 +886,162 @@ func datastoreWritersGuardTargets(stmts []ast.Stmt) bool {
 			switch sel.Sel.Name {
 			case "setConfigLocked":
 				if len(call.Args) != 2 {
-					invalidWrite = true
+					valid = false
 					return false
 				}
 				argID, ok := call.Args[0].(*ast.Ident)
 				if !ok || !guardedTargets[argID.Name] {
-					invalidWrite = true
+					valid = false
 					return false
 				}
 				sawWrite = true
 			case "clearCandidateLocked":
-				if len(call.Args) != 0 || len(guardedTargets) == 0 {
-					invalidWrite = true
+				if len(call.Args) != 0 || candidateGuardVar == "" || !guardedTargets[candidateGuardVar] {
+					valid = false
 					return false
 				}
 				sawWrite = true
 			}
 			return true
 		})
-		if invalidWrite {
-			return false
-		}
-
-		if as, ok := stmt.(*ast.AssignStmt); ok {
+		return valid
+	}
+	invalidateAssigned := func(node ast.Node, guardedTargets map[string]bool, candidateGuardVar *string) {
+		ast.Inspect(node, func(n ast.Node) bool {
+			as, ok := n.(*ast.AssignStmt)
+			if !ok {
+				return true
+			}
 			for _, lhs := range as.Lhs {
 				if id, ok := lhs.(*ast.Ident); ok {
 					delete(guardedTargets, id.Name)
-					if id.Name == pendingTarget || id.Name == pendingErr {
-						pendingTarget, pendingErr = "", ""
+					if *candidateGuardVar == id.Name {
+						*candidateGuardVar = ""
 					}
 				}
 			}
-			if len(as.Lhs) == 2 && len(as.Rhs) == 1 {
-				dsID, ok1 := as.Lhs[0].(*ast.Ident)
-				errID, ok2 := as.Lhs[1].(*ast.Ident)
-				call, ok3 := as.Rhs[0].(*ast.CallExpr)
-				if ok1 && ok2 && ok3 && dsID.Name != "_" && errID.Name != "_" &&
-					dsID.Name != errID.Name && isSelectorCall(call, "se", "writableLocked") {
-					pendingTarget, pendingErr = dsID.Name, errID.Name
+			return true
+		})
+	}
+	cloneTargets := func(src map[string]bool) map[string]bool {
+		dst := make(map[string]bool, len(src))
+		for k, v := range src {
+			dst[k] = v
+		}
+		return dst
+	}
+
+	var walk func(stmts []ast.Stmt, guardedTargets map[string]bool, candidateGuardVar string) bool
+	walk = func(stmts []ast.Stmt, guardedTargets map[string]bool, candidateGuardVar string) bool {
+		pendingTarget, pendingErr := "", ""
+		for _, stmt := range stmts {
+			for _, field := range []string{"running", "candidate", "startup"} {
+				if stmtMutatesField(stmt, field) {
+					return false
 				}
 			}
-			continue
-		}
-
-		if ifs, ok := stmt.(*ast.IfStmt); ok && pendingErr != "" {
-			if ifs.Init == nil && ifs.Else == nil &&
-				syntax(ifs.Cond) == pendingErr+" != nil" && blockHasReturn(ifs.Body) {
-				guardedTargets[pendingTarget] = true
+			switch s := stmt.(type) {
+			case *ast.BlockStmt:
+				if !walk(s.List, guardedTargets, candidateGuardVar) {
+					return false
+				}
+				invalidateAssigned(s, guardedTargets, &candidateGuardVar)
+				pendingTarget, pendingErr = "", ""
+			case *ast.IfStmt:
+				if s.Init != nil {
+					if !checkCalls(s.Init, guardedTargets, candidateGuardVar) {
+						return false
+					}
+					invalidateAssigned(s.Init, guardedTargets, &candidateGuardVar)
+					pendingTarget, pendingErr = "", ""
+				}
+				if !checkCalls(s.Cond, guardedTargets, candidateGuardVar) {
+					return false
+				}
+				if s.Init == nil && pendingErr != "" && s.Else == nil &&
+					syntax(s.Cond) == pendingErr+" != nil" && blockHasReturn(s.Body) {
+					if !walk(s.Body.List, cloneTargets(guardedTargets), candidateGuardVar) {
+						return false
+					}
+					guardedTargets[pendingTarget] = true
+					pendingTarget, pendingErr = "", ""
+					continue
+				}
+				pendingTarget, pendingErr = "", ""
+				bodyGuardVar := candidateGuardVar
+				if s.Init == nil && bodyGuardVar == "" {
+					bodyGuardVar = condGuardsCandidate(s.Cond, guardedTargets)
+				}
+				if !walk(s.Body.List, cloneTargets(guardedTargets), bodyGuardVar) {
+					return false
+				}
+				if s.Else != nil {
+					if !walk([]ast.Stmt{s.Else}, cloneTargets(guardedTargets), candidateGuardVar) {
+						return false
+					}
+					invalidateAssigned(s.Else, guardedTargets, &candidateGuardVar)
+				}
+				invalidateAssigned(s.Body, guardedTargets, &candidateGuardVar)
+			case *ast.AssignStmt:
+				for _, rhs := range s.Rhs {
+					if !checkCalls(rhs, guardedTargets, candidateGuardVar) {
+						return false
+					}
+				}
+				for _, lhs := range s.Lhs {
+					if id, ok := lhs.(*ast.Ident); ok {
+						delete(guardedTargets, id.Name)
+						if candidateGuardVar == id.Name {
+							candidateGuardVar = ""
+						}
+						if id.Name == pendingTarget || id.Name == pendingErr {
+							pendingTarget, pendingErr = "", ""
+						}
+					}
+				}
+				if len(s.Lhs) == 2 && len(s.Rhs) == 1 {
+					dsID, ok1 := s.Lhs[0].(*ast.Ident)
+					errID, ok2 := s.Lhs[1].(*ast.Ident)
+					call, ok3 := s.Rhs[0].(*ast.CallExpr)
+					if ok1 && ok2 && ok3 && dsID.Name != "_" && errID.Name != "_" &&
+						dsID.Name != errID.Name && isSelectorCall(call, "se", "writableLocked") {
+						pendingTarget, pendingErr = dsID.Name, errID.Name
+					}
+				}
+			default:
+				if !checkCalls(stmt, guardedTargets, candidateGuardVar) {
+					return false
+				}
+				invalidateAssigned(stmt, guardedTargets, &candidateGuardVar)
 				pendingTarget, pendingErr = "", ""
 			}
 		}
+		return true
 	}
-	return sawWrite
+	return walk(stmts, map[string]bool{}, "") && sawWrite
+}
+
+func condGuardsCandidate(cond ast.Expr, guardedTargets map[string]bool) string {
+	switch e := cond.(type) {
+	case *ast.ParenExpr:
+		return condGuardsCandidate(e.X, guardedTargets)
+	case *ast.BinaryExpr:
+		if e.Op == token.LAND {
+			if id := condGuardsCandidate(e.X, guardedTargets); id != "" {
+				return id
+			}
+			return condGuardsCandidate(e.Y, guardedTargets)
+		}
+		if e.Op == token.EQL {
+			if id, ok := e.X.(*ast.Ident); ok && guardedTargets[id.Name] && syntax(e.Y) == "Candidate" {
+				return id.Name
+			}
+			if id, ok := e.Y.(*ast.Ident); ok && guardedTargets[id.Name] && syntax(e.X) == "Candidate" {
+				return id.Name
+			}
+		}
+	}
+	return ""
 }
 
 func discardChangesChecksCandidateLock(stmts []ast.Stmt) bool {
