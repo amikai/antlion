@@ -1,6 +1,6 @@
 # Examples
 
-The [`test/examples`](../test/examples) package holds twenty-three standalone tests and one fuzz target across sixteen files in `package examples_test`. Every test passes without environment flags and exercises `wiretest` or a protocol test double with real Go client, server, or testing libraries.
+The [`test/examples`](../test/examples) package holds standalone tests and fuzz targets in `package examples_test`. Every test passes without environment flags and exercises `wiretest` or a protocol test double with real Go client, server, or testing libraries.
 
 ## Running the examples
 
@@ -37,12 +37,13 @@ These six examples run inside `testing/synctest` bubbles on `wiretest.Net`. Virt
 
 ## Multi-fault exploration
 
-[Exploring multi-fault bugs with `wiretest/explore`](./explore.md) walks through these two examples, which run inside `testing/synctest` bubbles with `Goal` reachability checks and `explore.Replay` regressions.
+[Exploring multi-fault bugs with `wiretest/explore`](./explore.md) walks through the SNMP and MQTT examples below, which run inside `testing/synctest` bubbles with `Goal` reachability checks and `explore.Replay` regressions.
 
 | Scenario | Hooks | Test |
 | --- | --- | --- |
 | `gosnmp` + `snmptest` primary/backup failover where a 0-retry config survives any single drop but fails on a 2-fault combination across primary and backup; fixed with `Retries: 1`. | `HookPackets` (`WithPacketServers`) | [`TestExploreSNMPFailover`](../test/examples/explore_snmp_failover_test.go) |
 | Real `comqtt` v2 broker (includes the fix for [wind-c/comqtt#246](https://github.com/wind-c/comqtt/issues/246)) and `paho.golang/packets` MQTT 5 QoS 2 reconnect under mid-handshake TCP write resets. | `WrapDialContext` (`TransferReset`) | [`TestExploreMQTTQoS2Reconnect`](../test/examples/explore_mqtt_qos2_test.go) |
+| External driver adapters (`testing.F`, `rapid`, `homun`, `goptuna`, `go-bandit`) and built-in `explore.NewSwarmStrategy` running the SNMP failover scenario and a 3-fault concurrent quorum scenario that passes default `MaxFaults=2` BFS. | `HookPackets`, `Point` (`WithChooser`, `WithStrategy`, `WithShrink`) | [`TestExploreAdapterTestingF`](../test/examples/explore_adapters_test.go), [`FuzzExploreAdaptersSNMP`](../test/examples/explore_adapters_test.go), [`TestExploreAdapterRapid`](../test/examples/explore_adapters_test.go), [`TestExploreAdapterHomun`](../test/examples/explore_adapters_test.go), [`TestExploreAdapterGoptuna`](../test/examples/explore_adapters_test.go), [`TestExploreAdapterBandit`](../test/examples/explore_adapters_test.go), [`TestExploreAdapterSwarm`](../test/examples/explore_adapters_test.go) |
 
 ## Stream segmentation
 

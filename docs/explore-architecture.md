@@ -38,7 +38,7 @@ flowchart LR
 		ReplayMode["Replay (static single plan)"]
 		IoCMode["WithChooser (Layer 1 single dynamic run)"]
 		RegressMode["WithRegress (pre-strategy pinned plans)"]
-		StratMode["WithStrategy / NewBFSStrategy (Layer 2 ask-tell)"]
+		StratMode["WithStrategy / NewBFSStrategy / NewSwarmStrategy (Layer 2 ask-tell)"]
 	end
 
 	subgraph Engine["Single-iteration runtime (iter.go, watchdog.go)"]
@@ -104,7 +104,7 @@ Each call to `Strategy.Next()` returns an `Attempt` whose `Plan` and `Chooser` f
 - When `Attempt.Chooser != nil`, the iteration runs dynamically and reconstructs `Outcome.Plan` from committed injections.
 - When `Attempt.Chooser == nil`, the iteration executes the static `Attempt.Plan`.
 
-After every iteration (passing, skipped, or failing), `Check` calls `Strategy.Observe(Outcome)`. `Outcome` carries the executed or reconstructed `Plan`, `Failures`, `AllTargetsFired`, `Observed` points within `MaxPerSite`, compact `Trace`, `ReachedGoals`, and per-iteration `Watermarks` (lazily allocated from `T.Maximize` / `T.Minimize`). The built-in shortest-first search is implemented on top of this same interface as `NewBFSStrategy(SearchConfig)` with no special-case BFS branch in `Check`.
+After every iteration (passing, skipped, or failing), `Check` calls `Strategy.Observe(Outcome)`. `Outcome` carries the executed or reconstructed `Plan`, `Failures`, `AllTargetsFired`, `Observed` points within `MaxPerSite`, compact `Trace`, `ReachedGoals`, and per-iteration `Watermarks` (lazily allocated from `T.Maximize` / `T.Minimize`). Both built-in strategies sit on top of this same interface with no special-case branches in `Check`: `NewBFSStrategy(SearchConfig)` for shortest-first search, and `NewSwarmStrategy(seed uint64)` for deterministic seeded Swarm Testing (defaulting to `DefaultSwarmPlans` trials when `SearchConfig.MaxPlans` is 0, using schedule-independent per-point hashing and biasing half of subsequent trials toward sites that improved watermarks or reached new goals).
 
 `WithRegress(plans...)` runs static regression plans sequentially before instantiating or polling `Strategy`, committing `T.Goal` hits on non-skipped passing runs with zero unfired steps, merging `Watermarks` into `Report.Watermarks` on non-skipped runs, and failing fast (even under `WithKeepGoing`) without invoking `Strategy.Observe` or `WithShrink`.
 
@@ -195,7 +195,7 @@ The following capabilities are intentionally excluded from this design. Each has
 - **Parallel multi-core iteration execution (`WithWorkers(n)`)**: `Check` currently runs iterations sequentially. Parallelizing `Next` / `Observe` requires locking strategy calls and forbidding process-global `T.Setenv` / `T.Chdir` under `WithWorkers > 1`, without changing `Strategy`.
 - **Continuous fault parameters**: `ChoicePoint.Actions` is a finite discrete `[]string` set so every injected action is validated and replayable as a `Step`. Exploring continuous parameters (arbitrary millisecond delays or byte offsets) would require a parameterized decision point alongside `Point`.
 - **White-box compiler edge coverage in `Outcome`**: Go does not expose `internal/fuzz` coverage bitmaps to third-party packages. Coverage-guided fuzzing uses Layer 1 (`testing.F` + `ByteChooser`). If Go exposes coverage APIs later, fields can be added to `Outcome` without breaking callers.
-- **Built-in advanced search algorithms**: `wiretest/explore` ships only `NewBFSStrategy` and `ByteChooser`. Optimizers, bandits, and PBT engines remain external.
+- **Built-in advanced search algorithms**: `wiretest/explore` ships only `NewBFSStrategy`, `NewSwarmStrategy`, and `ByteChooser`; heavier optimizers, bandits, and PBT engines remain external.
 - **Nested `synctest.Test` bubble execution**: Calling `explore` inside an existing bubble (including `rapid.SyncTest`) remains rejected so every iteration owns an isolated virtual clock and goroutine bubble.
 - **Automatic topology fault search**: Directed partitions, host crashes, host pauses, and link holds are separate hook work; once added as fault sites, existing strategies and `WithShrink` will search them automatically.
 
@@ -207,12 +207,13 @@ Verification is split into two tiers to preserve root-module zero-dependency hyg
    - BFS parity with prior `planner` (including `k = 1` concurrent `preFirst` pairing and `DiscoveredPlans`).
    - `Chooser` limits (`MaxFaults`, `MaxPerSite`, `PerSiteCapped`), `BeginOp`, deferred `TransferDropSilent` EOF refund, `-race` concurrent serialization, child-goroutine `recover()` contract panic propagation, and replay round-trips across assertion, panic, deadlock, and stall failures.
    - `testing.TB` and headless (`Check(nil, ...)`, typed-nil `(*testing.T)(nil)`, `*testing.B`) under both `synctest` and `WithRealTime`.
-   - `Strategy` factories (`SearchConfig` forwarding, fresh instances per call, `WithMaxPlans` truncation including repeated baseline attempts, `FailureNoFaults`), `WithShrink` / `WithShrinkMatch`, `AfterFunc` watchdog timing, `TestPublicGoDoc`, `TestNoDirectSyncMutexInRootModule`, `deadlocktest`, `staticcheck`, and Go 1.26 (`min-go`) compatibility.
+   - `Strategy` factories (`SearchConfig` forwarding, fresh instances per call, `WithMaxPlans` truncation including repeated baseline attempts, `FailureNoFaults`), `NewSwarmStrategy` (trial bounds, determinism, factory reuse, 3-fault concurrent quorum with noise, `BeginOp` boundaries, deep sequential writes, multi-stage downstream faults, watermark/goal guidance), `WithShrink` / `WithShrinkMatch`, `AfterFunc` watchdog timing, `TestPublicGoDoc`, `TestNoDirectSyncMutexInRootModule`, `deadlocktest`, `staticcheck`, and Go 1.26 (`min-go`) compatibility.
 2. **Cross-ecosystem compatibility suite (`test/examples/explore_adapters_test.go`)**:
-   - Exercises five distinct external drivers against two shared scenarios (the real `gosnmp`/`snmptest` failover scenario and a 3-fault concurrent quorum scenario that passes default `MaxFaults = 2` BFS):
+   - Exercises six drivers against two shared scenarios (the real `gosnmp`/`snmptest` failover scenario and a 3-fault concurrent quorum scenario that passes default `MaxFaults = 2` BFS):
      - Go stdlib `testing.F` (`ByteChooser`)
      - `pgregory.net/rapid` (`rapid.Check` and headless `rapid.MakeFuzz`)
      - `github.com/ironpark/homun`
      - `github.com/c-bata/goptuna` (TPE ask-tell optimizer + `WithShrink`)
      - `github.com/alextanhongpin/go-bandit` (UCB1 bandit + `WithShrink`)
+     - Built-in `explore.NewSwarmStrategy` (seeded Swarm Testing + `WithShrink`)
    - Every adapter catches the target multi-fault bug deterministically under `-race` with zero leaked goroutines, and every extracted `Plan` reproduces the failure in one `explore.Replay` run.

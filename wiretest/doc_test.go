@@ -9,11 +9,13 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 type publicPkgDoc struct {
@@ -482,6 +484,517 @@ func (Widget) MissingDoc() {}
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected planted failure %q, got:\n%s", want, joined)
+		}
+	}
+}
+
+type markdownLink struct {
+	line   int
+	target string
+}
+
+var (
+	refLinkDefRe = regexp.MustCompile(`^[ ]{0,3}\[[^\]]+\]:[ \t]+(.+)$`)
+	atxHeadingRe = regexp.MustCompile(`^[ ]{0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$`)
+)
+
+func collectMarkdownFiles(root string) ([]string, error) {
+	var files []string
+	for _, name := range []string{"README.md", "AGENTS.md"} {
+		full := filepath.Join(root, name)
+		if info, err := os.Stat(full); err == nil && !info.IsDir() {
+			files = append(files, name)
+		}
+	}
+	for _, dir := range []string{"docs", ".agents"} {
+		base := filepath.Join(root, dir)
+		if _, err := os.Stat(base); err != nil {
+			continue
+		}
+		err := filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				switch d.Name() {
+				case ".git", "testdata", "scratch":
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if strings.EqualFold(filepath.Ext(d.Name()), ".md") {
+				rel, err := filepath.Rel(root, path)
+				if err != nil {
+					return err
+				}
+				files = append(files, filepath.ToSlash(rel))
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	slices.Sort(files)
+	return slices.Compact(files), nil
+}
+
+func parseFenceMarker(line string) (byte, int, bool) {
+	trimmed := strings.TrimLeft(line, " ")
+	if len(line)-len(trimmed) > 3 || len(trimmed) < 3 {
+		return 0, 0, false
+	}
+	ch := trimmed[0]
+	if ch != '`' && ch != '~' {
+		return 0, 0, false
+	}
+	n := 0
+	for n < len(trimmed) && trimmed[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return 0, 0, false
+	}
+	return ch, n, true
+}
+
+func isClosingFence(line string, fenceChar byte, fenceLen int) bool {
+	ch, n, ok := parseFenceMarker(line)
+	if !ok || ch != fenceChar || n < fenceLen {
+		return false
+	}
+	trimmed := strings.TrimLeft(line, " ")
+	return strings.TrimSpace(trimmed[n:]) == ""
+}
+
+func stripInlineCodeSpans(line string) string {
+	var b strings.Builder
+	b.Grow(len(line))
+	for i := 0; i < len(line); {
+		if line[i] != '`' {
+			b.WriteByte(line[i])
+			i++
+			continue
+		}
+		j := i
+		for j < len(line) && line[j] == '`' {
+			j++
+		}
+		tickLen := j - i
+		closeIdx := -1
+		for k := j; k < len(line); {
+			if line[k] != '`' {
+				k++
+				continue
+			}
+			m := k
+			for m < len(line) && line[m] == '`' {
+				m++
+			}
+			if m-k == tickLen {
+				closeIdx = m
+				break
+			}
+			k = m
+		}
+		if closeIdx == -1 {
+			b.WriteString(line[i:j])
+			i = j
+			continue
+		}
+		for range closeIdx - i {
+			b.WriteByte(' ')
+		}
+		i = closeIdx
+	}
+	return b.String()
+}
+
+func cleanLinkTarget(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "<") {
+		if end := strings.IndexByte(s, '>'); end > 0 {
+			return strings.TrimSpace(s[1:end])
+		}
+	}
+	if i := strings.IndexAny(s, " \t"); i >= 0 {
+		s = s[:i]
+	}
+	return strings.TrimSpace(s)
+}
+
+func extractMarkdownLinks(content string) []markdownLink {
+	var links []markdownLink
+	var fenceChar byte
+	var fenceLen int
+
+	for idx, line := range strings.Split(content, "\n") {
+		lineNum := idx + 1
+		if fenceLen > 0 {
+			if isClosingFence(line, fenceChar, fenceLen) {
+				fenceChar, fenceLen = 0, 0
+			}
+			continue
+		}
+		if ch, n, ok := parseFenceMarker(line); ok {
+			fenceChar, fenceLen = ch, n
+			continue
+		}
+		if m := refLinkDefRe.FindStringSubmatch(line); m != nil {
+			if target := cleanLinkTarget(m[1]); target != "" {
+				links = append(links, markdownLink{line: lineNum, target: target})
+			}
+			continue
+		}
+		cleaned := stripInlineCodeSpans(line)
+		for i := 0; i < len(cleaned); i++ {
+			if cleaned[i] != '[' {
+				continue
+			}
+			// Find matching ']' for this link label, skipping escaped chars.
+			depth := 1
+			j := i + 1
+			for j < len(cleaned) && depth > 0 {
+				switch cleaned[j] {
+				case '\\':
+					j += 2
+					continue
+				case '[':
+					depth++
+				case ']':
+					depth--
+				}
+				j++
+			}
+			if depth != 0 || j >= len(cleaned) || cleaned[j] != '(' {
+				continue
+			}
+			destStart := j + 1
+			// Angle-bracketed destination allows spaces and parentheses.
+			if destStart < len(cleaned) && cleaned[destStart] == '<' {
+				if end := strings.IndexByte(cleaned[destStart:], '>'); end > 0 {
+					closeParen := destStart + end + 1
+					for closeParen < len(cleaned) && cleaned[closeParen] != ')' {
+						closeParen++
+					}
+					if closeParen < len(cleaned) {
+						raw := cleaned[destStart : destStart+end+1]
+						if target := cleanLinkTarget(raw); target != "" {
+							links = append(links, markdownLink{line: lineNum, target: target})
+						}
+						i = closeParen
+						continue
+					}
+				}
+			}
+			// Balanced parentheses in destination.
+			pDepth := 1
+			k := destStart
+			for k < len(cleaned) && pDepth > 0 {
+				switch cleaned[k] {
+				case '\\':
+					k += 2
+					continue
+				case '(':
+					pDepth++
+				case ')':
+					pDepth--
+				}
+				k++
+			}
+			if pDepth != 0 {
+				continue
+			}
+			raw := cleaned[destStart : k-1]
+			if target := cleanLinkTarget(raw); target != "" {
+				links = append(links, markdownLink{line: lineNum, target: target})
+			}
+			i = k - 1
+		}
+	}
+	return links
+}
+
+func stripInlineMarkdownForSlug(heading string) string {
+	var b strings.Builder
+	b.Grow(len(heading))
+	for i := 0; i < len(heading); {
+		switch heading[i] {
+		case '`':
+			i++
+		case '[':
+			end := strings.IndexByte(heading[i+1:], ']')
+			if end >= 0 {
+				after := i + 1 + end + 1
+				if after < len(heading) && heading[after] == '(' {
+					if closeP := strings.IndexByte(heading[after+1:], ')'); closeP >= 0 {
+						b.WriteString(heading[i+1 : i+1+end])
+						i = after + 1 + closeP + 1
+						continue
+					}
+				}
+			}
+			b.WriteByte(heading[i])
+			i++
+		default:
+			b.WriteByte(heading[i])
+			i++
+		}
+	}
+	return b.String()
+}
+
+func githubSlug(heading string) string {
+	plain := stripInlineMarkdownForSlug(strings.TrimSpace(heading))
+	var b strings.Builder
+	b.Grow(len(plain))
+	for _, r := range strings.ToLower(plain) {
+		switch {
+		case unicode.IsLetter(r), unicode.IsDigit(r), r == '-', r == '_':
+			b.WriteRune(r)
+		case r == ' ':
+			b.WriteByte('-')
+		}
+	}
+	return b.String()
+}
+
+func extractHeadingSlugs(content string) map[string]bool {
+	slugs := make(map[string]bool)
+	counts := make(map[string]int)
+	var fenceChar byte
+	var fenceLen int
+
+	for _, line := range strings.Split(content, "\n") {
+		if fenceLen > 0 {
+			if isClosingFence(line, fenceChar, fenceLen) {
+				fenceChar, fenceLen = 0, 0
+			}
+			continue
+		}
+		if ch, n, ok := parseFenceMarker(line); ok {
+			fenceChar, fenceLen = ch, n
+			continue
+		}
+		m := atxHeadingRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		base := githubSlug(m[1])
+		if base == "" {
+			continue
+		}
+		n := counts[base]
+		counts[base] = n + 1
+		if n == 0 {
+			slugs[base] = true
+		} else {
+			slugs[fmt.Sprintf("%s-%d", base, n)] = true
+		}
+	}
+	return slugs
+}
+
+func isExternalURL(target string) bool {
+	lower := strings.ToLower(target)
+	for _, prefix := range []string{"http://", "https://", "mailto:", "file://", "//"} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func auditMarkdownDocs(root string) []string {
+	files, err := collectMarkdownFiles(root)
+	if err != nil {
+		return []string{fmt.Sprintf("collectMarkdownFiles: %v", err)}
+	}
+	slugCache := make(map[string]map[string]bool)
+	loadSlugs := func(fullPath string) (map[string]bool, error) {
+		clean := filepath.Clean(fullPath)
+		if s, ok := slugCache[clean]; ok {
+			return s, nil
+		}
+		data, err := os.ReadFile(clean)
+		if err != nil {
+			return nil, err
+		}
+		s := extractHeadingSlugs(string(data))
+		slugCache[clean] = s
+		return s, nil
+	}
+
+	var errs []string
+	for _, rel := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		data, err := os.ReadFile(full)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: read error: %v", rel, err))
+			continue
+		}
+		content := string(data)
+		slugCache[filepath.Clean(full)] = extractHeadingSlugs(content)
+
+		for _, link := range extractMarkdownLinks(content) {
+			if isExternalURL(link.target) {
+				continue
+			}
+			relTarget, anchor, hasAnchor := strings.Cut(link.target, "#")
+			relTarget, _, _ = strings.Cut(relTarget, "?")
+
+			targetPath := full
+			if relTarget != "" {
+				targetPath = filepath.Join(filepath.Dir(full), filepath.FromSlash(relTarget))
+				info, err := os.Stat(targetPath)
+				if err != nil {
+					errs = append(errs, fmt.Sprintf("%s:%d: broken link %q: target does not exist", rel, link.line, link.target))
+					continue
+				}
+				if info.IsDir() {
+					continue
+				}
+			}
+			if hasAnchor && anchor != "" && strings.EqualFold(filepath.Ext(targetPath), ".md") {
+				slugs, err := loadSlugs(targetPath)
+				if err != nil {
+					errs = append(errs, fmt.Sprintf("%s:%d: broken link %q: %v", rel, link.line, link.target, err))
+					continue
+				}
+				if !slugs[strings.ToLower(anchor)] {
+					errs = append(errs, fmt.Sprintf("%s:%d: broken anchor %q", rel, link.line, link.target))
+				}
+			}
+		}
+	}
+
+	errs = append(errs, auditExampleIndex(root)...)
+	return errs
+}
+
+func discoverExampleFiles(root string) ([]string, error) {
+	if _, err := os.Stat(filepath.Join(root, ".git")); err == nil {
+		out, err := exec.Command("git", "-C", root, "ls-files", "test/examples/*_test.go").Output()
+		if err == nil {
+			var files []string
+			for line := range strings.SplitSeq(string(out), "\n") {
+				trimmed := strings.TrimSpace(line)
+				if trimmed != "" {
+					files = append(files, filepath.ToSlash(trimmed))
+				}
+			}
+			slices.Sort(files)
+			return files, nil
+		}
+	}
+	matches, err := filepath.Glob(filepath.Join(root, "test", "examples", "*_test.go"))
+	if err != nil {
+		return nil, err
+	}
+	files := make([]string, 0, len(matches))
+	for _, m := range matches {
+		rel, err := filepath.Rel(root, m)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, filepath.ToSlash(rel))
+	}
+	slices.Sort(files)
+	return files, nil
+}
+
+func auditExampleIndex(root string) []string {
+	examples, err := discoverExampleFiles(root)
+	if err != nil {
+		return []string{fmt.Sprintf("discoverExampleFiles: %v", err)}
+	}
+	if len(examples) == 0 {
+		return nil
+	}
+	indexPath := filepath.Join(root, "docs", "examples.md")
+	data, err := os.ReadFile(indexPath)
+	if err != nil {
+		return []string{fmt.Sprintf("docs/examples.md: %v", err)}
+	}
+	indexed := make(map[string]bool)
+	indexDir := filepath.Dir(indexPath)
+	for _, link := range extractMarkdownLinks(string(data)) {
+		if isExternalURL(link.target) {
+			continue
+		}
+		relTarget, _, _ := strings.Cut(link.target, "#")
+		if relTarget == "" {
+			continue
+		}
+		resolved := filepath.Join(indexDir, filepath.FromSlash(relTarget))
+		if rel, err := filepath.Rel(root, resolved); err == nil {
+			indexed[filepath.ToSlash(rel)] = true
+		}
+	}
+	var errs []string
+	for _, ex := range examples {
+		if !indexed[ex] {
+			errs = append(errs, fmt.Sprintf("docs/examples.md: unindexed example file %s", ex))
+		}
+	}
+	return errs
+}
+
+func TestMarkdownDocs(t *testing.T) {
+	if errs := auditMarkdownDocs(".."); len(errs) > 0 {
+		t.Fatalf("markdown doc audit violations (%d):\n  - %s", len(errs), strings.Join(errs, "\n  - "))
+	}
+}
+
+func TestMarkdownDocsAuditCatchesPlantedViolations(t *testing.T) {
+	root := t.TempDir()
+	mustWrite := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mustWrite("README.md", "# Title\n\n"+
+		"Broken file: [missing](docs/nope.md)\n"+
+		"Broken anchor: [bad](#missing-anchor)\n"+
+		"Valid anchor: [ok](#title)\n"+
+		"Inline code ignored: `[ignored](docs/ignored-inline.md)`\n"+
+		"```md\n"+
+		"[fenced](docs/ignored-fenced.md)\n"+
+		"```\n")
+	mustWrite("docs/examples.md", "# Examples\n\n"+
+		"| Test |\n| --- |\n"+
+		"| [ok](../test/examples/listed_test.go) |\n")
+	mustWrite("test/examples/listed_test.go", "package examples_test\n")
+	mustWrite("test/examples/unlisted_test.go", "package examples_test\n")
+
+	errs := auditMarkdownDocs(root)
+	joined := strings.Join(errs, "\n")
+	for _, want := range []string{
+		`README.md:3: broken link "docs/nope.md"`,
+		`README.md:4: broken anchor "#missing-anchor"`,
+		"docs/examples.md: unindexed example file test/examples/unlisted_test.go",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected planted failure %q, got:\n%s", want, joined)
+		}
+	}
+	for _, unexpected := range []string{
+		"ignored-inline.md",
+		"ignored-fenced.md",
+		"/listed_test.go",
+		"#title",
+	} {
+		if strings.Contains(joined, unexpected) {
+			t.Fatalf("unexpected violation mentioning %q in:\n%s", unexpected, joined)
 		}
 	}
 }
