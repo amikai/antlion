@@ -158,18 +158,18 @@ type activeStream struct {
 }
 
 func (st *activeStream) isTerminatedLocked() bool {
-	if st.cliCrashed || st.srvCrashed || st.disconnected || st.cliConn.peerAborted.Load() || st.srvConn.peerAborted.Load() {
+	if st.cliCrashed || st.srvCrashed || st.disconnected {
 		return true
 	}
-	cliState := st.cliConn.end.Snapshot().State
-	srvState := st.srvConn.end.Snapshot().State
-	if cliState == core.LifeDisconnected || srvState == core.LifeDisconnected {
+	cliSnap := st.cliConn.end.Snapshot()
+	srvSnap := st.srvConn.end.Snapshot()
+	if cliSnap.Aborted || srvSnap.Aborted {
 		return true
 	}
-	if cliState == core.LifeAborted || srvState == core.LifeAborted {
+	if cliSnap.State == core.LifeDisconnected || srvSnap.State == core.LifeDisconnected {
 		return true
 	}
-	return cliState != core.LifeOpen && srvState != core.LifeOpen
+	return cliSnap.State != core.LifeOpen && srvSnap.State != core.LifeOpen
 }
 
 type hostPortKey struct {

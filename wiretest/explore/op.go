@@ -90,7 +90,6 @@ func OpStep(site string, at uint64, action OpAction) Step {
 		}
 		panic(fmt.Sprintf("explore: invalid OpAction(%d) in OpStep", uint8(action)))
 	}
-	_ = validateCandidateActions([]string{string(action)})
 	return Step{
 		Site:   site,
 		At:     at,

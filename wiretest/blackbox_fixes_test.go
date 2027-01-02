@@ -167,6 +167,17 @@ func TestBlackboxActiveAndCutTerminatedStreams(t *testing.T) {
 			if n := vnet.ResetConnections(ipAddr("10.0.0.1"), ipAddr("10.0.1.1")); n != 0 {
 				t.Fatalf("ResetConnections after BlackholeTimeout = %d, want 0", n)
 			}
+			// Closing the aborted client handle must not resurrect the stream.
+			_ = cli.Close()
+			if got := vnet.ActiveConnections(); got != 0 {
+				t.Fatalf("ActiveConnections after BlackholeTimeout + cli.Close = %d, want 0", got)
+			}
+			if n := vnet.CloseConnections(ipAddr("10.0.0.1"), ipAddr("10.0.1.1")); n != 0 {
+				t.Fatalf("CloseConnections after BlackholeTimeout + cli.Close = %d, want 0", n)
+			}
+			if n := vnet.ResetConnections(ipAddr("10.0.0.1"), ipAddr("10.0.1.1")); n != 0 {
+				t.Fatalf("ResetConnections after BlackholeTimeout + cli.Close = %d, want 0", n)
+			}
 		})
 
 		synctest.Test(t, func(t *testing.T) {
@@ -198,6 +209,17 @@ func TestBlackboxActiveAndCutTerminatedStreams(t *testing.T) {
 			}
 			if n := vnet.ResetConnections(ipAddr("10.0.0.1"), ipAddr("10.0.1.1")); n != 0 {
 				t.Fatalf("ResetConnections after KeepAlive abort = %d, want 0", n)
+			}
+			// Closing the aborted client handle must not resurrect the stream.
+			_ = cli.Close()
+			if got := vnet.ActiveConnections(); got != 0 {
+				t.Fatalf("ActiveConnections after KeepAlive abort + cli.Close = %d, want 0", got)
+			}
+			if n := vnet.CloseConnections(ipAddr("10.0.0.1"), ipAddr("10.0.1.1")); n != 0 {
+				t.Fatalf("CloseConnections after KeepAlive abort + cli.Close = %d, want 0", n)
+			}
+			if n := vnet.ResetConnections(ipAddr("10.0.0.1"), ipAddr("10.0.1.1")); n != 0 {
+				t.Fatalf("ResetConnections after KeepAlive abort + cli.Close = %d, want 0", n)
 			}
 		})
 	})

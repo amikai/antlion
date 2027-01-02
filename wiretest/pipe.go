@@ -289,13 +289,12 @@ func (l *PipeListener) DialContext(ctx context.Context, _, _ string) (net.Conn, 
 //     an empty open pipe blocks until the peer writes data, a read deadline
 //     expires, or the connection closes.
 type StreamConn struct {
-	end         *core.PipeEnd
-	peer        *StreamConn
-	gate        *streamctl.Gate
-	netName     string
-	localAddr   net.Addr
-	remoteAddr  net.Addr
-	peerAborted atomic.Bool
+	end        *core.PipeEnd
+	peer       *StreamConn
+	gate       *streamctl.Gate
+	netName    string
+	localAddr  net.Addr
+	remoteAddr net.Addr
 
 	ctrlMu            lock.Mutex
 	lingerZero        bool
@@ -651,13 +650,7 @@ func (c *StreamConn) abortLocal(err error) error {
 }
 
 func (c *StreamConn) abortPeer(err error, afterInflight bool) error {
-	snap := c.end.Snapshot()
-	hasOpenHalf := !(snap.Read.Closed && snap.Write.Closed)
-	res := c.end.AbortPeer(err, afterInflight)
-	if res == nil && snap.State == core.LifeOpen && hasOpenHalf {
-		c.peerAborted.Store(true)
-	}
-	return res
+	return c.end.AbortPeer(err, afterInflight)
 }
 
 // Close closes the connection. If SetLinger(0) was configured before closing
@@ -671,9 +664,6 @@ func (c *StreamConn) Close() error {
 		snap := c.end.Snapshot()
 		if !snap.Read.Closed || !snap.Write.Closed {
 			err = c.end.AbortPeer(syscall.ECONNRESET, false)
-			if err == nil {
-				c.peerAborted.Store(true)
-			}
 		} else {
 			err = c.end.Close()
 		}
@@ -701,15 +691,10 @@ func (c *StreamConn) CloseWrite() error {
 
 // Reset aborts both directions with syscall.ECONNRESET.
 func (c *StreamConn) Reset() error {
-	snap := c.end.Snapshot()
-	wasOpen := snap.State == core.LifeOpen
-	hasOpenHalf := !(snap.Read.Closed && snap.Write.Closed)
+	wasOpen := c.end.Snapshot().State == core.LifeOpen
 	err := c.end.AbortPeer(syscall.ECONNRESET, false)
 	c.gate.MarkClosed()
 	if wasOpen && err == nil {
-		if hasOpenHalf {
-			c.peerAborted.Store(true)
-		}
 		c.ctrlMu.Lock()
 		fn := c.onReset
 		c.ctrlMu.Unlock()

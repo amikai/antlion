@@ -406,6 +406,7 @@ func (f *FaultConn) Read(b []byte) (int, error) {
 						err := f.pendingErr
 						f.pending = nil
 						f.pendingErr = nil
+						f.pendingMaxSeg = 0
 						f.deliverAt = time.Time{}
 						f.mu.Unlock()
 						if err != nil {
