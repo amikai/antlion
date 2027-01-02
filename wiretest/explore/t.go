@@ -715,7 +715,11 @@ func (g *hostStateGuard) ensureArtifactDir(iter *iterState, checkRetired bool) (
 			if outerBase == "" {
 				return "", isTemp, false, errors.New("outer testing.TB returned empty artifact directory")
 			}
-			checkBase, mkErr := os.MkdirTemp(outerBase, "explore-*")
+			absOuter, absErr := filepath.Abs(outerBase)
+			if absErr != nil {
+				return "", isTemp, false, absErr
+			}
+			checkBase, mkErr := os.MkdirTemp(absOuter, "explore-*")
 			if mkErr != nil {
 				return "", isTemp, false, mkErr
 			}
@@ -725,6 +729,9 @@ func (g *hostStateGuard) ensureArtifactDir(iter *iterState, checkRetired bool) (
 			checkBase, mkErr := os.MkdirTemp(os.Getenv("GOTMPDIR"), "wiretest-explore-artifact-*")
 			if mkErr != nil {
 				return "", isTemp, false, mkErr
+			}
+			if absBase, absErr := filepath.Abs(checkBase); absErr == nil {
+				checkBase = absBase
 			}
 			if g.outerT != nil {
 				g.outerT.Cleanup(func() {

@@ -44,7 +44,7 @@ var coveredScopes = []checkscope.Scope{
 			"swarm.go",
 			"watermark.go",
 		},
-		SHA256: "b763fb1a80e7c84e07467f9b826b3f160690651531509db08f6a2faf79154061",
+		SHA256: "31e0d1e00e0cfa1c341e1da2c70e7efc93fe1e8345b4293bd1848aae0946273b",
 	},
 }
 
@@ -1152,11 +1152,18 @@ func checkBareGoexitCheckedViaExpectedCount(f *ast.File) (bool, string) {
 			continue
 		}
 		if ifs, ok := st.(*ast.IfStmt); ok &&
-			strings.Contains(syntax(ifs.Init), "currentGoroutineID()") &&
-			strings.Contains(syntax(ifs.Cond), r+".iter.bodyGoroutineID.Load()") &&
 			stmtsContainExact(ifs.Body.List, r+".iter.expectedGoexits.Add(1)") {
-			guardedAddIdx = i
-			continue
+			if as, ok := ifs.Init.(*ast.AssignStmt); ok && len(as.Lhs) == 1 && len(as.Rhs) == 1 && syntax(as.Rhs[0]) == "currentGoroutineID()" {
+				gidVar := syntax(as.Lhs[0])
+				terms := flattenBinaryOp(ifs.Cond, token.LAND)
+				loadExpr := r + ".iter.bodyGoroutineID.Load()"
+				nonZeroOK := containsAll(terms, []string{gidVar + " != 0"}) || containsAll(terms, []string{"0 != " + gidVar})
+				eqOK := containsAll(terms, []string{gidVar + " == " + loadExpr}) || containsAll(terms, []string{loadExpr + " == " + gidVar})
+				if nonZeroOK && eqOK {
+					guardedAddIdx = i
+					continue
+				}
+			}
 		}
 		if stmtContainsExact(st, r+".iter.expectedGoexits.Add(1)") {
 			unguardedAdd = true
@@ -1183,15 +1190,45 @@ func checkBareGoexitCheckedViaExpectedCount(f *ast.File) (bool, string) {
 	if execFn == nil {
 		return false, "executeIteration not found"
 	}
-	execSrc := syntax(execFn)
-	storeGIDIdx := strings.Index(execSrc, "iter.bodyGoroutineID.Store(currentGoroutineID())")
-	runScenarioIdx := strings.Index(execSrc, "runScenario(")
-	if storeGIDIdx < 0 || runScenarioIdx < storeGIDIdx {
-		return false, "executeIteration must store iter.bodyGoroutineID before runScenario"
-	}
 	scenarioLit := findRunScenarioClosure(execFn)
 	if scenarioLit == nil {
 		return false, "runScenario closure not found in executeIteration"
+	}
+	var bodyGoLit *ast.FuncLit
+	ast.Inspect(execFn, func(n ast.Node) bool {
+		if bodyGoLit != nil {
+			return false
+		}
+		gs, ok := n.(*ast.GoStmt)
+		if !ok {
+			return true
+		}
+		lit, ok := gs.Call.Fun.(*ast.FuncLit)
+		if !ok || lit.Body == nil {
+			return true
+		}
+		containsScenario := false
+		ast.Inspect(lit.Body, func(inner ast.Node) bool {
+			if inner == scenarioLit {
+				containsScenario = true
+				return false
+			}
+			return true
+		})
+		if containsScenario {
+			bodyGoLit = lit
+			return false
+		}
+		return true
+	})
+	if bodyGoLit == nil {
+		return false, "body goroutine closure containing runScenario not found in executeIteration"
+	}
+	bodySrc := syntax(bodyGoLit.Body)
+	storeGIDIdx := strings.Index(bodySrc, "iter.bodyGoroutineID.Store(currentGoroutineID())")
+	runScenarioIdx := strings.Index(bodySrc, "runScenario(")
+	if storeGIDIdx < 0 || runScenarioIdx < storeGIDIdx {
+		return false, "executeIteration body goroutine must store iter.bodyGoroutineID before runScenario"
 	}
 	foundInnerBareCheck := false
 	ast.Inspect(scenarioLit, func(n ast.Node) bool {

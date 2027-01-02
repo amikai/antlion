@@ -1666,8 +1666,29 @@ func TestOutputLineBuffering(t *testing.T) {
 		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 {
 			t.Fatalf("Check err = %v, want *explore.Error", err)
 		}
-		if len(expErr.Failures[0].Logs) != 8 {
-			t.Fatalf("len(Logs) = %d (%#v), want 8", len(expErr.Failures[0].Logs), expErr.Failures[0].Logs)
+		got := slices.Clone(expErr.Failures[0].Logs)
+		slices.Sort(got)
+		want := []string{"worker-0", "worker-1", "worker-2", "worker-3", "worker-4", "worker-5", "worker-6", "worker-7"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("sorted Logs = %#v, want %#v", got, want)
+		}
+	})
+
+	t.Run("interrupted_trailing_cr_stripped_on_flush", func(t *testing.T) {
+		_, err := explore.Check(nil, func(x *explore.T) {
+			w := x.Output()
+			_, _ = w.Write([]byte("msg\r"))
+			x.Log("next")
+			x.Fatal("inspect flush")
+		}, explore.WithMaxFaults(0))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 {
+			t.Fatalf("Check err = %v, want *explore.Error", err)
+		}
+		logs := expErr.Failures[0].Logs
+		if len(logs) != 2 || logs[0] != "msg" || !strings.HasSuffix(logs[1], "next") {
+			t.Fatalf("Logs = %#v, want [\"msg\", \"...next\"]", logs)
 		}
 	})
 }
@@ -1847,6 +1868,48 @@ func TestCustomTBArtifactDirWithoutArtifactsFlag(t *testing.T) {
 		var expErr *explore.Error
 		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 || expErr.Failures[0].Kind != explore.FailureAssertion {
 			t.Fatalf("Check err = %v, want FailureAssertion", err)
+		}
+	})
+
+	t.Run("relative_custom_tb_artifact_dir_normalized_across_chdir", func(t *testing.T) {
+		root := t.TempDir()
+		artSub := filepath.Join(root, "rel-artifacts")
+		if err := os.Mkdir(artSub, 0o755); err != nil {
+			t.Fatalf("Mkdir: %v", err)
+		}
+		t.Chdir(root)
+
+		ctb := &customArtifactTB{TB: t, name: "RelArtTB", artDir: "rel-artifacts"}
+		var dirs []string
+		_, err := explore.Check(ctb, func(x *explore.T) {
+			if x.Fault("chdir-before") {
+				x.Chdir(x.TempDir())
+			}
+			d := x.ArtifactDir()
+			if !filepath.IsAbs(d) {
+				x.Fatalf("ArtifactDir() = %q, want absolute path", d)
+			}
+			x.Chdir(x.TempDir())
+			if wErr := os.WriteFile(filepath.Join(d, "ok.txt"), []byte("ok"), 0o644); wErr != nil {
+				x.Fatalf("WriteFile: %v", wErr)
+			}
+			dirs = append(dirs, d)
+		}, explore.WithMaxFaults(1))
+		if err != nil {
+			t.Fatalf("Check err = %v", err)
+		}
+		if len(dirs) < 2 {
+			t.Fatalf("expected >= 2 iterations, got %d", len(dirs))
+		}
+		absSub, err := filepath.Abs(artSub)
+		if err != nil {
+			t.Fatalf("Abs: %v", err)
+		}
+		for i, d := range dirs {
+			rel, relErr := filepath.Rel(absSub, d)
+			if relErr != nil || rel == "." || strings.HasPrefix(rel, "..") {
+				t.Fatalf("iter %d dir = %q, want under %q", i, d, absSub)
+			}
 		}
 	})
 

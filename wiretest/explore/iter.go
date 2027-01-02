@@ -1,6 +1,7 @@
 package explore
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
@@ -297,7 +298,8 @@ func (s *iterState) flushOutputBufLocked() {
 	if len(s.outputBuf) == 0 {
 		return
 	}
-	s.logs = append(s.logs, string(s.outputBuf))
+	line := bytes.TrimSuffix(s.outputBuf, []byte{'\r'})
+	s.logs = append(s.logs, string(line))
 	s.outputBuf = s.outputBuf[:0]
 }
 
