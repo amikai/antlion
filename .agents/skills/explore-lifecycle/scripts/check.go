@@ -41,6 +41,7 @@ var coveredScopes = []checkscope.Scope{
 			"report.go",
 			"strategy.go",
 			"stream.go",
+			"swarm.go",
 			"watermark.go",
 		},
 		SHA256: "213739ad41c9d8f4db0dd238398b84e824e86f49d10c146bb71d13e0352b0e98",

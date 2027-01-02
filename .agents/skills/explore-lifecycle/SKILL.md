@@ -12,7 +12,7 @@ Checks the two concurrency and unwinding protocols at the heart of `wiretest/exp
 
 ## Coverage and Sync Record
 
-- **Last confirmed sync commit:** `3b4c4912dd234a77800bc37599508fa761db644f`
+- **Last confirmed sync commit:** `e132f1527b0dbaf53ba3a7ff9eb7530b37d239eb`
 - **Covered files (`wiretest/explore/`):**
   - `watchdog.go`: `(*watchdog).arm`, `disarm`, `stopTimerLocked`, `releaseInFlightLocked`, `stop`, `check`, `runOnStallCallback`
   - `iter.go`: `executeIteration`, `collectIterResult`, `(*iterState).markFinished`, `recordStall`, `recordStallCallbackPanic`, `stallCallbackDone`, `recordFailure`, `ensureFailureRecorded`, `runCleanups`, `runOneCleanup`, `finishHostState`, `decideChooser`
