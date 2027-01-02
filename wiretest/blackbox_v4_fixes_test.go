@@ -3,9 +3,11 @@ package wiretest_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -203,7 +205,8 @@ func TestDialTCPFreshStreamConfigAfterBlockWait(t *testing.T) {
 			synctest.Wait()
 
 			vnet.SetLinkStreamConfig(cli.Addr(), srv.Addr(), wiretest.StreamConfig{
-				MinDelay: 200 * time.Millisecond,
+				MinDelay:   200 * time.Millisecond,
+				ReadBuffer: wiretest.BufferBytes(4),
 			})
 
 			var c *wiretest.StreamConn
@@ -233,6 +236,34 @@ func TestDialTCPFreshStreamConfigAfterBlockWait(t *testing.T) {
 			}
 			if n != 2 || string(buf[:n]) != "ab" {
 				t.Fatalf("first read = (%d, %q), want (2, \"ab\") preserving handshake-start MaxSegment=2", n, buf[:n])
+			}
+
+			// Verify ReadBuffer(4) merged from the mid-handshake config: "cd"
+			// (2B) is already buffered; writing "ef" (2B) and letting it arrive
+			// fills the 4B buffer so a 5th byte ("g") must block until s.Read.
+			if _, err := c.Write([]byte("ef")); err != nil {
+				t.Fatalf("write ef: %v", err)
+			}
+			time.Sleep(250 * time.Millisecond)
+			synctest.Wait()
+
+			blockedDone := make(chan error, 1)
+			go func() {
+				_, err := c.Write([]byte("g"))
+				blockedDone <- err
+			}()
+			synctest.Wait()
+			select {
+			case err := <-blockedDone:
+				t.Fatalf("5th byte wrote early with full ReadBuffer(4) (err=%v)", err)
+			default:
+			}
+			n2, err := s.Read(buf[:])
+			if err != nil || n2 != 2 || string(buf[:n2]) != "cd" {
+				t.Fatalf("second read = (%d, %q, %v), want (2, \"cd\", nil)", n2, buf[:n2], err)
+			}
+			if err := <-blockedDone; err != nil {
+				t.Fatalf("blocked write failed after read drained buffer: %v", err)
 			}
 		})
 	})
@@ -485,17 +516,18 @@ func TestPartitionHelpersCrossAxisOverlapPanics(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			n := wiretest.NewNet(1)
 			defer n.Close()
-			panicked := false
+			var recovered any
 			func() {
 				defer func() {
-					if recover() != nil {
-						panicked = true
-					}
+					recovered = recover()
 				}()
 				tc.fn(n)
 			}()
-			if !panicked {
+			if recovered == nil {
 				t.Fatalf("%s did not panic on cross-axis overlapping selectors", tc.name)
+			}
+			if msg := fmt.Sprint(recovered); !strings.Contains(msg, "has overlapping addresses") {
+				t.Fatalf("%s panic = %q, want substring %q", tc.name, msg, "has overlapping addresses")
 			}
 		})
 	}
@@ -725,17 +757,18 @@ func TestNewHostConflictingPrefixesInSameCall(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			vnet := wiretest.NewNet(601)
 			defer vnet.Close()
-			panicked := false
+			var recovered any
 			func() {
 				defer func() {
-					if recover() != nil {
-						panicked = true
-					}
+					recovered = recover()
 				}()
 				_ = vnet.NewHost(tc.addrs...)
 			}()
-			if !panicked {
+			if recovered == nil {
 				t.Fatalf("NewHost(%v) did not panic on conflicting prefixes", tc.addrs)
+			}
+			if msg := fmt.Sprint(recovered); !strings.Contains(msg, "conflicting prefixes") {
+				t.Fatalf("NewHost(%v) panic = %q, want substring %q", tc.addrs, msg, "conflicting prefixes")
 			}
 		})
 	}
@@ -1062,6 +1095,44 @@ func TestPipeListenerDialOppositeAddressFamilyRejected(t *testing.T) {
 			s := <-srvCh
 			_ = c.Close()
 			_ = s.Close()
+		}
+	})
+
+	t.Run("ipv4_wildcard_rejects_tcp6", func(t *testing.T) {
+		ln := wiretest.NewPipeListener(wiretest.WithAddr(&net.TCPAddr{IP: net.IPv4zero, Port: 8080}))
+		defer ln.Close()
+
+		_, err := ln.Dial("tcp6", ln.Addr().String())
+		if !errors.Is(err, syscall.EAFNOSUPPORT) {
+			t.Fatalf("Dial(tcp6) on 0.0.0.0 listener = %v, want EAFNOSUPPORT", err)
+		}
+		var opErr *net.OpError
+		if !errors.As(err, &opErr) {
+			t.Fatalf("err type = %T, want *net.OpError", err)
+		}
+
+		// Empty-IP and [::] listeners still support both tcp4 and tcp6.
+		for _, addr := range []*net.TCPAddr{
+			{Port: 8081},
+			{IP: net.IPv6unspecified, Port: 8082},
+		} {
+			dual := wiretest.NewPipeListener(wiretest.WithAddr(addr))
+			for _, network := range []string{"tcp4", "tcp6"} {
+				srvCh := make(chan net.Conn, 1)
+				go func() {
+					c, _ := dual.Accept()
+					srvCh <- c
+				}()
+				c, err := dual.DialContext(t.Context(), network, dual.Addr().String())
+				if err != nil {
+					dual.Close()
+					t.Fatalf("DialContext(%q) on %v failed: %v", network, addr, err)
+				}
+				s := <-srvCh
+				_ = c.Close()
+				_ = s.Close()
+			}
+			_ = dual.Close()
 		}
 	})
 }

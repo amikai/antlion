@@ -321,6 +321,9 @@ func (l *PipeListener) resolveDialAddrsLocked(network string) (srvAddr, cliAddr 
 		var resolvedSrv *net.TCPAddr
 		var cliIP net.IP
 		if len(ta.IP) == 0 || ta.IP.IsUnspecified() {
+			if len(ta.IP) > 0 && ta.IP.To4() != nil && network == "tcp6" {
+				return nil, nil, &net.OpError{Op: "dial", Net: network, Addr: cloneAddr(l.addr), Err: syscall.EAFNOSUPPORT}
+			}
 			useV6 := (len(ta.IP) > 0 && ta.IP.To4() == nil && network != "tcp4") || (len(ta.IP) == 0 && network == "tcp6")
 			if useV6 {
 				resolvedSrv = &net.TCPAddr{IP: append(net.IP(nil), net.IPv6loopback...), Port: ta.Port, Zone: ta.Zone}

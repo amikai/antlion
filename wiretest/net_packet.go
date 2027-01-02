@@ -550,8 +550,8 @@ func isUDPNetwork(network string) bool {
 // WriteTo sends p as a UDP datagram to addr (supporting unicast, broadcast, and
 // multicast targets). On a connected endpoint created by Dial or DialContext,
 // WriteTo fails with [net.ErrWriteToConnected]. Addresses whose Network() is
-// not "udp", "udp4", or "udp6" fail with a [*net.OpError] wrapping
-// [syscall.EINVAL].
+// not "udp", "udp4", or "udp6", as well as typed-nil or empty-IP [*net.UDPAddr]
+// values, fail with a [*net.OpError] wrapping [syscall.EINVAL].
 func (e *PacketEndpoint) WriteTo(p []byte, addr net.Addr) (int, error) {
 	if e.connected {
 		return 0, &net.OpError{Op: "write", Net: "udp", Source: cloneUDPAddr(e.localAddr), Addr: addr, Err: errWriteToConnected}

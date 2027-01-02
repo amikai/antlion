@@ -34,7 +34,7 @@ const (
 var coveredScopes = []checkscope.Scope{
 	{Dir: "wiretest/internal/core", SHA256: "b882a847610cf543eba0c829f6a67643ca365f6e56e31f6b2390976f374159a0"},
 	{Dir: "wiretest/internal/streamctl", Exclude: []string{"registry.go", "streamctl.go"}, SHA256: "60f253934b91ab25ee40b22b9ab0947682791f70cc367a0556c97c9280c70615"},
-	{Dir: "wiretest", Exclude: []string{"fault_listener.go", "policy.go", "trace.go", "types.go"}, SHA256: "cc2e6182b0b2e24aac8f95cfbeaeb1e07b63cf118a4a7f30ac6b5dd59887f341"},
+	{Dir: "wiretest", Exclude: []string{"fault_listener.go", "policy.go", "trace.go", "types.go"}, SHA256: "5437733e427a4eb0913cf2d7847071c0301ebecc28b9cb38fabee1ff79c99416"},
 }
 
 type extractedFacts struct {
