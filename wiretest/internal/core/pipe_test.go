@@ -700,3 +700,61 @@ func TestPipeBlockedInflightCountsTowardBackpressureAndUnblockWakes(t *testing.T
 		}
 	})
 }
+
+func TestPipeReversePartitionCloseReadMatchesOpenPreDelivery(t *testing.T) {
+	run := func(t *testing.T, fwdBlocked, closePeerRead bool) error {
+		t.Helper()
+		var gotErr error
+		synctest.Test(t, func(t *testing.T) {
+			srv, cli := NewPipePair(8, nil)
+			defer srv.Close()
+			defer cli.Close()
+
+			cli.SetWriteBlocked(fwdBlocked, true)
+			if err := cli.AcquireWriter(nil); err != nil {
+				t.Fatalf("AcquireWriter: %v", err)
+			}
+			defer cli.ReleaseWriter()
+
+			r1, err := cli.WaitWritable(8, nil)
+			if err != nil || r1 != 8 {
+				t.Fatalf("first WaitWritable = (%d, %v), want (8, nil)", r1, err)
+			}
+			due := time.Now().Add(50 * time.Millisecond)
+			if n, err := cli.CommitWrite(bytes.Repeat([]byte("a"), 8), due); err != nil || n != 8 {
+				t.Fatalf("first CommitWrite = (%d, %v), want (8, nil)", n, err)
+			}
+
+			if closePeerRead {
+				_ = srv.CloseRead()
+			}
+
+			if err := cli.SetWriteDeadline(time.Now().Add(10 * time.Millisecond)); err != nil {
+				t.Fatalf("SetWriteDeadline: %v", err)
+			}
+			r2, err := cli.WaitWritable(1, nil)
+			if err == nil {
+				if r2 != 1 {
+					t.Fatalf("second WaitWritable = %d, want 1", r2)
+				}
+				if _, cerr := cli.CommitWrite([]byte("b"), due); cerr != nil {
+					t.Fatalf("second CommitWrite: %v", cerr)
+				}
+			}
+			gotErr = err
+		})
+		return gotErr
+	}
+
+	openErr := run(t, false, false)
+	closedErr := run(t, false, true)
+	if openErr != nil || closedErr != nil {
+		t.Fatalf("reverse-only partition pre-delivery write diverged: open=%v closed=%v, want (nil, nil)", openErr, closedErr)
+	}
+
+	fwdOpenErr := run(t, true, false)
+	fwdClosedErr := run(t, true, true)
+	if fwdOpenErr != os.ErrDeadlineExceeded || fwdClosedErr != os.ErrDeadlineExceeded {
+		t.Fatalf("forward-blocked write must still charge held inflight: open=%v closed=%v, want (ErrDeadlineExceeded, ErrDeadlineExceeded)", fwdOpenErr, fwdClosedErr)
+	}
+}

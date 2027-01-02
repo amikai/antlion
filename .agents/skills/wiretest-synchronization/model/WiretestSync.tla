@@ -211,6 +211,11 @@ PathBlocked == netPartition[0] \/ netPartition[1]
 
 HalfUsed(h) == Len(buf[h]) + (IF halfBlocked[h] THEN Len(inflight[h]) ELSE 0) + deadBytes[h]
 
+AdmitWithinCap(h, addedBuf, addedInflight, addedDead) ==
+    LET added == addedBuf + addedInflight + addedDead
+        avail == IF BufMax > HalfUsed(h) THEN BufMax - HalfUsed(h) ELSE 0
+    IN added = 0 \/ (HalfUsed(h) < BufMax /\ added <= avail)
+
 \* What writeErrLocked reports about the peer. While peerResetPending is set,
 \* the deferred peer reset has not yet been rebased/delivered across the partition.
 PeerResetVisible(h) ==
@@ -637,13 +642,20 @@ CloseReadHalf(h) ==
            decW == IF finQueued[h] /\ ~writeClosed[h] /\ (trackerRem - decR) > 0 THEN 1 ELSE 0
            newRem == trackerRem - decR - decW
            hitZero == ((decR + decW) > 0 /\ newRem = 0)
-           addedDead == IF InflightDeadBytesAccountedOnClose THEN Len(buf[h]) + Len(inflight[h]) ELSE Len(buf[h])
-           trueAddedDead == Len(buf[h]) + Len(inflight[h])
+           addedDead ==
+               IF halfBlocked[h] THEN
+                   IF InflightDeadBytesAccountedOnClose THEN Len(buf[h]) + Len(inflight[h]) ELSE Len(buf[h])
+               ELSE IF halfRevBlocked[h] THEN Len(buf[h])
+               ELSE 0
+           trueAddedDead ==
+               IF halfBlocked[h] THEN Len(buf[h]) + Len(inflight[h])
+               ELSE IF halfRevBlocked[h] THEN Len(buf[h])
+               ELSE 0
        IN /\ readClosed' = [readClosed EXCEPT ![h] = TRUE]
           /\ writeClosed' = [writeClosed EXCEPT ![h] = IF finQueued[h] THEN TRUE ELSE @]
           /\ finQueued' = [finQueued EXCEPT ![h] = FALSE]
-          /\ deadBytes' = [deadBytes EXCEPT ![h] = IF halfBlocked[h] \/ halfRevBlocked[h] THEN @ + addedDead ELSE @]
-          /\ hiddenDiscarded' = [hiddenDiscarded EXCEPT ![h] = IF halfBlocked[h] \/ halfRevBlocked[h] THEN @ + trueAddedDead ELSE @]
+          /\ deadBytes' = [deadBytes EXCEPT ![h] = @ + addedDead]
+          /\ hiddenDiscarded' = [hiddenDiscarded EXCEPT ![h] = @ + trueAddedDead]
           /\ buf' = [buf EXCEPT ![h] = << >>]
           /\ inflight' = [inflight EXCEPT ![h] = IF InflightPreservedBeforeEOF THEN << >> ELSE @]
           /\ sentBeforeFin' = [sentBeforeFin EXCEPT ![h] = 0]
@@ -849,14 +861,21 @@ DualOpAcquireSecondAndApply(e) ==
                    decExtraFin == IF finQueued[rh] /\ ~writeClosed[rh] /\ (trackerRem - decR - decW) > 0 THEN 1 ELSE 0
                    newRem == trackerRem - decR - decW - decExtraFin
                    hitZero == ((decR + decW + decExtraFin) > 0 /\ newRem = 0)
-                   addedDead == IF InflightDeadBytesAccountedOnClose THEN Len(buf[rh]) + Len(inflight[rh]) ELSE Len(buf[rh])
-                   trueAddedDead == Len(buf[rh]) + Len(inflight[rh])
+                   addedDead ==
+                       IF halfBlocked[rh] THEN
+                           IF InflightDeadBytesAccountedOnClose THEN Len(buf[rh]) + Len(inflight[rh]) ELSE Len(buf[rh])
+                       ELSE IF halfRevBlocked[rh] THEN Len(buf[rh])
+                       ELSE 0
+                   trueAddedDead ==
+                       IF halfBlocked[rh] THEN Len(buf[rh]) + Len(inflight[rh])
+                       ELSE IF halfRevBlocked[rh] THEN Len(buf[rh])
+                       ELSE 0
                IN /\ readReset' = [readReset EXCEPT ![rh] = TRUE]
                   /\ writeReset' = [writeReset EXCEPT ![wh] = TRUE]
                   /\ readSemViolation' = (readSemViolation \/
                         (readClosed[rh] /\ writeClosed[wh] /\ ~readReset[rh] /\ ~writeReset[wh] /\ ~readClosed[wh]))
-                  /\ deadBytes' = [deadBytes EXCEPT ![rh] = IF halfBlocked[rh] \/ halfRevBlocked[rh] THEN @ + addedDead ELSE @]
-                  /\ hiddenDiscarded' = [hiddenDiscarded EXCEPT ![rh] = IF halfBlocked[rh] \/ halfRevBlocked[rh] THEN @ + trueAddedDead ELSE @]
+                  /\ deadBytes' = [deadBytes EXCEPT ![rh] = @ + addedDead]
+                  /\ hiddenDiscarded' = [hiddenDiscarded EXCEPT ![rh] = @ + trueAddedDead]
                   /\ buf' = [buf EXCEPT
                         ![rh] = << >>,
                         ![wh] = IF HalfClosePreservesAndResetDiscards THEN << >> ELSE @]
@@ -932,16 +951,23 @@ DualOpDeferredReset(e) ==
            decExtraFin == IF finQueued[rh] /\ ~writeClosed[rh] /\ (trackerRem - decR - decW) > 0 THEN 1 ELSE 0
            newRem == trackerRem - decR - decW - decExtraFin
            hitZero == ((decR + decW + decExtraFin) > 0 /\ newRem = 0)
-           addedDead == IF InflightDeadBytesAccountedOnClose THEN Len(buf[rh]) + Len(inflight[rh]) ELSE Len(buf[rh])
-           trueAddedDead == Len(buf[rh]) + Len(inflight[rh])
+           addedDead ==
+               IF halfBlocked[rh] THEN
+                   IF InflightDeadBytesAccountedOnClose THEN Len(buf[rh]) + Len(inflight[rh]) ELSE Len(buf[rh])
+               ELSE IF halfRevBlocked[rh] THEN Len(buf[rh])
+               ELSE 0
+           trueAddedDead ==
+               IF halfBlocked[rh] THEN Len(buf[rh]) + Len(inflight[rh])
+               ELSE IF halfRevBlocked[rh] THEN Len(buf[rh])
+               ELSE 0
        IN /\ halfBlocked[wh]
           /\ Len(inflight[wh]) > 0
           /\ ~readClosed[rh]
           /\ ~writeClosed[wh]
           /\ ~peerResetPending[rh]
           /\ peerResetPending' = [peerResetPending EXCEPT ![rh] = TRUE]
-          /\ deadBytes' = [deadBytes EXCEPT ![rh] = IF halfBlocked[rh] \/ halfRevBlocked[rh] THEN @ + addedDead ELSE @]
-          /\ hiddenDiscarded' = [hiddenDiscarded EXCEPT ![rh] = IF halfBlocked[rh] \/ halfRevBlocked[rh] THEN @ + trueAddedDead ELSE @]
+          /\ deadBytes' = [deadBytes EXCEPT ![rh] = @ + addedDead]
+          /\ hiddenDiscarded' = [hiddenDiscarded EXCEPT ![rh] = @ + trueAddedDead]
           /\ buf' = [buf EXCEPT ![rh] = << >>]
           /\ inflight' = [inflight EXCEPT ![rh] = IF InflightPreservedBeforeEOF THEN << >> ELSE @]
           /\ sentBeforeFin' = [sentBeforeFin EXCEPT ![rh] = 0, ![wh] = IF readClosed[wh] \/ writeReset[wh] THEN 0 ELSE nextToken[wh] - 1]
@@ -1293,9 +1319,9 @@ Writer1Start(h, chunks, delayed) ==
           ELSE LET used == HalfUsed(h)
                    avail == IF BufMax > used THEN BufMax - used ELSE 0
                    toInflight == delayed \/ Len(inflight[h]) > 0
-                   unblockedInflight == ~readClosed[h] /\ toInflight /\ ~halfBlocked[h] /\ avail > 0
-                   take == IF unblockedInflight THEN chunks ELSE Min(avail, chunks)
+                   take == Min(avail, chunks)
                    rem == chunks - take
+                   stillHasSpace == ~readClosed[h] /\ toInflight /\ ~halfBlocked[h] /\ avail > 0
                    watches == WriterWatches(h)
                IN /\ IF take > 0
                      THEN IF readClosed[h]
@@ -1327,10 +1353,15 @@ Writer1Start(h, chunks, delayed) ==
                           /\ writeRem' = [writeRem EXCEPT ![h] = rem]
                           /\ writeEnteredClosed' = [writeEnteredClosed EXCEPT ![h] = readClosed[h]]
                           /\ writeWatchesPeer' = [writeWatchesPeer EXCEPT ![h] = watches]
-                          /\ writeWoken' = [writeWoken EXCEPT ![h] = (watches /\ readClosed[h])]
+                          /\ writeWoken' = [writeWoken EXCEPT ![h] = (watches /\ readClosed[h]) \/ stillHasSpace]
                           /\ UNCHANGED <<write2Woken>>
                   /\ signalLost' = (signalLost \/ writeSeen[h] # "none")
                   /\ UNCHANGED <<writeSeen, partitionLeak>>
+    /\ readSemViolation' = (readSemViolation \/
+            ~AdmitWithinCap(h,
+                Len(buf'[h]) - Len(buf[h]),
+                Len(inflight'[h]) - Len(inflight[h]),
+                deadBytes'[h] - deadBytes[h]))
     /\ UNCHANGED <<
             lockVars, netTopVars, regVars, dualVars,
             halfBlocked, halfRevBlocked, delivered, sentBeforeFin,
@@ -1338,7 +1369,7 @@ Writer1Start(h, chunks, delayed) ==
             readDeadlineExpired, writeDeadlineExpired,
             readPC, readEnteredBlocked, readEnteredInflightClose, readWatchesPeer,
             write2PC, write2EnteredClosed, write2WatchesPeer, usedSecondWriter, deadlineCount,
-            readSeen, readSemViolation
+            readSeen
        >>
 
 Writer1Step(h) ==
@@ -1362,16 +1393,17 @@ Writer1Step(h) ==
                /\ UNCHANGED <<buf, inflight, deadBytes, hiddenDiscarded, nextToken, readWoken, peerReadablePulse>>
           ELSE LET used == HalfUsed(h)
                    avail == IF BufMax > used THEN BufMax - used ELSE 0
-                   unblockedInflight == ~readClosed[h] /\ Len(inflight[h]) > 0 /\ ~halfBlocked[h] /\ avail > 0
-                   take == IF unblockedInflight THEN writeRem[h] ELSE Min(avail, writeRem[h])
+                   toInflight == Len(inflight[h]) > 0
+                   take == Min(avail, writeRem[h])
                    rem == writeRem[h] - take
+                   stillHasSpace == ~readClosed[h] /\ toInflight /\ ~halfBlocked[h] /\ avail > 0
                    watches == WriterWatches(h)
                IN /\ IF take > 0
                      THEN IF readClosed[h]
                           THEN /\ deadBytes' = [deadBytes EXCEPT ![h] = @ + take]
                                /\ hiddenDiscarded' = [hiddenDiscarded EXCEPT ![h] = @ + take]
                                /\ UNCHANGED <<buf, inflight, nextToken, readWoken, peerReadablePulse>>
-                          ELSE /\ IF Len(inflight[h]) > 0
+                          ELSE /\ IF toInflight
                                   THEN /\ inflight' = [inflight EXCEPT ![h] = @ \o SeqRange(nextToken[h], take)]
                                        /\ UNCHANGED buf
                                   ELSE /\ buf' = [buf EXCEPT ![h] = @ \o SeqRange(nextToken[h], take)]
@@ -1396,10 +1428,15 @@ Writer1Step(h) ==
                           /\ writeRem' = [writeRem EXCEPT ![h] = rem]
                           /\ writeEnteredClosed' = [writeEnteredClosed EXCEPT ![h] = readClosed[h]]
                           /\ writeWatchesPeer' = [writeWatchesPeer EXCEPT ![h] = watches]
-                          /\ writeWoken' = [writeWoken EXCEPT ![h] = (watches /\ readClosed[h])]
+                          /\ writeWoken' = [writeWoken EXCEPT ![h] = (watches /\ readClosed[h]) \/ stillHasSpace]
                           /\ UNCHANGED <<write2Woken>>
                   /\ signalLost' = (signalLost \/ writeSeen[h] # "none")
                   /\ UNCHANGED <<writeSeen, partitionLeak>>
+    /\ readSemViolation' = (readSemViolation \/
+            ~AdmitWithinCap(h,
+                Len(buf'[h]) - Len(buf[h]),
+                Len(inflight'[h]) - Len(inflight[h]),
+                deadBytes'[h] - deadBytes[h]))
     /\ UNCHANGED <<
             lockVars, netTopVars, regVars, dualVars,
             halfBlocked, halfRevBlocked, delivered, sentBeforeFin,
@@ -1407,7 +1444,7 @@ Writer1Step(h) ==
             readDeadlineExpired, writeDeadlineExpired,
             readPC, readEnteredBlocked, readEnteredInflightClose, readWatchesPeer,
             write2PC, write2EnteredClosed, write2WatchesPeer, usedSecondWriter, writeCount, deadlineCount,
-            readSeen, readSemViolation
+            readSeen
        >>
 
 Writer2Start(h) ==
@@ -1513,13 +1550,18 @@ Writer2Step(h) ==
                           /\ UNCHANGED <<buf, inflight, deadBytes, hiddenDiscarded, nextToken, readWoken, peerReadablePulse>>
                   /\ signalLost' = (signalLost \/ writeSeen[h] # "none")
                   /\ UNCHANGED <<writeSeen, partitionLeak>>
+    /\ readSemViolation' = (readSemViolation \/
+            ~AdmitWithinCap(h,
+                Len(buf'[h]) - Len(buf[h]),
+                Len(inflight'[h]) - Len(inflight[h]),
+                deadBytes'[h] - deadBytes[h]))
     /\ UNCHANGED <<
             lockVars, netTopVars, regVars, dualVars,
             halfBlocked, halfRevBlocked, delivered, sentBeforeFin,
             readClosed, writeClosed, finQueued, readReset, writeReset, peerResetPending, localAborted,
             readDeadlineExpired, writeDeadlineExpired,
             readPC, readEnteredBlocked, readEnteredInflightClose, readWatchesPeer, usedSecondWriter, writeCount, deadlineCount,
-            readSeen, readSemViolation
+            readSeen
        >>
 
 ReaderNoteReset(h) ==

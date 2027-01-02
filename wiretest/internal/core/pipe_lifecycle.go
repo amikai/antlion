@@ -27,7 +27,10 @@ func (h *pipeHalf) closeReadLocked() bool {
 	if !h.readClosed {
 		h.readClosed = true
 		if h.blocked || h.revBlocked {
-			h.deadBytes += h.buf.Len() + h.inflightBytes
+			h.deadBytes += h.buf.Len()
+			if h.blocked {
+				h.deadBytes += h.inflightBytes
+			}
 		}
 		h.buf = bytes.Buffer{}
 		h.inflight = nil
@@ -66,7 +69,10 @@ func (h *pipeHalf) resetReadLocked(err error) bool {
 	h.readReset = true
 	h.writerResetErr = err
 	if h.blocked || h.revBlocked {
-		h.deadBytes += h.buf.Len() + h.inflightBytes
+		h.deadBytes += h.buf.Len()
+		if h.blocked {
+			h.deadBytes += h.inflightBytes
+		}
 	}
 	h.buf = bytes.Buffer{}
 	h.inflight = nil

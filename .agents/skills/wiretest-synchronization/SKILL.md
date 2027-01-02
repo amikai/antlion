@@ -119,13 +119,13 @@ go run ./.agents/skills/wiretest-synchronization/scripts/check.go --export-dir /
 ## Bounds and exclusions
 
 - **Default (`WiretestSync.cfg`, `WiretestScheduler.cfg`, `WiretestFaultTeardown.cfg`, `WiretestDialQueue.cfg`, `StreamctlGate.cfg`):**
-  - `WiretestSync.cfg`: `DataHalves = {0}`, `BufMax = 1`, `MaxWrites = 1`, `MaxChunkSize = 2`, `EnableInflight = TRUE` (`1,195,850` distinct states).
+  - `WiretestSync.cfg`: `DataHalves = {0}`, `BufMax = 1`, `MaxWrites = 1`, `MaxChunkSize = 2`, `EnableInflight = TRUE` (`2,085,352` distinct states).
   - `WiretestScheduler.cfg`: `MaxSends = 2`, `Delays = {0, 1, 2}`, `QueueCap = 1` (`127,004` distinct states).
   - `WiretestFaultTeardown.cfg`: 2 callers (`2,264` distinct states).
   - `WiretestDialQueue.cfg`: 2 dials, 4 scenarios (`dial_queue`, `resolve`, `handshake`, `backlog_crash`), `MaxFaultOps = 2` (`446,369` distinct states).
   - `StreamctlGate.cfg`: 2 callers, `MaxCtrlOps = 2` (`3,626` distinct states).
 - **Thorough (`--thorough`, run and verified with `--strict-drift`):**
-  - `WiretestThorough.cfg`: `10,107,645` distinct states (`57,020,698` generated).
+  - `WiretestThorough.cfg`: `10,108,982` distinct states (`57,026,773` generated).
   - `WiretestSchedulerThorough.cfg`: `613,837` distinct states (`2,660,935` generated).
   - `WiretestFaultTeardownThorough.cfg`: `30,680` distinct states (`70,374` generated).
   - `WiretestDialQueueThorough.cfg`: `1,313,163` distinct states (`3,957,865` generated).

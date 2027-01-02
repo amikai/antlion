@@ -26,7 +26,12 @@ func runHTTP2PostSynctest(t *testing.T, useTLS bool, seed uint64, cfg wiretest.S
 
 		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if drainBody {
-				_, _ = io.Copy(io.Discard, r.Body)
+				n, err := io.Copy(io.Discard, r.Body)
+				if err != nil || n != int64(bodySize) {
+					t.Errorf("drain r.Body (tls=%v seed=%d) = (%d, %v), want (%d, nil)", useTLS, seed, n, err, bodySize)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
 			}
 			w.WriteHeader(wantStatus)
 		})

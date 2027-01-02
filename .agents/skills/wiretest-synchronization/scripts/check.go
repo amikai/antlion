@@ -32,7 +32,7 @@ const (
 )
 
 var coveredScopes = []checkscope.Scope{
-	{Dir: "wiretest/internal/core", SHA256: "13f7a73c4a12f7ef0d16c7b346d76a6c65cf6042f6e96fc87967694bf8d05e0c"},
+	{Dir: "wiretest/internal/core", SHA256: "d861a8daf5f791c0355ff2fa70eb0e4646789c57bd32890f1b0f42d540a76d9f"},
 	{Dir: "wiretest/internal/streamctl", Exclude: []string{"registry.go", "streamctl.go"}, SHA256: "60f253934b91ab25ee40b22b9ab0947682791f70cc367a0556c97c9280c70615"},
 	{Dir: "wiretest", Exclude: []string{"fault_listener.go", "policy.go", "trace.go", "types.go"}, SHA256: "26eafedea647526e42f45ec02af2539e867eb4c767f715dc744d5c4816c37bc6"},
 }
@@ -2012,8 +2012,15 @@ func checkInflightPreservedBeforeEOF(corePipe *ast.File) bool {
 }
 
 func checkInflightDeadBytesAccountedOnClose(corePipe *ast.File) bool {
-	return methodHasText(corePipe, "pipeHalf", "closeReadLocked", "h.deadBytes += h.buf.Len() + h.inflightBytes") &&
-		methodHasText(corePipe, "pipeHalf", "resetReadLocked", "h.deadBytes += h.buf.Len() + h.inflightBytes")
+	return methodHasText(corePipe, "pipeHalf", "closeReadLocked",
+		"h.deadBytes += h.buf.Len()",
+		"if h.blocked {",
+		"h.deadBytes += h.inflightBytes",
+	) && methodHasText(corePipe, "pipeHalf", "resetReadLocked",
+		"h.deadBytes += h.buf.Len()",
+		"if h.blocked {",
+		"h.deadBytes += h.inflightBytes",
+	)
 }
 
 func checkResetAfterCloseIsNoOp(corePipe, pipeFile *ast.File) bool {
@@ -2068,12 +2075,15 @@ func checkCoreWriteTwoPhaseReserved(corePipe, pipeFile *ast.File) bool {
 			s1 == "if h.blocked {\n\tused += h.inflightBytes\n}" &&
 			s2 == "return used"
 	}
-	waitOK := methodHasText(corePipe, "PipeEnd", "WaitWritable",
-		"if !h.blocked && h.bufMax != math.MaxInt && len(h.inflight) > 0 {",
-		"_ = h.flushDueLocked(time.Now())",
-		"used := h.backpressureUsedLocked()",
-		"h.reservedBytes += reserved",
-	)
+	waitOK := false
+	if fn := findMethod(corePipe, "PipeEnd", "WaitWritable"); fn != nil {
+		body := nodeString(fn.Body)
+		guardIdx := strings.Index(body, "if !h.blocked && h.bufMax != math.MaxInt && len(h.inflight) > 0 {")
+		flushIdx := strings.Index(body, "_ = h.flushDueLocked(time.Now())")
+		usedIdx := strings.Index(body, "used := h.backpressureUsedLocked()")
+		reserveIdx := strings.Index(body, "h.reservedBytes += reserved")
+		waitOK = guardIdx >= 0 && flushIdx > guardIdx && usedIdx > flushIdx && reserveIdx > usedIdx
+	}
 	commitOK := methodHasText(corePipe, "PipeEnd", "CommitWrite",
 		"released := h.reservedBytes",
 		"h.reservedBytes = 0",
