@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/amikai/antlion/wiretest/explore"
 )
@@ -374,5 +375,146 @@ func TestWithRegressSemantics(t *testing.T) {
 		if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureNoFaults {
 			t.Fatalf("err = %v, want FailureNoFaults", err)
 		}
+	})
+
+	t.Run("WithRegress_skipped_non_baseline_and_empty_strategy_enforce_FailureNoFaults", func(t *testing.T) {
+		_, errSkipped := explore.Check(t, func(x *explore.T) {
+			if x.RunIndex() == 0 {
+				x.Skip("skip regression run")
+			}
+		}, explore.WithRegress(p1))
+		var expSkipped *explore.Error
+		if !errors.As(errSkipped, &expSkipped) || expSkipped.Failures[0].Kind != explore.FailureNoFaults {
+			t.Fatalf("skipped regress + unhooked BFS err = %v, want FailureNoFaults", errSkipped)
+		}
+
+		_, errEmptyStrat := explore.Check(t, func(*explore.T) {},
+			explore.WithRegress(explore.Plan{}),
+			explore.WithStrategy(func(explore.SearchConfig) explore.Strategy {
+				return &sliceStrategy{}
+			}),
+		)
+		var expEmpty *explore.Error
+		if !errors.As(errEmptyStrat, &expEmpty) || expEmpty.Failures[0].Kind != explore.FailureNoFaults {
+			t.Fatalf("unhooked regress + empty strategy err = %v, want FailureNoFaults", errEmptyStrat)
+		}
+	})
+}
+
+func TestWatermarksSkippedAndUnrecoveredStall(t *testing.T) {
+	t.Run("skipped_runs_excluded_from_Report_but_observed_and_direction_checked", func(t *testing.T) {
+		st := &sliceStrategy{attempts: []explore.Attempt{
+			{Plan: explore.Plan{}},
+			{Plan: explore.MustPlan(explore.Step{Site: "op", At: 1, Action: "fault"})},
+		}}
+		rep, err := explore.Check(t, func(x *explore.T) {
+			if !x.Fault("op") {
+				x.Maximize("m", 99)
+				x.Skip("skip baseline")
+			}
+			x.Maximize("m", 5)
+		}, explore.WithStrategy(fixedStrategy(st)))
+		if err != nil {
+			t.Fatalf("Check err = %v", err)
+		}
+		if len(st.outcomes) != 2 || st.outcomes[0].Watermarks["m"].Best != 99 {
+			t.Fatalf("outcome[0].Watermarks = %v, want pre-skip Best=99", st.outcomes[0].Watermarks)
+		}
+		if got := rep.Watermarks["m"]; got != (explore.Watermark{Direction: explore.WatermarkMaximize, Best: 5, Hits: 1}) {
+			t.Fatalf("Report.Watermarks[m] = %+v, want non-skipped {Maximize 5 1}", got)
+		}
+
+		// Replay, WithChooser, and WithRegress also exclude skipped runs from Report.Watermarks.
+		repReplay, errReplay := explore.Check(t, func(x *explore.T) {
+			x.Maximize("r", 7)
+			x.Skip("skip replay")
+		}, explore.WithReplay(explore.Plan{}))
+		if errReplay != nil || len(repReplay.Watermarks) != 0 {
+			t.Fatalf("Replay skipped = (wm=%v err=%v), want empty nil", repReplay.Watermarks, errReplay)
+		}
+
+		repChooser, errChooser := explore.Check(t, func(x *explore.T) {
+			x.Maximize("c", 7)
+			x.Skip("skip chooser")
+		}, explore.WithChooser(func(explore.ChoicePoint) string { return "" }))
+		if errChooser != nil || len(repChooser.Watermarks) != 0 {
+			t.Fatalf("Chooser skipped = (wm=%v err=%v), want empty nil", repChooser.Watermarks, errChooser)
+		}
+
+		repReg, errReg := explore.Check(t, func(x *explore.T) {
+			if x.RunIndex() == 0 {
+				x.Maximize("reg", 42)
+				x.Skip("skip regress")
+			}
+			_ = x.Fault("op")
+			x.Maximize("reg", 3)
+		}, explore.WithRegress(explore.Plan{}), explore.WithMaxFaults(0))
+		if errReg != nil || repReg.Watermarks["reg"] != (explore.Watermark{Direction: explore.WatermarkMaximize, Best: 3, Hits: 1}) {
+			t.Fatalf("Regress skipped = (wm=%v err=%v), want {Maximize 3 1}", repReg.Watermarks, errReg)
+		}
+
+		// Direction registered before Skip still catches opposite-direction reuse in later runs.
+		stConflict := &sliceStrategy{attempts: []explore.Attempt{
+			{Plan: explore.Plan{}},
+			{Plan: explore.MustPlan(explore.Step{Site: "op", At: 1, Action: "fault"})},
+		}}
+		mustPanic(t, "direction conflict after skipped run", func() {
+			_, _ = explore.Check(t, func(x *explore.T) {
+				if !x.Fault("op") {
+					x.Maximize("conflict", 1)
+					x.Skip("skip first")
+				}
+				x.Minimize("conflict", 2)
+			}, explore.WithStrategy(fixedStrategy(stConflict)))
+		})
+	})
+
+	t.Run("unrecovered_stall_preserves_watermarks_and_repanics_contract_violations", func(t *testing.T) {
+		release := make(chan struct{})
+		exited := make(chan struct{})
+		st := &sliceStrategy{attempts: []explore.Attempt{{Plan: explore.Plan{}}}}
+		rep, err := explore.Check(t, func(x *explore.T) {
+			defer close(exited)
+			x.Maximize("pre-stall", 42)
+			<-release
+		},
+			explore.WithRealTime(),
+			explore.WithStallTimeout(25*time.Millisecond),
+			explore.WithStrategy(fixedStrategy(st)),
+		)
+		close(release)
+		<-exited
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || expErr.Failures[0].Kind != explore.FailureStall {
+			t.Fatalf("err = %v, want FailureStall", err)
+		}
+		wantWM := explore.Watermark{Direction: explore.WatermarkMaximize, Best: 42, Hits: 1}
+		if rep.Watermarks["pre-stall"] != wantWM {
+			t.Fatalf("Report.Watermarks[pre-stall] = %+v, want %+v", rep.Watermarks["pre-stall"], wantWM)
+		}
+		if len(st.outcomes) != 1 || st.outcomes[0].Watermarks["pre-stall"] != wantWM {
+			t.Fatalf("Outcome.Watermarks = %v, want %+v", st.outcomes[0].Watermarks, wantWM)
+		}
+
+		// apiContractPanic raised inside OnStall must re-panic out of Check even on unrecovered stall.
+		release2 := make(chan struct{})
+		exited2 := make(chan struct{})
+		mustPanic(t, "OnStall apiContractPanic on unrecovered stall", func() {
+			defer func() {
+				close(release2)
+				<-exited2
+			}()
+			_, _ = explore.Check(t, func(x *explore.T) {
+				defer close(exited2)
+				x.OnStall(func() {
+					x.Maximize("", 1)
+				})
+				<-release2
+			},
+				explore.WithRealTime(),
+				explore.WithStallTimeout(25*time.Millisecond),
+			)
+		})
 	})
 }

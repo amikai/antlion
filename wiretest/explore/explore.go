@@ -455,6 +455,8 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 		return rep, nil
 	}
 
+	var regressNonSkippedRuns int
+	var regressFaultPoints uint64
 	for _, regPlan := range cfg.regressPlans {
 		runIdx := rep.Runs
 		res := executeIteration(t, outerName, fn, runIdx, regPlan, nil, false, &cfg, st, wd, wmDirs, hostGuard)
@@ -469,6 +471,8 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 			}
 			continue
 		}
+		regressNonSkippedRuns++
+		regressFaultPoints += res.faultPoints
 		mergeWatermarks(rep.Watermarks, res.watermarks)
 		if len(res.failures) > 0 {
 			failures = append(failures, res.failures...)
@@ -509,8 +513,8 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 	var sawBaseline bool
 	var baselineFaultPoints uint64
 	var baselineSkipped bool
-	var nonSkippedRuns int
-	var totalFaultPoints uint64
+	var stratNonSkippedRuns int
+	var stratFaultPoints uint64
 	executedNonBaseline := 0
 	failedPlans := 0
 
@@ -543,8 +547,8 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 			baselineSkipped = res.skipped
 		}
 		if !res.skipped {
-			nonSkippedRuns++
-			totalFaultPoints += res.faultPoints
+			stratNonSkippedRuns++
+			stratFaultPoints += res.faultPoints
 			mergeWatermarks(rep.Watermarks, res.watermarks)
 		}
 		if res.perSiteCapped {
@@ -605,11 +609,14 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 
 	if len(failures) == 0 {
 		allSkipped := rep.Runs > 0 && rep.SkippedRuns == rep.Runs
-		noFaultsBaseline := sawBaseline && !baselineSkipped && baselineFaultPoints == 0
-		noFaultsCustom := !sawBaseline && nonSkippedRuns > 0 && totalFaultPoints == 0
-		if (noFaultsBaseline || noFaultsCustom) && cfg.maxFaults > 0 && !cfg.allowNoFaults && rep.DiscoveredPlans == 0 && rep.FaultPlans == 0 {
+		noFaultsBaseline := sawBaseline && !baselineSkipped && baselineFaultPoints == 0 && stratFaultPoints == 0 && regressFaultPoints == 0
+		noFaultsCustom := !sawBaseline && stratNonSkippedRuns > 0 && stratFaultPoints == 0 && regressFaultPoints == 0
+		noFaultsRegress := stratNonSkippedRuns == 0 && regressNonSkippedRuns > 0 && regressFaultPoints == 0
+		if (noFaultsBaseline || noFaultsCustom || noFaultsRegress) && cfg.maxFaults > 0 && !cfg.allowNoFaults && rep.DiscoveredPlans == 0 {
 			msg := "baseline run reached 0 fault sites while MaxFaults > 0 (attach explorer hooks or pass WithAllowNoFaults)"
-			if !sawBaseline {
+			if noFaultsRegress {
+				msg = "regression runs reached 0 fault sites while MaxFaults > 0 (attach explorer hooks or pass WithAllowNoFaults)"
+			} else if !sawBaseline {
 				msg = "strategy runs reached 0 fault sites while MaxFaults > 0 (attach explorer hooks or pass WithAllowNoFaults)"
 			}
 			failures = append(failures, Failure{

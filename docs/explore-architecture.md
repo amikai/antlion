@@ -99,7 +99,7 @@ flowchart LR
 
 `WithStrategy(newStrategy func(SearchConfig) Strategy)` replaces the default search loop in `Run` and `Check`. On each `Check` call, `explore` resolves all options into `SearchConfig{MaxFaults, MaxPerSite, MaxPlans}` and calls `newStrategy(cfg)` once.
 
-Each call to `Strategy.Next()` returns an `Attempt`:
+Each call to `Strategy.Next()` returns an `Attempt` whose `Plan` and `Chooser` fields are mutually exclusive (returning both a non-empty `Plan` and a non-nil `Chooser` panics):
 
 - When `Attempt.Chooser != nil`, the iteration runs dynamically and reconstructs `Outcome.Plan` from committed injections.
 - When `Attempt.Chooser == nil`, the iteration executes the static `Attempt.Plan`.

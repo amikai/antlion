@@ -7,12 +7,14 @@ import (
 )
 
 // Attempt selects how the next iteration makes fault decisions.
-// When Chooser is non-nil, the iteration runs dynamically and reconstructs Plan
-// from committed injections. Otherwise it executes static Plan.
+// Plan and Chooser are mutually exclusive: set Chooser for a dynamic iteration
+// (reconstructing Plan from committed injections), or leave Chooser nil to
+// execute static Plan. Returning an Attempt with both a non-empty Plan and a
+// non-nil Chooser panics.
 type Attempt struct {
 	// Plan is the static fault plan executed when Chooser is nil.
 	Plan Plan
-	// Chooser dynamically chooses fault actions when non-nil.
+	// Chooser dynamically chooses fault actions when non-nil (Plan must be empty).
 	Chooser Chooser
 }
 
@@ -202,7 +204,12 @@ func defaultShrinkMatch(orig, cand Failure) bool {
 	if cand.Kind != orig.Kind {
 		return false
 	}
-	if orig.File != "" && orig.Line > 0 {
+	origHasLoc := orig.File != "" && orig.Line > 0
+	candHasLoc := cand.File != "" && cand.Line > 0
+	if origHasLoc != candHasLoc {
+		return false
+	}
+	if origHasLoc {
 		return cand.File == orig.File && cand.Line == orig.Line
 	}
 	return true
@@ -335,7 +342,7 @@ func shrinkFailure(
 				f, status := tryCandidate(cand)
 				switch status {
 				case candBudget:
-					return finish(best, false, false)
+					return finish(best, false, n == len(steps))
 				case candStall:
 					return finish(best, true, false)
 				case candAccept:

@@ -695,6 +695,41 @@ func TestWithShrinkMinimizesPlanAndRespectsGuards(t *testing.T) {
 		}
 	})
 
+	t.Run("default_shrink_match_does_not_collapse_unlocated_goexit_into_located_fatal", func(t *testing.T) {
+		_, err := explore.Check(t, func(x *explore.T) {
+			a1 := x.Fault("op:a1")
+			a2 := x.Fault("op:a2")
+			_ = x.Fault("op:noise")
+			b := x.Fault("op:b")
+			if a1 && a2 {
+				runtime.Goexit()
+			}
+			if b {
+				x.Fatal("unrelated located assertion")
+			}
+		},
+			explore.WithMaxFaults(4),
+			explore.WithChooser(func(cp explore.ChoicePoint) string { return cp.Actions[0] }),
+			explore.WithShrink(),
+		)
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 {
+			t.Fatalf("err = %v, want 1 Failure", err)
+		}
+		f := expErr.Failures[0]
+		if f.Kind != explore.FailureAssertion || f.File != "" || f.Line != 0 {
+			t.Fatalf("failure = (kind=%v, file=%q, line=%d), want unlocated FailureAssertion from Goexit",
+				f.Kind, f.File, f.Line)
+		}
+		wantA := explore.MustPlan(
+			explore.Step{Site: "op:a1", At: 1, Action: "fault"},
+			explore.Step{Site: "op:a2", At: 1, Action: "fault"},
+		)
+		if !f.Plan.Equal(wantA) {
+			t.Fatalf("shrunk plan = %s, want %s (must not collapse into located x.Fatal)", f.Plan, wantA)
+		}
+	})
+
 	if leaked := leaktest.Check(base); leaked != "" {
 		t.Fatalf("leaked goroutines:\n%s", leaked)
 	}

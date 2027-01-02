@@ -571,9 +571,16 @@ func executeIteration(
 					stallFail = latest
 				}
 				iter.finishHostState(hostGuard)
+				if msg := iter.contractPanic.Load(); msg != nil {
+					panic(*msg)
+				}
+				iter.mu.Lock()
+				wm := maps.Clone(iter.watermarks)
+				iter.mu.Unlock()
 				return iterResult{
 					plan:             stallFail.Plan,
 					failures:         []Failure{stallFail},
+					watermarks:       wm,
 					injected:         stallFail.Injected,
 					trace:            stallFail.Trace,
 					logs:             stallFail.Logs,
