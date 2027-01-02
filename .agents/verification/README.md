@@ -1,10 +1,10 @@
 # Go, TLA+, and FizzBee verification
 
-The three TLA+ checkers extract facts from Go syntax and run TLC on bounded models.
+The four TLA+ checkers extract facts from Go syntax and run TLC on bounded models.
 The FizzBee checker verifies a bounded `wiretest.Net` TCP dial model and runs model-based tests against real `wiretest.Net` instances inside `testing/synctest` bubbles.
 A digest tracks source changes. An AST fact describes a specific code pattern.
 A counterexample shows how the model can fail when that fact changes.
-The checks cover 44 TLA+ state invariants, 11 FizzBee assertions, nine conditional liveness properties, one action property, and
+The checks cover 59 TLA+ state invariants, 11 FizzBee assertions, 10 conditional liveness properties, one action property, and
 a bounded comparison of NETCONF executions. They do not cover every Go execution.
 
 ## Running the checks
@@ -21,7 +21,8 @@ go run ./.agents/skills/wiretest-synchronization/scripts/check.go --thorough --s
 go run ./.agents/skills/wiretest-fizzbee-mbt/scripts/check.go --thorough --strict-drift --check-scaffold
 go run ./.agents/skills/netconftest-session-protocol/scripts/check.go --thorough --strict-drift
 go run ./.agents/skills/waitfor-notification/scripts/check.go --thorough --strict-drift
-go test -count=1 -race -vet=all ./wiretest ./netconftest
+go run ./.agents/skills/explore-lifecycle/scripts/check.go --thorough --strict-drift
+go test -count=1 -race -vet=all ./wiretest ./wiretest/explore ./netconftest
 go test -tags=tlareplay -race -vet=all -count=1 -v ./netconftest
 go test -tags=mutation -count=1 -v -timeout=15m ./.agents/verification
 go test -tags=mutation -count=1 -v ./.agents/verification -run '^TestMutations/wiretest/notify-close$'
@@ -288,3 +289,38 @@ commit and restoring running configuration. The model treats failure of this pat
 as a missing teardown rollback. The invariant checks ownership, not byte-for-byte
 configuration equality. Review syntax changes and the corresponding model together
 before updating digests.
+
+## ExploreWatchdog
+
+See [explore lifecycle bounds](../skills/explore-lifecycle/SKILL.md). Paths are relative to `wiretest/explore/`.
+
+| Invariant | Go implementation | AST facts | Mutations | Related Go tests |
+|---|---|---|---|---|
+| TypeOK | watchdog.go, iter.go, t.go, explore.go | - | - | wiretest/explore.TestWatchdogDetectsUnbubbledChanAndSyncMutexStallsCleanly |
+| ExactInFlightAccounting | watchdog.go watchdog.arm, stopTimerLocked, releaseInFlightLocked, stop, check | ArmIncrementsGenAndInFlight, StopTimerReleasesOnlyOnStop, StopWaitsForInFlightZero | arm-no-in-flight, stop-timer-always-releases, stop-no-wait | wiretest/explore.TestWatchdogDetectsUnbubbledChanAndSyncMutexStallsCleanly, wiretest/explore.TestWatchdogIsolatesPerIterationProgressAndPreventsLateStallBleed |
+| StaleGenNeverStallsNewIter | watchdog.go watchdog.check, arm, disarm | CheckGuardsGenActiveFiredIter | check-no-gen-guard | wiretest/explore.TestWatchdogIsolatesPerIterationProgressAndPreventsLateStallBleed |
+| StallVsFinishMutualExclusion | iter.go iterState.markFinished, recordStall | MarkFinishedAndRecordStallMutEx | mark-finished-unconditional, record-stall-no-finished-check | wiretest/explore.TestWatchdogRecordsStallBeforeHooksAndBoundsStuckCallbacks |
+| NoDroppedStallOrUnsyncedPanic | iter.go executeIteration, iterState.stallCallbackDone | ExecuteChecksStallAfterDone, StallEarlyReturnOnlyWhenNotDone | execute-skip-post-select-stall, stall-early-return-on-grace | wiretest/explore.TestWatchdogRecordsStallBeforeHooksAndBoundsStuckCallbacks, wiretest/explore.TestWatchdogUnrecoverableStallAndNativeDeadlockSubprocess |
+| HostStateRetirementMonotonic | iter.go iterState.finishHostState, t.go T.TempDir, ArtifactDir, Setenv, Chdir, hostStateGuard.ensureArtifactDir | HostStateChecksRetiredUnderGuardMu | setenv-no-retired-check, finish-host-no-retire | wiretest/explore.TestAbandonedStalledIterationCannotMutateProcessState, wiretest/explore.TestHostStateGuardInvalidCallsConcurrencyFDCountAndArtifactDir |
+| NoLockOrderCycle | watchdog.go watchdog methods | WatchdogMuIsLeafLock | watchdog-locks-iter-mu | wiretest/explore.TestArtifactDirGoexitReleasesHostLockAndRecordsFailure, wiretest/explore.TestChooserSerializesConcurrentCallsAndDoesNotBlockWatchdog |
+| OnStallBoundedOrUnrecovered | iter.go executeIteration, watchdog.go watchdog.disarm, explore.go Check | GraceTimeoutMarksUnrecoveredWhenCbPending, CheckLoopStopsOnUnrecoveredAndDisarms | grace-ignores-pending-cb, check-loop-ignores-unrecovered | wiretest/explore.TestWatchdogStuckOnStallAfterDoneMarksUnrecovered, wiretest/explore.TestWatchdogRecordsStallBeforeHooksAndBoundsStuckCallbacks |
+
+## Explore watchdog liveness
+
+| Property | When progress is required | Fairness control | AST facts | Mutations | Related Go test |
+|---|---|---|---|---|---|
+| WatchdogStopTerminates | Once Check enters defer wd.stop(), stop must eventually return | watchdog-stop-fairness | ReleaseClosesIdleChOnZero | release-no-close-idle | wiretest/explore.TestWatchdogIsolatesPerIterationProgressAndPreventsLateStallBleed |
+
+## ExploreUnwind
+
+See [explore lifecycle bounds](../skills/explore-lifecycle/SKILL.md). Paths are relative to `wiretest/explore/`.
+
+| Invariant | Go implementation | AST facts | Mutations | Related Go tests |
+|---|---|---|---|---|
+| TypeOK | iter.go runBody, runCleanups, runOneCleanup, collectIterResult, t.go exitGoroutine | - | - | wiretest/explore.TestPanicIsolationMaxPlansRealTimeAndTBMethods |
+| BareGoexitAlwaysFails | iter.go executeIteration runBody, runOneCleanup, t.go T.exitGoroutine | BareGoexitCheckedViaExpectedCount | bare-goexit-no-check, cleanup-bare-goexit-no-check, exit-goroutine-no-count | wiretest/explore.TestBareGoexitFailsIteration, wiretest/explore.TestScenarioPanicPreservedAcrossCleanupSkipOrFatal |
+| ContractPanicAlwaysPropagates | iter.go decideChooser, executeIteration, t.go recordWatermark, watchdog.go runOnStallCallback | ContractPanicStoredBeforePanic | watermark-panic-without-cas, chooser-panic-without-cas, execute-no-repanic-contract | wiretest/explore.TestWatermarksContractPanicsPropagateAcrossChildRecover, wiretest/explore.TestWatermarksSkippedAndUnrecoveredStall |
+| CleanupsAlwaysDrain | iter.go iterState.runCleanups | RunCleanupsResumesOnPanicOrGoexit | cleanups-no-defer-resume | wiretest/explore.TestPanicIsolationMaxPlansRealTimeAndTBMethods, wiretest/explore.TestBareGoexitFailsIteration |
+| FailureBeatsSkip | iter.go collectIterResult | CollectIterResultFailureBeatsSkip | collect-skip-beats-fail | wiretest/explore.TestSkippedBaselineEnforcesSometimesAndPropagatesOuterSkip |
+| PanicNeverMaskedAsSkipped | iter.go executeIteration runBody, runOneCleanup, collectIterResult | ScenarioPanicCapturedBeforeCleanups, CleanupCapturesPanic | - | wiretest/explore.TestScenarioPanicPreservedAcrossCleanupSkipOrFatal |
+| PanicNeverDroppedByCleanup | iter.go executeIteration runBody, runOneCleanup | ScenarioPanicCapturedBeforeCleanups, CleanupCapturesPanic | panic-after-cleanups, cleanup-panic-not-recovered | wiretest/explore.TestScenarioPanicPreservedAcrossCleanupSkipOrFatal |

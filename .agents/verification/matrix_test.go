@@ -116,6 +116,8 @@ func TestVerificationMatrix(t *testing.T) {
 		{"NetconfSessionProtocol", "NetconfThorough", "netconftest-session-protocol", netconf},
 		{"NetconfTimeout", "", "netconftest-session-protocol", netconf},
 		{"WaitForNotification", "WaitForNotificationThorough", "waitfor-notification", waitfor},
+		{"ExploreWatchdog", "ExploreWatchdogThorough", "explore-lifecycle", explore},
+		{"ExploreUnwind", "ExploreUnwindThorough", "explore-lifecycle", explore},
 	} {
 		dir := filepath.Join("..", "skills", model.skill, "model")
 		pkg, _, _ := strings.Cut(model.skill, "-")
@@ -148,10 +150,14 @@ func TestVerificationMatrix(t *testing.T) {
 				}
 			}
 		}
-		checkProgress := func(heading string, controls []fairnessControl) []string {
+		checkProgress := func(heading string, controls []fairnessControl, hasFactsAndMutants bool) []string {
 			t.Helper()
 			var props []string
-			progress := matrixRows(t, doc, heading, 4)
+			cols := 4
+			if hasFactsAndMutants {
+				cols = 6
+			}
+			progress := matrixRows(t, doc, heading, cols)
 			if len(progress) != len(controls) {
 				t.Errorf("%s has %d rows for %d controls", heading, len(progress), len(controls))
 			}
@@ -165,7 +171,40 @@ func TestVerificationMatrix(t *testing.T) {
 				if row[2] != control.name {
 					t.Errorf("%s control = %q, want %q", control.property, row[2], control.name)
 				}
-				checkTests(control.property, row[3])
+				if hasFactsAndMutants {
+					var rowFacts []string
+					if row[3] != "-" {
+						rowFacts = strings.Split(row[3], ", ")
+						for _, fact := range rowFacts {
+							if !declaredFacts[model.skill][fact] {
+								t.Errorf("%s.%s refers to unknown AST fact %s", model.name, control.property, fact)
+							}
+							documentedFacts[model.skill+"/"+fact] = true
+						}
+					}
+					if row[4] != "-" {
+						for _, id := range strings.Split(row[4], ", ") {
+							documented[pkg+"/"+id] = true
+							found := slices.ContainsFunc(model.cases, func(m mutation) bool {
+								if m.name != id || m.property != control.property || !slices.Contains(rowFacts, m.fact) {
+									return false
+								}
+								for _, ef := range m.extraFacts {
+									if !declaredFacts[model.skill][ef] {
+										t.Errorf("%s.%s mutant %q refers to unknown extraFact %s", model.name, control.property, m.name, ef)
+									}
+								}
+								return true
+							})
+							if !found {
+								t.Errorf("%s.%s has no matching mutant and fact for %q", model.name, control.property, id)
+							}
+						}
+					}
+					checkTests(control.property, row[5])
+				} else {
+					checkTests(control.property, row[3])
+				}
 			}
 			return props
 		}
@@ -175,22 +214,25 @@ func TestVerificationMatrix(t *testing.T) {
 		switch model.name {
 		case "WiretestScheduler":
 			want = append(want, "SPECIFICATION SchedulerSpec")
-			want = append(want, checkProgress("Scheduler liveness", schedulerControls)...)
+			want = append(want, checkProgress("Scheduler liveness", schedulerControls, false)...)
 		case "WiretestFaultTeardown":
 			want = append(want, "SPECIFICATION FaultTeardownSpec")
-			want = append(want, checkProgress("Fault teardown liveness", faultTeardownControls)...)
+			want = append(want, checkProgress("Fault teardown liveness", faultTeardownControls, false)...)
 		case "WiretestDialQueue":
 			want = append(want, "SPECIFICATION DialQueueSpec")
-			want = append(want, checkProgress("Dial queue liveness", dialQueueControls)...)
+			want = append(want, checkProgress("Dial queue liveness", dialQueueControls, false)...)
 		case "StreamctlGate":
 			want = append(want, "SPECIFICATION GateSpec")
-			want = append(want, checkProgress("Streamctl gate liveness", gateControls)...)
+			want = append(want, checkProgress("Streamctl gate liveness", gateControls, false)...)
 		case "NetconfTimeout":
 			want = append(want, "SPECIFICATION TimeoutSpec", "INVARIANT ConfirmedCommitSafety", "INVARIANT RunningLockExcludesForeignConfirmedCommit", "INVARIANT CandidateLockAndRollbackSafety")
 			kind = "PROPERTY "
 		case "WaitForNotification":
 			want = append(want, "SPECIFICATION WaitForSpec")
-			want = append(want, checkProgress("WaitFor liveness", waitforControls)...)
+			want = append(want, checkProgress("WaitFor liveness", waitforControls, false)...)
+		case "ExploreWatchdog":
+			want = append(want, "SPECIFICATION WatchdogSpec")
+			want = append(want, checkProgress("Explore watchdog liveness", exploreWatchdogControls, true)...)
 		}
 		for name := range rows {
 			want = append(want, kind+name)
@@ -253,6 +295,7 @@ func TestVerificationMatrix(t *testing.T) {
 		{"wiretest", wire},
 		{"netconftest", netconf},
 		{"waitfor", waitfor},
+		{"explore", explore},
 	} {
 		for _, m := range suite.cases {
 			if !documented[suite.pkg+"/"+m.name] {

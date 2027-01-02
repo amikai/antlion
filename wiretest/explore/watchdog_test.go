@@ -266,6 +266,28 @@ func TestWatchdogUnrecoverableStallAndNativeDeadlockSubprocess(t *testing.T) {
 			}
 		})
 		return
+
+	case "stuck_onstall_with_deadlock":
+		unblock := make(chan struct{})
+		releaseHook := make(chan struct{})
+		var closeUnblock sync.Once
+		_, err := explore.Check(t, func(x *explore.T) {
+			if x.Fault("stall-then-deadlock") {
+				ch := make(chan struct{})
+				go func() { <-ch }()
+				<-unblock
+			}
+		},
+			explore.WithStallTimeout(25*time.Millisecond),
+			explore.WithOnStall(func() {
+				closeUnblock.Do(func() { close(unblock) })
+				<-releaseHook
+			}),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return
 	}
 
 	t.Run("unrecoverable_stall_exits_fast_via_StallEnvVar", func(t *testing.T) {
@@ -319,6 +341,22 @@ func TestWatchdogUnrecoverableStallAndNativeDeadlockSubprocess(t *testing.T) {
 			if !strings.Contains(text, want) {
 				t.Fatalf("subprocess output missing %q:\n%s", want, text)
 			}
+		}
+	})
+
+	t.Run("stuck_on_stall_after_done_preserves_runner_deadlock", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWatchdogUnrecoverableStallAndNativeDeadlockSubprocess$")
+		cmd.Env = append(os.Environ(), watchdogSubprocEnv+"=stuck_onstall_with_deadlock")
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("subprocess exited 0; want FailureStall + FailureDeadlock:\n%s", out)
+		}
+		text := string(out)
+		if !strings.Contains(text, "[stall]") || !strings.Contains(text, "[deadlock]") {
+			t.Fatalf("subprocess output missing [stall] and [deadlock]:\n%s", text)
 		}
 	})
 }
@@ -517,5 +555,87 @@ func TestWatchdogRecoversPanickingOnStallCallbacks(t *testing.T) {
 
 	if leaked := leaktest.Check(base); leaked != "" {
 		t.Fatalf("leaked goroutines after panicking OnStall test:\n%s", leaked)
+	}
+}
+
+func TestWatchdogStuckOnStallAfterDoneMarksUnrecovered(t *testing.T) {
+	base := leaktest.Snapshot()
+
+	t.Run("stops_keep_going_and_preserves_post_unblock_and_deadlock_failures", func(t *testing.T) {
+		unblock := make(chan struct{})
+		releaseHook := make(chan struct{})
+		cbExited := make(chan struct{})
+		var closeUnblock, closeHook, closeExited sync.Once
+		var cbStarted atomic.Bool
+		var onStallActive atomic.Bool
+		var concurrentNextIter atomic.Bool
+
+		releaseAll := func() {
+			closeHook.Do(func() { close(releaseHook) })
+			closeUnblock.Do(func() { close(unblock) })
+		}
+		defer func() {
+			releaseAll()
+			if cbStarted.Load() {
+				<-cbExited
+			}
+		}()
+
+		rep, err := explore.Check(t, func(x *explore.T) {
+			if x.RunIndex() > 0 && onStallActive.Load() {
+				concurrentNextIter.Store(true)
+			}
+			if x.Fault("op:stall-then-hang-cb") {
+				x.Error("pre-stall assertion")
+				<-unblock
+				x.Error("post-unblock assertion")
+			}
+			_ = x.Fault("op:next-plan")
+		},
+			explore.WithStallTimeout(25*time.Millisecond),
+			explore.WithKeepGoing(0),
+			explore.WithOnStall(func() {
+				cbStarted.Store(true)
+				onStallActive.Store(true)
+				defer func() {
+					onStallActive.Store(false)
+					closeExited.Do(func() { close(cbExited) })
+				}()
+				closeUnblock.Do(func() { close(unblock) })
+				<-releaseHook
+			}),
+		)
+
+		releaseAll()
+		if cbStarted.Load() {
+			<-cbExited
+		}
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 || expErr.Failures[0].Kind != explore.FailureStall {
+			t.Fatalf("err = %v, want leading FailureStall", err)
+		}
+		if concurrentNextIter.Load() {
+			t.Fatal("subsequent iteration ran concurrently with stuck OnStall callback")
+		}
+		if rep.Runs != 2 {
+			t.Fatalf("rep.Runs = %d, want 2 (baseline + stalled run, stopping on unrecovered OnStall)", rep.Runs)
+		}
+		var sawPre, sawPost bool
+		for _, f := range expErr.Failures {
+			if f.Kind == explore.FailureAssertion && strings.Contains(f.Message, "pre-stall assertion") {
+				sawPre = true
+			}
+			if f.Kind == explore.FailureAssertion && strings.Contains(f.Message, "post-unblock assertion") {
+				sawPost = true
+			}
+		}
+		if !sawPre || !sawPost {
+			t.Fatalf("missing preserved failures (pre=%v post=%v) in %+v", sawPre, sawPost, expErr.Failures)
+		}
+	})
+
+	if leaked := leaktest.Check(base); leaked != "" {
+		t.Fatalf("leaked goroutines after stuck OnStall keep-going test:\n%s", leaked)
 	}
 }

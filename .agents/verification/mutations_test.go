@@ -17,6 +17,7 @@ func TestMutations(t *testing.T) {
 	t.Run("wiretest", func(t *testing.T) { sweep(t, "wiretest", "wiretest-synchronization", wire) })
 	t.Run("netconftest", func(t *testing.T) { sweep(t, "netconftest", "netconftest-session-protocol", netconf) })
 	t.Run("waitfor", func(t *testing.T) { sweep(t, "waitfor", "waitfor-notification", waitfor) })
+	t.Run("explore", func(t *testing.T) { sweep(t, "explore", "explore-lifecycle", explore) })
 }
 
 // TestFizzBeeMBTDetectsMutations runs serially (no t.Parallel) because
@@ -170,6 +171,8 @@ func copySkillSandbox(t *testing.T, pkg, skill string) string {
 	dirs := []string{"internal", skillDir}
 	if pkg == "waitfor" {
 		dirs = append(dirs, waitforPackages...)
+	} else if pkg == "explore" {
+		dirs = append(dirs, "wiretest")
 	} else {
 		dirs = append(dirs, pkg)
 	}
@@ -255,7 +258,7 @@ func sweep(t *testing.T, pkg, skill string, cases []mutation) {
 					apply(t, filepath.Join(model, control.model+".cfg"), others)
 				}
 				flags := []string{"--strict-drift"}
-				if pkg == "wiretest" {
+				if pkg == "wiretest" || pkg == "explore" {
 					flags = append(flags, "--model="+control.model)
 				}
 				out, err := runChecker(t, subTmp, flags...)
@@ -296,6 +299,9 @@ func sweep(t *testing.T, pkg, skill string, cases []mutation) {
 	if pkg == "waitfor" {
 		runControls(waitforControls)
 	}
+	if pkg == "explore" {
+		runControls(exploreWatchdogControls)
+	}
 	for _, m := range cases {
 		t.Run(m.name, func(t *testing.T) {
 			t.Parallel()
@@ -305,6 +311,9 @@ func sweep(t *testing.T, pkg, skill string, cases []mutation) {
 			if pkg == "waitfor" {
 				targetPkg = m.dir
 				targetDir = filepath.Join(subTmp, filepath.FromSlash(m.dir))
+			} else if pkg == "explore" {
+				targetPkg = "wiretest/explore"
+				targetDir = filepath.Join(subTmp, "wiretest", "explore")
 			}
 			for path, mutated := range applyEditsInDir(t, targetDir, m.edits) {
 				writeWithRestore(t, path, mutated)
@@ -321,6 +330,13 @@ func sweep(t *testing.T, pkg, skill string, cases []mutation) {
 				model, ok := wireModelByProperty[m.property]
 				if !ok {
 					t.Fatalf("no TLA+ model mapping for wiretest property %q", m.property)
+				}
+				checkFlags = append(checkFlags, "--model="+model)
+			}
+			if pkg == "explore" {
+				model, ok := exploreModelByProperty[m.property]
+				if !ok {
+					t.Fatalf("no TLA+ model mapping for explore property %q", m.property)
 				}
 				checkFlags = append(checkFlags, "--model="+model)
 			}
@@ -363,6 +379,11 @@ func sweep(t *testing.T, pkg, skill string, cases []mutation) {
 				matched = strings.Contains(out, "FAIL (NetconfTimeout.cfg,") &&
 					strings.Contains(out, "Error: Temporal properties were violated.") &&
 					strings.Contains(out, "<DispatchReady ") && strings.Contains(out, "Stuttering")
+			}
+			if m.property == "WatchdogStopTerminates" {
+				matched = strings.Contains(out, "FAIL (ExploreWatchdog.tla)") &&
+					strings.Contains(out, "Error: Temporal properties were violated.") &&
+					strings.Contains(out, `coordPC = "wd_waiting_idle"`) && strings.Contains(out, "Stuttering")
 			}
 			if before == "" || after == "" || !slices.Equal(gotChanged, wantChanged) || !matched {
 				t.Fatalf("unexpected result: %v, changed facts %v (want %v), %s=%q -> %q, want %s, errors %v\n%.1100s",
