@@ -24,7 +24,7 @@ func (n *Net) listenPacketOnHost(explicit hostID, network, address string) (*Pac
 	if err != nil {
 		return nil, &net.OpError{Op: "listen", Net: network, Err: err}
 	}
-	ap, v6Only, err := parseBindAddr(address, fam)
+	spec, err := parseBindSpec(address, fam)
 	if err != nil {
 		return nil, &net.OpError{Op: "listen", Net: network, Err: err}
 	}
@@ -34,7 +34,7 @@ func (n *Net) listenPacketOnHost(explicit hostID, network, address string) (*Pac
 	if n.closed {
 		return nil, &net.OpError{Op: "listen", Net: network, Err: net.ErrClosed}
 	}
-	hid, err := n.resolveHostForAddrPortLocked(explicit, ap)
+	hid, ap, v6Only, err := n.resolveBindHostAndAddrLocked(explicit, fam, spec)
 	if err != nil {
 		return nil, &net.OpError{Op: "listen", Net: network, Err: err}
 	}
@@ -396,7 +396,7 @@ func (e *PacketEndpoint) RemoteAddr() net.Addr {
 }
 
 // DialContext connects to address on network from this endpoint's owning [Host]
-// and [Net].
+// and [Net]. Panics if ctx is nil.
 func (e *PacketEndpoint) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	if ctx == nil {
 		panic("wiretest: nil Context")
@@ -483,15 +483,34 @@ func (e *PacketEndpoint) ReadFrom(p []byte) (int, net.Addr, error) {
 	}
 }
 
+func isUDPNetwork(network string) bool {
+	return network == "udp" || network == "udp4" || network == "udp6"
+}
+
 // WriteTo sends p as a UDP datagram to addr (supporting unicast, broadcast, and
 // multicast targets). On a connected endpoint created by Dial or DialContext,
-// WriteTo fails with [net.ErrWriteToConnected].
+// WriteTo fails with [net.ErrWriteToConnected]. Addresses whose Network() is
+// not "udp", "udp4", or "udp6" fail with a [*net.OpError] wrapping
+// [syscall.EINVAL].
 func (e *PacketEndpoint) WriteTo(p []byte, addr net.Addr) (int, error) {
 	if e.connected {
 		return 0, &net.OpError{Op: "write", Net: "udp", Source: cloneUDPAddr(e.localAddr), Addr: addr, Err: errWriteToConnected}
 	}
 	if addr == nil {
 		return 0, &net.OpError{Op: "write", Net: "udp", Source: cloneUDPAddr(e.localAddr), Err: errors.New("missing address")}
+	}
+	if !isUDPNetwork(addr.Network()) {
+		e.net.mu.Lock()
+		if e.closed || e.net.closed {
+			e.net.mu.Unlock()
+			return 0, e.opErr("write", addr, net.ErrClosed)
+		}
+		if !e.writeDeadline.IsZero() && !time.Now().Before(e.writeDeadline) {
+			e.net.mu.Unlock()
+			return 0, e.opErr("write", addr, os.ErrDeadlineExceeded)
+		}
+		e.net.mu.Unlock()
+		return 0, e.opErr("write", addr, syscall.EINVAL)
 	}
 	dstAP, err := parseVirtualHostPort(addr.String())
 	if err != nil {

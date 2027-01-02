@@ -30,12 +30,14 @@ import (
 // (defaulting to a single "exec" mode with prompt "device#") and prints
 // [Server.Banner] followed by the active prompt. CR, LF, and CRLF each end a
 // line; all other bytes (including backspace) belong to the line without
-// terminal editing. Typed bytes except enable passwords are echoed unless
-// disabled via [Server.SetEcho]. An empty line reprints the prompt. A non-empty
-// line prints the output from [Server.SetOutput], transitions to the mode in
-// [Mode.Next], or both, and otherwise prints [Server.UnknownOutput]. Advancing
-// to a mode positioned later in [Server.SetModes] prompts once for its
-// [Mode.Password].
+// terminal editing, and interactive shell lines have no length cap. Trailing
+// bytes without CR or LF when the client closes at EOF are echoed (when echo
+// is enabled) and not executed. Typed bytes except enable passwords are echoed
+// unless disabled via [Server.SetEcho]. An empty line reprints the prompt. A
+// non-empty line prints the output from [Server.SetOutput], transitions to the
+// mode in [Mode.Next], or both, and otherwise prints [Server.UnknownOutput].
+// Advancing to a mode positioned later in [Server.SetModes] prompts once for
+// its [Mode.Password].
 //
 // One-shot SSH exec requests run a single command without echo, prompts, or
 // mode transitions and report [Exchange.ExitStatus] (default 0, including for
@@ -287,7 +289,8 @@ func (s *Server) ClientConfig(user, password string) *ssh.ClientConfig {
 }
 
 // SetUser registers or replaces an SSH password login. While no user is
-// registered the server accepts any client without authentication.
+// registered the server accepts any client without authentication. Panics if
+// user is empty.
 func (s *Server) SetUser(user, password string) {
 	if user == "" {
 		panic("sshtest: SetUser user must not be empty")
@@ -357,7 +360,9 @@ func (s *Server) Commands() []Command {
 }
 
 // ResetCommands clears recorded commands while keeping [Command.Seq]
-// monotonically increasing. Active [Server.WaitForCommand] callers are woken.
+// monotonically increasing. Active [Server.WaitForCommand] callers are woken,
+// reset their cursor, and continue waiting for subsequent matching commands
+// (ResetCommands does not cause WaitForCommand to return an error).
 func (s *Server) ResetCommands() {
 	s.mu.Lock()
 	s.commands = nil
@@ -371,7 +376,7 @@ func (s *Server) ResetCommands() {
 // already recorded are checked first. Calling [Server.ResetCommands]
 // concurrently with WaitForCommand may still return a command snapshotted before
 // the reset; call it before starting the next WaitForCommand to separate test
-// phases.
+// phases. Panics if match is nil.
 func (s *Server) WaitForCommand(ctx context.Context, match func(Command) bool) (Command, error) {
 	if match == nil {
 		panic("sshtest: WaitForCommand match is nil")

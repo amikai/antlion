@@ -45,24 +45,43 @@ type Exchange struct {
 
 	StatusCode      int
 	ResponseHeaders map[string][]string
-	ResponseBody    []byte
-	Delay           time.Duration
+	// ResponseBody is the HTTP response body. On HEAD requests, modifying
+	// ResponseBody (or calling [Exchange.SendRaw] / [Exchange.RespondError])
+	// still omits the body bytes on the wire and drops any stale Content-Length
+	// header when the body length changed.
+	ResponseBody []byte
+	// Delay is the close-aware wait before writing the response. It is
+	// pre-populated from [Server.SetDelay] before the [Server.SetOnRequest] hook
+	// runs; hooks may add to it (ex.Delay += d), override it (ex.Delay = d), or
+	// clear it (ex.Delay = 0). Negative values clamp to 0, and [Exchange.Drop]
+	// skips the delay.
+	Delay time.Duration
 
-	origTLS    *tls.ConnectionState
-	format     wireFormat
-	dropConn   bool
-	overridden bool
+	origSeq        int
+	origRemoteAddr string
+	origTLS        *tls.ConnectionState
+	origMethod     string
+	origPath       string
+	origRawQuery   string
+	origHeaders    map[string][]string
+	origBody       []byte
+	origAuthed     bool
+	format         wireFormat
+	dropConn       bool
+	overridden     bool
 }
 
 // Drop aborts the client connection without writing an HTTP response and skips
-// any response delay.
+// any response delay. The last call among Drop, [Exchange.SendRaw], and
+// [Exchange.RespondError] wins.
 func (e *Exchange) Drop() {
 	e.dropConn = true
 	e.overridden = true
 }
 
 // SendRaw replaces the HTTP response with status, contentType, and a defensive
-// copy of body.
+// copy of body. The last call among [Exchange.Drop], SendRaw, and
+// [Exchange.RespondError] wins.
 func (e *Exchange) SendRaw(status int, contentType string, body []byte) {
 	e.dropConn = false
 	e.overridden = true
@@ -81,6 +100,8 @@ func (e *Exchange) SendRaw(status int, contentType string, body []byte) {
 }
 
 // RespondError replaces the HTTP response with an RFC 8040 error envelope.
+// The last call among [Exchange.Drop], [Exchange.SendRaw], and RespondError
+// wins.
 func (e *Exchange) RespondError(status int, err Error) {
 	e.dropConn = false
 	e.overridden = true
@@ -195,7 +216,6 @@ type responseCapture struct {
 	ex     *Exchange
 	now    time.Time
 	onReq  func(*Exchange)
-	delay  time.Duration
 
 	hdr         http.Header
 	snapHdr     http.Header
@@ -301,7 +321,7 @@ func (c *responseCapture) Flush() {
 			abortHTTPConn(c.raw)
 			return
 		}
-		if !nettest.SleepContext(c.req.Context(), nettest.ResponseDelay(c.delay, c.ex.Delay)) {
+		if !nettest.SleepContext(c.req.Context(), max(c.ex.Delay, 0)) {
 			c.abortStream()
 			abortHTTPConn(c.raw)
 			return

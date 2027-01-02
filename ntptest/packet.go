@@ -120,7 +120,8 @@ func kissCode(code string) ReferenceID {
 }
 
 // String formats id as a trimmed ASCII string when all non-trailing-NUL bytes
-// are printable ASCII, or as a dotted IPv4 address otherwise.
+// are printable ASCII (0x20..0x7e, including space 0x20), or as a dotted IPv4
+// address otherwise.
 func (id ReferenceID) String() string {
 	end := len(id)
 	for end > 0 && id[end-1] == 0 {

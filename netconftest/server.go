@@ -62,20 +62,24 @@ const (
 // # Sessions and framing
 //
 // Each SSH channel that requests the "netconf" subsystem starts one NETCONF
-// session with a server-wide session-id beginning at 1. The server sends its
-// hello immediately and negotiates framing from the client hello. When both
-// sides advertise base:1.1, both directions use chunked framing; otherwise both
-// use base:1.0 end-of-message delimiters. A client hello without a common base
-// version or with a session-id ends the session.
+// session with a server-wide session-id beginning at 1 (a failed hello still
+// consumes a session-id). The server sends its hello immediately and negotiates
+// framing from the client hello. When both sides advertise base:1.1, both
+// directions use chunked framing; otherwise both use base:1.0 end-of-message
+// delimiters. A client hello without a common base version or with a
+// session-id ends the session.
 //
 // Replies echo every attribute of the matching <rpc>, including namespace
 // declarations, and reuse the request prefix (<nc:rpc> gets <nc:rpc-reply>).
 // Missing message-id, missing operation, or extra operation elements return an
 // rpc-error and keep the session open. Malformed XML returns malformed-message
-// on base:1.1 and closes the session on base:1.0. Broken framing always closes
-// the session. Incoming messages must contain a single root element with
-// declared prefixes, unique attributes, and no DTDs or directives (RFC 6241
-// section 3.2).
+// on base:1.1 and closes the session on base:1.0. Broken framing and frames
+// exceeding the 64 MiB cap always close the session. Under base:1.0, XML
+// containing "]]>]]>" cannot be framed: an RPC reply with that sequence aborts
+// the session (and reports an error via t.Errorf), while [Server.Notify] drops
+// that single notification and reports an error via t.Errorf. Incoming messages
+// must contain a single root element with declared prefixes, unique attributes,
+// and no DTDs or directives (RFC 6241 section 3.2).
 //
 // # Built-in operations and YANG boundary
 //
@@ -91,9 +95,15 @@ const (
 // accepted and ignored unless named like an operation parameter. Locks follow
 // RFC 6241 section 7.5 and release when the holding session ends or is killed.
 // Locking running fails with lock-denied while another session has an ongoing
-// confirmed commit. Ephemeral confirmed commits roll back when confirm-timeout
+// confirmed commit. Candidate dirtiness is tracked by pointer: candidate
+// mirrors running until edited (or set via [Server.SetConfig]), copy-config
+// from candidate to running does not clear candidate's dirty state, and
+// unlocking candidate discards uncommitted candidate changes per RFC 6241
+// section 8.3.5.2. Ephemeral confirmed commits roll back when confirm-timeout
 // (default 600s) expires or when the owning session ends without a persist
-// token, restoring running while preserving uncommitted candidate edits.
+// token, restoring running while preserving uncommitted candidate edits. A
+// follow-up confirmed commit carrying <persist-id> that omits <persist> retains
+// persistence.
 //
 // Server includes no YANG schema parser. Datastores hold opaque XML. Built-in
 // edit-config replaces the target datastore when
@@ -339,7 +349,8 @@ func (s *Server) ClientConfig(user, password string) *ssh.ClientConfig {
 }
 
 // SetUser registers or replaces an SSH password login. While no user is
-// registered the server accepts any client without authentication.
+// registered the server accepts any client without authentication. Panics if
+// user is empty.
 func (s *Server) SetUser(user, password string) {
 	if user == "" {
 		panic("netconftest: SetUser user must not be empty")
@@ -354,8 +365,10 @@ func (s *Server) SetUser(user, password string) {
 
 // SetConfig replaces the content of datastore ds with config, the XML that
 // get-config returns inside <data>. Setting running leaves an unmodified
-// candidate tracking it. SetConfig panics if ds is not running, candidate,
-// or startup, or if config is not well-formed XML content.
+// candidate tracking it. Candidate and Startup may be configured even when
+// [CapCandidate] or [CapStartup] is not advertised in [Server.Capabilities].
+// SetConfig panics if ds is not running, candidate, or startup, or if config
+// is not well-formed XML content.
 func (s *Server) SetConfig(ds Datastore, config string) {
 	if err := checkFragment(config); err != nil {
 		panic(fmt.Sprintf("netconftest: SetConfig(%s): malformed XML: %v", ds, err))
@@ -365,8 +378,10 @@ func (s *Server) SetConfig(ds Datastore, config string) {
 	s.setConfigLocked(ds, config)
 }
 
-// Config returns the content of datastore ds. It panics if ds is not
-// running, candidate, or startup.
+// Config returns the content of datastore ds (including [Candidate] or
+// [Startup] even when [CapCandidate] or [CapStartup] is not advertised in
+// [Server.Capabilities]). It panics if ds is not running, candidate, or
+// startup.
 func (s *Server) Config(ds Datastore) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -491,7 +506,9 @@ func (s *Server) SetOnRPC(h func(*Request)) {
 // delivery: each session writes its queue in order on its own goroutine, so
 // a client that stops reading stalls only itself. Give the event's top-level
 // elements their own xmlns; otherwise they fall into the notification
-// namespace. Notify panics if event is not well-formed XML content.
+// namespace. On a base:1.0 session, a notification containing "]]>]]>" cannot
+// be framed, so that single notification is dropped and reported via t.Errorf.
+// Notify panics if event is not well-formed XML content.
 func (s *Server) Notify(event string) int {
 	if err := checkFragment(event); err != nil {
 		panic(fmt.Sprintf("netconftest: Notify: malformed XML: %v", err))
@@ -548,7 +565,9 @@ func (s *Server) RPCs() []RPC {
 
 // ResetRPCs clears recorded RPCs while keeping [RPC.Seq] monotonically
 // increasing and leaving datastores, locks, and [Server.Sessions] intact.
-// Active [Server.WaitForRPC] callers are woken.
+// Active [Server.WaitForRPC] callers are woken, reset their cursor, and
+// continue waiting for subsequent matching RPCs (ResetRPCs does not cause
+// WaitForRPC to return an error).
 func (s *Server) ResetRPCs() {
 	s.mu.Lock()
 	s.rpcs = nil
@@ -564,7 +583,7 @@ func (s *Server) ResetRPCs() {
 // [Server.ResetRPCs] before starting the next WaitForRPC to separate test phases.
 // Because an RPC is recorded together with its effect (see [Server.RPCs]),
 // state such as [Server.Config] and [Server.Notify] subscriptions is up to
-// date when WaitForRPC returns.
+// date when WaitForRPC returns. Panics if match is nil.
 func (s *Server) WaitForRPC(ctx context.Context, match func(RPC) bool) (RPC, error) {
 	if match == nil {
 		panic("netconftest: WaitForRPC match is nil")

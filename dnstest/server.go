@@ -40,14 +40,15 @@ const (
 //     HTTPS, and EDNS0 OPT. A query with an EDNS version other than 0 gets
 //     BADVERS.
 //   - Zone semantics: case-insensitive FQDN matching, CNAME chaining (up to 8
-//     hops), NODATA (NOERROR with empty answer) when a name exists for other
-//     types or only has names below it (RFC 8020 section 3.1), and NXDOMAIN
-//     when a name does not exist.
+//     hops including the final target lookup), multi-question queries answering
+//     Questions[0], NODATA (NOERROR with empty answer) when a name exists for
+//     other types or only has names below it (RFC 8020 section 3.1), and
+//     NXDOMAIN when a name does not exist.
 //   - Transports and framing: UDP 512-byte (or EDNS0 and
 //     [Server.SetUDPSizeLimit]) truncation setting TC=1, RFC 1035 section 4.2.2
-//     2-byte length-prefixed TCP and DoT framing, RFC 8484 DNS-over-HTTPS GET
-//     and POST over HTTP/2 and HTTP/1.1, and DNS name-compression decoding with
-//     pointer-loop guards.
+//     2-byte length-prefixed TCP and DoT framing (processed sequentially per
+//     connection), RFC 8484 DNS-over-HTTPS GET and POST over HTTP/2 and
+//     HTTP/1.1, and DNS name-compression decoding with pointer-loop guards.
 //   - Fault injection: [Server.SetDelay], [Server.SetUDPSizeLimit], and
 //     [Server.SetOnQuery] ([Exchange.Drop], [Exchange.SendRaw],
 //     [Exchange.SetRCode], [Exchange.Delay]).
@@ -97,7 +98,9 @@ type Server struct {
 	DoH bool
 
 	// DoHPath is the HTTP path served when [Server.DoH] is true (defaults to
-	// "/dns-query").
+	// "/dns-query"). [Server.Start] normalizes DoHPath by trimming whitespace
+	// and prepending "/" if missing, and writes the normalized value back to
+	// DoHPath.
 	DoHPath string
 
 	mode    transportMode
@@ -211,7 +214,9 @@ func NewUnstartedServer(t testing.TB) *Server {
 }
 
 // Start binds any unconfigured loopback listener(s) and begins serving DNS
-// queries.
+// queries. Start panics if already started, closed, or if [Server.PacketConn]
+// is set without [Server.Listener] while [Server.TLS] or [Server.DoH] is
+// enabled.
 func (s *Server) Start() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -230,6 +235,9 @@ func (s *Server) Start() {
 	}
 	if s.mode == modeDoH {
 		s.DoH = true
+	}
+	if s.PacketConn != nil && s.Listener == nil && (s.TLS != nil || s.DoH) {
+		panic("dnstest: Server.TLS and Server.DoH require Server.Listener when Server.PacketConn is set")
 	}
 
 	if s.PacketConn == nil && s.Listener == nil {
@@ -578,7 +586,9 @@ func (s *Server) DeleteRecords(name string) {
 	s.mu.Unlock()
 }
 
-// SetDelay configures a fixed close-aware response delay.
+// SetDelay configures a fixed close-aware response delay. It pre-populates
+// [Exchange.Delay] before the [Server.SetOnQuery] hook runs; negative durations
+// clamp to 0.
 func (s *Server) SetDelay(d time.Duration) {
 	s.mu.Lock()
 	s.core.delay = max(d, 0)
@@ -613,7 +623,9 @@ func (s *Server) Queries() []RecordedQuery {
 }
 
 // ResetQueries clears recorded queries while keeping [RecordedQuery.Seq]
-// monotonic. Active [Server.WaitForQuery] callers are woken.
+// monotonic. Active [Server.WaitForQuery] callers are woken, reset their
+// seen-set, and continue waiting for subsequent matching queries (ResetQueries
+// does not cause WaitForQuery to return an error).
 func (s *Server) ResetQueries() {
 	s.mu.Lock()
 	s.core.resetQueries()
@@ -746,7 +758,7 @@ func (s *Server) serveUDP(ctx context.Context, pc net.PacketConn) {
 
 func (s *Server) finishUDPQuery(ctx context.Context, pc net.PacketConn, peer net.Addr, prep preparedDNS) {
 	reply, ok := s.finishQuery(ctx, prep)
-	if !ok || reply.Drop || len(reply.Wire) == 0 {
+	if !ok || reply.Drop {
 		return
 	}
 	if !nettest.SleepContext(ctx, reply.Delay) {
@@ -821,7 +833,7 @@ func (s *Server) handleStreamConn(ctx context.Context, conn net.Conn, network st
 			Network:    network,
 			TLS:        tlsState,
 		})
-		if !ok || reply.Drop || len(reply.Wire) == 0 {
+		if !ok || reply.Drop {
 			return
 		}
 		if !nettest.SleepContext(ctx, reply.Delay) {

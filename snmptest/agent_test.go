@@ -1165,8 +1165,8 @@ func TestAgentV3OperationsEngineIDAndTransportErrors(t *testing.T) {
 			EngineID: customEngine, EngineBoots: 1, UserName: privU.Name,
 		},
 	}, &privU, lookup(privU))
-	if len(gbTiny.VarBinds) != 1 {
-		t.Fatalf("v3 GetBulk MaxSize=256 len = %d, want 1", len(gbTiny.VarBinds))
+	if len(gbTiny.VarBinds) != 2 {
+		t.Fatalf("v3 GetBulk MaxSize=256 (clamped to 484) len = %d, want 2", len(gbTiny.VarBinds))
 	}
 
 	setOK := roundTripV3(t, conn, Packet{
@@ -1465,8 +1465,9 @@ func TestAgentV3GetBulkRespectsSmallMaxSize(t *testing.T) {
 				if err != nil || resp.PDUType != PDUGetResponse || len(resp.VarBinds) == 0 {
 					t.Fatalf("column %d MaxSize=%d response = (%+v, %v)", column, maxSize, resp, err)
 				}
-				if n > int(maxSize) {
-					t.Errorf("column %d MaxSize=%d response = %d bytes, want at most %d", column, maxSize, n, maxSize)
+				wantMax := max(int(maxSize), v3MinMaxSize)
+				if n > wantMax {
+					t.Errorf("column %d MaxSize=%d response = %d bytes, want at most %d", column, maxSize, n, wantMax)
 				}
 			}
 		})

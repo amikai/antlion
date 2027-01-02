@@ -161,9 +161,17 @@ func TestNetCloseConnectionsSemantics(t *testing.T) {
 				t.Fatalf("cliLoop Read err = %v, want net.ErrClosed", err)
 			}
 
-			// Host-wide selector matches both remaining streams on 10.0.1.1.
-			if n := vnet.CloseConnections(ipAddr("10.0.1.1")); n != 2 {
-				t.Fatalf("host-wide CloseConnections = %d, want 2", n)
+			// Host-wide selector skips srv1 (already closed by port-specific cut) and closes srv2.
+			if n := vnet.CloseConnections(ipAddr("10.0.1.1")); n != 1 {
+				t.Fatalf("host-wide CloseConnections = %d, want 1", n)
+			}
+			// Repeated host-wide CloseConnections is a no-op once all matched endpoints are closed.
+			if n := vnet.CloseConnections(ipAddr("10.0.1.1")); n != 0 {
+				t.Fatalf("repeated host-wide CloseConnections = %d, want 0", n)
+			}
+			// Client endpoint of stream 1 is still open and can still be closed via client selector.
+			if n := vnet.CloseConnections(ipAddr("10.0.0.1")); n != 1 {
+				t.Fatalf("client-side CloseConnections = %d, want 1", n)
 			}
 		})
 	})

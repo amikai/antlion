@@ -75,12 +75,13 @@ func (n *Net) Dial(network, address string) (net.Conn, error) {
 	return n.DialContext(context.Background(), network, address)
 }
 
-// DialContext connects to address on network using ctx.
+// DialContext connects to address on network using ctx. Panics if ctx is nil.
 func (n *Net) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	return n.dialFromHostContext(ctx, 0, network, "", address)
 }
 
 // DialFromContext connects to remoteAddr from localAddr on network using ctx.
+// Panics if ctx is nil.
 func (n *Net) DialFromContext(ctx context.Context, network, localAddr, remoteAddr string) (net.Conn, error) {
 	return n.dialFromHostContext(ctx, 0, network, localAddr, remoteAddr)
 }

@@ -67,7 +67,11 @@ type Exchange struct {
 	// to emit draft-ietf-radext-deprecating-radius replies for unsigned requests.
 	SignMessageAuth bool
 
-	// Delay adds a close-aware wait before transmitting the reply.
+	// Delay is the close-aware wait before transmitting the reply. It is
+	// pre-populated from [Server.SetDelay] before the [Server.SetOnPacket] hook
+	// runs; hooks may add to it (ex.Delay += d), override it (ex.Delay = d), or
+	// clear it (ex.Delay = 0). Negative values clamp to 0, and [Exchange.Drop]
+	// skips the delay.
 	Delay time.Duration
 
 	proxyStates []Attribute
@@ -75,8 +79,8 @@ type Exchange struct {
 	rawResp     []byte
 }
 
-// Drop discards the request and skips Delay and the delay set by
-// [Server.SetDelay]. The last response-selecting call on [Exchange] wins.
+// Drop discards the request and skips [Exchange.Delay]. The last
+// response-selecting call on [Exchange] wins.
 func (e *Exchange) Drop() {
 	e.action = actionDrop
 	e.rawResp = nil
@@ -157,6 +161,9 @@ func prependErrorCause(errorCause uint32, attrs []Attribute) []Attribute {
 }
 
 // SendRaw transmits a copy of b verbatim instead of signing Response.
+// Passing nil or an empty slice writes 0 bytes on TCP and RadSec (keeping the
+// connection open) or sends a 0-byte UDP datagram on UDP, recording
+// [RecordedRequest.Dropped] as false.
 // The last response-selecting call on [Exchange] wins.
 func (e *Exchange) SendRaw(b []byte) {
 	e.action = actionRaw
@@ -189,6 +196,18 @@ func (e *Exchange) setResponse(code Code, attrs []Attribute) {
 // signing (RFC 3579 and draft-ietf-radext-deprecating-radius). EAP is out of
 // scope.
 //
+// Access-Requests mixing multiple authentication mechanisms (for example PAP
+// alongside CHAP or MS-CHAPv2, or MS-CHAPv1 alongside another mechanism) are
+// rejected to avoid authentication-method confusion. An empty CHAP-Challenge
+// attribute is rejected. PAP password decryption trims trailing NUL (\x00)
+// padding per RFC 2865 §5.2, so passwords ending in \x00 cannot match.
+// MS-CHAPv2 hashes the username suffix after the last '\' byte.
+//
+// Over TCP and RadSec streams, a packet with an invalid authenticator,
+// unsupported code, or a Status-Server missing Message-Authenticator closes the
+// connection (per RFC 6613 / RFC 6614 §2.4), whereas an Access-Request missing
+// a required Message-Authenticator is discarded while keeping the stream open.
+//
 // # testing/synctest
 //
 // [NewServer], [NewTCPServer], [NewTLSServer], [NewMTLSServer], and
@@ -203,7 +222,9 @@ func (e *Exchange) setResponse(code Code, attrs []Attribute) {
 type Server struct {
 	// Addr is the dialable server address populated by [Server.Start]
 	// (read-only afterward). Unspecified addresses rewrite to 127.0.0.1:<port>
-	// or [::1]:<port>.
+	// or [::1]:<port>. When both [Server.PacketConn] and [Server.Listener] are
+	// configured, Addr reflects PacketConn while [Server.Dial] connects to
+	// Listener.
 	Addr string
 
 	// PacketConn is an optional UDP [net.PacketConn] configured before [Server.Start].
@@ -510,8 +531,8 @@ func (s *Server) IssueClientCert(commonName string) tls.Certificate {
 
 // SetUser registers or replaces a user with password and optional Access-Accept
 // reply attributes. Lookup matches the full User-Name attribute. MS-CHAPv2
-// strips any leading DOMAIN\ prefix when hashing per RFC 2759 §8.2. Attribute
-// slices are copied defensively.
+// strips any leading prefix up to and including the last '\' when hashing per
+// RFC 2759 §8.2. Attribute slices are copied defensively.
 func (s *Server) SetUser(username, password string, reply ...Attribute) {
 	s.mu.Lock()
 	s.core.setUser(username, password, reply)
@@ -533,6 +554,7 @@ func (s *Server) ClearUsers() {
 }
 
 // SetDelay configures a fixed response delay applied to non-dropped replies.
+// It pre-populates [Exchange.Delay] before the [Server.SetOnPacket] hook runs.
 // Negative durations clamp to 0.
 func (s *Server) SetDelay(d time.Duration) {
 	s.mu.Lock()
@@ -573,7 +595,9 @@ func (s *Server) Requests() []RecordedRequest {
 
 // ResetRequests clears recorded requests while keeping [RecordedRequest.Seq]
 // and [Server.RequestCount] monotonically increasing. Active
-// [Server.WaitForRequest] callers are woken.
+// [Server.WaitForRequest] callers are woken, reset their seen-set, and continue
+// waiting for subsequent matching requests (ResetRequests does not cause
+// WaitForRequest to return an error).
 func (s *Server) ResetRequests() {
 	s.mu.Lock()
 	s.core.resetRequests()
@@ -781,7 +805,7 @@ func (s *Server) handlePacket(ctx context.Context, in packetInput) {
 	}
 	wire, encErr := encodeRadiusExchange(in.parsed.req.Authenticator, ex)
 	s.recordRequest(finishRecordedRadiusRequest(orig, ex, encErr))
-	if !nettest.SleepContext(ctx, nettest.ResponseDelay(in.snap.delay, ex.Delay)) {
+	if !nettest.SleepContext(ctx, max(ex.Delay, 0)) {
 		return
 	}
 	if encErr != nil {

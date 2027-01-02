@@ -239,6 +239,62 @@ func TestSetupServerDecoupledPKIMatrix(t *testing.T) {
 	}
 }
 
+func TestSetupServerMinVersionExceedsMaxVersionPanics(t *testing.T) {
+	t.Parallel()
+
+	customCert, _, err := GenerateLoopbackCert("pkgtest")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertPanics := func(name string, cfg *tls.Config) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				r := recover()
+				if r == nil {
+					t.Fatalf("%s: expected panic for MinVersion > MaxVersion", name)
+				}
+				if s, ok := r.(string); !ok || !strings.HasPrefix(s, "pkgtest: ") {
+					t.Fatalf("%s: unexpected panic value %v", name, r)
+				}
+			}()
+			_, _ = SetupServer("pkgtest", cfg)
+		})
+	}
+
+	assertPanics("generated_cert", &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		MaxVersion: tls.VersionTLS12,
+	})
+	assertPanics("custom_certificates", &tls.Config{
+		Certificates: []tls.Certificate{customCert},
+		MinVersion:   tls.VersionTLS13,
+		MaxVersion:   tls.VersionTLS12,
+	})
+	assertPanics("custom_get_certificate", &tls.Config{
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &customCert, nil },
+		MinVersion:     tls.VersionTLS13,
+		MaxVersion:     tls.VersionTLS12,
+	})
+	assertPanics("custom_get_config_for_client", &tls.Config{
+		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) { return nil, nil },
+		MinVersion:         tls.VersionTLS12,
+		MaxVersion:         tls.VersionTLS11,
+	})
+
+	// Valid bounds must succeed (equal bounds, MaxVersion unset, MinVersion < MaxVersion).
+	for _, cfg := range []*tls.Config{
+		{Certificates: []tls.Certificate{customCert}, MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13},
+		{Certificates: []tls.Certificate{customCert}, MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS13},
+		{Certificates: []tls.Certificate{customCert}, MinVersion: tls.VersionTLS13, MaxVersion: 0},
+	} {
+		if _, err := SetupServer("pkgtest", cfg); err != nil {
+			t.Fatalf("SetupServer(valid %+v) err = %v", cfg, err)
+		}
+	}
+}
+
 func TestCloneConnectionStateDeepCopiesCertsAndSlices(t *testing.T) {
 	t.Parallel()
 

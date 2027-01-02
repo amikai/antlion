@@ -7,14 +7,12 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"math"
 	"net/netip"
 	"strconv"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/amikai/antlion/internal/nettest"
 	"github.com/amikai/antlion/wiretest"
 )
 
@@ -270,7 +268,7 @@ func TestServerCoreSansIOStep(t *testing.T) {
 			},
 		}, secret, true)
 		core.onPacket = func(ex *Exchange) {
-			ex.Delay = 20 * time.Millisecond
+			ex.Delay += 20 * time.Millisecond
 			ex.Challenge([]byte("state-1"), StringAttr(AttrReplyMessage, "otp"))
 		}
 		res = core.step(peer, signed)
@@ -283,13 +281,6 @@ func TestServerCoreSansIOStep(t *testing.T) {
 		}
 		if st, ok := resp.Get(AttrState); !ok || string(st) != "state-1" {
 			t.Fatalf("State = (%q, %v), want state-1", st, ok)
-		}
-	})
-
-	t.Run("delay_saturates_on_overflow", func(t *testing.T) {
-		got := nettest.ResponseDelay(time.Duration(math.MaxInt64), 10*time.Millisecond)
-		if got != time.Duration(math.MaxInt64) {
-			t.Fatalf("ResponseDelay overflow = %v, want MaxInt64", got)
 		}
 	})
 

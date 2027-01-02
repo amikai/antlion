@@ -10,7 +10,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/amikai/antlion/internal/nettest"
 	"github.com/amikai/antlion/internal/tlstest"
 )
 
@@ -36,12 +35,12 @@ const (
 // Calling [Exchange.Drop], [Exchange.ReplyException], [Exchange.ReplyPDU], or
 // [Exchange.SendRaw] (or directly modifying Response.Function or Response.Data)
 // overrides default handling and suppresses any register/coil write that the
-// request would otherwise perform. Adjusting Delay, CloseConn, or
-// Response.Header (for example, to inject a mismatched TransactionID) while
-// keeping default handling still commits register writes atomically. The server
-// sends Response.Header.TransactionID, ProtocolID, and UnitID as set, but always
-// computes Length from Response.Data; use [Exchange.SendRaw] to send a wrong
-// Length.
+// request would otherwise perform; among those four methods, the last call
+// wins. Adjusting Delay, CloseConn, or Response.Header (for example, to inject
+// a mismatched TransactionID) while keeping default handling still commits
+// register writes atomically. The server sends Response.Header.TransactionID,
+// ProtocolID, and UnitID as set, but always computes Length from Response.Data;
+// use [Exchange.SendRaw] to send a wrong Length.
 type Exchange struct {
 	Seq        int                  // 1-based monotonic request sequence
 	RemoteAddr netip.AddrPort       // unmapped client address and port
@@ -50,8 +49,10 @@ type Exchange struct {
 	RequestRaw []byte               // raw received wire bytes (MBAP header + PDU)
 	Response   Frame                // reply frame to send unless overridden
 
-	// Delay adds per-request artificial latency before sending the
-	// reply (in addition to [Server.SetDelay]). Ignored when Dropped.
+	// Delay controls the close-aware wait before sending the reply. It is
+	// pre-populated from [Server.SetDelay] (clamped to >= 0) before the hook
+	// runs; the hook may overwrite, clear to 0, or adjust it (for example,
+	// ex.Delay += d). Negative values clamp to 0. Ignored when Dropped.
 	Delay time.Duration
 
 	// CloseConn instructs the server to close the client TCP connection after
@@ -86,6 +87,8 @@ func (e *Exchange) ClientRole() string {
 }
 
 // Drop suppresses the response frame and skips any register/coil mutation.
+// The last call among Drop, [Exchange.ReplyException], [Exchange.ReplyPDU],
+// and [Exchange.SendRaw] wins.
 func (e *Exchange) Drop() {
 	e.action = actionDrop
 	e.rawResp = nil
@@ -93,6 +96,8 @@ func (e *Exchange) Drop() {
 
 // ReplyException overrides the response with a 2-byte Modbus exception PDU
 // (Request.Function | [ExceptionBit], code) and skips any register/coil mutation.
+// The last call among [Exchange.Drop], ReplyException, [Exchange.ReplyPDU],
+// and [Exchange.SendRaw] wins.
 func (e *Exchange) ReplyException(code ExceptionCode) {
 	e.action = actionException
 	e.excCode = code
@@ -103,7 +108,11 @@ func (e *Exchange) ReplyException(code ExceptionCode) {
 }
 
 // ReplyPDU overrides the response PDU function code and data payload and skips
-// any register/coil mutation.
+// any register/coil mutation. The last call among [Exchange.Drop],
+// [Exchange.ReplyException], ReplyPDU, and [Exchange.SendRaw] wins. If
+// len(data) exceeds the uint16 MBAP framing limit (65533 bytes), encoding fails
+// with [ErrFrameTooLarge], no reply is written, and [RecordedRequest] records
+// Dropped: true with a zero Response.
 func (e *Exchange) ReplyPDU(fn FunctionCode, data []byte) {
 	e.action = actionCustomPDU
 	e.rawResp = nil
@@ -116,7 +125,11 @@ func (e *Exchange) ReplyPDU(fn FunctionCode, data []byte) {
 
 // SendRaw overrides the response with arbitrary raw wire bytes (allowing
 // malformed MBAP headers, short frames, or multiple pipelined frames) and skips
-// any register/coil mutation.
+// any register/coil mutation. Calling SendRaw(nil) or SendRaw([]byte{}) writes
+// 0 bytes, leaves the connection open unless [Exchange.CloseConn] is set, and
+// records [RecordedRequest.Dropped] == false with a zero Response. The last
+// call among [Exchange.Drop], [Exchange.ReplyException], [Exchange.ReplyPDU],
+// and SendRaw wins.
 func (e *Exchange) SendRaw(b []byte) {
 	e.action = actionRaw
 	e.rawResp = bytes.Clone(b)
@@ -133,7 +146,7 @@ type RecordedRequest struct {
 	Raw        []byte               // full received wire bytes (MBAP header + PDU)
 	Response   Frame                // final response frame (zero if Dropped or unparseable SendRaw)
 	Exception  ExceptionCode        // non-zero if the response is a Modbus exception PDU
-	Dropped    bool                 // true if [Exchange.Drop] suppressed the reply
+	Dropped    bool                 // true if [Exchange.Drop] or an encoding error suppressed the reply
 }
 
 // ClientRole returns the Modbus/TCP Security Role OID string from the verified
@@ -382,6 +395,9 @@ func (c *serverCore) unitTableForWrite(unitID uint8) *dataTable {
 }
 
 func (c *serverCore) setUnitCoils(unitID uint8, addr uint16, vals []bool) {
+	if len(vals) == 0 {
+		return
+	}
 	if uint32(addr)+uint32(len(vals)) > 65536 {
 		panic(fmt.Sprintf("modbustest: SetCoils range [%d, %d) overflows 16-bit address space", addr, uint32(addr)+uint32(len(vals))))
 	}
@@ -389,6 +405,9 @@ func (c *serverCore) setUnitCoils(unitID uint8, addr uint16, vals []bool) {
 }
 
 func (c *serverCore) setUnitDiscreteInputs(unitID uint8, addr uint16, vals []bool) {
+	if len(vals) == 0 {
+		return
+	}
 	if uint32(addr)+uint32(len(vals)) > 65536 {
 		panic(fmt.Sprintf("modbustest: SetDiscreteInputs range [%d, %d) overflows 16-bit address space", addr, uint32(addr)+uint32(len(vals))))
 	}
@@ -396,6 +415,9 @@ func (c *serverCore) setUnitDiscreteInputs(unitID uint8, addr uint16, vals []boo
 }
 
 func (c *serverCore) setUnitHoldingRegisters(unitID uint8, addr uint16, vals []uint16) {
+	if len(vals) == 0 {
+		return
+	}
 	if uint32(addr)+uint32(len(vals)) > 65536 {
 		panic(fmt.Sprintf("modbustest: SetHoldingRegisters range [%d, %d) overflows 16-bit address space", addr, uint32(addr)+uint32(len(vals))))
 	}
@@ -403,6 +425,9 @@ func (c *serverCore) setUnitHoldingRegisters(unitID uint8, addr uint16, vals []u
 }
 
 func (c *serverCore) setUnitInputRegisters(unitID uint8, addr uint16, vals []uint16) {
+	if len(vals) == 0 {
+		return
+	}
 	if uint32(addr)+uint32(len(vals)) > 65536 {
 		panic(fmt.Sprintf("modbustest: SetInputRegisters range [%d, %d) overflows 16-bit address space", addr, uint32(addr)+uint32(len(vals))))
 	}
@@ -773,7 +798,7 @@ func (c *serverCore) evaluateEncapsulatedInterface(hdr MBAPHeader, d []byte) Fra
 
 		maxDataBytes := c.effectiveMaxPDU() - 1 // subtract 1-byte FunctionCode
 		if maxDataBytes < 9 {
-			maxDataBytes = MaxPDULength - 1
+			maxDataBytes = 9
 		}
 
 		respData := make([]byte, 6, min(maxDataBytes, 64))
@@ -865,6 +890,7 @@ func (c *serverCore) prepare(seq int, arrivalNow time.Time, remoteAP netip.AddrP
 		Request:         cloneFrame(req),
 		RequestRaw:      bytes.Clone(raw),
 		Response:        cloneFrame(previewResp),
+		Delay:           max(c.delay, 0),
 		defaultHeader:   previewResp.Header,
 		defaultFunction: previewResp.Function,
 		defaultData:     bytes.Clone(previewResp.Data),
@@ -905,8 +931,12 @@ func (c *serverCore) commit(prep preparedModbus) modbusCommitResult {
 			TLS:        prep.orig.tls,
 			Request:    cloneFrame(prep.orig.request),
 			Raw:        bytes.Clone(prep.orig.raw),
-			Response:   cloneFrame(resp),
-			Exception:  resp.Exception(),
+		}
+		if err != nil {
+			rec.Dropped = true
+		} else {
+			rec.Response = cloneFrame(resp)
+			rec.Exception = resp.Exception()
 		}
 		c.recordCommitted(rec)
 		return modbusCommitResult{
@@ -928,7 +958,7 @@ func (c *serverCore) commit(prep preparedModbus) modbusCommitResult {
 		Raw:        prep.orig.raw,
 	}
 
-	totalDelay := nettest.ResponseDelay(prep.baseDelay, ex.Delay)
+	totalDelay := max(ex.Delay, 0)
 
 	switch {
 	case ex.action == actionDrop:
@@ -961,11 +991,13 @@ func (c *serverCore) commit(prep preparedModbus) modbusCommitResult {
 			finalResp.Header.ProtocolID = ex.Response.Header.ProtocolID
 		}
 		wire, err := finalResp.marshalAnyProtocol()
-		if err == nil {
+		if err != nil {
+			rec.Dropped = true
+		} else {
 			finalResp.Header.Length = uint16(2 + len(finalResp.Data))
+			rec.Response = cloneFrame(finalResp)
+			rec.Exception = finalResp.Exception()
 		}
-		rec.Response = cloneFrame(finalResp)
-		rec.Exception = finalResp.Exception()
 		c.recordCommitted(rec)
 		return modbusCommitResult{
 			wire:       wire,
@@ -990,8 +1022,12 @@ func (c *serverCore) commit(prep preparedModbus) modbusCommitResult {
 			finalResp.Header.UnitID = ex.Response.Header.UnitID
 		}
 		wire, err := finalResp.marshalAnyProtocol()
-		rec.Response = cloneFrame(finalResp)
-		rec.Exception = finalResp.Exception()
+		if err != nil {
+			rec.Dropped = true
+		} else {
+			rec.Response = cloneFrame(finalResp)
+			rec.Exception = finalResp.Exception()
+		}
 		c.recordCommitted(rec)
 		return modbusCommitResult{
 			wire:       wire,

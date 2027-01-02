@@ -596,8 +596,15 @@ func TestTrapReceiverEdgeCasesAndTransportErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectNoReply(t, conn, repGetWire)
-	if recv.Count() != beforeGet {
-		t.Fatalf("TrapReceiver recorded GetRequest: count=%d, want %d", recv.Count(), beforeGet)
+	trGet, err := recv.WaitFor(ctx, func(tr Trap) bool { return tr.RequestID == 105 })
+	if err != nil {
+		t.Fatalf("reportable v3 GetRequest not recorded: %v", err)
+	}
+	if trGet.PDUType != PDUGetRequest || trGet.ParseErr == nil {
+		t.Fatalf("reportable v3 GetRequest = (PDUType=%v, ParseErr=%v), want (GetRequest, non-nil)", trGet.PDUType, trGet.ParseErr)
+	}
+	if recv.Count() != beforeGet+1 {
+		t.Fatalf("TrapReceiver recorded GetRequest: count=%d, want %d", recv.Count(), beforeGet+1)
 	}
 
 	recv.DeleteUser(authUser.Name)

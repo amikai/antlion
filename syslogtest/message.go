@@ -256,6 +256,12 @@ func cloneMessage(m Message) Message {
 // than 6 fractional timestamp digits, field lengths exceeding RFC 5424 §6.2
 // caps, duplicate SD-IDs, or invalid UTF-8), ParseMessage records the first
 // violation in ParseErr while continuing to decode the remaining fields.
+// Invalid escape sequences (such as "\x") inside RFC 5424 SD-PARAM values are
+// preserved verbatim per RFC 5424 §6.3.3.
+//
+// For RFC 3164 messages, a token containing ':' (such as "host:1") is parsed
+// as a BSD tag rather than a hostname, and an empty PID bracket (such as
+// "su[]: msg") is not treated as a BSD tag.
 func ParseMessage(b []byte) (Message, error) {
 	msg := Message{
 		Raw: append([]byte(nil), b...),

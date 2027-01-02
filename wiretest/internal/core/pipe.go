@@ -50,6 +50,7 @@ type PipeDirSnapshot struct {
 // PipeSnapshot is a point-in-time snapshot of a PipeEnd.
 type PipeSnapshot struct {
 	State    LifeState
+	Aborted  bool
 	AbortErr error
 	ClosedCh <-chan struct{}
 	Read     PipeDirSnapshot

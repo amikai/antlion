@@ -160,10 +160,10 @@ func (w *watchdog) check(gen uint64, iter *iterState) {
 	go func() {
 		defer close(cbDone)
 		for _, fn := range globalHooks {
-			fn()
+			runOnStallCallback(fn, iter)
 		}
 		for _, fn := range iterOnStall {
-			fn()
+			runOnStallCallback(fn, iter)
 		}
 	}()
 
@@ -171,6 +171,15 @@ func (w *watchdog) check(gen uint64, iter *iterState) {
 	case iter.stallCh <- stallNotification{fail: fail, cbDone: cbDone}:
 	default:
 	}
+}
+
+func runOnStallCallback(fn func(), iter *iterState) {
+	defer func() {
+		if r := recover(); r != nil {
+			iter.recordStallCallbackPanic(fmt.Sprintf("explore: OnStall callback panicked: %v", r))
+		}
+	}()
+	fn()
 }
 
 func currentBubbleTag() string {

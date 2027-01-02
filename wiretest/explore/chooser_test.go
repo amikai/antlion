@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -208,8 +209,8 @@ func TestChooserBeginOpAndReplayRoundTrip(t *testing.T) {
 		{
 			name: "fail_before",
 			choose: func(cp explore.ChoicePoint) string {
-				if cp.Actions[0] == string(explore.OpFailBefore) {
-					return string(explore.OpFailBefore)
+				if cp.Actions[0] == explore.OpFailBefore.String() {
+					return explore.OpFailBefore.String()
 				}
 				return ""
 			},
@@ -219,8 +220,8 @@ func TestChooserBeginOpAndReplayRoundTrip(t *testing.T) {
 		{
 			name: "pass_before_fail_after",
 			choose: func(cp explore.ChoicePoint) string {
-				if cp.Actions[0] == string(explore.OpFailAfter) {
-					return string(explore.OpFailAfter)
+				if cp.Actions[0] == explore.OpFailAfter.String() {
+					return explore.OpFailAfter.String()
 				}
 				return ""
 			},
@@ -805,4 +806,104 @@ func FuzzByteChooser(f *testing.F) {
 			}
 		}
 	})
+}
+
+type panicReadConn struct {
+	net.Conn
+}
+
+func (panicReadConn) Read([]byte) (int, error) {
+	panic("simulated raw Read panic")
+}
+
+func TestChooserTransferDropSilentReadPanicRefundsPendingFaults(t *testing.T) {
+	var seenSites []string
+	var afterFired bool
+
+	rep, err := explore.Check(t, func(x *explore.T) {
+		a, b := net.Pipe()
+		x.Cleanup(func() {
+			_ = a.Close()
+			_ = b.Close()
+		})
+		ec := x.WrapConn(
+			panicReadConn{Conn: a},
+			"pipe",
+			explore.WithWriteFaults(),
+			explore.WithReadFaults(explore.TransferDropSilent()),
+		)
+
+		func() {
+			defer func() {
+				if r := recover(); r == nil {
+					x.Fatal("expected raw Read panic")
+				}
+			}()
+			var buf [8]byte
+			_, _ = ec.Read(buf[:])
+		}()
+
+		afterFired = x.Fault("after-panic")
+	},
+		explore.WithMaxFaults(1),
+		explore.WithChooser(func(cp explore.ChoicePoint) string {
+			seenSites = append(seenSites, cp.Site)
+			if cp.Site == "pipe:read" {
+				return "drop-silent"
+			}
+			if cp.Site == "after-panic" {
+				if cp.Injected != 0 {
+					return ""
+				}
+				return "fault"
+			}
+			return ""
+		}),
+	)
+	if err != nil {
+		t.Fatalf("Check err = %v", err)
+	}
+	if !afterFired {
+		t.Fatalf("after-panic did not fire (seenSites=%v); pendingFaults was not refunded on Read panic", seenSites)
+	}
+	if rep.FaultPlans != 1 {
+		t.Fatalf("FaultPlans = %d, want 1", rep.FaultPlans)
+	}
+}
+
+func TestChooserBeginOpWithOptions(t *testing.T) {
+	var seenActions []string
+	_, err := explore.Check(t, func(x *explore.T) {
+		ro := x.BeginOp("op:ro", explore.ReadOnly())
+		if ro.FailBefore() {
+			return
+		}
+		if ro.FailAfter() {
+			x.Fatal("ReadOnly BeginOp must not invoke FailAfter in chooser mode")
+		}
+
+		afterOnly := x.BeginOp("op:after", explore.WithOpActions(explore.OpFailAfter))
+		if afterOnly.FailBefore() {
+			x.Fatal("FailAfter-only BeginOp must not invoke FailBefore in chooser mode")
+		}
+		if !afterOnly.FailAfter() {
+			x.Fatal("expected FailAfter to be injected")
+		}
+	},
+		explore.WithMaxFaults(1),
+		explore.WithChooser(func(cp explore.ChoicePoint) string {
+			seenActions = append(seenActions, cp.Site+"="+strings.Join(cp.Actions, ","))
+			if cp.Site == "op:after" {
+				return explore.OpFailAfter.String()
+			}
+			return ""
+		}),
+	)
+	if err != nil {
+		t.Fatalf("Check err = %v", err)
+	}
+	want := []string{"op:ro=fail-before", "op:after=fail-after"}
+	if strings.Join(seenActions, ";") != strings.Join(want, ";") {
+		t.Fatalf("seenActions = %v, want %v", seenActions, want)
+	}
 }

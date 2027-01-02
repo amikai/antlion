@@ -250,6 +250,7 @@ func (n *Net) crashHost(hid hostID) {
 }
 
 // SetPartition toggles a directed blackhole partition between from and to.
+// Panics if from or to is nil or invalid.
 func (n *Net) SetPartition(from, to net.Addr, blocked bool) {
 	lk := linkKey{
 		from: mustAddrSelector("SetPartition", from),
@@ -283,7 +284,8 @@ func (n *Net) SetPartition(from, to net.Addr, blocked bool) {
 	n.dispatchTrace()
 }
 
-// Isolate blackholes all traffic to and from addr.
+// Isolate blackholes all traffic to and from addr. Panics if addr is nil or
+// invalid.
 func (n *Net) Isolate(addr net.Addr) {
 	sel := mustAddrSelector("Isolate", addr)
 	n.mu.Lock()
@@ -304,7 +306,8 @@ func (n *Net) Isolate(addr net.Addr) {
 	n.dispatchTrace()
 }
 
-// Rejoin removes the exact isolation rule on addr.
+// Rejoin removes the exact isolation rule on addr. Panics if addr is nil or
+// invalid.
 func (n *Net) Rejoin(addr net.Addr) {
 	sel := mustAddrSelector("Rejoin", addr)
 	n.mu.Lock()
@@ -328,7 +331,8 @@ func (n *Net) Rejoin(addr net.Addr) {
 }
 
 // Hold stalls outbound datagrams and TCP writes along the directed link
-// (from -> to) until Release or ReleaseAll.
+// (from -> to) until Release or ReleaseAll. Panics if from or to is nil or
+// invalid.
 func (n *Net) Hold(from, to net.Addr) {
 	lk := linkKey{
 		from: mustAddrSelector("Hold", from),
@@ -354,7 +358,8 @@ func (n *Net) Hold(from, to net.Addr) {
 }
 
 // Release lifts Hold rules covered by (from -> to) and schedules held UDP
-// datagrams. Returns the number of packets released.
+// datagrams. Returns the number of packets released. Panics if from or to is
+// nil or invalid.
 func (n *Net) Release(from, to net.Addr) int {
 	sel := linkKey{
 		from: mustAddrSelector("Release", from),
@@ -424,6 +429,7 @@ func (n *Net) ReleaseAll() int {
 }
 
 // Heal removes partition and isolation rules covering any selector in addrs.
+// Panics if any selector in addrs is nil or invalid.
 func (n *Net) Heal(addrs ...net.Addr) {
 	if len(addrs) == 0 {
 		return
@@ -491,7 +497,8 @@ func (n *Net) HealAll() {
 }
 
 // RefuseDials refuses subsequent and unblocked pending TCP dials touching any
-// selector in addrs with syscall.ECONNREFUSED.
+// selector in addrs with syscall.ECONNREFUSED. Panics if any selector in addrs
+// is nil or invalid.
 func (n *Net) RefuseDials(addrs ...net.Addr) {
 	if len(addrs) == 0 {
 		return
@@ -509,7 +516,8 @@ func (n *Net) RefuseDials(addrs ...net.Addr) {
 	n.mu.Unlock()
 }
 
-// AllowDials removes refusal rules covered by any selector in addrs.
+// AllowDials removes refusal rules covered by any selector in addrs. Panics if
+// any selector in addrs is nil or invalid.
 func (n *Net) AllowDials(addrs ...net.Addr) {
 	if len(addrs) == 0 {
 		return
@@ -525,13 +533,18 @@ func (n *Net) AllowDials(addrs ...net.Addr) {
 }
 
 // CloseConnections closes accepted live TCP streams touching any selector in
-// addrs. Passing no addrs is a no-op returning 0.
+// addrs. Streams already terminated or whose matched endpoints are already
+// closed are skipped, so repeated calls return 0. Single-side graceful closes
+// leave [Net.ActiveConnections] counting the stream (CLOSE_WAIT) until both
+// endpoints close. Passing no addrs is a no-op returning 0. Panics if any
+// selector in addrs is nil or invalid.
 func (n *Net) CloseConnections(addrs ...net.Addr) int {
 	return n.cutConnections("CloseConnections", false, addrs...)
 }
 
 // ResetConnections resets accepted live TCP streams touching any selector in
-// addrs. Passing no addrs is a no-op returning 0.
+// addrs, skipping streams that have already been terminated. Passing no addrs
+// is a no-op returning 0. Panics if any selector in addrs is nil or invalid.
 func (n *Net) ResetConnections(addrs ...net.Addr) int {
 	return n.cutConnections("ResetConnections", true, addrs...)
 }
@@ -552,11 +565,19 @@ func (n *Net) cutConnections(method string, reset bool, addrs ...net.Addr) int {
 	}
 	var targets []target
 	for _, st := range n.sortedStreamsLocked() {
-		if !st.accepted {
+		if !st.accepted || st.isTerminatedLocked() {
 			continue
 		}
 		closeSrv := matchesAnySelector(sels, st.srvAP)
 		closeCli := matchesAnySelector(sels, st.cliAP)
+		if !reset {
+			if closeSrv && st.srvConn.end.Snapshot().State != core.LifeOpen {
+				closeSrv = false
+			}
+			if closeCli && st.cliConn.end.Snapshot().State != core.LifeOpen {
+				closeCli = false
+			}
+		}
 		if closeSrv || closeCli {
 			targets = append(targets, target{srv: st.srvConn, cli: st.cliConn, closeSrv: closeSrv, closeCli: closeCli})
 		}

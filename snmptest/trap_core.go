@@ -310,7 +310,7 @@ func evalTrapV3NonReportable(parsed parsedV3Raw, snap trapSnapshot, remoteAP net
 
 	trap := trapFromPacket(remoteAP, pkt, raw)
 	trap.ParseErr = checkNotification(pkt)
-	if h.Flags&v3FlagAuth != 0 && !snap.inTimeWindow(h) {
+	if trap.ParseErr == nil && h.Flags&v3FlagAuth != 0 && !snap.inTimeWindow(h) {
 		trap.ParseErr = ErrNotInTimeWindow
 	}
 	ex := &TrapExchange{action: actionDrop}
@@ -381,11 +381,19 @@ func evalTrapV3Reportable(stats *usmStats, parsed parsedV3Raw, snap trapSnapshot
 	}
 
 	pkt := res.packet
+	trap := trapFromPacket(remoteAP, pkt, raw)
 	if pkt.PDUType != PDUInformRequest {
-		return trapEvalResult{}
+		trap.ParseErr = checkNotification(pkt)
+		if trap.ParseErr == nil {
+			trap.ParseErr = fmt.Errorf("snmptest: %v is not a trap or inform in %v", pkt.PDUType, pkt.Version)
+		}
+		return trapEvalResult{
+			record: true,
+			trap:   trap,
+			ex:     &TrapExchange{action: actionDrop},
+		}
 	}
 
-	trap := trapFromPacket(remoteAP, pkt, raw)
 	ex := &TrapExchange{action: actionDrop}
 	var respUser *V3User
 	if pkt.PDUType == PDUInformRequest {

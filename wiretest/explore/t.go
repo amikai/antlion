@@ -106,7 +106,9 @@ func (x *T) Heartbeat() {
 }
 
 // OnStall registers a per-iteration recovery callback invoked outside the
-// synctest bubble if the wall-clock watchdog detects a stall.
+// synctest bubble if the wall-clock watchdog detects a stall. Panics in
+// individual callbacks are recovered and recorded in the failure logs so
+// subsequent callbacks still run.
 func (x *T) OnStall(fn func()) {
 	if fn == nil {
 		return
@@ -656,7 +658,8 @@ func (x *T) ArtifactDir() string {
 }
 
 // Setenv sets an environment variable for the remainder of the current
-// iteration and restores its previous value when the iteration finishes.
+// iteration and restores its previous value after all [T.Cleanup] callbacks
+// finish.
 func (x *T) Setenv(key, value string) {
 	unlocked := false
 	x.hostGuard.mu.Lock()
@@ -690,7 +693,8 @@ func (x *T) Setenv(key, value string) {
 }
 
 // Chdir changes the working directory for the remainder of the current
-// iteration and restores the original directory when the iteration finishes.
+// iteration and restores the original directory after all [T.Cleanup] callbacks
+// finish.
 func (x *T) Chdir(dir string) {
 	unlocked := false
 	x.hostGuard.mu.Lock()

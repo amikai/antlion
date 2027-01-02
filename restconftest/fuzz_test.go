@@ -120,12 +120,14 @@ func FuzzNegotiateAcceptAndAuth(f *testing.F) {
 			wantAuth = true
 		}
 		if !wantAuth && authHdr != "" {
-			if scheme, param, ok := strings.Cut(strings.TrimSpace(authHdr), " "); ok {
-				param = strings.TrimSpace(param)
+			if scheme, rest, ok := strings.Cut(strings.Trim(authHdr, " "), " "); ok {
+				param := strings.TrimLeft(rest, " ")
 				switch {
 				case strings.EqualFold(scheme, "Basic") && hasBasic:
-					if dec, err := base64.StdEncoding.DecodeString(param); err == nil && string(dec) == "admin:s3cret" {
-						wantAuth = true
+					if param != "" {
+						if dec, err := base64.StdEncoding.DecodeString(param); err == nil && string(dec) == "admin:s3cret" {
+							wantAuth = true
+						}
 					}
 				case strings.EqualFold(scheme, "Bearer") && hasBearer:
 					if param == "tok-alpha" {

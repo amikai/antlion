@@ -182,7 +182,9 @@ const (
 // carries an encrypted ScopedPDU that requires USM decryption.
 var ErrEncryptedPDU = errors.New("snmptest: SNMPv3 PDU is encrypted")
 
-// V1TrapPDU holds the SNMPv1 Trap-PDU header fields (RFC 1157).
+// V1TrapPDU holds the SNMPv1 Trap-PDU header fields (RFC 1157). GenericTrap
+// values outside 0..6 are preserved on the wire for negative testing;
+// [Trap.TrapOID] maps only standard RFC 3584 GenericTrap values 0..6.
 type V1TrapPDU struct {
 	Enterprise   OID
 	AgentAddr    netip.Addr
@@ -273,6 +275,11 @@ func (p Packet) Clone() Packet {
 
 // MarshalBinary encodes an SNMPv1, SNMPv2c, or plaintext SNMPv3 packet into
 // ASN.1 BER. It implements [encoding.BinaryMarshaler].
+//
+// MarshalBinary is a low-level BER codec: it does not enforce higher-layer
+// protocol rules and intentionally permits authNoPriv plaintext ScopedPDUs,
+// unauthenticated privacy flags, and invalid Version/PDUType combinations so
+// tests can construct negative wire vectors.
 func (p Packet) MarshalBinary() ([]byte, error) {
 	switch p.Version {
 	case Version1, Version2c:
@@ -302,6 +309,12 @@ func (p Packet) MarshalBinary() ([]byte, error) {
 }
 
 // ParsePacket decodes an ASN.1 BER SNMPv1, SNMPv2c, or plaintext SNMPv3 packet.
+//
+// ParsePacket is a low-level BER codec: it decodes plaintext ScopedPDUs
+// regardless of authNoPriv flags (returning [ErrEncryptedPDU] only when the
+// privacy flag is set), accepts non-minimal BER integer encodings, and permits
+// invalid Version/PDUType combinations so tests can inspect arbitrary wire
+// vectors.
 func ParsePacket(b []byte) (Packet, error) {
 	r := newBERReader(b)
 	seq, _, err := r.readSequence()

@@ -125,13 +125,15 @@ var (
 )
 
 // V3User configures an SNMPv3 USM user for authentication and privacy.
+// EngineID applies only to [TrapReceiver.SetUser] (to match sender EngineIDs
+// for SNMPv3 traps); [Agent.SetUser] ignores EngineID.
 type V3User struct {
 	Name         string
 	AuthProtocol AuthProtocol
 	AuthPass     string
 	PrivProtocol PrivProtocol
 	PrivPass     string
-	EngineID     []byte
+	EngineID     []byte // used only by [TrapReceiver.SetUser]; ignored by [Agent.SetUser]
 }
 
 // SecurityLevel returns the RFC 3412 security level derived from u's protocols.
@@ -145,7 +147,10 @@ func (u V3User) SecurityLevel() SecurityLevel {
 	return SecAuthPriv
 }
 
-// Validate verifies that u satisfies RFC 3414 USM constraints.
+// Validate checks that u has a non-empty Name, supported AuthProtocol and
+// PrivProtocol values, non-empty passphrases when enabled, and authentication
+// enabled whenever privacy is enabled. Passphrase and username length bounds
+// from RFC 3414 are intentionally relaxed for test convenience.
 func (u V3User) Validate() error {
 	if u.Name == "" {
 		return fmt.Errorf("%w: empty user name", ErrInvalidUser)

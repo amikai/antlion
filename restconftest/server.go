@@ -38,12 +38,14 @@ import (
 //   - Server owns transport (TCP, TLS, mTLS, and in-memory endpoints),
 //     ephemeral loopback and client certificates ([Server.CertPool],
 //     [Server.ClientTLSConfig], [Server.IssueClientCert], [Server.Client]), the
-//     10 MiB request body cap (413 too-big), optional HTTP Basic
+//     10 MiB request body cap (returning 413 too-big, recording an entry with
+//     empty Body, and skipping [Server.SetOnRequest]), optional HTTP Basic
 //     ([Server.SetUser]), Bearer ([Server.SetToken]), and RFC 8040 section 2.5
 //     TLS client certificate ([Server.SetClientCertUser]) authentication
-//     (skipping /.well-known/host-meta per RFC 8040 section 3.1), fault
-//     injection ([Server.SetOnRequest], [Server.SetDelay]), streaming
-//     [http.Flusher] support, panic recovery, and request recording
+//     (skipping GET and HEAD on /.well-known/host-meta per RFC 8040 section
+//     3.1), fault injection ([Server.SetOnRequest], [Server.SetDelay]),
+//     streaming [http.Flusher] support, panic recovery (aborting the client
+//     connection with EOF and reporting the panic), and request recording
 //     ([Server.Requests], [Server.ResetRequests], [Server.WaitForRequest]).
 //   - The caller-supplied [http.Handler] owns discovery, datastore routing,
 //     YANG schema validation, list keys, query parameters, payload encoding,
@@ -451,7 +453,9 @@ func (s *Server) DeleteClientCertUser(commonName string) {
 	s.mu.Unlock()
 }
 
-// SetDelay configures a fixed close-aware response delay.
+// SetDelay configures a fixed close-aware response delay. It pre-populates
+// [Exchange.Delay] before the [Server.SetOnRequest] hook runs; negative
+// durations clamp to 0.
 func (s *Server) SetDelay(d time.Duration) {
 	s.mu.Lock()
 	s.delay = max(d, 0)
@@ -459,9 +463,11 @@ func (s *Server) SetDelay(d time.Duration) {
 }
 
 // SetOnRequest sets a per-request hook invoked before writing the HTTP
-// response (or on the first [http.Flusher.Flush] of a streaming handler). The
-// hook may safely call other [Server] methods except [Server.Close]. Concurrent
-// requests are not serialized across the hook.
+// response (or on the first [http.Flusher.Flush] of a streaming handler).
+// Requests exceeding the 10 MiB body limit return 413 without invoking the hook.
+// A panic in the hook or handler aborts the client connection (EOF) and is
+// reported via t.Errorf. The hook may safely call other [Server] methods except
+// [Server.Close]. Concurrent requests are not serialized across the hook.
 func (s *Server) SetOnRequest(fn func(*Exchange)) {
 	s.mu.Lock()
 	s.onRequest = fn
@@ -483,7 +489,9 @@ func (s *Server) Requests() []RecordedRequest {
 }
 
 // ResetRequests clears recorded requests while keeping [RecordedRequest.Seq]
-// monotonic. Active [Server.WaitForRequest] callers are woken.
+// monotonic. Active [Server.WaitForRequest] callers are woken, reset their
+// cursor, and continue waiting for subsequent matching requests (ResetRequests
+// does not cause WaitForRequest to return an error).
 func (s *Server) ResetRequests() {
 	s.mu.Lock()
 	s.requests = nil
@@ -574,14 +582,15 @@ func (s *Server) authRequiredLocked() bool {
 	return len(s.users) > 0 || len(s.tokens) > 0 || len(s.certUsers) > 0
 }
 
-func (s *Server) wwwAuthenticateHeaderLocked() string {
-	if len(s.tokens) > 0 && len(s.users) == 0 {
-		return `Bearer realm="restconf"`
-	}
+func (s *Server) wwwAuthenticateHeadersLocked() []string {
+	var hdrs []string
 	if len(s.users) > 0 {
-		return `Basic realm="restconf"`
+		hdrs = append(hdrs, `Basic realm="restconf"`)
 	}
-	return ""
+	if len(s.tokens) > 0 {
+		hdrs = append(hdrs, `Bearer realm="restconf"`)
+	}
+	return hdrs
 }
 
 func (s *Server) checkAuthLocked(headers map[string][]string, tlsState *tls.ConnectionState) bool {
@@ -593,15 +602,19 @@ func (s *Server) checkAuthLocked(headers map[string][]string, tlsState *tls.Conn
 			return true
 		}
 	}
-	authVal := firstHeader(headers, "Authorization")
-	if authVal == "" {
+	authVals := headerValuesCaseInsensitive(headers, "Authorization")
+	if len(authVals) != 1 {
 		return false
 	}
-	scheme, param, ok := strings.Cut(strings.TrimSpace(authVal), " ")
+	authVal := strings.Trim(authVals[0], " ")
+	scheme, rest, ok := strings.Cut(authVal, " ")
 	if !ok {
 		return false
 	}
-	param = strings.TrimSpace(param)
+	param := strings.TrimLeft(rest, " ")
+	if param == "" {
+		return false
+	}
 	if strings.EqualFold(scheme, "Basic") {
 		decoded, err := base64.StdEncoding.DecodeString(param)
 		if err != nil {
@@ -654,44 +667,60 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	seq := s.seq
 	h := s.handler
 	authed := s.checkAuthLocked(r.Header, r.TLS)
-	wwwAuth := s.wwwAuthenticateHeaderLocked()
+	wwwAuth := s.wwwAuthenticateHeadersLocked()
 	onReq := s.onRequest
 	srvDelay := s.delay
 	s.mu.Unlock()
 
 	var exTLS *tls.ConnectionState
+	origHeaders := cloneHeaders(r.Header)
+	origBody := bytes.Clone(body)
+	exHeaders := origHeaders
+	exBody := origBody
 	if onReq != nil {
 		exTLS = tlstest.CloneConnectionState(r.TLS)
+		exHeaders = cloneHeaders(r.Header)
+		exBody = bytes.Clone(body)
 	}
 	ex := &Exchange{
-		Seq:           seq,
-		RemoteAddr:    r.RemoteAddr,
-		TLS:           exTLS,
-		Method:        r.Method,
-		Path:          r.URL.Path,
-		RawQuery:      r.URL.RawQuery,
-		Headers:       cloneHeaders(r.Header),
-		Body:          bytes.Clone(body),
-		Authenticated: authed,
-		origTLS:       tlstest.CloneConnectionState(r.TLS),
-		format:        errFmt,
+		Seq:            seq,
+		RemoteAddr:     r.RemoteAddr,
+		TLS:            exTLS,
+		Method:         r.Method,
+		Path:           r.URL.Path,
+		RawQuery:       r.URL.RawQuery,
+		Headers:        exHeaders,
+		Body:           exBody,
+		Authenticated:  authed,
+		Delay:          max(srvDelay, 0),
+		origSeq:        seq,
+		origRemoteAddr: r.RemoteAddr,
+		origTLS:        tlstest.CloneConnectionState(r.TLS),
+		origMethod:     r.Method,
+		origPath:       r.URL.Path,
+		origRawQuery:   r.URL.RawQuery,
+		origHeaders:    origHeaders,
+		origBody:       origBody,
+		origAuthed:     authed,
+		format:         errFmt,
 	}
 
-	// RFC 8040 §3.1 host-meta discovery is accessible without credentials.
-	if r.URL.Path != "/.well-known/host-meta" && !authed {
+	// RFC 8040 §3.1 host-meta discovery is accessible without credentials for GET/HEAD.
+	isHostMeta := r.URL.Path == "/.well-known/host-meta" && (r.Method == http.MethodGet || r.Method == http.MethodHead)
+	if !isHostMeta && !authed {
 		ex.ResponseHeaders = map[string][]string{"Cache-Control": {"no-cache"}}
 		setErrorResp(ex, http.StatusUnauthorized, errFmt, protocolError("access-denied", "authentication required"))
-		if wwwAuth != "" {
-			ex.ResponseHeaders["WWW-Authenticate"] = []string{wwwAuth}
+		if len(wwwAuth) > 0 {
+			ex.ResponseHeaders["WWW-Authenticate"] = wwwAuth
 		}
-		s.finishExchange(w, r, now, ex, onReq, srvDelay)
+		s.finishExchange(w, r, now, ex, onReq)
 		return
 	}
 
 	if h == nil {
 		ex.ResponseHeaders = map[string][]string{"Cache-Control": {"no-cache"}}
 		setErrorResp(ex, http.StatusNotImplemented, errFmt, protocolError("operation-not-supported", "no RESTCONF handler configured"))
-		s.finishExchange(w, r, now, ex, onReq, srvDelay)
+		s.finishExchange(w, r, now, ex, onReq)
 		return
 	}
 
@@ -706,7 +735,6 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		ex:     ex,
 		now:    now,
 		onReq:  onReq,
-		delay:  srvDelay,
 		hdr:    make(http.Header),
 	}
 	reqCopy := r.Clone(handlerCtx)
@@ -722,10 +750,10 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	capW.populateExchange()
-	s.finishExchange(w, r, now, ex, onReq, srvDelay)
+	s.finishExchange(w, r, now, ex, onReq)
 }
 
-func (s *Server) finishExchange(w http.ResponseWriter, r *http.Request, now time.Time, ex *Exchange, onReq func(*Exchange), srvDelay time.Duration) {
+func (s *Server) finishExchange(w http.ResponseWriter, r *http.Request, now time.Time, ex *Exchange, onReq func(*Exchange)) {
 	if onReq != nil && !s.invokeOnRequest(onReq, ex) {
 		abortHTTPConn(w)
 		return
@@ -735,7 +763,7 @@ func (s *Server) finishExchange(w http.ResponseWriter, r *http.Request, now time
 		abortHTTPConn(w)
 		return
 	}
-	if !nettest.SleepContext(r.Context(), nettest.ResponseDelay(srvDelay, ex.Delay)) {
+	if !nettest.SleepContext(r.Context(), max(ex.Delay, 0)) {
 		abortHTTPConn(w)
 		return
 	}
@@ -772,19 +800,20 @@ func writeTooLarge(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) recordExchange(now time.Time, ex *Exchange) {
+	ex.Seq = ex.origSeq
 	s.mu.Lock()
 	if !s.closed {
 		s.requests = append(s.requests, RecordedRequest{
 			Seq:           ex.Seq,
 			ReceivedAt:    now.UTC(),
-			RemoteAddr:    ex.RemoteAddr,
+			RemoteAddr:    ex.origRemoteAddr,
 			TLS:           ex.origTLS,
-			Method:        ex.Method,
-			Path:          ex.Path,
-			RawQuery:      ex.RawQuery,
-			Headers:       cloneHeaders(ex.Headers),
-			Body:          bytes.Clone(ex.Body),
-			Authenticated: ex.Authenticated,
+			Method:        ex.origMethod,
+			Path:          ex.origPath,
+			RawQuery:      ex.origRawQuery,
+			Headers:       ex.origHeaders,
+			Body:          ex.origBody,
+			Authenticated: ex.origAuthed,
 			StatusCode:    ex.StatusCode,
 		})
 		s.broadcastLocked()

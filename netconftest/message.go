@@ -79,7 +79,7 @@ type RPCError struct {
 	AppTag   string        // error-app-tag, omitted when empty
 	Path     string        // error-path, omitted when empty
 	Message  string        // error-message, omitted when empty
-	Info     string        // raw XML placed inside error-info, omitted when empty
+	Info     string        // raw well-formed XML placed inside error-info, omitted when empty; malformed XML panics in [Request.ReplyError]
 }
 
 // Error implements the error interface.

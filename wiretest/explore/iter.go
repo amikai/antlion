@@ -232,6 +232,18 @@ func (s *iterState) recordStall(runIdx int, msg, formattedStacks string, cbDone 
 	return fail, slices.Clone(s.onStall), true
 }
 
+func (s *iterState) recordStallCallbackPanic(msg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.logs = append(s.logs, msg)
+	for i := range s.failures {
+		if s.failures[i].Kind == FailureStall {
+			s.failures[i].Logs = append(slices.Clone(s.failures[i].Logs), msg)
+			break
+		}
+	}
+}
+
 func (s *iterState) stallCallbackDone() (<-chan struct{}, Failure) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -242,6 +254,7 @@ func (s *iterState) stallCallbackDone() (<-chan struct{}, Failure) {
 	for _, f := range s.failures {
 		if f.Kind == FailureStall {
 			stallFail = f
+			stallFail.Logs = slices.Clone(f.Logs)
 			break
 		}
 	}
@@ -431,6 +444,7 @@ func executeIteration(
 		bodyDone := make(chan struct{})
 		go func() {
 			defer close(bodyDone)
+			finished := false
 			defer func() {
 				if r := recover(); r != nil {
 					if cp, ok := r.(chooserContractPanic); ok {
@@ -446,11 +460,24 @@ func executeIteration(
 						frame.Line,
 						string(debug.Stack()),
 					)
+					return
+				}
+				if !finished && !iter.failed.Load() && !iter.skipped.Load() {
+					iter.recordFailure(
+						FailureAssertion,
+						"scenario exited via runtime.Goexit without calling Fail or Skip on *explore.T (did you call FailNow/Fatal/SkipNow on the outer *testing.T?)",
+						"",
+						0,
+						"",
+					)
 				}
 			}()
-			defer iter.runCleanups()
-			defer cancel()
-			runScenario(fn, x)
+			func() {
+				defer iter.runCleanups()
+				defer cancel()
+				runScenario(fn, x)
+			}()
+			finished = true
 		}()
 		<-bodyDone
 		x.bumpProgress()
@@ -535,6 +562,9 @@ func executeIteration(
 			}
 			graceTimer.Stop()
 			if !doneClosed {
+				if _, latest := iter.stallCallbackDone(); latest.Kind == FailureStall {
+					stallFail = latest
+				}
 				iter.finishHostState(hostGuard)
 				return iterResult{
 					plan:             stallFail.Plan,
@@ -583,9 +613,14 @@ func collectIterResult(iter *iterState) iterResult {
 		}
 	}
 
+	failures := slices.Clone(iter.failures)
+	for i := range failures {
+		failures[i].Logs = slices.Clone(failures[i].Logs)
+	}
+
 	return iterResult{
 		plan:            iter.effectivePlanLocked(),
-		failures:        slices.Clone(iter.failures),
+		failures:        failures,
 		skipped:         iter.skipped.Load() && !iter.failed.Load(),
 		skipReason:      iter.skipReason,
 		observed:        slices.Clone(iter.observed),
@@ -601,9 +636,14 @@ func collectIterResult(iter *iterState) iterResult {
 }
 
 func (s *iterState) allocOccurrenceLocked(site string) (uint64, string, bool) {
+	at, sched, hasSched := s.allocOccurrenceNoCountLocked(site)
+	s.faultPoints++
+	return at, sched, hasSched
+}
+
+func (s *iterState) allocOccurrenceNoCountLocked(site string) (uint64, string, bool) {
 	at := s.siteCounts[site] + 1
 	s.siteCounts[site] = at
-	s.faultPoints++
 	sched, hasSched := s.targets[stepTarget{site: site, at: at}]
 	return at, sched, hasSched
 }

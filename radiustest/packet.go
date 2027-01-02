@@ -508,7 +508,9 @@ func ParsePacket(b []byte) (Packet, error) {
 // CodeAccountingRequest, CodeDisconnectRequest, or CodeCoARequest), the
 // RFC 5997 §4.1 mandatory Message-Authenticator on CodeStatusServer, and the
 // RFC 3579 §3.2 / RFC 5176 §3.5 Message-Authenticator HMAC-MD5 digest (when
-// AttrMessageAuthenticator is present).
+// AttrMessageAuthenticator is present). For other codes (including non-request
+// codes) without AttrMessageAuthenticator, VerifyRequest validates framing and
+// returns nil.
 func VerifyRequest(raw []byte, secret string) error {
 	if len(raw) < HeaderSize {
 		return ErrPacketTooShort
@@ -602,7 +604,9 @@ func EncryptUserPassword(password string, reqAuth [16]byte, secret string) ([]by
 }
 
 // DecryptUserPassword reverses RFC 2865 §5.2 User-Password obfuscation and
-// trims trailing NUL padding bytes.
+// trims trailing NUL (\x00) padding bytes. Because trailing NUL bytes are
+// indistinguishable from RFC 2865 padding, passwords ending in \x00 cannot
+// round-trip through PAP.
 func DecryptUserPassword(encrypted []byte, reqAuth [16]byte, secret string) (string, error) {
 	if len(encrypted) == 0 || len(encrypted) > maxPasswordLen || len(encrypted)%16 != 0 {
 		return "", ErrInvalidPassword

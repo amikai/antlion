@@ -261,7 +261,7 @@ func (m *dnsStateMachine) ConfigureFaultsAndDelays(rt *rapid.T) {
 	case dnsHookDelayOnly:
 		hd := m.hookDelay
 		m.srv.SetOnQuery(func(ex *dnstest.Exchange) {
-			ex.Delay = hd
+			ex.Delay += hd
 		})
 	case dnsHookDrop:
 		m.srv.SetOnQuery(func(ex *dnstest.Exchange) {
@@ -272,13 +272,13 @@ func (m *dnsStateMachine) ConfigureFaultsAndDelays(rt *rapid.T) {
 		hd := m.hookDelay
 		rc := m.hookRCode
 		m.srv.SetOnQuery(func(ex *dnstest.Exchange) {
-			ex.Delay = hd
+			ex.Delay += hd
 			ex.SetRCode(rc)
 		})
 	case dnsHookSendRaw:
 		hd := m.hookDelay
 		m.srv.SetOnQuery(func(ex *dnstest.Exchange) {
-			ex.Delay = hd
+			ex.Delay += hd
 			raw, _ := (dnstest.Message{
 				Header: dnstest.Header{
 					ID:       ex.Query.Header.ID,

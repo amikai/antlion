@@ -191,7 +191,7 @@ func TestReadLineAllocationBound(t *testing.T) {
 			in:           []byte("NO\rOP\r\n"),
 			bufSize:      4096,
 			wantErr:      errBareNewline,
-			wantConsumed: 7,
+			wantConsumed: 4,
 		},
 		{
 			name:         "overlong_maxReadLine_plus_100",

@@ -33,6 +33,8 @@ type Unit struct {
 func (u Unit) ID() uint8 { return u.id }
 
 // SetCoils writes one or more coil values starting at addr on unit u.ID().
+// Calling SetCoils with no values is a no-op and does not detach unit u.ID()
+// from the server's default table.
 func (u Unit) SetCoils(addr uint16, vals ...bool) {
 	u.srv.mu.Lock()
 	defer u.srv.mu.Unlock()
@@ -47,7 +49,8 @@ func (u Unit) Coils(addr, quantity uint16) []bool {
 }
 
 // SetDiscreteInputs writes one or more discrete input values starting at addr
-// on unit u.ID().
+// on unit u.ID(). Calling SetDiscreteInputs with no values is a no-op and does
+// not detach unit u.ID() from the server's default table.
 func (u Unit) SetDiscreteInputs(addr uint16, vals ...bool) {
 	u.srv.mu.Lock()
 	defer u.srv.mu.Unlock()
@@ -63,7 +66,8 @@ func (u Unit) DiscreteInputs(addr, quantity uint16) []bool {
 }
 
 // SetHoldingRegisters writes one or more 16-bit holding registers starting at
-// addr on unit u.ID().
+// addr on unit u.ID(). Calling SetHoldingRegisters with no values is a no-op
+// and does not detach unit u.ID() from the server's default table.
 func (u Unit) SetHoldingRegisters(addr uint16, vals ...uint16) {
 	u.srv.mu.Lock()
 	defer u.srv.mu.Unlock()
@@ -79,7 +83,8 @@ func (u Unit) HoldingRegisters(addr, quantity uint16) []uint16 {
 }
 
 // SetInputRegisters writes one or more 16-bit input registers starting at addr
-// on unit u.ID().
+// on unit u.ID(). Calling SetInputRegisters with no values is a no-op and does
+// not detach unit u.ID() from the server's default table.
 func (u Unit) SetInputRegisters(addr uint16, vals ...uint16) {
 	u.srv.mu.Lock()
 	defer u.srv.mu.Unlock()
@@ -159,11 +164,16 @@ type Server struct {
 	// [Server.IssueClientCertWithRole].
 	TLS *tls.Config
 
-	// MaxPDULength caps accepted Modbus PDU sizes in bytes. Zero defaults to
-	// [MaxPDULength] (253). Values above 65534 clamp to 65534.
+	// MaxPDULength caps accepted inbound Modbus request PDU sizes in bytes and
+	// sets the page budget of Read Device Identification (FC 0x2B / MEI 0x0E)
+	// stream responses (clamped to a minimum 9-byte data budget for pagination;
+	// hook-supplied [Exchange.ReplyPDU] and [Exchange.SendRaw] frames are not
+	// capped by MaxPDULength). Zero defaults to [MaxPDULength] (253). Values in
+	// [1, 65534] are valid; [Server.Start] panics if MaxPDULength < 0 or
+	// MaxPDULength > 65534.
 	//
-	// It also sets the page size of Read Device Identification responses, so a
-	// value above 253 can produce responses that a conforming client rejects.
+	// Setting MaxPDULength above 253 can produce Read Device Identification
+	// responses that a conforming client rejects.
 	MaxPDULength int
 
 	t testing.TB
@@ -239,6 +249,11 @@ func NewUnstartedServer(t testing.TB) *Server {
 }
 
 // Start binds a loopback TCP listener if Listener is nil and begins serving.
+//
+// Start panics if the server is already started or closed, if MaxPDULength < 0
+// or MaxPDULength > 65534, if Listener.Addr returns nil, if TLS specifies
+// MaxVersion != 0 and MinVersion > MaxVersion, or if ephemeral TLS certificate
+// generation fails.
 func (s *Server) Start() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -249,6 +264,9 @@ func (s *Server) Start() {
 	if s.closed {
 		panic("modbustest: Server already closed")
 	}
+	if s.MaxPDULength < 0 || s.MaxPDULength > 65534 {
+		panic(fmt.Sprintf("modbustest: Server.MaxPDULength %d out of range [0, 65534]", s.MaxPDULength))
+	}
 	if s.notify == nil {
 		s.notify = make(chan struct{})
 	}
@@ -256,7 +274,7 @@ func (s *Server) Start() {
 		s.conns = make(map[net.Conn]struct{})
 	}
 	if s.MaxPDULength > 0 {
-		s.core.maxPDU = min(s.MaxPDULength, 65534)
+		s.core.maxPDU = s.MaxPDULength
 	}
 	maxPDU := s.core.effectiveMaxPDU()
 
@@ -517,6 +535,12 @@ func (s *Server) Clear() {
 // MEI 0x0E) object map. Pass nil to restore the default Basic identification
 // (`0x00`: `"antlion"`, `0x01`: `"modbustest"`, `0x02`: `"v1.0"`). Panics if
 // any object value exceeds [MaxDeviceIDObjectLen] (244 bytes).
+//
+// Per Modbus V1.1b3 §6.21, [ReadDevIDSpecific] returns the requested object
+// directly without pagination. Stream modes ([ReadDevIDBasic],
+// [ReadDevIDRegular], [ReadDevIDExtended]) paginate against [Server.MaxPDULength]
+// (with a 9-byte data floor) and always emit at least one object per page to
+// prevent infinite pagination loops.
 func (s *Server) SetDeviceIdentification(objects map[uint8]string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -527,8 +551,9 @@ func (s *Server) SetDeviceIdentification(objects map[uint8]string) {
 	s.core.setDeviceIdentification(objects)
 }
 
-// SetDelay configures a fixed close-aware response delay applied to non-dropped
-// replies. Negative durations clamp to 0.
+// SetDelay configures the default close-aware response delay pre-populated into
+// [Exchange.Delay] before calling [Server.SetOnRequest] and applied to
+// non-dropped replies. Negative durations clamp to 0.
 func (s *Server) SetDelay(d time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -564,7 +589,9 @@ func (s *Server) Requests() []RecordedRequest {
 
 // ResetRequests clears recorded requests while keeping [RecordedRequest.Seq]
 // and [Server.RequestCount] monotonically increasing. Active
-// [Server.WaitForRequest] callers are woken to rescan from index 0.
+// [Server.WaitForRequest] callers are woken to clear their seen-request
+// tracking and continue blocking for subsequent matching requests (until a
+// match arrives, ctx is canceled, the server is closed, or the listener fails).
 func (s *Server) ResetRequests() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

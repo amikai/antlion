@@ -44,9 +44,11 @@ type contextDialer interface {
 
 // Dial connects to the server's active transport: RadSec TLS when [Server.TLS]
 // is configured, TCP when [Server.Listener] is configured without TLS, or UDP
-// otherwise. When [Server.Listener] or [Server.PacketConn] implements DialContext
-// (such as a wiretest virtual endpoint), Dial routes through that virtual
-// endpoint automatically.
+// otherwise. When both [Server.PacketConn] and [Server.Listener] are
+// configured, Dial connects to [Server.Listener] while [Server.Addr] holds
+// [Server.PacketConn]'s address. When [Server.Listener] or [Server.PacketConn]
+// implements DialContext (such as a wiretest virtual endpoint), Dial routes
+// through that virtual endpoint automatically.
 func (s *Server) Dial(ctx context.Context) (net.Conn, error) {
 	s.mu.Lock()
 	if s.closed {
@@ -365,7 +367,7 @@ func (s *Server) handleStreamPacket(ctx context.Context, in streamPacketInput) {
 	}
 	wire, encErr := encodeRadiusExchange(in.parsed.req.Authenticator, ex)
 	s.recordRequest(finishRecordedRadiusRequest(orig, ex, encErr))
-	if !nettest.SleepContext(ctx, nettest.ResponseDelay(in.snap.delay, ex.Delay)) {
+	if !nettest.SleepContext(ctx, max(ex.Delay, 0)) {
 		return
 	}
 	if encErr != nil {

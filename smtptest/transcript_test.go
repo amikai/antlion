@@ -327,7 +327,7 @@ func TestTranscriptLoggedOnFailure(t *testing.T) {
 			},
 			want: []string{
 				"S: 354 ",
-				"C: [message data: 1 lines, 16 bytes, then a bare CR or LF]",
+				"C: [message data: 1 lines, 12 bytes, then a bare CR or LF]",
 				"S: 554 5.6.0 Bare CR or LF in message",
 			},
 			forbidden: []string{"first", "sec"},

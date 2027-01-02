@@ -24,7 +24,7 @@ func (n *Net) listenOnHost(explicit hostID, network, address string) (*StreamLis
 	if err != nil {
 		return nil, &net.OpError{Op: "listen", Net: network, Err: err}
 	}
-	ap, v6Only, err := parseBindAddr(address, fam)
+	spec, err := parseBindSpec(address, fam)
 	if err != nil {
 		return nil, &net.OpError{Op: "listen", Net: network, Err: err}
 	}
@@ -34,7 +34,7 @@ func (n *Net) listenOnHost(explicit hostID, network, address string) (*StreamLis
 	if n.closed {
 		return nil, &net.OpError{Op: "listen", Net: network, Err: net.ErrClosed}
 	}
-	hid, err := n.resolveHostForAddrPortLocked(explicit, ap)
+	hid, ap, v6Only, err := n.resolveBindHostAndAddrLocked(explicit, fam, spec)
 	if err != nil {
 		return nil, &net.OpError{Op: "listen", Net: network, Err: err}
 	}
@@ -284,7 +284,8 @@ func (l *StreamListener) setConfigLocked(cfg StreamConfig) {
 	l.mu.Unlock()
 }
 
-// SetConfig updates the listener's [StreamConfig] (including Backlog).
+// SetConfig updates the listener's [StreamConfig] (including Backlog). Panics
+// if cfg is invalid.
 func (l *StreamListener) SetConfig(cfg StreamConfig) {
 	validateStreamConfig(cfg)
 	l.net.mu.Lock()
@@ -325,7 +326,7 @@ func (l *StreamListener) Stats() StreamStats {
 	return st
 }
 
-// DialContext dials this listener on its owning [Net].
+// DialContext dials this listener on its owning [Net]. Panics if ctx is nil.
 func (l *StreamListener) DialContext(ctx context.Context, network, _ string) (net.Conn, error) {
 	if ctx == nil {
 		panic("wiretest: nil Context")

@@ -184,8 +184,9 @@ func (h Header) Bytes() []byte {
 	return out
 }
 
-// ParseHeader parses a 12-byte TACACS+ header from b, validating major version
-// and packet type.
+// ParseHeader parses a 12-byte TACACS+ header from b, validating [MajorVersion]
+// and packet type (minor version is not validated). Trailing bytes after the
+// 12-byte header are ignored.
 func ParseHeader(b []byte) (Header, error) {
 	hdr, err := parseHeaderRaw(b)
 	if err != nil {
@@ -266,7 +267,8 @@ func MarshalPacket(hdr Header, secret string, body []byte) ([]byte, error) {
 }
 
 // ParsePacket parses a complete TACACS+ wire frame (header + body) and
-// deobfuscates the body using secret.
+// deobfuscates the body using secret. Trailing bytes beyond
+// HeaderLength + hdr.Length are ignored.
 func ParsePacket(wire []byte, secret string, maxBody uint32) (Header, []byte, error) {
 	if maxBody == 0 {
 		maxBody = MaxBodyLength
@@ -625,6 +627,8 @@ func ParseAuthorResponse(b []byte) (AuthorResponse, error) {
 }
 
 // AcctRequest is an RFC 8907 §7.1 Accounting REQUEST packet body.
+// [Server] records Flags as received without validating RFC 8907 flag
+// combination rules.
 type AcctRequest struct {
 	Flags         AcctFlags
 	AuthenMethod  uint8

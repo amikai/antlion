@@ -64,7 +64,8 @@ func (tb *TraceBuffer) Reset() {
 }
 
 // ConnInfo returns the [ConnInfo] recorded for c if c is (or unwraps via
-// NetConn() net.Conn to) an active [*StreamConn] belonging to n.
+// NetConn() net.Conn to) a registered [*StreamConn] (until both endpoints
+// close) belonging to n.
 func (n *Net) ConnInfo(c net.Conn) (ConnInfo, bool) {
 	sc := unwrapStreamConn(c)
 	if sc == nil {

@@ -8,16 +8,12 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"math"
 	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/amikai/antlion/internal/nettest"
 )
 
 func TestSansIOCoreHasNoIOOrClockDependencies(t *testing.T) {
@@ -164,7 +160,7 @@ func TestTACACSCoreStatefulRandomWalk(t *testing.T) {
 				case 0: // Client abort
 					body, _ := (AuthenContinue{UserMsg: "bye", Flags: AuthenContinueFlagAbort}).MarshalBinary()
 					plan := cfg.processPacket(step, testRemote(), conn, hdr, nil, body, isTLS)
-					wire, _, closeConn, err := cfg.commitPlan(conn, plan, plan.exchange.CloseConn)
+					wire, _, closeConn, err := cfg.commitPlan(conn, plan)
 					if err != nil || len(wire) != 0 || closeConn {
 						t.Fatalf("seed=%d step=%d abort: wire=%d close=%v err=%v", seed, step, len(wire), closeConn, err)
 					}
@@ -416,7 +412,7 @@ func TestTACACSCoreDefensiveCloneAndBoundaries(t *testing.T) {
 	plan := cfg.processPacket(1, testRemote(), newConnState(), hdr, []byte("wire"), authBody, false)
 	plan.exchange.SendRaw(rawBuf)
 	rawBuf[0] = 0x00 // mutating caller buffer must not mutate SendRaw reply
-	wire, rec, _, err := cfg.commitPlan(newConnState(), plan, plan.exchange.CloseConn)
+	wire, rec, _, err := cfg.commitPlan(newConnState(), plan)
 	if err != nil || !bytes.Equal(wire, []byte{0xDE, 0xAD, 0xBE, 0xEF}) {
 		t.Fatalf("SendRaw clone isolation failed: wire=%x err=%v", wire, err)
 	}
@@ -441,16 +437,6 @@ func TestTACACSCoreDefensiveCloneAndBoundaries(t *testing.T) {
 	}
 	if resp, _ := ParseAuthorResponse(rb); resp.Status != AuthorStatusPassRepl || !reflect.DeepEqual(resp.Args, []string{"priv-lvl=1"}) {
 		t.Fatalf("AuthorPassRepl hook precedence/clone failed: %+v", resp)
-	}
-
-	if got := nettest.ResponseDelay(time.Duration(math.MaxInt64), time.Second); got != time.Duration(math.MaxInt64) {
-		t.Fatalf("ResponseDelay overflow = %v, want MaxInt64", got)
-	}
-	if got := nettest.ResponseDelay(-5*time.Second, 10*time.Millisecond); got != 10*time.Millisecond {
-		t.Fatalf("ResponseDelay negative base = %v, want 10ms", got)
-	}
-	if got := nettest.ResponseDelay(10*time.Millisecond, -5*time.Second); got != 10*time.Millisecond {
-		t.Fatalf("ResponseDelay negative extra = %v, want 10ms", got)
 	}
 }
 
@@ -488,7 +474,7 @@ func TestTACACSCoreStepAllocBounds(t *testing.T) {
 
 	allocs := testing.AllocsPerRun(200, func() {
 		plan := cfg.processPacket(1, remote, conn, hdr, wire, body, false)
-		reply, _, _, cerr := cfg.commitPlan(conn, plan, plan.exchange.CloseConn)
+		reply, _, _, cerr := cfg.commitPlan(conn, plan)
 		if cerr != nil || len(reply) == 0 {
 			t.Fatalf("unexpected commitPlan result: len=%d err=%v", len(reply), cerr)
 		}

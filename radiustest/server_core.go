@@ -10,7 +10,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/amikai/antlion/internal/nettest"
 	"github.com/amikai/antlion/internal/tlstest"
 )
 
@@ -241,6 +240,7 @@ func buildRadiusExchange(in radiusInput) (*Exchange, error) {
 		UserName:        parsed.userName,
 		ResponseSecret:  in.secret,
 		SignMessageAuth: parsed.hasMA || parsed.req.Code == CodeStatusServer || (snap.requireMessageAuth && parsed.req.Code == CodeAccessRequest),
+		Delay:           max(snap.delay, 0),
 		proxyStates:     proxyStates,
 		Response: Packet{
 			Identifier: parsed.req.Identifier,
@@ -346,7 +346,7 @@ func (c *serverCore) stepAt(now time.Time, remoteAP netip.AddrPort, network stri
 		return radiusStepResult{seq: seq, exchange: ex}
 	}
 
-	delay := nettest.ResponseDelay(snap.delay, ex.Delay)
+	delay := max(ex.Delay, 0)
 	wire, err := encodeRadiusExchange(parsed.req.Authenticator, ex)
 	c.recordRequest(finishRecordedRadiusRequest(orig, ex, err))
 	return radiusStepResult{

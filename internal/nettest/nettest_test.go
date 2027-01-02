@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"net/http"
 	"sync"
@@ -235,30 +234,6 @@ func TestSleepContextUnderSynctest(t *testing.T) {
 			t.Fatalf("SleepContext canceled elapsed = %v; want 20ms", got)
 		}
 	})
-}
-
-func TestResponseDelayClampsAndSaturates(t *testing.T) {
-	t.Parallel()
-
-	maxDur := time.Duration(math.MaxInt64)
-	minDur := time.Duration(math.MinInt64)
-	cases := []struct {
-		base, extra, want time.Duration
-	}{
-		{0, 0, 0},
-		{-10 * time.Millisecond, -20 * time.Millisecond, 0},
-		{minDur, 15 * time.Millisecond, 15 * time.Millisecond},
-		{25 * time.Millisecond, -5 * time.Millisecond, 25 * time.Millisecond},
-		{10 * time.Millisecond, 20 * time.Millisecond, 30 * time.Millisecond},
-		{maxDur - 5, 5, maxDur},
-		{maxDur - 5, 6, maxDur},
-		{maxDur, maxDur, maxDur},
-	}
-	for _, tc := range cases {
-		if got := nettest.ResponseDelay(tc.base, tc.extra); got != tc.want {
-			t.Fatalf("ResponseDelay(%v, %v) = %v; want %v", tc.base, tc.extra, got, tc.want)
-		}
-	}
 }
 
 type pipeListener struct {

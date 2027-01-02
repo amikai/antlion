@@ -542,8 +542,12 @@ func (e *PipeEnd) Snapshot() PipeSnapshot {
 			abortErr = e.w.writeLocalAbortErr
 		}
 	}
+	aborted := e.r.readLocalAborted || e.w.writeLocalAborted ||
+		e.r.readReset || e.w.writeReset ||
+		e.r.peerResetPending || !e.r.peerResetAt.IsZero()
 	snap := PipeSnapshot{
 		State:    st,
+		Aborted:  aborted,
 		AbortErr: abortErr,
 		ClosedCh: e.localClosedCh,
 		Read: PipeDirSnapshot{

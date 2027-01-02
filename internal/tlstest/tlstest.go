@@ -41,7 +41,8 @@ func verifiesClientCert(auth tls.ClientAuthType) bool {
 }
 
 // SetupServer populates generated server certificate and/or ephemeral client CA
-// material on a cloned server *tls.Config.
+// material on a cloned server *tls.Config. It panics with a pkg-prefixed
+// message if cfg.MaxVersion != 0 and cfg.MinVersion > cfg.MaxVersion.
 //
 // Server certificate generation and client CA generation are independent:
 //   - If cfg has no Certificates, GetCertificate, or GetConfigForClient,
@@ -62,6 +63,9 @@ func SetupServer(pkg string, cfg *tls.Config) (*PKI, error) {
 func SetupServerWithAddrs(pkg string, cfg *tls.Config, addrs ...net.Addr) (*PKI, error) {
 	if cfg == nil {
 		return nil, nil
+	}
+	if cfg.MaxVersion != 0 && cfg.MinVersion > cfg.MaxVersion {
+		panic(fmt.Sprintf("%s: Server.TLS.MinVersion (0x%04x) exceeds MaxVersion (0x%04x)", pkg, cfg.MinVersion, cfg.MaxVersion))
 	}
 	needServerCert := len(cfg.Certificates) == 0 && cfg.GetCertificate == nil && cfg.GetConfigForClient == nil
 	needClientCA := verifiesClientCert(cfg.ClientAuth) && cfg.ClientCAs == nil

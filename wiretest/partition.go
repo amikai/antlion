@@ -11,7 +11,9 @@ import (
 
 // PartitionHalves adds symmetric directed [Net.SetPartition] rules blocking all
 // UDP and TCP traffic between every address in a and every address in b,
-// leaving traffic within each group allowed.
+// leaving traffic within each group allowed. Panics if either group is empty,
+// any selector is nil, invalid, or an unspecified port-0 wildcard, or any two
+// selectors overlap.
 func (n *Net) PartitionHalves(a, b []net.Addr) {
 	if len(a) == 0 || len(b) == 0 {
 		panic("wiretest: PartitionHalves requires non-empty groups")
@@ -26,6 +28,8 @@ func (n *Net) PartitionHalves(a, b []net.Addr) {
 
 // PartitionBridge adds symmetric directed [Net.SetPartition] rules blocking all
 // traffic between a and b while leaving bridge able to reach both groups.
+// Panics if either group is empty, any selector is nil, invalid, or an
+// unspecified port-0 wildcard, or any two selectors (including bridge) overlap.
 func (n *Net) PartitionBridge(bridge net.Addr, a, b []net.Addr) {
 	bridgeSel := mustAddrSelector("PartitionBridge", bridge)
 	if len(a) == 0 || len(b) == 0 {
@@ -45,7 +49,9 @@ func (n *Net) PartitionBridge(bridge net.Addr, a, b []net.Addr) {
 }
 
 // PartitionMajoritiesRing adds symmetric directed [Net.SetPartition] rules
-// forming a ring topology where every node reaches at least a majority.
+// forming a ring topology where every node reaches at least a majority. Panics
+// if fewer than 3 nodes are provided, any selector is nil, invalid, or an
+// unspecified port-0 wildcard, or any two selectors overlap.
 func (n *Net) PartitionMajoritiesRing(nodes ...net.Addr) {
 	if len(nodes) < 3 {
 		panic(fmt.Sprintf("wiretest: PartitionMajoritiesRing requires at least 3 nodes, got %d", len(nodes)))

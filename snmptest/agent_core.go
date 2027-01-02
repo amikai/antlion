@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"net/netip"
 	"time"
-
-	"github.com/amikai/antlion/internal/nettest"
 )
 
 type agentCore struct {
@@ -89,7 +87,7 @@ func (c *agentCore) nextSeq() int {
 // nil if there is none. Without a hook it also commits a SET, so the change is
 // visible as soon as the request is, and before the next datagram is evaluated.
 // A hook can still veto the SET, so with one the caller commits afterwards.
-func (c *agentCore) accept(ev agentEvalResult, hooked bool, now time.Time, remoteAP netip.AddrPort, raw []byte) *Exchange {
+func (c *agentCore) accept(ev agentEvalResult, hooked bool, delay time.Duration, now time.Time, remoteAP netip.AddrPort, raw []byte) *Exchange {
 	var seq int
 	if ev.record {
 		seq = c.recordRequest(ev.recordedRequest(now, remoteAP, raw))
@@ -97,7 +95,7 @@ func (c *agentCore) accept(ev agentEvalResult, hooked bool, now time.Time, remot
 	if !ev.hasExchange {
 		return nil
 	}
-	ex := buildAgentExchange(seq, remoteAP, raw, ev)
+	ex := buildAgentExchange(seq, remoteAP, raw, ev, delay)
 	if !hooked && shouldCommitAgentSet(ev, ex) {
 		c.commitSet(ev.req, ex)
 	}
@@ -342,7 +340,8 @@ func evalAgentV3(stats *usmStats, parsed parsedV3Raw, snap agentSnapshot, raw []
 			if err != nil {
 				return agentEvalResult{discardErr: err}
 			}
-			maxBytes = min(int(req.V3.MaxSize)-overhead, defaultBulkMaxBytes)
+			clampedMaxSize := max(int(req.V3.MaxSize), v3MinMaxSize)
+			maxBytes = min(clampedMaxSize-overhead, defaultBulkMaxBytes)
 		}
 		resp.VarBinds, resp.ErrorStatus, resp.ErrorIndex, callbackErr = evalGetBulk(snap.entries, req.NonRepeaters, req.MaxRepetitions, maxBytes, req.VarBinds)
 	case PDUSetRequest:
@@ -454,7 +453,7 @@ func limitResponse(req, resp Packet, limit int, size func(Packet) (int, error)) 
 	return resp, err != nil || n <= limit
 }
 
-func buildAgentExchange(seq int, remoteAP netip.AddrPort, raw []byte, ev agentEvalResult) *Exchange {
+func buildAgentExchange(seq int, remoteAP netip.AddrPort, raw []byte, ev agentEvalResult, delay time.Duration) *Exchange {
 	return &Exchange{
 		Seq:           seq,
 		RemoteAddr:    remoteAP,
@@ -463,6 +462,7 @@ func buildAgentExchange(seq int, remoteAP netip.AddrPort, raw []byte, ev agentEv
 		Authenticated: ev.authenticated,
 		IsDiscovery:   ev.isDiscovery,
 		Response:      ev.resp,
+		Delay:         max(delay, 0),
 		action:        ev.action,
 	}
 }
@@ -506,7 +506,7 @@ func (c *agentCore) step(now time.Time, remoteAP netip.AddrPort, raw []byte) age
 		return agentStepResult{discardErr: ev.discardErr}
 	}
 	hooked := snap.onPacket != nil
-	ex := c.accept(ev, hooked, now, remoteAP, raw)
+	ex := c.accept(ev, hooked, snap.delay, now, remoteAP, raw)
 	if ex == nil {
 		return agentStepResult{recorded: ev.record, callbackErr: ev.callbackErr}
 	}
@@ -519,7 +519,7 @@ func (c *agentCore) step(now time.Time, remoteAP netip.AddrPort, raw []byte) age
 	if hooked && shouldCommitAgentSet(ev, ex) {
 		c.commitSet(ev.req, ex)
 	}
-	delay := nettest.ResponseDelay(snap.delay, ex.Delay)
+	delay := max(ex.Delay, 0)
 	wire, err := encodeAgentExchange(snap.usm, ex, ev.respUser)
 	return agentStepResult{
 		callbackErr: ev.callbackErr,
