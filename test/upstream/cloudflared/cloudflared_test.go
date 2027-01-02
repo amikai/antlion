@@ -92,7 +92,7 @@ func stackContains(needle string) bool {
 // pollDatagrams leaks permanently even after readCtx and the connection close.
 func TestDatagramV3PollDatagramsGoroutineLeak(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in cloudflare/cloudflared 2026.12.2 (to be reported): quic/v3 datagramConn.pollDatagrams leaks permanently when Serve exits with full datagrams buffer")
+		t.Skip("upstream bug in cloudflare/cloudflared 2026.12.2 (https://github.com/cloudflare/cloudflared/issues/1870): quic/v3 datagramConn.pollDatagrams leaks permanently when Serve exits with full datagrams buffer")
 	}
 
 	plan := explore.MustPlan(explore.Step{Site: "serve:disconnect", At: 1, Action: "cancel"})

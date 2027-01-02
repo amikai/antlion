@@ -319,7 +319,7 @@ func filterLines(s string, substrs ...string) string {
 // and a relay-only reply skips StartRelays.
 func TestMultiLighthouseBurnsRetriesAndRelayOnlyDelay(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in slackhq/nebula v1.12.0 (to be reported): unchanged lighthouse HostQueryReply burns handshakes.retries and skips relay-only StartRelays")
+		t.Skip("upstream bug in slackhq/nebula v1.12.0 (https://github.com/slackhq/nebula/issues/2177): unchanged lighthouse HostQueryReply burns handshakes.retries and skips relay-only StartRelays")
 	}
 
 	t.Run("multi_lighthouse_burns_retries", func(t *testing.T) {
@@ -476,7 +476,7 @@ func TestMultiLighthouseBurnsRetriesAndRelayOnlyDelay(t *testing.T) {
 // outside.go:219 -> hostmap.go:623 ("unable to find host with relay").
 func TestRelayRetransmitDowngradesEstablished(t *testing.T) {
 	if os.Getenv("ANTLION_UPSTREAM_BUGS") == "" {
-		t.Skip("upstream bug in slackhq/nebula v1.12.0 (to be reported): delayed CreateRelayRequest downgrades Established forwarding relay back to Requested and drops live traffic")
+		t.Skip("upstream bug in slackhq/nebula v1.12.0 (https://github.com/slackhq/nebula/issues/2178): delayed CreateRelayRequest downgrades Established forwarding relay back to Requested and drops live traffic")
 	}
 
 	env := newMeshEnv(t, 202)
