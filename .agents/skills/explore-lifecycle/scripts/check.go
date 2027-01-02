@@ -44,7 +44,7 @@ var coveredScopes = []checkscope.Scope{
 			"swarm.go",
 			"watermark.go",
 		},
-		SHA256: "aaf061446d494e8e2d7034de8b5129cb13b372a3bbd4904315674380dc3ada3d",
+		SHA256: "31e0d1e00e0cfa1c341e1da2c70e7efc93fe1e8345b4293bd1848aae0946273b",
 	},
 }
 
@@ -1132,7 +1132,9 @@ func checkCleanupCapturesPanic(f *ast.File) (bool, string) {
 }
 
 // Fact 15: BareGoexitCheckedViaExpectedCount
-// Verifies T.exitGoroutine() increments expectedGoexits before runtime.Goexit(),
+// Verifies T.exitGoroutine() increments expectedGoexits only when called on the
+// iteration's body goroutine (guarded by bodyGoroutineID) before runtime.Goexit(),
+// executeIteration records bodyGoroutineID on the body goroutine before runScenario,
 // no other function in scope calls runtime.Goexit() directly, and BOTH runBody's
 // inner defer and runOneCleanup's defer check expectedGoexits for bare Goexit.
 func checkBareGoexitCheckedViaExpectedCount(f *ast.File) (bool, string) {
@@ -1140,11 +1142,36 @@ func checkBareGoexitCheckedViaExpectedCount(f *ast.File) (bool, string) {
 	if eg == nil {
 		return false, "T.exitGoroutine not found"
 	}
-	egSrc := syntax(eg)
-	addIdx := strings.Index(egSrc, ".iter.expectedGoexits.Add(1)")
-	goexitIdx := strings.Index(egSrc, "runtime.Goexit()")
-	if addIdx < 0 || goexitIdx < addIdx {
-		return false, "T.exitGoroutine must increment expectedGoexits before calling runtime.Goexit()"
+	r := recvName(eg)
+	guardedAddIdx, goexitIdx := -1, -1
+	unguardedAdd := false
+	for i, st := range eg.Body.List {
+		s := syntax(st)
+		if s == "runtime.Goexit()" {
+			goexitIdx = i
+			continue
+		}
+		if ifs, ok := st.(*ast.IfStmt); ok &&
+			stmtsContainExact(ifs.Body.List, r+".iter.expectedGoexits.Add(1)") {
+			if as, ok := ifs.Init.(*ast.AssignStmt); ok && len(as.Lhs) == 1 && len(as.Rhs) == 1 && syntax(as.Rhs[0]) == "currentGoroutineID()" {
+				gidVar := syntax(as.Lhs[0])
+				terms := flattenBinaryOp(ifs.Cond, token.LAND)
+				loadExpr := r + ".iter.bodyGoroutineID.Load()"
+				nonZeroOK := containsAll(terms, []string{gidVar + " != 0"}) || containsAll(terms, []string{"0 != " + gidVar})
+				eqOK := containsAll(terms, []string{gidVar + " == " + loadExpr}) || containsAll(terms, []string{loadExpr + " == " + gidVar})
+				if nonZeroOK && eqOK {
+					guardedAddIdx = i
+					continue
+				}
+			}
+		}
+		if stmtContainsExact(st, r+".iter.expectedGoexits.Add(1)") {
+			unguardedAdd = true
+		}
+	}
+	if guardedAddIdx < 0 || unguardedAdd || goexitIdx < guardedAddIdx {
+		return false, fmt.Sprintf("T.exitGoroutine must gate expectedGoexits.Add(1) on bodyGoroutineID before runtime.Goexit() (guarded=%d unguarded=%v goexit=%d)",
+			guardedAddIdx, unguardedAdd, goexitIdx)
 	}
 	for _, decl := range f.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
@@ -1166,6 +1193,42 @@ func checkBareGoexitCheckedViaExpectedCount(f *ast.File) (bool, string) {
 	scenarioLit := findRunScenarioClosure(execFn)
 	if scenarioLit == nil {
 		return false, "runScenario closure not found in executeIteration"
+	}
+	var bodyGoLit *ast.FuncLit
+	ast.Inspect(execFn, func(n ast.Node) bool {
+		if bodyGoLit != nil {
+			return false
+		}
+		gs, ok := n.(*ast.GoStmt)
+		if !ok {
+			return true
+		}
+		lit, ok := gs.Call.Fun.(*ast.FuncLit)
+		if !ok || lit.Body == nil {
+			return true
+		}
+		containsScenario := false
+		ast.Inspect(lit.Body, func(inner ast.Node) bool {
+			if inner == scenarioLit {
+				containsScenario = true
+				return false
+			}
+			return true
+		})
+		if containsScenario {
+			bodyGoLit = lit
+			return false
+		}
+		return true
+	})
+	if bodyGoLit == nil {
+		return false, "body goroutine closure containing runScenario not found in executeIteration"
+	}
+	bodySrc := syntax(bodyGoLit.Body)
+	storeGIDIdx := strings.Index(bodySrc, "iter.bodyGoroutineID.Store(currentGoroutineID())")
+	runScenarioIdx := strings.Index(bodySrc, "runScenario(")
+	if storeGIDIdx < 0 || runScenarioIdx < storeGIDIdx {
+		return false, "executeIteration body goroutine must store iter.bodyGoroutineID before runScenario"
 	}
 	foundInnerBareCheck := false
 	ast.Inspect(scenarioLit, func(n ast.Node) bool {
