@@ -3,6 +3,7 @@ package explore_test
 import (
 	"context"
 	"errors"
+	"flag"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -892,6 +893,9 @@ func TestArtifactDirGoexitReleasesHostLockAndRecordsFailure(t *testing.T) {
 	}
 
 	t.Run("default_artifacts_failure_does_not_fail_outer_t", func(st *testing.T) {
+		if fl := flag.Lookup("test.artifacts"); fl != nil && fl.Value.String() == "true" {
+			st.Skip("tests default GOTMPDIR fallback when -artifacts is unset")
+		}
 		missing := filepath.Join(st.TempDir(), "does-not-exist", "gotmpdir")
 		_, err := explore.Check(st, func(x *explore.T) {
 			x.Setenv("GOTMPDIR", missing)
@@ -1555,4 +1559,313 @@ func TestTempDirReadOnlyCleanupReportsFailureWithoutLeaking(t *testing.T) {
 	if _, statErr := os.Stat(dirPath); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("read-only TempDir %q leaked on disk: %v", dirPath, statErr)
 	}
+}
+
+func TestOutputLineBuffering(t *testing.T) {
+	t.Run("partial_writes_combined_across_output_calls", func(t *testing.T) {
+		_, err := explore.Check(nil, func(x *explore.T) {
+			w1 := x.Output()
+			w2 := x.Output()
+			buf := []byte("hello ")
+			if n, wErr := w1.Write(buf); wErr != nil || n != len(buf) {
+				x.Fatalf("Write 1 = (%d, %v)", n, wErr)
+			}
+			// Mutate caller buffer after Write to ensure Output copied it.
+			buf[0] = 'X'
+			if n, wErr := w2.Write([]byte("world\n")); wErr != nil || n != 6 {
+				x.Fatalf("Write 2 = (%d, %v)", n, wErr)
+			}
+			x.Fatal("inspect logs")
+		}, explore.WithMaxFaults(0))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 {
+			t.Fatalf("Check err = %v, want *explore.Error", err)
+		}
+		want := []string{"hello world"}
+		if !slices.Equal(expErr.Failures[0].Logs, want) {
+			t.Fatalf("Logs = %#v, want %#v", expErr.Failures[0].Logs, want)
+		}
+	})
+
+	t.Run("crlf_and_split_crlf_and_blank_lines", func(t *testing.T) {
+		_, err := explore.Check(nil, func(x *explore.T) {
+			w := x.Output()
+			_, _ = w.Write([]byte("line1\r\nline2\r\n"))
+			_, _ = w.Write([]byte("split\r"))
+			_, _ = w.Write([]byte("\n"))
+			_, _ = w.Write([]byte("\n"))
+			_, _ = w.Write([]byte("a\n\nb\r\n\r\n"))
+			x.Fatal("inspect logs")
+		}, explore.WithMaxFaults(0))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 {
+			t.Fatalf("Check err = %v, want *explore.Error", err)
+		}
+		want := []string{"line1", "line2", "split", "", "a", "", "b", ""}
+		if !slices.Equal(expErr.Failures[0].Logs, want) {
+			t.Fatalf("Logs = %#v, want %#v", expErr.Failures[0].Logs, want)
+		}
+	})
+
+	t.Run("flushes_partial_line_on_log_and_failure", func(t *testing.T) {
+		_, err := explore.Check(nil, func(x *explore.T) {
+			w := x.Output()
+			_, _ = w.Write([]byte("partial-before-log"))
+			x.Log("logged-line")
+			_, _ = w.Write([]byte("partial-before-fatal"))
+			x.Fatal("boom")
+		}, explore.WithMaxFaults(0))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 {
+			t.Fatalf("Check err = %v, want *explore.Error", err)
+		}
+		logs := expErr.Failures[0].Logs
+		if len(logs) != 3 ||
+			logs[0] != "partial-before-log" ||
+			!strings.HasSuffix(logs[1], ": logged-line") ||
+			logs[2] != "partial-before-fatal" {
+			t.Fatalf("Logs = %#v, want [partial-before-log, *: logged-line, partial-before-fatal]", logs)
+		}
+	})
+
+	t.Run("flushes_partial_line_on_iteration_end", func(t *testing.T) {
+		plan := explore.MustPlan(explore.Step{Site: "never-hit", At: 1, Action: "fault"})
+		_, err := explore.Check(nil, func(x *explore.T) {
+			_, _ = x.Output().Write([]byte("trailing-without-newline"))
+		}, explore.WithReplay(plan))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 || expErr.Failures[0].Kind != explore.FailureReplay {
+			t.Fatalf("Check err = %v, want FailureReplay", err)
+		}
+		want := []string{"trailing-without-newline"}
+		if !slices.Equal(expErr.Failures[0].Logs, want) {
+			t.Fatalf("Logs = %#v, want %#v", expErr.Failures[0].Logs, want)
+		}
+	})
+
+	t.Run("concurrent_writes_under_race", func(t *testing.T) {
+		_, err := explore.Check(nil, func(x *explore.T) {
+			var wg sync.WaitGroup
+			for i := range 8 {
+				wg.Add(1)
+				go func(id int) {
+					defer wg.Done()
+					w := x.Output()
+					_, _ = w.Write([]byte("worker-" + strconv.Itoa(id) + "\n"))
+				}(i)
+			}
+			wg.Wait()
+			x.Fatal("inspect concurrent logs")
+		}, explore.WithMaxFaults(0))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 {
+			t.Fatalf("Check err = %v, want *explore.Error", err)
+		}
+		if len(expErr.Failures[0].Logs) != 8 {
+			t.Fatalf("len(Logs) = %d (%#v), want 8", len(expErr.Failures[0].Logs), expErr.Failures[0].Logs)
+		}
+	})
+}
+
+func TestChildGoexitDoesNotMaskBareGoexit(t *testing.T) {
+	t.Run("child_skip_now_does_not_mask_scenario_bare_goexit", func(t *testing.T) {
+		rep, err := explore.Check(nil, func(x *explore.T) {
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				x.SkipNow()
+			}()
+			wg.Wait()
+			runtime.Goexit()
+		}, explore.WithMaxFaults(0))
+
+		if rep.SkippedRuns != 0 {
+			t.Fatalf("SkippedRuns = %d, want 0", rep.SkippedRuns)
+		}
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 || expErr.Failures[0].Kind != explore.FailureAssertion {
+			t.Fatalf("err = %v, want FailureAssertion", err)
+		}
+		if !strings.Contains(expErr.Failures[0].Message, "runtime.Goexit") {
+			t.Fatalf("unexpected failure message: %q", expErr.Failures[0].Message)
+		}
+	})
+
+	t.Run("child_skip_now_does_not_mask_cleanup_bare_goexit", func(t *testing.T) {
+		rep, err := explore.Check(nil, func(x *explore.T) {
+			x.Cleanup(func() {
+				var wg sync.WaitGroup
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					x.SkipNow()
+				}()
+				wg.Wait()
+				runtime.Goexit()
+			})
+		}, explore.WithMaxFaults(0))
+
+		if rep.SkippedRuns != 0 {
+			t.Fatalf("SkippedRuns = %d, want 0", rep.SkippedRuns)
+		}
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 || expErr.Failures[0].Kind != explore.FailureAssertion {
+			t.Fatalf("err = %v, want FailureAssertion", err)
+		}
+		if !strings.Contains(expErr.Failures[0].Message, "runtime.Goexit") {
+			t.Fatalf("unexpected failure message: %q", expErr.Failures[0].Message)
+		}
+	})
+
+	t.Run("child_fail_now_does_not_mask_scenario_bare_goexit", func(t *testing.T) {
+		_, err := explore.Check(nil, func(x *explore.T) {
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				x.FailNow()
+			}()
+			wg.Wait()
+			runtime.Goexit()
+		}, explore.WithMaxFaults(0))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) < 2 {
+			t.Fatalf("err = %v, want both child FailNow and bare Goexit failures", err)
+		}
+		foundBare := false
+		for _, f := range expErr.Failures {
+			if f.Kind == explore.FailureAssertion && strings.Contains(f.Message, "runtime.Goexit") {
+				foundBare = true
+				break
+			}
+		}
+		if !foundBare {
+			t.Fatalf("failures = %+v, want a bare runtime.Goexit FailureAssertion", expErr.Failures)
+		}
+	})
+
+	t.Run("child_skip_now_with_normal_scenario_return_still_skips", func(t *testing.T) {
+		rep, err := explore.Check(nil, func(x *explore.T) {
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				x.SkipNow()
+			}()
+			wg.Wait()
+		}, explore.WithMaxFaults(0))
+
+		if err != nil {
+			t.Fatalf("Check err = %v, want nil (skipped)", err)
+		}
+		if rep.SkippedRuns != 1 {
+			t.Fatalf("SkippedRuns = %d, want 1", rep.SkippedRuns)
+		}
+	})
+
+	t.Run("nested_realtime_check_calling_outer_skip_does_not_mask_outer_bare_goexit", func(t *testing.T) {
+		rep, err := explore.Check(nil, func(outerX *explore.T) {
+			_, _ = explore.Check(nil, func(_ *explore.T) {
+				outerX.SkipNow()
+			}, explore.WithRealTime(), explore.WithMaxFaults(0))
+			runtime.Goexit()
+		}, explore.WithRealTime(), explore.WithMaxFaults(0))
+
+		if rep.SkippedRuns != 0 {
+			t.Fatalf("SkippedRuns = %d, want 0", rep.SkippedRuns)
+		}
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 || expErr.Failures[0].Kind != explore.FailureAssertion {
+			t.Fatalf("err = %v, want FailureAssertion", err)
+		}
+		if !strings.Contains(expErr.Failures[0].Message, "runtime.Goexit") {
+			t.Fatalf("unexpected failure message: %q", expErr.Failures[0].Message)
+		}
+	})
+}
+
+type customArtifactTB struct {
+	testing.TB
+	name       string
+	artDir     string
+	artDirFunc func() string
+	calls      int
+}
+
+func (c *customArtifactTB) Name() string {
+	return c.name
+}
+
+func (c *customArtifactTB) ArtifactDir() string {
+	c.calls++
+	if c.artDirFunc != nil {
+		return c.artDirFunc()
+	}
+	return c.artDir
+}
+
+func TestCustomTBArtifactDirWithoutArtifactsFlag(t *testing.T) {
+	t.Run("uses_custom_tb_artifact_dir_directly", func(t *testing.T) {
+		artRoot := t.TempDir()
+		ctb := &customArtifactTB{TB: t, name: "CustomTB", artDir: artRoot}
+		var gotArt string
+		_, err := explore.Check(ctb, func(x *explore.T) {
+			gotArt = x.ArtifactDir()
+			if wErr := os.WriteFile(filepath.Join(gotArt, "marker.txt"), []byte("ok"), 0o644); wErr != nil {
+				x.Fatalf("WriteFile: %v", wErr)
+			}
+		}, explore.WithMaxFaults(0))
+		if err != nil {
+			t.Fatalf("Check err = %v", err)
+		}
+		if ctb.calls != 1 {
+			t.Fatalf("custom ArtifactDir calls = %d, want 1", ctb.calls)
+		}
+		rel, relErr := filepath.Rel(artRoot, gotArt)
+		if relErr != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			t.Fatalf("gotArt = %q, want subdirectory of custom ArtifactDir %q", gotArt, artRoot)
+		}
+		data, rErr := os.ReadFile(filepath.Join(gotArt, "marker.txt"))
+		if rErr != nil || string(data) != "ok" {
+			t.Fatalf("marker.txt = (%q, %v), want (\"ok\", nil)", string(data), rErr)
+		}
+	})
+
+	t.Run("empty_custom_tb_artifact_dir_fails_iteration", func(t *testing.T) {
+		ctb := &customArtifactTB{TB: t, name: "EmptyArtTB", artDir: ""}
+		_, err := explore.Check(ctb, func(x *explore.T) {
+			_ = x.ArtifactDir()
+		}, explore.WithMaxFaults(0))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 || expErr.Failures[0].Kind != explore.FailureAssertion {
+			t.Fatalf("Check err = %v, want FailureAssertion", err)
+		}
+	})
+
+	t.Run("custom_tb_artifact_dir_goexit_fails_without_deadlock", func(t *testing.T) {
+		ctb := &customArtifactTB{
+			TB:   t,
+			name: "GoexitArtTB",
+			artDirFunc: func() string {
+				runtime.Goexit()
+				return ""
+			},
+		}
+		_, err := explore.Check(ctb, func(x *explore.T) {
+			_ = x.ArtifactDir()
+		}, explore.WithMaxFaults(0))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 || expErr.Failures[0].Kind != explore.FailureAssertion {
+			t.Fatalf("Check err = %v, want FailureAssertion", err)
+		}
+	})
 }

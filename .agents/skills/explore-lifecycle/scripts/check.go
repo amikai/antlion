@@ -44,7 +44,7 @@ var coveredScopes = []checkscope.Scope{
 			"swarm.go",
 			"watermark.go",
 		},
-		SHA256: "aaf061446d494e8e2d7034de8b5129cb13b372a3bbd4904315674380dc3ada3d",
+		SHA256: "b763fb1a80e7c84e07467f9b826b3f160690651531509db08f6a2faf79154061",
 	},
 }
 
@@ -1132,7 +1132,9 @@ func checkCleanupCapturesPanic(f *ast.File) (bool, string) {
 }
 
 // Fact 15: BareGoexitCheckedViaExpectedCount
-// Verifies T.exitGoroutine() increments expectedGoexits before runtime.Goexit(),
+// Verifies T.exitGoroutine() increments expectedGoexits only when called on the
+// iteration's body goroutine (guarded by bodyGoroutineID) before runtime.Goexit(),
+// executeIteration records bodyGoroutineID on the body goroutine before runScenario,
 // no other function in scope calls runtime.Goexit() directly, and BOTH runBody's
 // inner defer and runOneCleanup's defer check expectedGoexits for bare Goexit.
 func checkBareGoexitCheckedViaExpectedCount(f *ast.File) (bool, string) {
@@ -1140,11 +1142,29 @@ func checkBareGoexitCheckedViaExpectedCount(f *ast.File) (bool, string) {
 	if eg == nil {
 		return false, "T.exitGoroutine not found"
 	}
-	egSrc := syntax(eg)
-	addIdx := strings.Index(egSrc, ".iter.expectedGoexits.Add(1)")
-	goexitIdx := strings.Index(egSrc, "runtime.Goexit()")
-	if addIdx < 0 || goexitIdx < addIdx {
-		return false, "T.exitGoroutine must increment expectedGoexits before calling runtime.Goexit()"
+	r := recvName(eg)
+	guardedAddIdx, goexitIdx := -1, -1
+	unguardedAdd := false
+	for i, st := range eg.Body.List {
+		s := syntax(st)
+		if s == "runtime.Goexit()" {
+			goexitIdx = i
+			continue
+		}
+		if ifs, ok := st.(*ast.IfStmt); ok &&
+			strings.Contains(syntax(ifs.Init), "currentGoroutineID()") &&
+			strings.Contains(syntax(ifs.Cond), r+".iter.bodyGoroutineID.Load()") &&
+			stmtsContainExact(ifs.Body.List, r+".iter.expectedGoexits.Add(1)") {
+			guardedAddIdx = i
+			continue
+		}
+		if stmtContainsExact(st, r+".iter.expectedGoexits.Add(1)") {
+			unguardedAdd = true
+		}
+	}
+	if guardedAddIdx < 0 || unguardedAdd || goexitIdx < guardedAddIdx {
+		return false, fmt.Sprintf("T.exitGoroutine must gate expectedGoexits.Add(1) on bodyGoroutineID before runtime.Goexit() (guarded=%d unguarded=%v goexit=%d)",
+			guardedAddIdx, unguardedAdd, goexitIdx)
 	}
 	for _, decl := range f.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
@@ -1162,6 +1182,12 @@ func checkBareGoexitCheckedViaExpectedCount(f *ast.File) (bool, string) {
 	execFn := findFunc(f, "executeIteration")
 	if execFn == nil {
 		return false, "executeIteration not found"
+	}
+	execSrc := syntax(execFn)
+	storeGIDIdx := strings.Index(execSrc, "iter.bodyGoroutineID.Store(currentGoroutineID())")
+	runScenarioIdx := strings.Index(execSrc, "runScenario(")
+	if storeGIDIdx < 0 || runScenarioIdx < storeGIDIdx {
+		return false, "executeIteration must store iter.bodyGoroutineID before runScenario"
 	}
 	scenarioLit := findRunScenarioClosure(execFn)
 	if scenarioLit == nil {

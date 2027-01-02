@@ -70,6 +70,7 @@ type iterState struct {
 	helperPCs       map[uintptr]struct{}
 	helperNames     map[string]struct{}
 	logs            []string
+	outputBuf       []byte
 	skipReason      string
 	cleanups        []func()
 	tempDirs        []tempDirEntry
@@ -87,6 +88,7 @@ type iterState struct {
 	wmDirs          *watermarkDirs
 	startTime       time.Time
 	progressSeq     atomic.Uint64
+	bodyGoroutineID atomic.Uint64
 	expectedGoexits atomic.Uint64
 	contractPanic   atomic.Pointer[string]
 	stallCh         chan stallNotification
@@ -229,6 +231,7 @@ func (s *iterState) recordStall(runIdx int, msg, formattedStacks string, cbDone 
 	}
 	s.failed.Store(true)
 	s.stallCbDone = cbDone
+	s.flushOutputBufLocked()
 	fail := Failure{
 		Kind:     FailureStall,
 		RunIndex: runIdx,
@@ -246,6 +249,7 @@ func (s *iterState) recordStall(runIdx int, msg, formattedStacks string, cbDone 
 func (s *iterState) recordStallCallbackPanic(msg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.flushOutputBufLocked()
 	s.logs = append(s.logs, msg)
 	for i := range s.failures {
 		if s.failures[i].Kind == FailureStall {
@@ -289,10 +293,19 @@ func (s *iterState) compactTraceLocked() []PointEvent {
 	return out
 }
 
+func (s *iterState) flushOutputBufLocked() {
+	if len(s.outputBuf) == 0 {
+		return
+	}
+	s.logs = append(s.logs, string(s.outputBuf))
+	s.outputBuf = s.outputBuf[:0]
+}
+
 func (s *iterState) recordFailure(kind FailureKind, msg, file string, line int, stack string) {
 	s.failed.Store(true)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.flushOutputBufLocked()
 	s.failures = append(s.failures, Failure{
 		Kind:     kind,
 		RunIndex: s.runIdx,
@@ -311,6 +324,7 @@ func (s *iterState) ensureFailureRecorded(file string, line int) {
 	s.failed.Store(true)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.flushOutputBufLocked()
 	if len(s.failures) == 0 {
 		s.failures = append(s.failures, Failure{
 			Kind:     FailureAssertion,
@@ -531,6 +545,7 @@ func executeIteration(
 		bodyDone := make(chan struct{})
 		go func() {
 			defer close(bodyDone)
+			iter.bodyGoroutineID.Store(currentGoroutineID())
 			defer func() {
 				if r := recover(); r != nil {
 					recordPanic(r)
@@ -712,6 +727,7 @@ func runScenario(fn func(x *T), x *T) {
 func collectIterResult(iter *iterState) iterResult {
 	iter.mu.Lock()
 	defer iter.mu.Unlock()
+	iter.flushOutputBufLocked()
 
 	var unfired []Step
 	if iter.chooser == nil {

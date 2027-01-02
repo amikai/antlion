@@ -1,6 +1,7 @@
 package explore
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -12,6 +13,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -329,8 +331,28 @@ func (x *T) evalPointChooser(
 }
 
 func (x *T) exitGoroutine() {
-	x.iter.expectedGoexits.Add(1)
+	if gid := currentGoroutineID(); gid != 0 && gid == x.iter.bodyGoroutineID.Load() {
+		x.iter.expectedGoexits.Add(1)
+	}
 	runtime.Goexit()
+}
+
+func currentGoroutineID() uint64 {
+	var buf [64]byte
+	n := runtime.Stack(buf[:], false)
+	rest, ok := strings.CutPrefix(string(buf[:n]), "goroutine ")
+	if !ok {
+		return 0
+	}
+	idStr, _, ok := strings.Cut(rest, " ")
+	if !ok {
+		return 0
+	}
+	id, err := strconv.ParseUint(idStr, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return id
 }
 
 func (x *T) recordReplayInvalidAction(site string, at uint64, got string, valid []string, frame runtime.Frame) {
@@ -436,6 +458,7 @@ func (x *T) appendLog(frame runtime.Frame, msg string) {
 		line = loc + ": " + msg
 	}
 	x.iter.mu.Lock()
+	x.iter.flushOutputBufLocked()
 	x.iter.logs = append(x.iter.logs, line)
 	x.iter.mu.Unlock()
 }
@@ -445,14 +468,32 @@ type iterLogWriter struct {
 }
 
 func (w iterLogWriter) Write(p []byte) (int, error) {
-	text := strings.TrimRight(string(p), "\r\n")
-	if text != "" {
-		w.iter.mu.Lock()
-		for line := range strings.SplitSeq(text, "\n") {
-			w.iter.logs = append(w.iter.logs, line)
-		}
-		w.iter.mu.Unlock()
+	if len(p) == 0 {
+		return 0, nil
 	}
+	w.iter.mu.Lock()
+	defer w.iter.mu.Unlock()
+
+	buf := append(w.iter.outputBuf, p...)
+	start := 0
+	for {
+		rel := bytes.IndexByte(buf[start:], '\n')
+		if rel < 0 {
+			break
+		}
+		end := start + rel
+		line := buf[start:end]
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		w.iter.logs = append(w.iter.logs, string(line))
+		start = end + 1
+	}
+	if start > 0 {
+		rem := copy(buf, buf[start:])
+		buf = buf[:rem]
+	}
+	w.iter.outputBuf = buf
 	return len(p), nil
 }
 
@@ -632,8 +673,18 @@ func tryOuterArtifactDir(outerT testing.TB) (dir string, ok bool) {
 	return dir, ok
 }
 
+func isStdlibTB(tb testing.TB) bool {
+	switch tb.(type) {
+	case *testing.T, *testing.B, *testing.F:
+		return true
+	default:
+		return false
+	}
+}
+
 func (g *hostStateGuard) ensureArtifactDir(iter *iterState, checkRetired bool) (dir string, isTemp bool, retired bool, err error) {
-	isTemp = g.outerT == nil || !testingArtifactsEnabled()
+	isStdlib := isStdlibTB(g.outerT)
+	isTemp = g.outerT == nil || (isStdlib && !testingArtifactsEnabled())
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -652,12 +703,17 @@ func (g *hostStateGuard) ensureArtifactDir(iter *iterState, checkRetired bool) (
 	base := g.artifactBase
 	if base == "" {
 		if !isTemp {
-			if err := checkArtifactsRoot(); err != nil {
-				return "", isTemp, false, err
+			if isStdlib {
+				if err := checkArtifactsRoot(); err != nil {
+					return "", isTemp, false, err
+				}
 			}
 			outerBase, ok := tryOuterArtifactDir(g.outerT)
 			if !ok {
 				return "", isTemp, false, errors.New("outer testing.TB failed to create artifact directory")
+			}
+			if outerBase == "" {
+				return "", isTemp, false, errors.New("outer testing.TB returned empty artifact directory")
 			}
 			checkBase, mkErr := os.MkdirTemp(outerBase, "explore-*")
 			if mkErr != nil {
