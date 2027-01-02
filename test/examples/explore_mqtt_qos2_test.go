@@ -18,10 +18,10 @@ import (
 
 var (
 	pinnedMQTTPublishResetPlan = explore.MustPlan(
-		explore.Step{Site: "dial:mqtt:conn", At: 3, Action: "reset"},
+		explore.DialWriteStep("dial:mqtt", 3, explore.TransferReset()),
 	)
 	pinnedMQTTPubrelResetPlan = explore.MustPlan(
-		explore.Step{Site: "dial:mqtt:conn", At: 6, Action: "reset"},
+		explore.DialWriteStep("dial:mqtt", 6, explore.TransferReset()),
 	)
 )
 

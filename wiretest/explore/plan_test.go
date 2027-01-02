@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/amikai/antlion/wiretest"
 	"github.com/amikai/antlion/wiretest/explore"
 )
 
@@ -109,4 +111,169 @@ func TestPlanRejectsInvalidInputs(t *testing.T) {
 	); err == nil || !strings.Contains(err.Error(), "duplicate") {
 		t.Errorf("NewPlan duplicate target err = %v, want duplicate error", err)
 	}
+}
+
+func TestTypedStepBuildersAndNormalization(t *testing.T) {
+	tests := []struct {
+		name string
+		got  explore.Step
+		want explore.Step
+	}{
+		{
+			name: "packet_ipv4_client_to_server",
+			got:  explore.PacketStep("10.0.0.10", "10.0.1.1:16100", 1, explore.PacketDrop()),
+			want: explore.Step{Site: "udp:10.0.0.10->10.0.1.1:16100", At: 1, Action: "drop"},
+		},
+		{
+			name: "packet_ipv4_server_to_client_corrupt",
+			got:  explore.PacketStep("10.0.1.1:1812", "10.0.0.10", 2, explore.PacketCorrupt(4, 0xff)),
+			want: explore.Step{Site: "udp:10.0.1.1:1812->10.0.0.10", At: 2, Action: "corrupt:4:0xff"},
+		},
+		{
+			name: "packet_ipv6_unbracketed_and_bracketed_idempotent",
+			got:  explore.PacketStep("2001:DB8::0:10", "[2001:db8::53]:5353", 1, explore.PacketDuplicate(2*time.Millisecond)),
+			want: explore.Step{Site: "udp:[2001:db8::10]->[2001:db8::53]:5353", At: 1, Action: "dup:2ms"},
+		},
+		{
+			name: "packet_ipv6_already_bracketed_no_double_brackets",
+			got:  explore.PacketStep("[2001:db8::53]:5353", "[2001:db8::10]", 1, explore.PacketDelay(15*time.Millisecond)),
+			want: explore.Step{Site: "udp:[2001:db8::53]:5353->[2001:db8::10]", At: 1, Action: "delay:15ms"},
+		},
+		{
+			name: "packet_ipv6_zone_and_v4_mapped_normalized",
+			got:  explore.PacketStep("fe80::10%eth0", "[::ffff:10.0.1.1]:5353", 1, explore.PacketTruncate(12)),
+			want: explore.Step{Site: "udp:[fe80::10]->10.0.1.1:5353", At: 1, Action: "truncate:12"},
+		},
+		{
+			name: "accept_ipv4_strips_client_port",
+			got:  explore.AcceptStep("10.0.0.10:54321", "10.0.1.1:830", 1, explore.AcceptCutAfterBytes(wiretest.DirOutbound, 32, true)),
+			want: explore.Step{Site: "tcp:10.0.0.10->10.0.1.1:830", At: 1, Action: "cut-out:32:reset"},
+		},
+		{
+			name: "accept_ipv6_raw_and_bracketed_normalized",
+			got:  explore.AcceptStep("2001:db8::10", "[2001:db8::1]:2222", 1, explore.AcceptStall(wiretest.DirOutbound)),
+			want: explore.Step{Site: "tcp:[2001:db8::10]->[2001:db8::1]:2222", At: 1, Action: "stall-out"},
+		},
+		{
+			name: "accept_ipv6_bracketed_client_idempotent",
+			got:  explore.AcceptStep("[2001:db8::10]", "[2001:db8::1]:2222", 1, explore.AcceptDropInbound(wiretest.DropReset)),
+			want: explore.Step{Site: "tcp:[2001:db8::10]->[2001:db8::1]:2222", At: 1, Action: "drop-in:reset"},
+		},
+		{
+			name: "dial_step",
+			got:  explore.DialStep("dial:ssh", 1, explore.DialTimeout()),
+			want: explore.Step{Site: "dial:ssh", At: 1, Action: "timeout"},
+		},
+		{
+			name: "dial_write_step",
+			got:  explore.DialWriteStep("dial:mqtt", 3, explore.TransferReset()),
+			want: explore.Step{Site: "dial:mqtt:conn", At: 3, Action: "reset"},
+		},
+		{
+			name: "dial_read_step",
+			got:  explore.DialReadStep("dial:restconf", 1, explore.TransferStall()),
+			want: explore.Step{Site: "dial:restconf:conn:read", At: 1, Action: "stall"},
+		},
+		{
+			name: "write_step",
+			got:  explore.WriteStep("pipe:write", 1, explore.TransferPartialReset(2)),
+			want: explore.Step{Site: "pipe:write", At: 1, Action: "partial-reset:2"},
+		},
+		{
+			name: "read_step",
+			got:  explore.ReadStep("pipe:read", 1, explore.TransferDropSilent()),
+			want: explore.Step{Site: "pipe:read:read", At: 1, Action: "drop-silent"},
+		},
+		{
+			name: "op_step_fail_after",
+			got:  explore.OpStep("op:write", 1, explore.OpFailAfter),
+			want: explore.Step{Site: "op:write", At: 1, Action: "fail-after"},
+		},
+		{
+			name: "op_step_fail_before",
+			got:  explore.OpStep("op:write", 2, explore.OpFailBefore),
+			want: explore.Step{Site: "op:write", At: 2, Action: "fail-before"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.got != tc.want {
+				t.Fatalf("got %+v, want %+v", tc.got, tc.want)
+			}
+		})
+	}
+
+	mustPanic(t, "PacketStep empty from", func() { explore.PacketStep("", "10.0.1.1:53", 1, explore.PacketDrop()) })
+	mustPanic(t, "PacketStep empty to", func() { explore.PacketStep("10.0.0.10", "", 1, explore.PacketDrop()) })
+	mustPanic(t, "PacketStep zero fault", func() { explore.PacketStep("10.0.0.10", "10.0.1.1:53", 1, explore.PacketFault{}) })
+	mustPanic(t, "AcceptStep empty client", func() { explore.AcceptStep("", "10.0.1.1:80", 1, explore.AcceptReset()) })
+	mustPanic(t, "AcceptStep empty server", func() { explore.AcceptStep("10.0.0.10", "", 1, explore.AcceptReset()) })
+	mustPanic(t, "AcceptStep zero fault", func() { explore.AcceptStep("10.0.0.10", "10.0.1.1:80", 1, explore.AcceptFault{}) })
+	mustPanic(t, "DialStep empty site", func() { explore.DialStep("", 1, explore.DialRefused()) })
+	mustPanic(t, "DialStep zero fault", func() { explore.DialStep("d", 1, explore.DialFault{}) })
+	mustPanic(t, "DialWriteStep empty site", func() { explore.DialWriteStep("", 1, explore.TransferReset()) })
+	mustPanic(t, "DialWriteStep zero fault", func() { explore.DialWriteStep("d", 1, explore.TransferFault{}) })
+	mustPanic(t, "DialReadStep empty site", func() { explore.DialReadStep("", 1, explore.TransferReset()) })
+	mustPanic(t, "DialReadStep zero fault", func() { explore.DialReadStep("d", 1, explore.TransferFault{}) })
+	mustPanic(t, "WriteStep empty site", func() { explore.WriteStep("", 1, explore.TransferReset()) })
+	mustPanic(t, "WriteStep zero fault", func() { explore.WriteStep("s", 1, explore.TransferFault{}) })
+	mustPanic(t, "ReadStep empty site", func() { explore.ReadStep("", 1, explore.TransferReset()) })
+	mustPanic(t, "ReadStep zero fault", func() { explore.ReadStep("s", 1, explore.TransferFault{}) })
+	mustPanic(t, "OpStep empty site", func() { explore.OpStep("", 1, explore.OpFailBefore) })
+	mustPanic(t, "OpStep OpPass", func() { explore.OpStep("op", 1, explore.OpPass) })
+}
+
+func TestTypedStepBuildersReplayAgainstLiveHooks(t *testing.T) {
+	t.Run("ipv6_packet_step_matches_hook_packets", func(t *testing.T) {
+		plan := explore.MustPlan(
+			explore.PacketStep("2001:db8::10", "[2001:db8::53]:5353", 1, explore.PacketDrop()),
+		)
+		explore.Replay(t, plan, func(x *explore.T) {
+			vnet := wiretest.NewNet(1)
+			x.Cleanup(func() { _ = vnet.Close() })
+			srv := vnet.MustListenPacket("udp", "[2001:db8::53]:5353")
+			x.Cleanup(func() { _ = srv.Close() })
+			x.HookPackets(vnet, explore.WithPacketServers(srv.LocalAddr()))
+
+			cli, err := vnet.NewHost("2001:db8::10").DialContext(x.Context(), "udp", "[2001:db8::53]:5353")
+			if err != nil {
+				x.Fatal(err)
+			}
+			defer cli.Close()
+			if _, err := cli.Write([]byte("PING")); err != nil {
+				x.Fatal(err)
+			}
+		})
+	})
+
+	t.Run("dial_write_and_read_steps_match_wrap_dial_context", func(t *testing.T) {
+		plan := explore.MustPlan(
+			explore.DialWriteStep("dial:svc", 1, explore.TransferReset()),
+		)
+		explore.Replay(t, plan, func(x *explore.T) {
+			vnet := wiretest.NewNet(1)
+			x.Cleanup(func() { _ = vnet.Close() })
+			ln := vnet.MustListen("tcp", "10.0.1.1:9000")
+			x.Cleanup(func() { _ = ln.Close() })
+			go func() {
+				if c, err := ln.Accept(); err == nil {
+					_ = c.Close()
+				}
+			}()
+			dial := x.WrapDialContext(
+				vnet.NewHost("10.0.0.10").DialContext,
+				"dial:svc",
+				explore.WithDialStreamOptions(explore.WithWriteFaults(explore.TransferReset())),
+			)
+			c, err := dial(x.Context(), "tcp", "10.0.1.1:9000")
+			if err != nil {
+				x.Fatal(err)
+			}
+			defer c.Close()
+			if _, err := c.Write([]byte("hi")); err == nil {
+				x.Fatal("expected Write reset from DialWriteStep")
+			}
+		})
+	})
 }

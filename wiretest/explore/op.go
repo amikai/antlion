@@ -34,6 +34,23 @@ func (a OpAction) String() string {
 	return string(a)
 }
 
+// OpStep builds a [Step] targeting the at-th operation evaluated via [T.Op],
+// [T.RunOp], or [T.BeginOp] under site. It panics if site is empty or action
+// is [OpPass].
+func OpStep(site string, at uint64, action OpAction) Step {
+	if site == "" {
+		panic("explore: empty site in OpStep")
+	}
+	if action == OpPass {
+		panic("explore: OpPass is not a fault action in OpStep")
+	}
+	return Step{
+		Site:   site,
+		At:     at,
+		Action: string(action),
+	}
+}
+
 type opConfig struct {
 	actions []string
 }

@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/amikai/antlion/wiretest"
@@ -415,7 +416,67 @@ func stripPortOrRaw(raw string) string {
 		}
 		return host
 	}
+	trimmed := raw
+	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+		trimmed = trimmed[1 : len(trimmed)-1]
+	}
+	if ip, err := netip.ParseAddr(trimmed); err == nil {
+		return formatHostAddr(ip)
+	}
 	return raw
+}
+
+func normalizePacketEndpoint(raw string) string {
+	if ap, err := netip.ParseAddrPort(raw); err == nil {
+		return normalizeAddrPort(ap).String()
+	}
+	trimmed := raw
+	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+		trimmed = trimmed[1 : len(trimmed)-1]
+	}
+	if ip, err := netip.ParseAddr(trimmed); err == nil {
+		return formatHostAddr(ip)
+	}
+	return raw
+}
+
+// PacketStep builds a [Step] targeting the at-th UDP datagram from from to to
+// as classified by [T.HookPackets] (with or without [WithPacketServers]).
+// Endpoint addresses are normalized idempotently to match [T.HookPackets] site
+// keys (including bracketed IPv6 hosts, IPv4-mapped IPv6 unmapping, and zone
+// stripping). It panics if from or to is empty, or if fault is a zero-value
+// [PacketFault].
+func PacketStep(from, to string, at uint64, fault PacketFault) Step {
+	if from == "" || to == "" {
+		panic("explore: empty endpoint in PacketStep")
+	}
+	if fault.apply == nil {
+		panic("explore: zero-value PacketFault in PacketStep")
+	}
+	return Step{
+		Site:   "udp:" + normalizePacketEndpoint(from) + "->" + normalizePacketEndpoint(to),
+		At:     at,
+		Action: fault.name,
+	}
+}
+
+// AcceptStep builds a [Step] targeting the at-th TCP connection accepted from
+// client on server as classified by [T.HookAccept]. Any port on client is
+// stripped and IPv6 addresses are normalized idempotently to match
+// [T.HookAccept] site keys. It panics if client or server is empty, or if fault
+// is a zero-value [AcceptFault].
+func AcceptStep(client, server string, at uint64, fault AcceptFault) Step {
+	if client == "" || server == "" {
+		panic("explore: empty endpoint in AcceptStep")
+	}
+	if fault.apply == nil {
+		panic("explore: zero-value AcceptFault in AcceptStep")
+	}
+	return Step{
+		Site:   "tcp:" + stripPortOrRaw(client) + "->" + normalizePacketEndpoint(server),
+		At:     at,
+		Action: fault.name,
+	}
 }
 
 func normalizeAddrPort(ap netip.AddrPort) netip.AddrPort {

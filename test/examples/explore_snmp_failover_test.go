@@ -15,8 +15,8 @@ import (
 )
 
 var pinnedSNMPFailoverPlan = explore.MustPlan(
-	explore.Step{Site: "udp:10.0.0.10->10.0.1.1:16100", At: 1, Action: "drop"},
-	explore.Step{Site: "udp:10.0.0.10->10.0.1.2:16100", At: 1, Action: "drop"},
+	explore.PacketStep("10.0.0.10", "10.0.1.1:16100", 1, explore.PacketDrop()),
+	explore.PacketStep("10.0.0.10", "10.0.1.2:16100", 1, explore.PacketDrop()),
 )
 
 func newSNMPFailoverScenario(t *testing.T, primaryRetries, backupRetries int) func(x *explore.T) {

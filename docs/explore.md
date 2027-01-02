@@ -88,16 +88,18 @@ explore: TestExploreMQTTQoS2Reconnect/FindsMinimalOneFaultCounterexample failed 
 
 ## Replaying a plan
 
-Set `WIRETEST_EXPLORE_REPLAY` to a JSON array of `explore.Step` objects (`[]` for baseline) to reproduce one plan from the command line, or pin a struct `Plan` as a regression test with `explore.Replay`:
+Set `WIRETEST_EXPLORE_REPLAY` to a JSON array of `explore.Step` objects (`[]` for baseline) to reproduce one plan from the command line, or pin a struct `Plan` as a regression test with `explore.Replay`. For built-in hooks, use the typed step builders (`PacketStep`, `AcceptStep`, `DialStep`, `DialWriteStep`, `DialReadStep`, `WriteStep`, `ReadStep`, `OpStep`) so site prefixes and fault action names are checked at compile time:
 
 ```go
 explore.Replay(t, explore.MustPlan(
-	explore.Step{Site: "udp:10.0.0.10->10.0.1.1:16100", At: 1, Action: "drop"},
-	explore.Step{Site: "udp:10.0.0.10->10.0.1.2:16100", At: 1, Action: "drop"},
+	explore.PacketStep("10.0.0.10", "10.0.1.1:16100", 1, explore.PacketDrop()),
+	explore.PacketStep("10.0.0.10", "10.0.1.2:16100", 1, explore.PacketDrop()),
 ), runScenario(0, 1))
 ```
 
-`Replay` fails with `FailureReplay` if any scheduled step never fires during a passing run. In the SNMP example, setting `primaryRetries=1` recovers from the first drop on primary and never contacts backup, so the second step (`Site: "udp:10.0.0.10->10.0.1.2:16100", At: 1, Action: "drop"`) goes unfired and `Replay` flags the mismatch instead of silently passing. Pinning `(0, 1)` keeps both steps live: primary drops and fails over, backup drops attempt 1 and succeeds on retry.
+Custom `T.Point` sites or custom site classifiers construct `explore.Step{Site: ..., At: ..., Action: ...}` directly.
+
+`Replay` fails with `FailureReplay` if any scheduled step never fires during a passing run. In the SNMP example, setting `primaryRetries=1` recovers from the first drop on primary and never contacts backup, so the second step (`PacketStep("10.0.0.10", "10.0.1.2:16100", 1, PacketDrop())`) goes unfired and `Replay` flags the mismatch instead of silently passing. Pinning `(0, 1)` keeps both steps live: primary drops and fails over, backup drops attempt 1 and succeeds on retry.
 
 ## Preventing false greens with `Sometimes` and `Goal`
 
