@@ -47,10 +47,11 @@ Pick the hook layer that matches the transport you want to fault:
 - **TCP client side**: `x.WrapDialContext(host.DialContext, "dial:mqtt", ...)` faults dials and wraps dialed stream connections with read or write faults (`TransferReset`, `TransferClose`, `TransferDropSilent`, `TransferPartialReset`, `TransferStall`, `TransferFail`). Connections that implement `net.PacketConn` (UDP sockets) pass through unwrapped.
 - **Single stream connection**: `x.WrapConn(conn, "stream", ...)` turns `Read` and `Write` calls into systematic fault points. Unlike `wiretest.WrapConn`, it does not expose manual fault controls (`Fail`, `Stall`, `DropNext`).
 
-Keep two lifecycle rules in mind:
+Keep three lifecycle rules in mind:
 
 - Register `x.Cleanup(func() { _ = vnet.Close() })` **before** starting servers whose helpers register their own `x.Cleanup(server.Close)`. Cleanups run LIFO, so closing the server before `vnet` avoids spurious `use of closed network connection` errors from receive loops.
-- Create fresh client and server state inside each `func(x *explore.T)` iteration. Reusing structs that hold a `chan`, `time.Timer`, `sync.WaitGroup`, or mutable request counters across iterations either leaks state between runs or panics across `testing/synctest` bubble boundaries.
+- Close idle client pools in `x.Cleanup` (for example, `transport.CloseIdleConnections()` on `net/http.Transport`) so background worker goroutines exit cleanly before the `testing/synctest` bubble closes.
+- Create fresh client and server state inside each `func(x *explore.T)` iteration. Reusing structs that hold a `chan`, `time.Timer`, `sync.WaitGroup`, or mutable request counters across iterations either leaks state between runs or panics across `testing/synctest` bubble boundaries. Third-party packages that cache `*time.Timer` or channels in a package-global `sync.Pool` (such as `hashicorp/yamux`) trigger the same cross-bubble panic; pass `explore.WithRealTime()` for those clients.
 
 ## Reading a minimal counterexample
 

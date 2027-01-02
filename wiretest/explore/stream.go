@@ -785,6 +785,9 @@ func WithDialFilter(pred func(DialInfo) bool) DialOption {
 
 // WithDialSite overrides the fault site key for a dial attempt. Returning
 // ok=false or an empty site skips dial fault exploration for that attempt.
+// It affects only the dial site; connections wrapped via [WithDialStreamOptions]
+// still use "<site>:conn" unless customized with [WithTransferSite] or separate
+// [T.WrapDialContext] wrappers.
 func WithDialSite(classify func(DialInfo) (site string, ok bool)) DialOption {
 	if classify == nil {
 		panic("explore: nil WithDialSite classifier")
