@@ -619,7 +619,8 @@ func TestPipeUnblockedInflightDoesNotBlockUntilDue(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 		waitRes := make(chan int, 1)
 		go func() {
-			r, werr := srv.WaitWritable(1, nil)
+			// Draining six bytes leaves room for just one of the two requested.
+			r, werr := srv.WaitWritable(2, nil)
 			if werr == nil {
 				srv.ReleaseWriteReservation()
 			}
@@ -757,4 +758,79 @@ func TestPipeReversePartitionCloseReadMatchesOpenPreDelivery(t *testing.T) {
 	if fwdOpenErr != os.ErrDeadlineExceeded || fwdClosedErr != os.ErrDeadlineExceeded {
 		t.Fatalf("forward-blocked write must still charge held inflight: open=%v closed=%v, want (ErrDeadlineExceeded, ErrDeadlineExceeded)", fwdOpenErr, fwdClosedErr)
 	}
+}
+
+func TestPipeHiddenCloseDiscardsPayloadAndRetiresMetadata(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var closed atomic.Int32
+		srv, cli := NewPipePair(4, func() { closed.Add(1) })
+		defer srv.Close()
+		defer cli.Close()
+		cli.SetWriteBlocked(false, true)
+		if err := cli.AcquireWriter(nil); err != nil {
+			t.Fatal(err)
+		}
+		defer cli.ReleaseWriter()
+		write := func(at time.Time) {
+			t.Helper()
+			if n, err := cli.WaitWritable(4, nil); n != 4 || err != nil {
+				t.Fatalf("reserve = (%d, %v), want (4, nil)", n, err)
+			}
+			if _, err := cli.CommitWrite([]byte("data"), at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		due := time.Now().Add(time.Second)
+		write(due)
+		_ = srv.CloseRead()
+		write(time.Now()) // queued behind the first write
+		if got := srv.Stats(); got != (PipeStats{}) {
+			t.Fatalf("closed reader stats = %+v", got)
+		}
+		if len(cli.w.inflight) != 2 {
+			t.Fatalf("pending records = %d, want 2", len(cli.w.inflight))
+		}
+		for _, ch := range cli.w.inflight {
+			if ch.data != nil || ch.discarded != 4 || !ch.deliverAt.Equal(due) {
+				t.Fatalf("expected just size and delivery time, got %+v", ch)
+			}
+		}
+		_ = srv.CloseWriteAt(time.Time{})
+		_ = cli.CloseRead()
+		_ = cli.CloseWriteAt(due)
+		if cli.w.inflight != nil || cli.w.inflightBytes != 0 || closed.Load() != 1 {
+			t.Fatalf("after FIN: queue=%v bytes=%d callbacks=%d", cli.w.inflight, cli.w.inflightBytes, closed.Load())
+		}
+	})
+}
+
+func TestPipeHiddenCloseUnlimitedRetiresDueChunks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv, cli := NewPipePair(DefaultPipeBufSize, nil)
+		defer srv.Close()
+		defer cli.Close()
+		cli.SetWriteBlocked(false, true)
+		_ = srv.CloseRead()
+		if err := cli.AcquireWriter(nil); err != nil {
+			t.Fatal(err)
+		}
+		defer cli.ReleaseWriter()
+		for i := 0; i < 3; i++ {
+			if n, err := cli.WaitWritable(1, nil); err != nil || n != 1 {
+				t.Fatalf("reserve = (%d, %v), want (1, nil)", n, err)
+			}
+			if len(cli.w.inflight) != 0 || cli.w.deadBytes != i {
+				t.Fatalf("before write %d: pending=%d dead=%d", i, len(cli.w.inflight), cli.w.deadBytes)
+			}
+			if _, err := cli.CommitWrite([]byte("x"), time.Now().Add(time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		srv.SetReadBufferSize(3)
+		_ = cli.SetWriteDeadline(time.Now().Add(time.Millisecond))
+		if n, err := cli.WaitWritable(1, nil); n != 0 || err != os.ErrDeadlineExceeded {
+			t.Fatalf("after shrink: reserve = (%d, %v), want (0, timeout)", n, err)
+		}
+	})
 }

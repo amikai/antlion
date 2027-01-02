@@ -460,3 +460,69 @@ func TestNetSetStreamConfigUpdatesStreamsAfterListenerClose(t *testing.T) {
 		}
 	})
 }
+
+func TestStreamHiddenReadCloseBackpressure(t *testing.T) {
+	for _, action := range []string{"open", "close", "reset"} {
+		for _, scenario := range []string{"burst", "closeBeforeDue", "closeAfterDue", "hold", "release"} {
+			t.Run(action+"/"+scenario, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					const delay = 50 * time.Millisecond
+					vnet, srv, cli := dialNetPair(t, wiretest.StreamConfig{ReadBufferSize: 1, MinDelay: delay})
+					vnet.SetPartition(srv.LocalAddr(), cli.LocalAddr(), true)
+					forward := func(blocked bool) {
+						vnet.SetPartition(cli.LocalAddr(), srv.LocalAddr(), blocked)
+					}
+					write := func(data string, want error) {
+						t.Helper()
+						if err := cli.SetWriteDeadline(time.Now().Add(10 * time.Millisecond)); err != nil {
+							t.Fatal(err)
+						}
+						n, err := cli.Write([]byte(data))
+						wantN := len(data)
+						if want != nil {
+							wantN = 0
+						}
+						if n != wantN || !errors.Is(err, want) {
+							t.Fatalf("Write(%q) = (%d, %v), want (%d, %v)", data, n, err, wantN, want)
+						}
+					}
+					if scenario == "release" {
+						forward(true)
+					}
+					write("a", nil)
+					if scenario == "closeAfterDue" {
+						time.Sleep(delay)
+					}
+					switch action {
+					case "close":
+						_ = srv.CloseRead()
+					case "reset":
+						_ = srv.Reset()
+					}
+					switch scenario {
+					case "burst":
+						write("bc", nil)
+						time.Sleep(delay)
+					case "closeBeforeDue":
+						time.Sleep(delay)
+					case "hold":
+						forward(true)
+					case "release":
+						time.Sleep(time.Second)
+						forward(false)
+						write("b", nil)
+						time.Sleep(delay)
+					}
+					write("d", os.ErrDeadlineExceeded)
+					vnet.HealAll()
+					switch action {
+					case "close":
+						write("e", syscall.EPIPE)
+					case "reset":
+						write("e", syscall.ECONNRESET)
+					}
+				})
+			})
+		}
+	}
+}

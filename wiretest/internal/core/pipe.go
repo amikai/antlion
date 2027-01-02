@@ -67,6 +67,7 @@ const (
 type inflightChunk struct {
 	kind         chunkKind
 	data         []byte
+	discarded    int // payload length after a hidden peer close
 	resetErr     error
 	deliverAt    time.Time
 	pendingBlock bool
@@ -391,7 +392,10 @@ flushLoop:
 			h.closeWriteChLocked()
 			i++
 		default:
-			if len(ch.data) > 0 {
+			if ch.discarded > 0 {
+				h.deadBytes += ch.discarded
+				h.inflightBytes -= ch.discarded
+			} else if len(ch.data) > 0 {
 				_, _ = h.buf.Write(ch.data)
 				h.inflightBytes -= len(ch.data)
 			}
@@ -544,7 +548,8 @@ func (e *PipeEnd) WaitWritable(wantLen int, cancel <-chan struct{}) (reserved in
 			}
 			return 0, err
 		}
-		if !h.blocked && h.bufMax != math.MaxInt && len(h.inflight) > 0 {
+		// A closed reader cannot retire expired records, even at the unlimited default.
+		if !h.blocked && (h.bufMax != math.MaxInt || h.readClosed) && len(h.inflight) > 0 {
 			_ = h.flushDueLocked(time.Now())
 		}
 		used := h.backpressureUsedLocked()
@@ -559,8 +564,8 @@ func (e *PipeEnd) WaitWritable(wantLen int, cancel <-chan struct{}) (reserved in
 }
 
 // CommitWrite releases any pending reservation from WaitWritable, rechecks
-// close/abort/reset/EPIPE errors, and enqueues data (or folds it into deadBytes
-// if the peer closed its read side while partitioned).
+// close/abort/reset/EPIPE errors, and enqueues data. If a partition hides a
+// closed reader, only the size and timing are needed for backpressure.
 func (e *PipeEnd) CommitWrite(data []byte, deliverAt time.Time) (written int, err error) {
 	h := e.w
 	h.mu.Lock()
@@ -587,45 +592,34 @@ func (e *PipeEnd) CommitWrite(data []byte, deliverAt time.Time) (written int, er
 		return 0, nil
 	}
 
-	if h.readClosed {
-		h.deadBytes += len(data)
-		if released > len(data) && h.backpressureUsedLocked() < h.bufMax {
-			NotifyChan(&h.writable)
-		}
-		h.mu.Unlock()
-		return len(data), nil
-	}
-
 	now := time.Now()
+	ch := inflightChunk{kind: chunkData}
 	if h.blocked {
-		delay := deliverAt.Sub(now)
-		if delay < 0 {
-			delay = 0
-		}
-		cp := append([]byte(nil), data...)
-		h.inflight = append(h.inflight, inflightChunk{
-			kind:         chunkData,
-			data:         cp,
-			pendingBlock: true,
-			blockedDelay: delay,
-		})
-		h.inflightBytes += len(data)
+		ch.pendingBlock = true
+		ch.blockedDelay = max(deliverAt.Sub(now), 0)
 	} else {
 		if h.lastDeliverAt.After(deliverAt) {
 			deliverAt = h.lastDeliverAt
 		}
 		h.lastDeliverAt = deliverAt
-		if !deliverAt.After(now) && len(h.inflight) == 0 {
-			_, _ = h.buf.Write(data)
+		ch.deliverAt = deliverAt
+	}
+	if !h.blocked && !deliverAt.After(now) && len(h.inflight) == 0 {
+		if h.readClosed {
+			h.deadBytes += len(data)
 		} else {
-			cp := append([]byte(nil), data...)
-			h.inflight = append(h.inflight, inflightChunk{
-				kind:      chunkData,
-				data:      cp,
-				deliverAt: deliverAt,
-			})
-			h.inflightBytes += len(data)
+			_, _ = h.buf.Write(data)
 		}
+	} else {
+		if h.readClosed {
+			ch.discarded = len(data)
+		} else {
+			ch.data = append([]byte(nil), data...)
+		}
+		h.inflight = append(h.inflight, ch)
+		h.inflightBytes += len(data)
+	}
+	if !h.blocked && !h.readClosed {
 		NotifyChan(&h.readable)
 	}
 	if released > len(data) && h.backpressureUsedLocked() < h.bufMax {
