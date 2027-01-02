@@ -36,7 +36,7 @@ type Trap struct {
 	EngineID      []byte         // SNMPv3 only
 	RequestID     int32          // SNMPv2c and SNMPv3 only
 	SysUpTime     uint32         // sysUpTime.0 varbind, or [V1TrapPDU.Timestamp] for SNMPv1
-	TrapOID       OID            // snmpTrapOID.0 varbind, or RFC 3584 mapping for SNMPv1 (nil if GenericTrap is 6 and Enterprise is empty)
+	TrapOID       OID            // snmpTrapOID.0 varbind, or RFC 3584 mapping for SNMPv1 (nil if GenericTrap is outside 0..6, SpecificTrap < 0, or GenericTrap is 6 with empty Enterprise)
 	Enterprise    OID            // SNMPv1 only
 	AgentAddr     netip.Addr     // SNMPv1 only
 	GenericTrap   int32          // SNMPv1 only
@@ -125,19 +125,24 @@ func (e *TrapExchange) SetError(status ErrorStatus, index int32) {
 // carrying a foreign engineID other than a decodable or decryptable [PDUTrapV2]
 // — including a decryptable or plaintext foreign-engine reportable
 // [PDUInformRequest] — is answered with an usmStatsUnknownEngineIDs Report PDU
-// and not recorded as a trap.
+// and not recorded as a trap. Likewise, reportable [PDUInformRequest] messages
+// that trigger an usmStatsNotInTimeWindows time-synchronization handshake
+// Report PDU are not recorded as traps.
 //
 // TrapReceiver tracks the engine boots and engine time of each SNMPv3 sender
 // across [TrapReceiver.Reset] calls. An authenticated trap or non-reportable
-// inform from a foreign engine whose boots decreased, whose engine time lags by
-// more than 150 seconds, or whose boots or time are negative is recorded with
+// inform from a foreign engine whose boots decreased, whose boots equal
+// [math.MaxInt32] (2147483647), whose engine time lags by more than 150
+// seconds, or whose boots or time are negative is recorded with
 // [ErrNotInTimeWindow] (RFC 3414 section 3.2). When a message carries
 // [TrapReceiver.EngineID], non-reportable [PDUTrapV2] messages skip the
 // receiver-clock timeliness check (while still rejecting negative boots or
-// time), whereas reportable messages and all authenticated [PDUInformRequest]
-// messages (reportable or non-reportable) are checked against the receiver's
-// own clock, so sender engine time must advance alongside virtual time inside a
-// [testing/synctest] bubble.
+// time, and rejecting EngineBoots == [math.MaxInt32] on either the receiver or
+// the message), whereas reportable messages and all authenticated
+// [PDUInformRequest] messages (reportable or non-reportable) are checked
+// against the receiver's own clock (also rejecting EngineBoots ==
+// [math.MaxInt32]), so sender engine time must advance alongside virtual time
+// inside a [testing/synctest] bubble.
 //
 // # testing/synctest
 //

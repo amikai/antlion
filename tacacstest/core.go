@@ -96,7 +96,10 @@ type Exchange struct {
 	AuthenContinue *AuthenContinue
 	AuthorRequest  *AuthorRequest
 	AcctRequest    *AcctRequest
-	User           string
+	// User is the username associated with this request (from the packet or
+	// active ASCII session). Mutating User in a hook overwrites
+	// [RecordedRequest.User].
+	User string
 	// Authenticated is the server's own verdict on the request. Changing the
 	// reply does not update it. See [RecordedRequest.Authenticated].
 	Authenticated bool
@@ -226,7 +229,9 @@ func (e *Exchange) GetPass(msg string, noEcho bool) {
 }
 
 // GetData replaces the reply with an Authentication GETDATA prompt.
-// Panics if Header.Type is not [TypeAuthentication].
+// It transitions the default ASCII session state to awaiting a password, so an
+// unhandled follow-up [AuthenContinue] is validated against the user or enable
+// password. Panics if Header.Type is not [TypeAuthentication].
 func (e *Exchange) GetData(msg string, noEcho bool) {
 	var flags uint8
 	if noEcho {
@@ -550,6 +555,9 @@ func (c *coreConfig) processPacket(
 	if hdr.SeqNo == 1 {
 		if exists {
 			return packetPlan{request: rec, err: fmt.Errorf("%w: duplicate session start %d", ErrBadSequence, hdr.SessionID)}
+		}
+		if conn.negotiated && !conn.singleConnect && len(conn.sessions) > 0 {
+			return packetPlan{request: rec, err: fmt.Errorf("%w: concurrent session %d without single-connect", ErrBadSequence, hdr.SessionID)}
 		}
 		sess = &sessionState{
 			typ:           hdr.Type,
@@ -882,6 +890,11 @@ func (c *coreConfig) commitPlan(conn *connState, plan packetPlan) ([]byte, Recor
 		} else {
 			conn.sessions[ex.Header.SessionID] = sess
 		}
+	} else if plan.err != nil {
+		// Terminal protocol-error replies (ErrUnencryptedRequired,
+		// ErrUnencryptedDisallowed, rejectBody) end any active session even
+		// when a hook keeps the connection open with SetCloseConn(false).
+		delete(conn.sessions, ex.Header.SessionID)
 	}
 
 	if ex.action == actionRaw {

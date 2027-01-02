@@ -30,6 +30,10 @@ func (e Error) Error() string {
 // WriteError writes an RFC 8040 ietf-restconf:errors response with the given
 // HTTP status code, negotiating JSON or XML from r.Header.Values("Accept")
 // (defaulting to JSON) and omitting the response body on HEAD requests.
+// In addition to [MediaTypeJSON] and [MediaTypeXML], negotiation matches the
+// generic aliases "application/json", "application/xml", and "text/xml" at
+// lower specificity, as well as "application/*" and "*/*" wildcards, honoring
+// q-values and q=0 exclusions per RFC 9110 §12.5.1.
 func WriteError(w http.ResponseWriter, r *http.Request, status int, errs ...Error) {
 	var accept, method string
 	if r != nil {

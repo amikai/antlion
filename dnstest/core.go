@@ -341,26 +341,30 @@ func (c *serverCore) lookup(q Question) ([]Record, RCode) {
 		seen[curName] = struct{}{}
 
 		recs, exists := c.records[curName]
-		if !exists {
-			if len(answers) > 0 || c.isEmptyNonTerminal(curName) {
-				return answers, RCodeNoError
-			}
-			return nil, RCodeNXDomain
-		}
-
+		var classExists bool
 		var matched []Record
 		var cname *Record
-		for i := range recs {
-			r := &recs[i]
-			if q.Class != ClassANY && r.Class != q.Class {
-				continue
+		if exists {
+			for i := range recs {
+				r := &recs[i]
+				if q.Class != ClassANY && r.Class != q.Class {
+					continue
+				}
+				classExists = true
+				if q.Type == TypeANY || r.Type == q.Type {
+					matched = append(matched, cloneRecord(*r))
+				} else if r.Type == TypeCNAME && cname == nil {
+					cp := cloneRecord(*r)
+					cname = &cp
+				}
 			}
-			if q.Type == TypeANY || r.Type == q.Type {
-				matched = append(matched, cloneRecord(*r))
-			} else if r.Type == TypeCNAME && cname == nil {
-				cp := cloneRecord(*r)
-				cname = &cp
+		}
+
+		if !classExists {
+			if c.isEmptyNonTerminal(curName, q.Class) {
+				return answers, RCodeNoError
 			}
+			return answers, RCodeNXDomain
 		}
 
 		if len(matched) > 0 {
@@ -368,7 +372,7 @@ func (c *serverCore) lookup(q Question) ([]Record, RCode) {
 			return answers, RCodeNoError
 		}
 		if cname == nil || q.Type == TypeCNAME {
-			// Name exists, no matching record type -> NODATA (RFC 1034).
+			// Name exists in q.Class, no matching record type -> NODATA (RFC 1034).
 			return answers, RCodeNoError
 		}
 		answers = append(answers, *cname)
@@ -381,15 +385,33 @@ func (c *serverCore) lookup(q Question) ([]Record, RCode) {
 	return answers, RCodeNoError
 }
 
-// isEmptyNonTerminal reports whether name, which has no records itself, is an
-// ancestor of a name that has some. Such a name exists (RFC 8020 §3.1).
-func (c *serverCore) isEmptyNonTerminal(name string) bool {
-	if name == "." {
-		return len(c.records) > 0
+func hasMatchingClass(recs []Record, class Class) bool {
+	if class == ClassANY {
+		return len(recs) > 0
 	}
-	for owner := range c.records {
+	for i := range recs {
+		if recs[i].Class == class {
+			return true
+		}
+	}
+	return false
+}
+
+// isEmptyNonTerminal reports whether name, which has no records itself in
+// class, is an ancestor of a name that has some in class. Such a name exists
+// (RFC 8020 §3.1).
+func (c *serverCore) isEmptyNonTerminal(name string, class Class) bool {
+	if name == "." {
+		for _, recs := range c.records {
+			if hasMatchingClass(recs, class) {
+				return true
+			}
+		}
+		return false
+	}
+	for owner, recs := range c.records {
 		// The dot before name must separate labels, not be an escaped byte.
-		if prefix, ok := strings.CutSuffix(owner, name); ok && hasUnescapedTrailingDot(prefix) {
+		if prefix, ok := strings.CutSuffix(owner, name); ok && hasUnescapedTrailingDot(prefix) && hasMatchingClass(recs, class) {
 			return true
 		}
 	}

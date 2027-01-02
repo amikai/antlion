@@ -89,7 +89,7 @@ func (p *usmProcessor) verifyAuthoritativeV3(
 	var plaintextPkt Packet
 	var hasPlaintext bool
 	if !parsed.encrypted {
-		if ctxEngineID, ctxName, pkt, perr := unmarshalScopedPDU(parsed.msgDataTLV, false); perr == nil {
+		if ctxEngineID, ctxName, pkt, perr := unmarshalScopedPDU(parsed.msgDataTLV, scopedPDUNoPadding); perr == nil {
 			h.ContextEngineID = ctxEngineID
 			h.ContextName = ctxName
 			pkt.Version = Version3
@@ -176,7 +176,7 @@ func (p *usmProcessor) verifyAuthoritativeV3(
 			count := stats.decryptionErrors.Add(1)
 			return makeReport(oidUsmStatsDecryptionErrors, count, derr, nil)
 		}
-		ctxEngineID, ctxName, pkt, perr := unmarshalScopedPDU(scopedBytes, true)
+		ctxEngineID, ctxName, pkt, perr := unmarshalScopedPDU(scopedBytes, scopedPDUPaddingFor(user.PrivProtocol))
 		if perr != nil {
 			count := stats.decryptionErrors.Add(1)
 			return makeReport(oidUsmStatsDecryptionErrors, count, fmt.Errorf("%w: %v", ErrDecryptionFailure, perr), nil)
@@ -278,6 +278,32 @@ func (c engineClocks) check(now time.Time, id []byte, boots, engTime int32) bool
 func inTimeWindow(reqTime, engTime int32) bool {
 	diff := int64(reqTime) - int64(engTime)
 	return diff >= -150 && diff <= 150
+}
+
+// engineClockAt returns the authoritative (snmpEngineBoots, snmpEngineTime)
+// pair at now for an engine initialized with baseBoots at start. Per RFC 3414
+// section 2.2, whenever snmpEngineTime exceeds 2147483647 (math.MaxInt32), it
+// wraps to 0 and snmpEngineBoots increments by 1; once a rollover reaches
+// math.MaxInt32 boots, both boots and time latch at math.MaxInt32.
+func engineClockAt(baseBoots int32, start, now time.Time) (int32, int32) {
+	if start.IsZero() {
+		return baseBoots, 0
+	}
+	elapsed := now.Sub(start)
+	if elapsed <= 0 {
+		return baseBoots, 0
+	}
+	secs := int64(elapsed / time.Second)
+	const engineTimePeriod = int64(math.MaxInt32) + 1
+	wraps := secs / engineTimePeriod
+	rem := int32(secs % engineTimePeriod)
+	if wraps == 0 {
+		return baseBoots, rem
+	}
+	if int64(baseBoots)+wraps >= math.MaxInt32 {
+		return math.MaxInt32, math.MaxInt32
+	}
+	return int32(int64(baseBoots) + wraps), rem
 }
 
 func elapsedEngineTime(start, now time.Time) int32 {

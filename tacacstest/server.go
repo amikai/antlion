@@ -199,40 +199,57 @@ func (s *Server) Start() {
 	if s.TLS == nil && s.Secret == "" && !s.AllowUnencrypted {
 		panic("tacacstest: Server.Secret must not be empty when TLS is nil and AllowUnencrypted is false")
 	}
+	isTLS := s.TLS != nil
+	var tlsCfg *tls.Config
+	if isTLS {
+		tlsCfg = s.TLS.Clone()
+		if tlsCfg.MinVersion == 0 {
+			tlsCfg.MinVersion = tls.VersionTLS13
+		} else if tlsCfg.MinVersion < tls.VersionTLS13 {
+			panic("tacacstest: Server.TLS.MinVersion must be at least TLS 1.3 (RFC 9887)")
+		}
+		if tlsCfg.MaxVersion != 0 && tlsCfg.MaxVersion < tls.VersionTLS13 {
+			panic("tacacstest: Server.TLS.MaxVersion must be at least TLS 1.3 (RFC 9887)")
+		}
+		if tlsCfg.MaxVersion != 0 && tlsCfg.MinVersion > tlsCfg.MaxVersion {
+			panic("tacacstest: Server.TLS.MinVersion must not exceed MaxVersion")
+		}
+	}
+
 	if s.notify == nil {
 		s.notify = make(chan struct{})
 	}
 	if s.conns == nil {
 		s.conns = make(map[net.Conn]struct{})
 	}
-	if s.Listener == nil {
-		s.Listener = nettest.ListenLoopbackTCP("tacacstest")
+	baseLn := s.Listener
+	ownedLn := false
+	if baseLn == nil {
+		baseLn = nettest.ListenLoopbackTCP("tacacstest")
+		ownedLn = true
 	}
-	localAddr := s.Listener.Addr()
+	localAddr := baseLn.Addr()
 	if localAddr == nil {
+		if ownedLn {
+			_ = baseLn.Close()
+		}
 		panic("tacacstest: Server.Listener.Addr returned nil")
 	}
-	s.Addr = nettest.DialableAddr(localAddr)
 
-	ln := s.Listener
-	isTLS := s.TLS != nil
+	ln := baseLn
 	if isTLS {
-		cfg := s.TLS.Clone()
-		if cfg.MinVersion == 0 {
-			cfg.MinVersion = tls.VersionTLS13
-		} else if cfg.MinVersion < tls.VersionTLS13 {
-			panic("tacacstest: Server.TLS.MinVersion must be at least TLS 1.3 (RFC 9887)")
-		}
-		if cfg.MaxVersion != 0 && cfg.MaxVersion < tls.VersionTLS13 {
-			panic("tacacstest: Server.TLS.MaxVersion must be at least TLS 1.3 (RFC 9887)")
-		}
-		pki, err := tlstest.SetupServerWithAddrs("tacacstest", cfg, localAddr)
+		pki, err := tlstest.SetupServerWithAddrs("tacacstest", tlsCfg, localAddr)
 		if err != nil {
+			if ownedLn {
+				_ = baseLn.Close()
+			}
 			panic(err)
 		}
 		s.pki = pki
-		ln = tls.NewListener(s.Listener, cfg)
+		ln = tls.NewListener(baseLn, tlsCfg)
 	}
+	s.Listener = baseLn
+	s.Addr = nettest.DialableAddr(localAddr)
 	s.streamLn = ln
 
 	maxBody := s.MaxBodyLength
@@ -440,12 +457,14 @@ func (s *Server) ResetRequests() {
 }
 
 // WaitForRequest blocks until a recorded request satisfies pred, or until ctx
-// is canceled, the server is closed, or the listener fails. Already-recorded
-// requests are checked first in arrival order. pred is evaluated outside the
-// server mutex on detached copies. Calling [Server.ResetRequests] concurrently
-// with WaitForRequest may still return a request snapshotted before the reset;
-// call [Server.ResetRequests] before starting the next WaitForRequest to
-// separate test phases. Panics if pred is nil.
+// is canceled, the server is closed, or the listener fails. Non-[net.ErrClosed]
+// listener Accept errors also report via t.Errorf on a non-nil [testing.TB]
+// (or log.Printf when t is nil). Already-recorded requests are checked first in
+// arrival order. pred is evaluated outside the server mutex on detached copies.
+// Calling [Server.ResetRequests] concurrently with WaitForRequest may still
+// return a request snapshotted before the reset; call [Server.ResetRequests]
+// before starting the next WaitForRequest to separate test phases. Panics if
+// pred is nil.
 func (s *Server) WaitForRequest(ctx context.Context, pred func(RecordedRequest) bool) (RecordedRequest, error) {
 	if pred == nil {
 		panic("tacacstest: WaitForRequest predicate is nil")

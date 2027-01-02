@@ -188,7 +188,9 @@ func lowerASCII(s string) string {
 // for a dot or backslash inside a label, and \DDD for a space, a control byte,
 // or a non-ASCII byte (e.g. "My Printer.local" -> "my\032printer.local."). Only
 // ASCII letters are lowercased. A name that is not a valid domain name keeps its
-// spelling apart from the case and the trailing dot.
+// spelling apart from the case and the trailing dot; invalid names ending in an
+// unescaped trailing backslash are not idempotent because the trailing backslash
+// escapes the appended dot on each call.
 func NormalizeName(name string) string {
 	if needsNameEscape(name) {
 		if enc, err := encodeName(name); err == nil {
@@ -871,6 +873,8 @@ func decodeUncompressedNameBounded(wire []byte, off, bound int) (string, int, er
 }
 
 // ParseMessage decodes a DNS wire message (without TCP 2-byte length prefix).
+// Trailing bytes after the declared Question, Answer, Authority, and Additional
+// sections are silently ignored.
 func ParseMessage(wire []byte) (Message, error) {
 	if len(wire) < dnsHeaderSize {
 		return Message{}, ErrTruncatedPacket

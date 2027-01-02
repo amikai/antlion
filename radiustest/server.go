@@ -820,13 +820,13 @@ func (s *Server) handlePacket(ctx context.Context, in packetInput) {
 	}
 	wire, encErr := encodeRadiusExchange(in.parsed.req.Authenticator, ex)
 	s.recordRequest(finishRecordedRadiusRequest(orig, ex, encErr))
-	if !nettest.SleepContext(ctx, max(ex.Delay, 0)) {
-		return
-	}
 	if encErr != nil {
 		if ctx.Err() == nil {
 			s.reportError("radiustest: sign response failed: %v", encErr)
 		}
+		return
+	}
+	if !nettest.SleepContext(ctx, max(ex.Delay, 0)) {
 		return
 	}
 

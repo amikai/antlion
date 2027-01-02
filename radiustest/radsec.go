@@ -367,13 +367,13 @@ func (s *Server) handleStreamPacket(ctx context.Context, in streamPacketInput) {
 	}
 	wire, encErr := encodeRadiusExchange(in.parsed.req.Authenticator, ex)
 	s.recordRequest(finishRecordedRadiusRequest(orig, ex, encErr))
-	if !nettest.SleepContext(ctx, max(ex.Delay, 0)) {
-		return
-	}
 	if encErr != nil {
 		if ctx.Err() == nil {
 			s.reportError("radiustest: sign stream response failed: %v", encErr)
 		}
+		return
+	}
+	if !nettest.SleepContext(ctx, max(ex.Delay, 0)) {
 		return
 	}
 

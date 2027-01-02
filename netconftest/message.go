@@ -71,7 +71,10 @@ const (
 	SeverityWarning ErrorSeverity = "warning"
 )
 
-// RPCError is one <rpc-error> element of an rpc-reply.
+// RPCError is one <rpc-error> element of an rpc-reply. Validation in
+// [Request.ReplyError] enforces non-empty Type and Tag and well-formed Info
+// XML without restricting Type, Tag, or Severity to RFC 6241 enums, so tests
+// can construct negative wire replies.
 type RPCError struct {
 	Type     ErrorType
 	Tag      ErrorTag
@@ -338,13 +341,14 @@ func isXMLSpace(raw []byte) bool {
 
 // parsedRPC is one received <rpc> message.
 type parsedRPC struct {
-	raw       []byte
-	env       envelope
-	messageID string
-	op        xml.Name
-	body      []byte // the raw operation element
-	params    opParams
-	children  []xml.Name // the direct children of the operation element
+	raw         []byte
+	env         envelope
+	messageID   string
+	op          xml.Name
+	body        []byte // the raw operation element
+	params      opParams
+	children    []xml.Name // the direct children of the operation element
+	hasCharData bool       // true if the operation element has direct non-whitespace character data
 }
 
 type emptyElem struct {
@@ -575,7 +579,7 @@ func parseRPC(raw []byte) (*parsedRPC, error) {
 		return nil, fail(malformed("%v", err).rpcErr)
 	}
 	p.body = raw[opOff:d.InputOffset()]
-	if p.children, err = operationChildren(raw); err != nil {
+	if p.children, p.hasCharData, err = operationContent(raw); err != nil {
 		return nil, fail(malformed("%v", err).rpcErr)
 	}
 
@@ -595,29 +599,43 @@ func parseRPC(raw []byte) (*parsedRPC, error) {
 	return p, nil
 }
 
-// operationChildren returns the expanded names of the operation element's
-// direct children. opParams cannot report them: it drops elements it has no
-// field for and merges the parameters of every operation.
-func operationChildren(raw []byte) ([]xml.Name, error) {
+// operationContent returns the expanded names of the operation element's
+// direct children and reports whether it contains direct non-whitespace
+// character data. opParams cannot report either: it drops elements it has no
+// field for, merges the parameters of every operation, and ignores character
+// data.
+func operationContent(raw []byte) (children []xml.Name, hasNonSpaceCharData bool, err error) {
 	d := xml.NewDecoder(bytes.NewReader(raw))
 	if _, _, _, err := nextStart(d, raw); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	op, _, _, err := nextStart(d, raw)
-	if err != nil {
-		return nil, err
+	if _, _, _, err := nextStart(d, raw); err != nil {
+		return nil, false, err
 	}
-	var v struct {
-		Children []struct{ XMLName xml.Name } `xml:",any"`
+	depth := 0
+	for {
+		off := d.InputOffset()
+		tok, err := d.Token()
+		if err != nil {
+			return nil, false, err
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if depth == 0 {
+				children = append(children, t.Name)
+			}
+			depth++
+		case xml.EndElement:
+			if depth == 0 {
+				return children, hasNonSpaceCharData, nil
+			}
+			depth--
+		case xml.CharData:
+			if depth == 0 && !isXMLSpace(raw[off:d.InputOffset()]) {
+				hasNonSpaceCharData = true
+			}
+		}
 	}
-	if err := d.DecodeElement(&v, &op); err != nil {
-		return nil, err
-	}
-	var names []xml.Name
-	for _, c := range v.Children {
-		names = append(names, c.XMLName)
-	}
-	return names, nil
 }
 
 // badElementInfo renders error-info naming element n. bad-element is an

@@ -139,10 +139,7 @@ func (m *dnsStateMachine) modelLookup(q dnstest.Question) ([]dnstest.Record, dns
 		seen[cur] = true
 		recs, exists := m.zone[cur]
 		if !exists {
-			if len(answers) > 0 {
-				return answers, dnstest.RCodeNoError
-			}
-			return nil, dnstest.RCodeNXDomain
+			return answers, dnstest.RCodeNXDomain
 		}
 
 		var matched []dnstest.Record

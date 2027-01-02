@@ -263,8 +263,12 @@ func cloneMessage(m Message) Message {
 // preserved verbatim per RFC 5424 §6.3.3.
 //
 // For RFC 3164 messages, a token containing ':' (such as "host:1") is parsed
-// as a BSD tag rather than a hostname, and an empty PID bracket (such as
-// "su[]: msg") is not treated as a BSD tag.
+// as a BSD tag rather than a hostname unless it is a valid IPv6 address or
+// IP:port literal (such as "2001:db8::1" or "192.0.2.1:514"), which is treated
+// as a hostname. RFC 3164 TAG names accept up to 256 bytes (relaxed from RFC
+// 3164 §4.1.3's 32-character limit for modern syslog interoperability), and an
+// empty PID bracket (such as "su[]: msg") or nested/unmatched brackets inside
+// the PID (such as "app[1][2]: msg") are not treated as a BSD tag.
 func ParseMessage(b []byte) (Message, error) {
 	msg := Message{
 		Raw: append([]byte(nil), b...),
@@ -757,7 +761,7 @@ func splitBSDTag(tok []byte) (app, proc string, tail []byte, ok bool) {
 		}
 		appBytes := prefix[:open]
 		procBytes := prefix[open+1 : len(prefix)-1]
-		if !isValidBSDTagName(appBytes) || !isPrintUSASCII(procBytes) {
+		if !isValidBSDTagName(appBytes) || !isPrintUSASCII(procBytes) || bytes.ContainsAny(procBytes, "[]") {
 			return "", "", nil, false
 		}
 		return string(appBytes), string(procBytes), tail, true

@@ -580,9 +580,10 @@ func (s *Server) SetOnRequest(fn func(*Exchange)) {
 }
 
 // RequestCount returns the total number of Modbus TCP frames received,
-// including malformed frames that closed a connection before producing a
-// [RecordedRequest]. A connection that ends at a frame boundary, by a clean
-// close or a reset, does not increment RequestCount.
+// including malformed MBAP frames that closed a connection before producing a
+// [RecordedRequest]. Malformed MBAP frames increment RequestCount and consume
+// [Exchange.Seq] / [RecordedRequest.Seq] numbers. A connection that ends at a
+// frame boundary, by a clean close or a reset, does not increment RequestCount.
 func (s *Server) RequestCount() int {
 	return int(s.reqCount.Load())
 }

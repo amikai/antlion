@@ -142,8 +142,10 @@ func (e *Exchange) SendRaw(b []byte) {
 // Server handles RFC 5905 Mode 3 client requests for NTP versions 1 through 4
 // and replies with Mode 4 server packets. It supports symmetric key
 // authentication ([Server.SetKey], [Server.SetRequireAuth]) using MD5, SHA-1,
-// SHA-256, SHA-512 (RFC 5905 section 7.3), and AES-128 and AES-256 CMAC
-// (RFC 8573), plus crypto-NAK fault injection ([Exchange.CryptoNAK]). Other
+// SHA-256, SHA-512 (RFC 5905 section 7.3; on NTPv4, both 20-byte truncated and
+// untruncated 32-/64-byte SHA-2 MACs are accepted and echoed for chrony
+// compatibility), and AES-128 and AES-256 CMAC (RFC 8573), plus crypto-NAK
+// fault injection ([Exchange.CryptoNAK]). Other
 // modes and versions are discarded without a reply. Extension fields after the
 // 48-byte header remain in [Exchange.RequestRaw] and are never reflected in
 // replies (RFC 7822 section 4). Symmetric active and passive modes, broadcast,
@@ -337,8 +339,11 @@ func (s *Server) ClearKeys() {
 // unauthenticated NTPv4 RFC 7822 extension-field packets (whose final extension
 // field is at least 28 bytes) are accepted, while requests carrying an unknown
 // key ID, an invalid MAC, malformed trailing bytes, or a crypto-NAK are still
-// discarded. When require is false and no keys are registered, trailing-byte
-// authentication checks are skipped.
+// discarded; however, when [AuthSHA256] or [AuthSHA512] keys are registered,
+// an unauthenticated 36- or 68-byte NTPv4 RFC 7822 extension field whose first
+// 4 bytes collide with a registered SHA-2 key ID is conservatively discarded as
+// an invalid MAC. When require is false and no keys are registered,
+// trailing-byte authentication checks are skipped.
 func (s *Server) SetRequireAuth(require bool) {
 	s.mu.Lock()
 	s.core.requireAuth = require

@@ -24,10 +24,14 @@ const (
 	// AuthSHA1 computes a 20-byte SHA1(key || payload) digest.
 	AuthSHA1
 	// AuthSHA256 computes a SHA-256(key || payload) digest (truncated to 20
-	// bytes in NTPv4 legacy MACs per RFC 5905 / RFC 7822, full 32 bytes in NTPv1-v3).
+	// bytes in NTPv4 legacy MACs per RFC 5905 / RFC 7822, full 32 bytes in NTPv1-v3;
+	// [VerifyMAC] and [Server] also accept and echo untruncated 32-byte digests on
+	// NTPv4 for chrony compatibility).
 	AuthSHA256
 	// AuthSHA512 computes a SHA-512(key || payload) digest (truncated to 20
-	// bytes in NTPv4 legacy MACs per RFC 5905 / RFC 7822, full 64 bytes in NTPv1-v3).
+	// bytes in NTPv4 legacy MACs per RFC 5905 / RFC 7822, full 64 bytes in NTPv1-v3;
+	// [VerifyMAC] and [Server] also accept and echo untruncated 64-byte digests on
+	// NTPv4 for chrony compatibility).
 	AuthSHA512
 	// AuthAES128 computes a 16-byte AES-128-CMAC(key, payload) digest (RFC 8573).
 	// Keys must be exactly 16 bytes.
@@ -204,6 +208,12 @@ func AppendMAC(pkt []byte, keyID uint32, algo AuthAlgorithm, key []byte) ([]byte
 
 // VerifyMAC reports whether pkt ends with a valid symmetric MAC for keyID,
 // algo, and key (stepping over any preceding RFC 7822 NTPv4 extension fields).
+// For [AuthSHA256] and [AuthSHA512] on NTPv4, VerifyMAC accepts both the
+// RFC 5905 / RFC 7822 20-byte truncated digest and untruncated 32- or 64-byte
+// digests for chrony compatibility; because of that compatibility path, a
+// 36- or 68-byte trailing RFC 7822 extension field whose first 4 bytes collide
+// with a registered SHA-2 key ID is treated as a candidate MAC (see
+// [Server.SetRequireAuth]).
 func VerifyMAC(pkt []byte, keyID uint32, algo AuthAlgorithm, key []byte) bool {
 	if len(pkt) <= HeaderSize || validateSymKey(keyID, algo, key) != nil {
 		return false

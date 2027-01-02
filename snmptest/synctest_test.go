@@ -140,7 +140,11 @@ func TestSynctestAgentV3EngineTimeWindow(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Read: %v", err)
 			}
-			resp, err := decodeV3Message(buf[:n], lookup)
+			var recvLookup v3UserLookup
+			if u != nil {
+				recvLookup = lookup
+			}
+			resp, err := decodeV3Message(buf[:n], recvLookup)
 			if err != nil {
 				t.Fatalf("decodeV3Message: %v", err)
 			}

@@ -22,7 +22,7 @@ type RecordedRequest struct {
 	RemoteAddr    string
 	TLS           *tls.ConnectionState // non-nil on HTTPS requests
 	Method        string
-	Path          string
+	Path          string // percent-decoded r.URL.Path (decodes %2F in RESTCONF list keys)
 	RawQuery      string
 	Headers       map[string][]string
 	Body          []byte
@@ -37,7 +37,7 @@ type Exchange struct {
 	RemoteAddr    string
 	TLS           *tls.ConnectionState // non-nil on HTTPS requests
 	Method        string
-	Path          string
+	Path          string // percent-decoded r.URL.Path (decodes %2F in RESTCONF list keys)
 	RawQuery      string
 	Headers       map[string][]string
 	Body          []byte
@@ -81,9 +81,22 @@ func (e *Exchange) Drop() {
 	e.overridden = true
 }
 
+func stripRepresentationHeaders(h map[string][]string) {
+	deleteHeaderCaseInsensitive(h, "Content-Length")
+	deleteHeaderCaseInsensitive(h, "Content-Encoding")
+	deleteHeaderCaseInsensitive(h, "Transfer-Encoding")
+	deleteHeaderCaseInsensitive(h, "Content-Type")
+	deleteHeaderCaseInsensitive(h, "Content-Language")
+	deleteHeaderCaseInsensitive(h, "ETag")
+	deleteHeaderCaseInsensitive(h, "Last-Modified")
+	deleteHeaderCaseInsensitive(h, "Location")
+	deleteHeaderCaseInsensitive(h, "Content-Disposition")
+}
+
 // SendRaw replaces the HTTP response with status, contentType, and a defensive
-// copy of body. The last call among [Exchange.Drop], SendRaw, and
-// [Exchange.RespondError] wins.
+// copy of body. Stale representation headers from the handler are stripped,
+// including Content-Type even when contentType is empty. The last call among
+// [Exchange.Drop], SendRaw, and [Exchange.RespondError] wins.
 func (e *Exchange) SendRaw(status int, contentType string, body []byte) {
 	e.dropConn = false
 	e.overridden = true
@@ -91,19 +104,16 @@ func (e *Exchange) SendRaw(status int, contentType string, body []byte) {
 	if e.ResponseHeaders == nil {
 		e.ResponseHeaders = make(map[string][]string)
 	}
-	deleteHeaderCaseInsensitive(e.ResponseHeaders, "Content-Length")
-	deleteHeaderCaseInsensitive(e.ResponseHeaders, "Content-Encoding")
-	deleteHeaderCaseInsensitive(e.ResponseHeaders, "Transfer-Encoding")
+	stripRepresentationHeaders(e.ResponseHeaders)
 	if contentType != "" {
-		deleteHeaderCaseInsensitive(e.ResponseHeaders, "Content-Type")
 		e.ResponseHeaders["Content-Type"] = []string{contentType}
 	}
 	e.ResponseBody = bytes.Clone(body)
 }
 
-// RespondError replaces the HTTP response with an RFC 8040 error envelope.
-// The last call among [Exchange.Drop], [Exchange.SendRaw], and RespondError
-// wins.
+// RespondError replaces the HTTP response with an RFC 8040 error envelope and
+// strips stale representation headers from the handler. The last call among
+// [Exchange.Drop], [Exchange.SendRaw], and RespondError wins.
 func (e *Exchange) RespondError(status int, err Error) {
 	e.dropConn = false
 	e.overridden = true
@@ -111,10 +121,7 @@ func (e *Exchange) RespondError(status int, err Error) {
 	if e.ResponseHeaders == nil {
 		e.ResponseHeaders = make(map[string][]string)
 	}
-	deleteHeaderCaseInsensitive(e.ResponseHeaders, "Content-Length")
-	deleteHeaderCaseInsensitive(e.ResponseHeaders, "Content-Encoding")
-	deleteHeaderCaseInsensitive(e.ResponseHeaders, "Transfer-Encoding")
-	deleteHeaderCaseInsensitive(e.ResponseHeaders, "Content-Type")
+	stripRepresentationHeaders(e.ResponseHeaders)
 	e.ResponseHeaders["Content-Type"] = []string{e.format.mediaType()}
 	e.ResponseBody = marshalErrors(e.format, err)
 }
@@ -199,9 +206,41 @@ func setErrorResp(ex *Exchange, status int, format wireFormat, err Error) {
 }
 
 func writeExchangeResponse(w http.ResponseWriter, method string, ex *Exchange) {
-	for k, vals := range ex.ResponseHeaders {
-		for _, v := range vals {
-			w.Header().Add(k, v)
+	if len(ex.ResponseHeaders) > 0 {
+		byCanon := make(map[string][]string, len(ex.ResponseHeaders))
+		for k := range ex.ResponseHeaders {
+			canon := http.CanonicalHeaderKey(k)
+			byCanon[canon] = append(byCanon[canon], k)
+		}
+		hdr := w.Header()
+		for canon, keys := range byCanon {
+			if len(keys) == 1 {
+				if vals := ex.ResponseHeaders[keys[0]]; len(vals) > 0 {
+					hdr[canon] = slices.Clone(vals)
+				}
+				continue
+			}
+			// Both canonical (pre-populated from the handler) and non-canonical
+			// (written by a hook) keys exist for the same header: use the
+			// non-canonical keys in sorted order so a hook writing e.g.
+			// ResponseHeaders["content-type"] overrides rather than duplicates
+			// the handler's "Content-Type".
+			var nonCanon []string
+			for _, k := range keys {
+				if k != canon {
+					nonCanon = append(nonCanon, k)
+				}
+			}
+			slices.Sort(nonCanon)
+			var vals []string
+			for _, k := range nonCanon {
+				vals = append(vals, ex.ResponseHeaders[k]...)
+			}
+			if len(vals) > 0 {
+				hdr[canon] = vals
+			} else {
+				delete(hdr, canon)
+			}
 		}
 	}
 	w.WriteHeader(ex.StatusCode)

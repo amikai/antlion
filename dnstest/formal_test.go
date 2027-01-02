@@ -97,7 +97,15 @@ func TestFormalDNSLookupAndTruncationMatrix(t *testing.T) {
 							}
 
 							wantRCode := RCodeNoError
-							if zk == zoneEmpty {
+							switch {
+							case zk == zoneEmpty:
+								wantRCode = RCodeNXDomain
+							case zk == zoneChaosTXT && qc == ClassIN:
+								wantRCode = RCodeNXDomain
+							case zk != zoneChaosTXT && qc == ClassCH:
+								wantRCode = RCodeNXDomain
+							case zk == zoneDanglingCNAME && qt != TypeCNAME && qt != TypeANY:
+								// RFC 1034 §4.3.2 / RFC 6604 §3: dangling CNAME returns NXDOMAIN.
 								wantRCode = RCodeNXDomain
 							}
 							if parsed.Header.RCode != wantRCode {
@@ -350,8 +358,12 @@ func TestFormalDNSZoneStateMachineBFS(t *testing.T) {
 					}
 					continue
 				}
-				if resp.Header.RCode != RCodeNoError {
-					t.Fatalf("state %+v non-empty %s got RCode %d, want NOERROR", curKey, qname, resp.Header.RCode)
+				wantRCode := RCodeNoError
+				if selfEntry == fzCNAMEToOther && peerEntry == fzNone && qt != TypeCNAME && qt != TypeANY {
+					wantRCode = RCodeNXDomain
+				}
+				if resp.Header.RCode != wantRCode {
+					t.Fatalf("state %+v non-empty %s qt=%d got RCode %d, want %d", curKey, qname, qt, resp.Header.RCode, wantRCode)
 				}
 				if selfEntry == fzCNAMEToOther && peerEntry == fzCNAMEToOther && qt == TypeA {
 					if len(resp.Answers) != 2 || resp.Answers[0].Type != TypeCNAME || resp.Answers[1].Type != TypeCNAME {

@@ -3,6 +3,7 @@ package dnstest
 import (
 	"encoding/base64"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -70,7 +71,7 @@ func acceptsDNSMessage(accept string) bool {
 			k, v, ok := strings.Cut(param, "=")
 			if ok && strings.EqualFold(strings.TrimSpace(k), "q") {
 				parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-				if err != nil || parsed < 0 || parsed > 1 {
+				if err != nil || math.IsNaN(parsed) || parsed < 0 || parsed > 1 {
 					validQ = false
 					break
 				}

@@ -303,13 +303,16 @@ func TestUSMRoundTripAllAuthAndPrivCombinations(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode discovery: %v", err)
 		}
-		got, err := proc.decodeV3Message(raw, func(string, []byte) (V3User, bool) {
-			return V3User{}, false
-		})
+		got, err := proc.decodeV3Message(raw, nil)
 		if err != nil {
 			t.Fatalf("decode discovery: %v", err)
 		}
 		assertPacketsEqual(t, got, disc)
+		if _, err := proc.decodeV3Message(raw, func(string, []byte) (V3User, bool) {
+			return V3User{}, false
+		}); !errors.Is(err, ErrUnknownUserName) {
+			t.Fatalf("decode discovery with rejecting lookup err = %v, want ErrUnknownUserName", err)
+		}
 	})
 
 	// 2. Named noAuthNoPriv user
@@ -765,11 +768,12 @@ func TestUSMAESTrailingPadding(t *testing.T) {
 	}
 	copy(raw[authOffset:authOffset+authLen], mac)
 
+	// 16-byte zero block padding (sent by k-sone/snmpgo) is accepted for AES interop.
 	got, err := proc.decodeV3Message(raw, func(name string, _ []byte) (V3User, bool) {
 		return user, name == user.Name
 	})
 	if err != nil {
-		t.Fatalf("decodeV3Message with AES trailing padding: %v", err)
+		t.Fatalf("decodeV3Message with AES 16-byte zero padding: %v", err)
 	}
 	if got.RequestID != 42 {
 		t.Fatalf("RequestID = %d, want 42", got.RequestID)
@@ -781,11 +785,94 @@ func TestUSMAESTrailingPadding(t *testing.T) {
 	}
 	var stats usmStats
 	res := proc.verifyAuthoritativeV3(raw, parsed, usmEngine{id: engineID, boots: 1, time: 100}, &user, &stats)
-	if !res.ok {
-		t.Fatalf("verifyAuthoritativeV3 with AES trailing padding failed: malformed=%v err=%v", res.malformed, res.err)
+	if !res.ok || res.packet.RequestID != 42 {
+		t.Fatalf("verifyAuthoritativeV3 with AES 16-byte zero padding failed: ok=%v reqID=%d err=%v", res.ok, res.packet.RequestID, res.err)
 	}
-	if res.packet.RequestID != 42 {
-		t.Fatalf("verifyAuthoritativeV3 RequestID = %d, want 42", res.packet.RequestID)
+
+	// Non-zero or unaligned trailing bytes after AES ScopedPDU must be rejected
+	// with ErrDecryptionFailure (RFC 3826 CFB-128 has no general trailing padding).
+	garbageScoped := append(bytes.Clone(scoped), 0xde, 0xad, 0xbe, 0xef)
+	garbageCipher, err := proc.encryptScopedPDU(user, engineID, 1, 100, salt, garbageScoped)
+	if err != nil {
+		t.Fatalf("encryptScopedPDU(garbage): %v", err)
+	}
+	garbageH := *h
+	garbageH.AuthParams = make([]byte, 12)
+	garbageRaw, gAuthOff, gAuthLen, err := marshalV3Envelope(&garbageH, appendBEROctetString(nil, berTagOctetString, garbageCipher))
+	if err != nil {
+		t.Fatalf("marshalV3Envelope(garbage): %v", err)
+	}
+	gMAC, err := computeUSMMAC(user.AuthProtocol, authKul, garbageRaw, gAuthOff, gAuthLen)
+	if err != nil {
+		t.Fatalf("computeUSMMAC(garbage): %v", err)
+	}
+	copy(garbageRaw[gAuthOff:gAuthOff+gAuthLen], gMAC)
+	if _, err := proc.decodeV3Message(garbageRaw, func(name string, _ []byte) (V3User, bool) {
+		return user, name == user.Name
+	}); !errors.Is(err, ErrDecryptionFailure) {
+		t.Fatalf("decodeV3Message with AES trailing garbage err = %v, want ErrDecryptionFailure", err)
+	}
+	garbageParsed, err := parseV3Raw(garbageRaw)
+	if err != nil {
+		t.Fatalf("parseV3Raw(garbage): %v", err)
+	}
+	if gRes := proc.verifyAuthoritativeV3(garbageRaw, garbageParsed, usmEngine{id: engineID, boots: 1, time: 100}, &user, &stats); gRes.ok || !errors.Is(gRes.err, ErrDecryptionFailure) {
+		t.Fatalf("verifyAuthoritativeV3 with AES trailing garbage = (ok=%v, err=%v), want ErrDecryptionFailure", gRes.ok, gRes.err)
+	}
+
+	// RFC 3414 §8.1.1.2 DES-CBC uses 8-byte block padding: trailing padding
+	// after ScopedPDU must remain accepted for PrivDES.
+	desUser := V3User{
+		Name:         "des-padded",
+		AuthProtocol: AuthSHA1,
+		AuthPass:     "authpass1234",
+		PrivProtocol: PrivDES,
+		PrivPass:     "privpass1234",
+	}
+	desPadLen := 8 - (len(scoped) % 8)
+	desPaddedScoped := append(bytes.Clone(scoped), bytes.Repeat([]byte{0xaa}, desPadLen)...)
+	desCipher, err := proc.encryptScopedPDU(desUser, engineID, 1, 100, salt, desPaddedScoped)
+	if err != nil {
+		t.Fatalf("encryptScopedPDU(DES): %v", err)
+	}
+	desH := &V3Header{
+		MsgID:         98,
+		MaxSize:       65507,
+		Flags:         v3FlagAuth | v3FlagPriv | v3FlagReportable,
+		SecurityModel: 3,
+		EngineID:      engineID,
+		EngineBoots:   1,
+		EngineTime:    100,
+		UserName:      desUser.Name,
+		AuthParams:    make([]byte, 12),
+		PrivParams:    salt,
+	}
+	desRaw, desAuthOff, desAuthLen, err := marshalV3Envelope(desH, appendBEROctetString(nil, berTagOctetString, desCipher))
+	if err != nil {
+		t.Fatalf("marshalV3Envelope(DES): %v", err)
+	}
+	desAuthKul, err := proc.localizedKey(desUser.AuthProtocol, desUser.AuthPass, engineID)
+	if err != nil {
+		t.Fatalf("localizedKey(DES): %v", err)
+	}
+	desMAC, err := computeUSMMAC(desUser.AuthProtocol, desAuthKul, desRaw, desAuthOff, desAuthLen)
+	if err != nil {
+		t.Fatalf("computeUSMMAC(DES): %v", err)
+	}
+	copy(desRaw[desAuthOff:desAuthOff+desAuthLen], desMAC)
+	gotDES, err := proc.decodeV3Message(desRaw, func(name string, _ []byte) (V3User, bool) {
+		return desUser, name == desUser.Name
+	})
+	if err != nil || gotDES.RequestID != 42 {
+		t.Fatalf("decodeV3Message(DES padded) = (reqID=%d, err=%v), want (42, nil)", gotDES.RequestID, err)
+	}
+	desParsed, err := parseV3Raw(desRaw)
+	if err != nil {
+		t.Fatalf("parseV3Raw(DES): %v", err)
+	}
+	desRes := proc.verifyAuthoritativeV3(desRaw, desParsed, usmEngine{id: engineID, boots: 1, time: 100}, &desUser, &stats)
+	if !desRes.ok || desRes.packet.RequestID != 42 {
+		t.Fatalf("verifyAuthoritativeV3(DES padded) = (ok=%v, reqID=%d, err=%v), want (true, 42, nil)", desRes.ok, desRes.packet.RequestID, desRes.err)
 	}
 
 	authOnlyUser := V3User{
@@ -817,8 +904,8 @@ func TestUSMAESTrailingPadding(t *testing.T) {
 	if _, err := parseV3Raw(rawPlain); !errors.Is(err, errBERTrailingData) {
 		t.Fatalf("parseV3Raw(authNoPriv outer trailing) err = %v, want %v", err, errBERTrailingData)
 	}
-	if _, _, _, err := unmarshalScopedPDU(plainWithJunk, false); !errors.Is(err, errBERTrailingData) {
-		t.Fatalf("unmarshalScopedPDU(allowTrailingPadding=false) err = %v, want %v", err, errBERTrailingData)
+	if _, _, _, err := unmarshalScopedPDU(plainWithJunk, scopedPDUNoPadding); !errors.Is(err, errBERTrailingData) {
+		t.Fatalf("unmarshalScopedPDU(scopedPDUNoPadding) err = %v, want %v", err, errBERTrailingData)
 	}
 
 	scopedReader := newBERReader(scoped)

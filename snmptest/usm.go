@@ -57,6 +57,12 @@ func (p AuthProtocol) String() string {
 
 // PrivProtocol identifies an SNMPv3 USM privacy protocol (RFC 3414, RFC 3826,
 // draft-blumenthal-aes-usm-04, and Cisco/Reeder draft-reeder-snmpv3-usm-3desede-00).
+//
+// When decrypting incoming ScopedPDUs, [PrivDES] allows arbitrary CBC trailing
+// block padding per RFC 3414 §8.1.1.2, while AES protocols accept either no
+// trailing bytes (RFC 3826) or 1..16 trailing zero bytes aligning to a 16-byte
+// block boundary for interoperability with clients such as k-sone/snmpgo (and
+// reject other trailing bytes with [ErrDecryptionFailure]).
 type PrivProtocol uint8
 
 const (
@@ -655,7 +661,7 @@ func (p *usmProcessor) decodeV3MessageWithUser(raw []byte, lookup v3UserLookup, 
 			return Packet{}, nil, ErrDecryptionFailure
 		}
 		var matched *V3User
-		if lookup != nil && h.UserName != "" {
+		if lookup != nil {
 			user, ok := lookup(h.UserName, h.EngineID)
 			if !ok {
 				return Packet{}, nil, ErrUnknownUserName
@@ -666,7 +672,7 @@ func (p *usmProcessor) decodeV3MessageWithUser(raw []byte, lookup v3UserLookup, 
 			u := user
 			matched = &u
 		}
-		ctxEngineID, ctxName, pkt, err := unmarshalScopedPDU(parsed.msgDataTLV, false)
+		ctxEngineID, ctxName, pkt, err := unmarshalScopedPDU(parsed.msgDataTLV, scopedPDUNoPadding)
 		if err != nil {
 			return Packet{}, nil, err
 		}
@@ -729,7 +735,11 @@ func (p *usmProcessor) decodeV3MessageWithUser(raw []byte, lookup v3UserLookup, 
 		scopedBytes = parsed.msgDataTLV
 	}
 
-	ctxEngineID, ctxName, pkt, err := unmarshalScopedPDU(scopedBytes, priv)
+	padding := scopedPDUNoPadding
+	if priv {
+		padding = scopedPDUPaddingFor(user.PrivProtocol)
+	}
+	ctxEngineID, ctxName, pkt, err := unmarshalScopedPDU(scopedBytes, padding)
 	if err != nil {
 		if priv {
 			return Packet{}, nil, fmt.Errorf("%w: %v", ErrDecryptionFailure, err)

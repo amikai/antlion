@@ -315,7 +315,8 @@ func TestMetamorphicDNSCNAMEChainUnrolling(t *testing.T) {
 		}
 
 		terminal := chainPool[hops]
-		switch rapid.IntRange(0, 2).Draw(rt, "terminalKind") {
+		termKind := rapid.IntRange(0, 2).Draw(rt, "terminalKind")
+		switch termKind {
 		case 0: // Terminal has A record
 			srv.AddRecord(dnstest.RecordA(terminal, "192.0.2.88", 60))
 		case 1: // Terminal exists for TXT only (NODATA for TypeA)
@@ -351,8 +352,12 @@ func TestMetamorphicDNSCNAMEChainUnrolling(t *testing.T) {
 		}
 
 		chased := queryTCP(chainPool[0], dnstest.TypeA)
-		if chased.Header.RCode != dnstest.RCodeNoError {
-			rt.Fatalf("CNAME chain head RCode = %d, want NOERROR", chased.Header.RCode)
+		wantRCode := dnstest.RCodeNoError
+		if termKind == 2 {
+			wantRCode = dnstest.RCodeNXDomain
+		}
+		if chased.Header.RCode != wantRCode {
+			rt.Fatalf("CNAME chain head RCode = %d, want %d", chased.Header.RCode, wantRCode)
 		}
 
 		var unrolled []dnstest.Record

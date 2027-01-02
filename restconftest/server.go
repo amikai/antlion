@@ -656,6 +656,11 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	defer s.wg.Done()
 
+	if r.ContentLength > maxRequestBodyBytes {
+		s.recordOversized(r)
+		writeTooLarge(w, r)
+		return
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBodyBytes+1))
 	if err != nil {
 		abortHTTPConn(w)

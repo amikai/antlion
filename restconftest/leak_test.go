@@ -279,11 +279,11 @@ func TestOversizedContentLengthEOFAllocationBounded(t *testing.T) {
 			t.Fatalf("Write: %v", err)
 		}
 		_ = pc.CloseWrite()
-		var buf [16]byte
+		var buf [64]byte
 		n, rerr := pc.Read(buf[:])
 		_ = pc.Close()
-		if n != 0 || !errors.Is(rerr, io.EOF) {
-			t.Fatalf("expected empty EOF abort on truncated 1GiB body, got n=%d err=%v", n, rerr)
+		if n == 0 || !bytes.HasPrefix(buf[:n], []byte("HTTP/1.1 413 ")) {
+			t.Fatalf("expected immediate 413 response on oversized 1GiB Content-Length, got n=%d data=%q err=%v", n, buf[:n], rerr)
 		}
 	}
 
