@@ -37,7 +37,11 @@ VARIABLES
     wInFlight,
     wIdleCh,
     wTimer,
-    \* Per-iteration in-flight w.check callback goroutine slot.
+    \* Per-iteration in-flight w.check callback goroutine slot:
+    \*   "idle"      -> not running
+    \*   "started"   -> timer fired, waiting to lock w.mu
+    \*   "firing"    -> unlocked w.mu with w.fired = true, about to call recordStall
+    \*   "notifying" -> recordStall returned, about to send on stallCh and defer releaseInFlightLocked
     checkSlots,
     \* Per-iteration OnStall callback goroutine state ("none" | "running" | "done").
     onStall,
@@ -62,6 +66,7 @@ VARIABLES
     \* Ghost witnesses for safety invariants.
     iterHostMutatedAfterRetire,
     iterUnsyncedPanicRead,
+    iterRunnerPanicDropped,
     iterStallDropped,
     iterStaleStall,
     lockCycleWitness,
@@ -73,11 +78,11 @@ vars == <<
     runner, runnerHasPanic, iterFinished, iterStallCb, iterStallCh,
     iterHostRetired, leakedHostOp,
     curIter, coordPC, doneClosed, sawStall, graceExpired, unrecovered,
-    iterHostMutatedAfterRetire, iterUnsyncedPanicRead, iterStallDropped,
-    iterStaleStall, lockCycleWitness, leakedOnStallWitness
+    iterHostMutatedAfterRetire, iterUnsyncedPanicRead, iterRunnerPanicDropped,
+    iterStallDropped, iterStaleStall, lockCycleWitness, leakedOnStallWitness
 >>
 
-CheckSlotInit == [state |-> "idle", gen |-> 0, rescheds |-> 0]
+CheckSlotInit == [state |-> "idle", gen |-> 0, rescheds |-> 0, recorded |-> FALSE]
 TimerNone == [active |-> FALSE, gen |-> 0, iter |-> 0]
 
 Init ==
@@ -105,6 +110,7 @@ Init ==
     /\ unrecovered = FALSE
     /\ iterHostMutatedAfterRetire = FALSE
     /\ iterUnsyncedPanicRead = FALSE
+    /\ iterRunnerPanicDropped = FALSE
     /\ iterStallDropped = FALSE
     /\ iterStaleStall = FALSE
     /\ lockCycleWitness = FALSE
@@ -112,7 +118,7 @@ Init ==
 
 \* Helper: close w.idleCh when w.inFlight reaches 0 (releaseInFlightLocked).
 NextIdleCh(nextInFlight, curIdleCh) ==
-    IF nextInFlight = 0 /\ curIdleCh = "open"
+    IF ReleaseClosesIdleChOnZero /\ nextInFlight = 0 /\ curIdleCh = "open"
     THEN "closed"
     ELSE curIdleCh
 
@@ -120,16 +126,11 @@ NextIdleCh(nextInFlight, curIdleCh) ==
 \* Coordinator: executeIteration entry -> wd.arm(i, iter) + launch runner
 \* ---------------------------------------------------------------------------
 
-\* Stop existing timer under w.mu (stopTimerLocked): either t.Stop() returns
-\* true (releasing inFlight) or false (callback already started on timer thread).
 CoordStartIter ==
     /\ coordPC = "start_iter"
     /\ curIter < MaxIters
     /\ LET nextI == curIter + 1
            nextGen == IF ArmIncrementsGenAndInFlight THEN wGen + 1 ELSE wGen
-           \* When a previous timer was active, stopTimerLocked stops it cleanly.
-           \* (The case where the previous timer already fired before arm is
-           \* covered by TimerFire executing prior to CoordStartIter.)
            stoppedOld == wTimer.active
            afterStopInFlight ==
                IF stoppedOld THEN wInFlight - 1 ELSE wInFlight
@@ -153,16 +154,13 @@ CoordStartIter ==
        /\ UNCHANGED <<checkSlots, onStall, runnerHasPanic, iterFinished,
                       iterStallCb, iterStallCh, iterHostRetired, leakedHostOp,
                       iterHostMutatedAfterRetire, iterUnsyncedPanicRead,
-                      iterStallDropped, iterStaleStall, lockCycleWitness,
-                      leakedOnStallWitness>>
+                      iterRunnerPanicDropped, iterStallDropped, iterStaleStall,
+                      lockCycleWitness, leakedOnStallWitness>>
 
 \* ---------------------------------------------------------------------------
 \* Watchdog timer and check(gen, iter) goroutines (watchdog.go)
 \* ---------------------------------------------------------------------------
 
-\* The runtime timer fires and invokes func() { w.check(gen, iter) }.
-\* Models the window where w.timer is still non-nil (t.Stop() would return false)
-\* or where TimerFire raced ahead of stopTimerLocked.
 TimerFire ==
     /\ wTimer.active
     /\ LET i == wTimer.iter
@@ -170,17 +168,17 @@ TimerFire ==
        IN
        /\ checkSlots[i].state = "idle"
        /\ wTimer' = TimerNone
-       /\ checkSlots' = [checkSlots EXCEPT ![i] = [state |-> "started", gen |-> g, rescheds |-> @.rescheds]]
+       /\ checkSlots' = [checkSlots EXCEPT ![i] = [state |-> "started", gen |-> g, rescheds |-> @.rescheds, recorded |-> FALSE]]
        /\ UNCHANGED <<wGen, wActive, wFired, wIter, wInFlight, wIdleCh, onStall,
                       runner, runnerHasPanic, iterFinished, iterStallCb,
                       iterStallCh, iterHostRetired, leakedHostOp,
                       curIter, coordPC, doneClosed, sawStall, graceExpired,
                       unrecovered, iterHostMutatedAfterRetire,
-                      iterUnsyncedPanicRead, iterStallDropped, iterStaleStall,
+                      iterUnsyncedPanicRead, iterRunnerPanicDropped,
+                      iterStallDropped, iterStaleStall,
                       lockCycleWitness, leakedOnStallWitness>>
 
-\* Model the broken stopTimerLocked case where StopTimerReleasesOnlyOnStop is FALSE:
-\* stopTimerLocked decrements inFlight even though TimerFire already launched w.check.
+\* Broken stopTimerLocked case: releases inFlight even when callback already started.
 BrokenStopReleasesRunningTimer ==
     /\ ~StopTimerReleasesOnlyOnStop
     /\ wTimer.active
@@ -192,16 +190,16 @@ BrokenStopReleasesRunningTimer ==
        /\ wTimer' = TimerNone
        /\ wInFlight' = nextInFlight
        /\ wIdleCh' = NextIdleCh(nextInFlight, wIdleCh)
-       /\ checkSlots' = [checkSlots EXCEPT ![i] = [state |-> "started", gen |-> g, rescheds |-> @.rescheds]]
+       /\ checkSlots' = [checkSlots EXCEPT ![i] = [state |-> "started", gen |-> g, rescheds |-> @.rescheds, recorded |-> FALSE]]
        /\ UNCHANGED <<wGen, wActive, wFired, wIter, onStall,
                       runner, runnerHasPanic, iterFinished, iterStallCb,
                       iterStallCh, iterHostRetired, leakedHostOp,
                       curIter, coordPC, doneClosed, sawStall, graceExpired,
                       unrecovered, iterHostMutatedAfterRetire,
-                      iterUnsyncedPanicRead, iterStallDropped, iterStaleStall,
+                      iterUnsyncedPanicRead, iterRunnerPanicDropped,
+                      iterStallDropped, iterStaleStall,
                       lockCycleWitness, leakedOnStallWitness>>
 
-\* w.check(gen, iter) acquires w.mu and inspects gen / active / fired / iter.
 CheckEvalStaleExit(i) ==
     /\ checkSlots[i].state = "started"
     /\ LET stale == (wGen # checkSlots[i].gen \/ ~wActive \/ wFired \/ wIter # i)
@@ -218,7 +216,8 @@ CheckEvalStaleExit(i) ==
                          iterStallCh, iterHostRetired, leakedHostOp,
                          curIter, coordPC, doneClosed, sawStall, graceExpired,
                          unrecovered, iterHostMutatedAfterRetire,
-                         iterUnsyncedPanicRead, iterStallDropped, iterStaleStall,
+                         iterUnsyncedPanicRead, iterRunnerPanicDropped,
+                         iterStallDropped, iterStaleStall,
                          lockCycleWitness, leakedOnStallWitness>>
 
 CheckReschedule(i) ==
@@ -230,13 +229,14 @@ CheckReschedule(i) ==
     /\ wIter = i
     /\ ~wTimer.active
     /\ wTimer' = [active |-> TRUE, gen |-> checkSlots[i].gen, iter |-> i]
-    /\ checkSlots' = [checkSlots EXCEPT ![i] = [state |-> "idle", gen |-> 0, rescheds |-> @.rescheds + 1]]
+    /\ checkSlots' = [checkSlots EXCEPT ![i] = [state |-> "idle", gen |-> 0, rescheds |-> @.rescheds + 1, recorded |-> FALSE]]
     /\ UNCHANGED <<wGen, wActive, wFired, wIter, wInFlight, wIdleCh, onStall,
                    runner, runnerHasPanic, iterFinished, iterStallCb,
                    iterStallCh, iterHostRetired, leakedHostOp,
                    curIter, coordPC, doneClosed, sawStall, graceExpired,
                    unrecovered, iterHostMutatedAfterRetire,
-                   iterUnsyncedPanicRead, iterStallDropped, iterStaleStall,
+                   iterUnsyncedPanicRead, iterRunnerPanicDropped,
+                   iterStallDropped, iterStaleStall,
                    lockCycleWitness, leakedOnStallWitness>>
 
 CheckTriggerFire(i) ==
@@ -254,37 +254,53 @@ CheckTriggerFire(i) ==
                       iterStallCh, iterHostRetired, leakedHostOp,
                       curIter, coordPC, doneClosed, sawStall, graceExpired,
                       unrecovered, iterHostMutatedAfterRetire,
-                      iterUnsyncedPanicRead, iterStallDropped,
-                      leakedOnStallWitness>>
+                      iterUnsyncedPanicRead, iterRunnerPanicDropped,
+                      iterStallDropped, leakedOnStallWitness>>
 
-\* After unlocking w.mu, w.check calls iter.recordStall(...), spawns OnStall if ok,
-\* sends on iter.stallCh, and runs defer releaseInFlightLocked().
-CheckCompleteFire(i) ==
+\* Step 1 after unlocking w.mu: call iter.recordStall(...) and spawn OnStall if ok.
+\* Preemption between this step and CheckNotifyAndRelease models doneCh closing
+\* while iter.stallCbDone != nil and iter.stallCh is still empty.
+CheckRecordStall(i) ==
     /\ checkSlots[i].state = "firing"
     /\ LET canRecord ==
                IF MarkFinishedAndRecordStallMutEx
                THEN (~iterFinished[i] /\ ~iterStallCb[i])
                ELSE (~iterStallCb[i])
-           nextInFlight == wInFlight - 1
        IN
-       /\ wInFlight' = nextInFlight
-       /\ wIdleCh' = NextIdleCh(nextInFlight, wIdleCh)
-       /\ checkSlots' = [checkSlots EXCEPT ![i].state = "idle"]
+       /\ checkSlots' = [checkSlots EXCEPT ![i].state = "notifying", ![i].recorded = canRecord]
        /\ IF canRecord THEN
               /\ iterStallCb' = [iterStallCb EXCEPT ![i] = TRUE]
               /\ onStall' = [onStall EXCEPT ![i] = "running"]
-              /\ iterStallCh' = [iterStallCh EXCEPT ![i] = TRUE]
           ELSE
-              UNCHANGED <<iterStallCb, onStall, iterStallCh>>
-       /\ UNCHANGED <<wGen, wActive, wFired, wIter, wTimer,
-                      runner, runnerHasPanic, iterFinished,
+              UNCHANGED <<iterStallCb, onStall>>
+       /\ UNCHANGED <<wGen, wActive, wFired, wIter, wInFlight, wIdleCh, wTimer,
+                      runner, runnerHasPanic, iterFinished, iterStallCh,
                       iterHostRetired, leakedHostOp,
                       curIter, coordPC, doneClosed, sawStall, graceExpired,
                       unrecovered, iterHostMutatedAfterRetire,
-                      iterUnsyncedPanicRead, iterStallDropped, iterStaleStall,
+                      iterUnsyncedPanicRead, iterRunnerPanicDropped,
+                      iterStallDropped, iterStaleStall,
                       lockCycleWitness, leakedOnStallWitness>>
 
-\* Spawned OnStall goroutine finishes and closes cbDone.
+\* Step 2 after spawning OnStall: non-blocking send on iter.stallCh and defer releaseInFlightLocked().
+CheckNotifyAndRelease(i) ==
+    /\ checkSlots[i].state = "notifying"
+    /\ LET nextInFlight == wInFlight - 1
+           rec == checkSlots[i].recorded
+       IN
+       /\ wInFlight' = nextInFlight
+       /\ wIdleCh' = NextIdleCh(nextInFlight, wIdleCh)
+       /\ checkSlots' = [checkSlots EXCEPT ![i].state = "idle", ![i].recorded = FALSE]
+       /\ iterStallCh' = IF rec THEN [iterStallCh EXCEPT ![i] = TRUE] ELSE iterStallCh
+       /\ UNCHANGED <<wGen, wActive, wFired, wIter, wTimer, onStall,
+                      runner, runnerHasPanic, iterFinished, iterStallCb,
+                      iterHostRetired, leakedHostOp,
+                      curIter, coordPC, doneClosed, sawStall, graceExpired,
+                      unrecovered, iterHostMutatedAfterRetire,
+                      iterUnsyncedPanicRead, iterRunnerPanicDropped,
+                      iterStallDropped, iterStaleStall,
+                      lockCycleWitness, leakedOnStallWitness>>
+
 OnStallComplete(i) ==
     /\ onStall[i] = "running"
     /\ onStall' = [onStall EXCEPT ![i] = "done"]
@@ -293,11 +309,12 @@ OnStallComplete(i) ==
                    iterStallCb, iterStallCh, iterHostRetired, leakedHostOp,
                    curIter, coordPC, doneClosed, sawStall, graceExpired,
                    unrecovered, iterHostMutatedAfterRetire,
-                   iterUnsyncedPanicRead, iterStallDropped, iterStaleStall,
+                   iterUnsyncedPanicRead, iterRunnerPanicDropped,
+                   iterStallDropped, iterStaleStall,
                    lockCycleWitness, leakedOnStallWitness>>
 
 \* ---------------------------------------------------------------------------
-\* Runner goroutine (iter.go:378-413)
+\* Runner goroutine (iter.go:499-529)
 \* ---------------------------------------------------------------------------
 
 RunnerPanic(i) ==
@@ -310,7 +327,8 @@ RunnerPanic(i) ==
                    iterHostRetired, leakedHostOp,
                    curIter, coordPC, doneClosed, sawStall, graceExpired,
                    unrecovered, iterHostMutatedAfterRetire,
-                   iterUnsyncedPanicRead, iterStallDropped, iterStaleStall,
+                   iterUnsyncedPanicRead, iterRunnerPanicDropped,
+                   iterStallDropped, iterStaleStall,
                    lockCycleWitness, leakedOnStallWitness>>
 
 RunnerCloseDone(i) ==
@@ -321,17 +339,32 @@ RunnerCloseDone(i) ==
                    iterStallCb, iterStallCh, iterHostRetired, leakedHostOp,
                    curIter, coordPC, doneClosed, sawStall, graceExpired,
                    unrecovered, iterHostMutatedAfterRetire,
-                   iterUnsyncedPanicRead, iterStallDropped, iterStaleStall,
+                   iterUnsyncedPanicRead, iterRunnerPanicDropped,
+                   iterStallDropped, iterStaleStall,
                    lockCycleWitness, leakedOnStallWitness>>
 
 \* ---------------------------------------------------------------------------
 \* Leaked bubble goroutine host-state operation (TempDir/ArtifactDir/Setenv/Chdir)
 \* ---------------------------------------------------------------------------
 
-\* When HostStateChecksRetiredUnderGuardMu is TRUE, check + host mutation are
-\* atomic under hostGuard.mu, so retired iterations never mutate host state.
-\* When FALSE, a goroutine can observe hostRetired == FALSE, release/skip
-\* hostGuard.mu, and mutate host state after finishHostState ran.
+\* Safe atomic check + mutate under hostGuard.mu -> iter.mu when HostStateChecksRetiredUnderGuardMu is TRUE.
+LeakedHostOpAtomic(i) ==
+    /\ AllowLeakedHostOp
+    /\ HostStateChecksRetiredUnderGuardMu
+    /\ runner[i] \in {"running", "panicked", "done"}
+    /\ i <= curIter
+    /\ leakedHostOp[i] = "idle"
+    /\ leakedHostOp' = [leakedHostOp EXCEPT ![i] = "done"]
+    /\ UNCHANGED <<wGen, wActive, wFired, wIter, wInFlight, wIdleCh, wTimer,
+                   checkSlots, onStall, runner, runnerHasPanic, iterFinished,
+                   iterStallCb, iterStallCh, iterHostRetired,
+                   curIter, coordPC, doneClosed, sawStall, graceExpired,
+                   unrecovered, iterHostMutatedAfterRetire,
+                   iterUnsyncedPanicRead, iterRunnerPanicDropped,
+                   iterStallDropped, iterStaleStall,
+                   lockCycleWitness, leakedOnStallWitness>>
+
+\* Broken non-atomic or unguarded host-state op when HostStateChecksRetiredUnderGuardMu is FALSE.
 LeakedHostOpCheck(i) ==
     /\ AllowLeakedHostOp
     /\ ~HostStateChecksRetiredUnderGuardMu
@@ -345,7 +378,8 @@ LeakedHostOpCheck(i) ==
                    iterStallCb, iterStallCh, iterHostRetired,
                    curIter, coordPC, doneClosed, sawStall, graceExpired,
                    unrecovered, iterHostMutatedAfterRetire,
-                   iterUnsyncedPanicRead, iterStallDropped, iterStaleStall,
+                   iterUnsyncedPanicRead, iterRunnerPanicDropped,
+                   iterStallDropped, iterStaleStall,
                    lockCycleWitness, leakedOnStallWitness>>
 
 LeakedHostOpMutate(i) ==
@@ -357,8 +391,9 @@ LeakedHostOpMutate(i) ==
                    checkSlots, onStall, runner, runnerHasPanic, iterFinished,
                    iterStallCb, iterStallCh, iterHostRetired,
                    curIter, coordPC, doneClosed, sawStall, graceExpired,
-                   unrecovered, iterUnsyncedPanicRead, iterStallDropped,
-                   iterStaleStall, lockCycleWitness, leakedOnStallWitness>>
+                   unrecovered, iterUnsyncedPanicRead, iterRunnerPanicDropped,
+                   iterStallDropped, iterStaleStall,
+                   lockCycleWitness, leakedOnStallWitness>>
 
 \* ---------------------------------------------------------------------------
 \* Coordinator: select { <-doneCh | <-iter.stallCh }, grace wait, disarm, stop
@@ -378,8 +413,8 @@ CoordSelectDone ==
                    iterStallCb, iterStallCh, iterHostRetired, leakedHostOp,
                    curIter, sawStall, graceExpired, unrecovered,
                    iterHostMutatedAfterRetire, iterUnsyncedPanicRead,
-                   iterStallDropped, iterStaleStall, lockCycleWitness,
-                   leakedOnStallWitness>>
+                   iterRunnerPanicDropped, iterStallDropped, iterStaleStall,
+                   lockCycleWitness, leakedOnStallWitness>>
 
 CoordSelectStall ==
     /\ coordPC = "wait_select"
@@ -392,8 +427,8 @@ CoordSelectStall ==
                    iterStallCb, iterHostRetired, leakedHostOp,
                    curIter, doneClosed, graceExpired, unrecovered,
                    iterHostMutatedAfterRetire, iterUnsyncedPanicRead,
-                   iterStallDropped, iterStaleStall, lockCycleWitness,
-                   leakedOnStallWitness>>
+                   iterRunnerPanicDropped, iterStallDropped, iterStaleStall,
+                   lockCycleWitness, leakedOnStallWitness>>
 
 CoordAfterSelect ==
     /\ coordPC = "after_select"
@@ -409,8 +444,8 @@ CoordAfterSelect ==
                       iterStallCb, iterStallCh, iterHostRetired, leakedHostOp,
                       curIter, doneClosed, graceExpired, unrecovered,
                       iterHostMutatedAfterRetire, iterUnsyncedPanicRead,
-                      iterStallDropped, iterStaleStall, lockCycleWitness,
-                      leakedOnStallWitness>>
+                      iterRunnerPanicDropped, iterStallDropped, iterStaleStall,
+                      lockCycleWitness, leakedOnStallWitness>>
 
 CoordWaitGraceCbDone ==
     /\ coordPC = "wait_grace_cb"
@@ -422,8 +457,8 @@ CoordWaitGraceCbDone ==
                    iterStallCb, iterStallCh, iterHostRetired, leakedHostOp,
                    curIter, doneClosed, sawStall, unrecovered,
                    iterHostMutatedAfterRetire, iterUnsyncedPanicRead,
-                   iterStallDropped, iterStaleStall, lockCycleWitness,
-                   leakedOnStallWitness>>
+                   iterRunnerPanicDropped, iterStallDropped, iterStaleStall,
+                   lockCycleWitness, leakedOnStallWitness>>
 
 CoordWaitGraceCbTimeout ==
     /\ coordPC = "wait_grace_cb"
@@ -435,8 +470,8 @@ CoordWaitGraceCbTimeout ==
                    iterStallCb, iterStallCh, iterHostRetired, leakedHostOp,
                    curIter, doneClosed, sawStall, unrecovered,
                    iterHostMutatedAfterRetire, iterUnsyncedPanicRead,
-                   iterStallDropped, iterStaleStall, lockCycleWitness,
-                   leakedOnStallWitness>>
+                   iterRunnerPanicDropped, iterStallDropped, iterStaleStall,
+                   lockCycleWitness, leakedOnStallWitness>>
 
 CoordWaitGraceDoneClosed ==
     /\ coordPC = "wait_grace_done"
@@ -448,8 +483,8 @@ CoordWaitGraceDoneClosed ==
                    iterStallCb, iterStallCh, iterHostRetired, leakedHostOp,
                    curIter, sawStall, graceExpired, unrecovered,
                    iterHostMutatedAfterRetire, iterUnsyncedPanicRead,
-                   iterStallDropped, iterStaleStall, lockCycleWitness,
-                   leakedOnStallWitness>>
+                   iterRunnerPanicDropped, iterStallDropped, iterStaleStall,
+                   lockCycleWitness, leakedOnStallWitness>>
 
 CoordWaitGraceDoneTimeout ==
     /\ coordPC = "wait_grace_done"
@@ -460,35 +495,50 @@ CoordWaitGraceDoneTimeout ==
                    iterStallCb, iterStallCh, iterHostRetired, leakedHostOp,
                    curIter, doneClosed, sawStall, graceExpired, unrecovered,
                    iterHostMutatedAfterRetire, iterUnsyncedPanicRead,
-                   iterStallDropped, iterStaleStall, lockCycleWitness,
-                   leakedOnStallWitness>>
+                   iterRunnerPanicDropped, iterStallDropped, iterStaleStall,
+                   lockCycleWitness, leakedOnStallWitness>>
 
-\* Finish executeIteration: decide unrecoveredStall, read runnerPanic if !unrecovered,
-\* run finishHostState(hostGuard), and run defer wd.disarm().
+\* Finish executeIteration: re-check cbDone if graceExpired, decide unrecoveredStall,
+\* read runnerPanic iff doneClosed (and preserve it when doneClosed && graceExpired),
+\* run finishHostState(hostGuard), run defer wd.disarm(), and decide loop exit in Check.
 CoordFinishIter ==
     /\ coordPC = "finish_iter"
-    /\ LET isUnrecovered ==
+    /\ LET effectiveGraceExpired == (graceExpired /\ onStall[curIter] = "running")
+           isUnrecovered ==
                IF GraceTimeoutMarksUnrecoveredWhenCbPending
-               THEN (~doneClosed \/ (sawStall /\ graceExpired))
+               THEN (~doneClosed \/ (sawStall /\ effectiveGraceExpired))
                ELSE (sawStall /\ ~doneClosed)
-           stoppedTimer == wTimer.active
+           \* When GraceTimeoutMarksUnrecoveredWhenCbPending holds, doneClosed &&
+           \* effectiveGraceExpired falls through to runnerPanic + collectIterResult
+           \* before setting res.unrecoveredStall = true.
+           droppedRunnerPanic ==
+               (doneClosed /\ runnerHasPanic[curIter] /\ ~GraceTimeoutMarksUnrecoveredWhenCbPending /\ isUnrecovered)
+           stoppedTimer == (CheckLoopStopsOnUnrecoveredAndDisarms /\ wTimer.active)
            nextInFlight == IF stoppedTimer THEN wInFlight - 1 ELSE wInFlight
            droppedStall == (iterStallCb[curIter] /\ ~sawStall)
            unsyncedPanic == (~isUnrecovered /\ runner[curIter] # "done")
-           leakedOnStall == (~isUnrecovered /\ onStall[curIter] = "running")
+           nextIterAllowed ==
+               IF CheckLoopStopsOnUnrecoveredAndDisarms
+               THEN (~isUnrecovered /\ curIter < MaxIters)
+               ELSE (curIter < MaxIters)
+           leakedOnStall == ((~isUnrecovered \/ nextIterAllowed) /\ onStall[curIter] = "running")
        IN
        /\ unrecovered' = isUnrecovered
        /\ iterHostRetired' = [iterHostRetired EXCEPT ![curIter] = TRUE]
-       /\ wGen' = wGen + 1
-       /\ wActive' = FALSE
-       /\ wIter' = 0
-       /\ wTimer' = TimerNone
+       /\ IF CheckLoopStopsOnUnrecoveredAndDisarms THEN
+              /\ wGen' = wGen + 1
+              /\ wActive' = FALSE
+              /\ wIter' = 0
+              /\ wTimer' = TimerNone
+          ELSE
+              UNCHANGED <<wGen, wActive, wIter, wTimer>>
        /\ wInFlight' = nextInFlight
        /\ wIdleCh' = NextIdleCh(nextInFlight, wIdleCh)
        /\ iterStallDropped' = (iterStallDropped \/ droppedStall)
        /\ iterUnsyncedPanicRead' = (iterUnsyncedPanicRead \/ unsyncedPanic)
+       /\ iterRunnerPanicDropped' = (iterRunnerPanicDropped \/ droppedRunnerPanic)
        /\ leakedOnStallWitness' = (leakedOnStallWitness \/ leakedOnStall)
-       /\ coordPC' = IF ~isUnrecovered /\ curIter < MaxIters
+       /\ coordPC' = IF nextIterAllowed
                      THEN "start_iter"
                      ELSE "wd_stopping"
        /\ UNCHANGED <<wFired, checkSlots, onStall, runner, runnerHasPanic,
@@ -518,7 +568,8 @@ CoordWatchdogStop ==
                       iterFinished, iterStallCb, iterStallCh, iterHostRetired,
                       leakedHostOp, curIter, doneClosed, sawStall, graceExpired,
                       unrecovered, iterHostMutatedAfterRetire,
-                      iterUnsyncedPanicRead, iterStallDropped, iterStaleStall,
+                      iterUnsyncedPanicRead, iterRunnerPanicDropped,
+                      iterStallDropped, iterStaleStall,
                       lockCycleWitness, leakedOnStallWitness>>
 
 CoordWatchdogStopWake ==
@@ -531,8 +582,18 @@ CoordWatchdogStopWake ==
                    iterStallCb, iterStallCh, iterHostRetired, leakedHostOp,
                    curIter, doneClosed, sawStall, graceExpired, unrecovered,
                    iterHostMutatedAfterRetire, iterUnsyncedPanicRead,
-                   iterStallDropped, iterStaleStall, lockCycleWitness,
-                   leakedOnStallWitness>>
+                   iterRunnerPanicDropped, iterStallDropped, iterStaleStall,
+                   lockCycleWitness, leakedOnStallWitness>>
+
+\* When ReleaseClosesIdleChOnZero is FALSE and all in-flight callbacks have exited
+\* without closing idleCh, wd.stop() blocks forever on <-ch (stuttering in wd_waiting_idle,
+\* violating WatchdogStopTerminates rather than hitting an artificial deadlock).
+WaitIdleStuck ==
+    /\ coordPC = "wd_waiting_idle"
+    /\ wIdleCh = "open"
+    /\ wInFlight = 0
+    /\ ~ReleaseClosesIdleChOnZero
+    /\ UNCHANGED vars
 
 Done ==
     /\ coordPC = "done"
@@ -546,10 +607,12 @@ Next ==
            \/ CheckEvalStaleExit(i)
            \/ CheckReschedule(i)
            \/ CheckTriggerFire(i)
-           \/ CheckCompleteFire(i)
+           \/ CheckRecordStall(i)
+           \/ CheckNotifyAndRelease(i)
            \/ OnStallComplete(i)
            \/ RunnerPanic(i)
            \/ RunnerCloseDone(i)
+           \/ LeakedHostOpAtomic(i)
            \/ LeakedHostOpCheck(i)
            \/ LeakedHostOpMutate(i)
     \/ CoordSelectDone
@@ -562,6 +625,7 @@ Next ==
     \/ CoordFinishIter
     \/ CoordWatchdogStop
     \/ CoordWatchdogStopWake
+    \/ WaitIdleStuck
     \/ Done
 
 \* Weak fairness for liveness: once wd.stop() is entered, in-flight w.check
@@ -572,7 +636,8 @@ Fairness ==
     /\ \A i \in IterIds :
            /\ WF_vars(CheckEvalStaleExit(i))
            /\ WF_vars(CheckTriggerFire(i))
-           /\ WF_vars(CheckCompleteFire(i))
+           /\ WF_vars(CheckRecordStall(i))
+           /\ WF_vars(CheckNotifyAndRelease(i))
 
 WatchdogSpec == Init /\ [][Next]_vars /\ (CheckStopLiveness => Fairness)
 
@@ -613,21 +678,21 @@ StaleGenNeverStallsNewIter ==
 StallVsFinishMutualExclusion ==
     \A i \in IterIds : ~(iterFinished[i] /\ iterStallCb[i])
 
-\* 4. A recorded stall is never dropped on concurrent doneCh close, and runnerPanic
-\*    is never read before doneCh closes.
+\* 4. A recorded stall is never dropped on concurrent doneCh close, runnerPanic
+\*    is never read before doneCh closes, and runnerPanic is preserved when doneCh closed.
 NoDroppedStallOrUnsyncedPanic ==
-    ~iterStallDropped /\ ~iterUnsyncedPanicRead
+    ~iterStallDropped /\ ~iterUnsyncedPanicRead /\ ~iterRunnerPanicDropped
 
 \* 5. After finishHostState retires an iteration, no leaked bubble goroutine mutates host state.
 HostStateRetirementMonotonic ==
     ~iterHostMutatedAfterRetire
 
-\* 6. Strict lock order hostGuard.mu -> iter.mu with watchdog.mu as a leaf lock.
+\* 6. watchdog.mu is a strict leaf lock (never held across iter.mu or hostGuard.mu).
 NoLockOrderCycle ==
     ~lockCycleWitness
 
-\* 7. Whenever executeIteration returns unrecoveredStall == FALSE (allowing the next
-\*    iteration or wd.stop() to proceed), no OnStall goroutine is still running.
+\* 7. Whenever executeIteration returns unrecoveredStall == FALSE (or Check continues
+\*    to another iteration), no OnStall goroutine is still running.
 OnStallBoundedOrUnrecovered ==
     ~leakedOnStallWitness
 

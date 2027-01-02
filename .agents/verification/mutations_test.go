@@ -339,8 +339,8 @@ func sweep(t *testing.T, pkg, skill string, cases []mutation) {
 					t.Fatalf("no TLA+ model mapping for explore property %q", m.property)
 				}
 				checkFlags = append(checkFlags, "--model="+model)
-				if m.name == "cleanups-no-defer-resume" {
-					// MaxCleanups=1 leaves 0 remaining cleanups after a single cleanup aborts.
+				if m.name == "cleanups-no-defer-resume" || m.name == "cleanup-panic-not-recovered" {
+					// MaxCleanups=1 cannot trigger a 2nd cleanup aborting or masking the 1st.
 					checkFlags = append(checkFlags, "--thorough")
 				}
 			}
@@ -383,6 +383,11 @@ func sweep(t *testing.T, pkg, skill string, cases []mutation) {
 				matched = strings.Contains(out, "FAIL (NetconfTimeout.cfg,") &&
 					strings.Contains(out, "Error: Temporal properties were violated.") &&
 					strings.Contains(out, "<DispatchReady ") && strings.Contains(out, "Stuttering")
+			}
+			if m.property == "WatchdogStopTerminates" {
+				matched = strings.Contains(out, "FAIL (ExploreWatchdog.tla)") &&
+					strings.Contains(out, "Error: Temporal properties were violated.") &&
+					strings.Contains(out, `coordPC = "wd_waiting_idle"`) && strings.Contains(out, "Stuttering")
 			}
 			if before == "" || after == "" || !slices.Equal(gotChanged, wantChanged) || !matched {
 				t.Fatalf("unexpected result: %v, changed facts %v (want %v), %s=%q -> %q, want %s, errors %v\n%.1100s",

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"go/ast"
 	"go/format"
-	"go/parser"
 	"go/token"
 	"io"
 	"net/http"
@@ -32,30 +31,43 @@ const (
 
 var coveredScopes = []checkscope.Scope{
 	{
-		Dir:     "wiretest/explore",
-		Include: []string{"watchdog.go", "iter.go", "t.go", "explore.go"},
-		SHA256:  "92191e1ddd9b85d0eb2b6f93d5ec179d8aa8291751a35d4202357edb82d12f65",
+		Dir: "wiretest/explore",
+		Exclude: []string{
+			"chooser.go",
+			"doc.go",
+			"net.go",
+			"op.go",
+			"plan.go",
+			"report.go",
+			"strategy.go",
+			"stream.go",
+			"watermark.go",
+		},
+		SHA256: "213739ad41c9d8f4db0dd238398b84e824e86f49d10c146bb71d13e0352b0e98",
 	},
 }
 
 type extractedFacts struct {
-	// ExploreWatchdog facts
+	// ExploreWatchdog facts (11)
 	ArmIncrementsGenAndInFlight               bool
 	StopTimerReleasesOnlyOnStop               bool
 	CheckGuardsGenActiveFiredIter             bool
 	StopWaitsForInFlightZero                  bool
+	ReleaseClosesIdleChOnZero                 bool
 	MarkFinishedAndRecordStallMutEx           bool
 	ExecuteChecksStallAfterDone               bool
 	GraceTimeoutMarksUnrecoveredWhenCbPending bool
+	CheckLoopStopsOnUnrecoveredAndDisarms     bool
 	HostStateChecksRetiredUnderGuardMu        bool
 	WatchdogMuIsLeafLock                      bool
 
-	// ExploreUnwind facts
-	ScenarioPanicCapturedBeforeCleanups     bool
-	BareGoexitCheckedWhenNotFailedOrSkipped bool
-	ContractPanicStoredBeforePanic          bool
-	CollectIterResultFailureBeatsSkip       bool
-	RunCleanupsResumesOnPanicOrGoexit       bool
+	// ExploreUnwind facts (6)
+	ScenarioPanicCapturedBeforeCleanups bool
+	CleanupCapturesPanicAndBareGoexit   bool
+	BareGoexitCheckedViaExpectedCount   bool
+	ContractPanicStoredBeforePanic      bool
+	CollectIterResultFailureBeatsSkip   bool
+	RunCleanupsResumesOnPanicOrGoexit   bool
 }
 
 func (f extractedFacts) renderTLA() string {
@@ -70,13 +82,16 @@ ArmIncrementsGenAndInFlight == %s
 StopTimerReleasesOnlyOnStop == %s
 CheckGuardsGenActiveFiredIter == %s
 StopWaitsForInFlightZero == %s
+ReleaseClosesIdleChOnZero == %s
 MarkFinishedAndRecordStallMutEx == %s
 ExecuteChecksStallAfterDone == %s
 GraceTimeoutMarksUnrecoveredWhenCbPending == %s
+CheckLoopStopsOnUnrecoveredAndDisarms == %s
 HostStateChecksRetiredUnderGuardMu == %s
 WatchdogMuIsLeafLock == %s
 ScenarioPanicCapturedBeforeCleanups == %s
-BareGoexitCheckedWhenNotFailedOrSkipped == %s
+CleanupCapturesPanicAndBareGoexit == %s
+BareGoexitCheckedViaExpectedCount == %s
 ContractPanicStoredBeforePanic == %s
 CollectIterResultFailureBeatsSkip == %s
 RunCleanupsResumesOnPanicOrGoexit == %s
@@ -86,13 +101,16 @@ RunCleanupsResumesOnPanicOrGoexit == %s
 		b(f.StopTimerReleasesOnlyOnStop),
 		b(f.CheckGuardsGenActiveFiredIter),
 		b(f.StopWaitsForInFlightZero),
+		b(f.ReleaseClosesIdleChOnZero),
 		b(f.MarkFinishedAndRecordStallMutEx),
 		b(f.ExecuteChecksStallAfterDone),
 		b(f.GraceTimeoutMarksUnrecoveredWhenCbPending),
+		b(f.CheckLoopStopsOnUnrecoveredAndDisarms),
 		b(f.HostStateChecksRetiredUnderGuardMu),
 		b(f.WatchdogMuIsLeafLock),
 		b(f.ScenarioPanicCapturedBeforeCleanups),
-		b(f.BareGoexitCheckedWhenNotFailedOrSkipped),
+		b(f.CleanupCapturesPanicAndBareGoexit),
+		b(f.BareGoexitCheckedViaExpectedCount),
 		b(f.ContractPanicStoredBeforePanic),
 		b(f.CollectIterResultFailureBeatsSkip),
 		b(f.RunCleanupsResumesOnPanicOrGoexit),
@@ -106,9 +124,9 @@ func main() {
 func run() int {
 	thorough := flag.Bool("thorough", false, "run thorough model bounds instead of fast default checks")
 	strictDrift := flag.Bool("strict-drift", false, "exit non-zero if covered Go scopes drift from pinned SHA-256 digests")
-	driftOnly := flag.Bool("drift-only", false, "check covered scope SHA-256 digests and Go AST extraction without running TLC")
+	driftOnly := flag.Bool("drift-only", false, "check covered scope SHA-256 digests and Go AST facts without running TLC")
 	exportDir := flag.String("export-dir", "", "optional scratch directory outside the repo to stage TLA+ files")
-	modelFilter := flag.String("model", "", "optional model subset: ExploreWatchdog (watchdog) or ExploreUnwind (unwind)")
+	modelFilter := flag.String("model", "", "optional model subset: all, ExploreWatchdog (watchdog), or ExploreUnwind (unwind)")
 	workers := flag.Int("workers", min(max(runtime.NumCPU()/2, 1), 4), "number of TLC worker threads")
 	flag.Parse()
 
@@ -142,13 +160,16 @@ func run() int {
 	fmt.Printf("  StopTimerReleasesOnlyOnStop               = %v\n", facts.StopTimerReleasesOnlyOnStop)
 	fmt.Printf("  CheckGuardsGenActiveFiredIter             = %v\n", facts.CheckGuardsGenActiveFiredIter)
 	fmt.Printf("  StopWaitsForInFlightZero                  = %v\n", facts.StopWaitsForInFlightZero)
+	fmt.Printf("  ReleaseClosesIdleChOnZero                 = %v\n", facts.ReleaseClosesIdleChOnZero)
 	fmt.Printf("  MarkFinishedAndRecordStallMutEx           = %v\n", facts.MarkFinishedAndRecordStallMutEx)
 	fmt.Printf("  ExecuteChecksStallAfterDone               = %v\n", facts.ExecuteChecksStallAfterDone)
 	fmt.Printf("  GraceTimeoutMarksUnrecoveredWhenCbPending = %v\n", facts.GraceTimeoutMarksUnrecoveredWhenCbPending)
+	fmt.Printf("  CheckLoopStopsOnUnrecoveredAndDisarms     = %v\n", facts.CheckLoopStopsOnUnrecoveredAndDisarms)
 	fmt.Printf("  HostStateChecksRetiredUnderGuardMu        = %v\n", facts.HostStateChecksRetiredUnderGuardMu)
 	fmt.Printf("  WatchdogMuIsLeafLock                      = %v\n", facts.WatchdogMuIsLeafLock)
 	fmt.Printf("  ScenarioPanicCapturedBeforeCleanups       = %v\n", facts.ScenarioPanicCapturedBeforeCleanups)
-	fmt.Printf("  BareGoexitCheckedWhenNotFailedOrSkipped   = %v\n", facts.BareGoexitCheckedWhenNotFailedOrSkipped)
+	fmt.Printf("  CleanupCapturesPanicAndBareGoexit         = %v\n", facts.CleanupCapturesPanicAndBareGoexit)
+	fmt.Printf("  BareGoexitCheckedViaExpectedCount         = %v\n", facts.BareGoexitCheckedViaExpectedCount)
 	fmt.Printf("  ContractPanicStoredBeforePanic            = %v\n", facts.ContractPanicStoredBeforePanic)
 	fmt.Printf("  CollectIterResultFailureBeatsSkip         = %v\n", facts.CollectIterResultFailureBeatsSkip)
 	fmt.Printf("  RunCleanupsResumesOnPanicOrGoexit         = %v\n", facts.RunCleanupsResumesOnPanicOrGoexit)
@@ -243,13 +264,14 @@ func run() int {
 
 	filter := strings.ToLower(strings.TrimSpace(*modelFilter))
 	switch filter {
-	case "", "watchdog", "unwind":
-	case "explorewatchdog":
+	case "", "all":
+		filter = ""
+	case "watchdog", "explorewatchdog":
 		filter = "watchdog"
-	case "exploreunwind":
+	case "unwind", "exploreunwind":
 		filter = "unwind"
 	default:
-		return failf("invalid --model %q (want ExploreWatchdog, ExploreUnwind, watchdog, unwind, or empty)", *modelFilter)
+		return failf("invalid --model %q (want all, ExploreWatchdog, ExploreUnwind, watchdog, or unwind)", *modelFilter)
 	}
 
 	allOK := true
@@ -286,13 +308,16 @@ func failedFacts(f extractedFacts) []string {
 	check("StopTimerReleasesOnlyOnStop", f.StopTimerReleasesOnlyOnStop)
 	check("CheckGuardsGenActiveFiredIter", f.CheckGuardsGenActiveFiredIter)
 	check("StopWaitsForInFlightZero", f.StopWaitsForInFlightZero)
+	check("ReleaseClosesIdleChOnZero", f.ReleaseClosesIdleChOnZero)
 	check("MarkFinishedAndRecordStallMutEx", f.MarkFinishedAndRecordStallMutEx)
 	check("ExecuteChecksStallAfterDone", f.ExecuteChecksStallAfterDone)
 	check("GraceTimeoutMarksUnrecoveredWhenCbPending", f.GraceTimeoutMarksUnrecoveredWhenCbPending)
+	check("CheckLoopStopsOnUnrecoveredAndDisarms", f.CheckLoopStopsOnUnrecoveredAndDisarms)
 	check("HostStateChecksRetiredUnderGuardMu", f.HostStateChecksRetiredUnderGuardMu)
 	check("WatchdogMuIsLeafLock", f.WatchdogMuIsLeafLock)
 	check("ScenarioPanicCapturedBeforeCleanups", f.ScenarioPanicCapturedBeforeCleanups)
-	check("BareGoexitCheckedWhenNotFailedOrSkipped", f.BareGoexitCheckedWhenNotFailedOrSkipped)
+	check("CleanupCapturesPanicAndBareGoexit", f.CleanupCapturesPanicAndBareGoexit)
+	check("BareGoexitCheckedViaExpectedCount", f.BareGoexitCheckedViaExpectedCount)
 	check("ContractPanicStoredBeforePanic", f.ContractPanicStoredBeforePanic)
 	check("CollectIterResultFailureBeatsSkip", f.CollectIterResultFailureBeatsSkip)
 	check("RunCleanupsResumesOnPanicOrGoexit", f.RunCleanupsResumesOnPanicOrGoexit)
@@ -411,37 +436,15 @@ func verifyFileSHA256(path, want string) error {
 }
 
 // ---------------------------------------------------------------------------
-// Go AST Fact Extraction
+// Go AST Fact Extraction (parsed via checkscope.ParseMergedScope for file-split invariance)
 // ---------------------------------------------------------------------------
 
 func extractCodeFacts(repoRoot string) (extractedFacts, []string, error) {
-	dir := filepath.Join(repoRoot, "wiretest", "explore")
 	fset := token.NewFileSet()
-	parse := func(name string) (*ast.File, error) {
-		full := filepath.Join(dir, name)
-		af, err := parser.ParseFile(fset, full, nil, 0)
-		if err != nil {
-			return nil, fmt.Errorf("parse %s: %w", full, err)
-		}
-		return af, nil
-	}
-	watchdogFile, err := parse("watchdog.go")
+	pkg, err := checkscope.ParseMergedScope(fset, repoRoot, coveredScopes[0])
 	if err != nil {
-		return extractedFacts{}, nil, err
+		return extractedFacts{}, nil, fmt.Errorf("parse merged scope wiretest/explore: %w", err)
 	}
-	iterFile, err := parse("iter.go")
-	if err != nil {
-		return extractedFacts{}, nil, err
-	}
-	tFile, err := parse("t.go")
-	if err != nil {
-		return extractedFacts{}, nil, err
-	}
-	exploreFile, err := parse("explore.go")
-	if err != nil {
-		return extractedFacts{}, nil, err
-	}
-	_ = exploreFile
 
 	var facts extractedFacts
 	var notes []string
@@ -452,52 +455,63 @@ func extractCodeFacts(repoRoot string) (extractedFacts, []string, error) {
 		return ok
 	}
 
-	ok, detail := checkArmIncrementsGenAndInFlight(watchdogFile)
+	ok, detail := checkArmIncrementsGenAndInFlight(pkg)
 	facts.ArmIncrementsGenAndInFlight = record("ArmIncrementsGenAndInFlight", ok, detail)
 
-	ok, detail = checkStopTimerReleasesOnlyOnStop(watchdogFile)
+	ok, detail = checkStopTimerReleasesOnlyOnStop(pkg)
 	facts.StopTimerReleasesOnlyOnStop = record("StopTimerReleasesOnlyOnStop", ok, detail)
 
-	ok, detail = checkCheckGuardsGenActiveFiredIter(watchdogFile)
+	ok, detail = checkCheckGuardsGenActiveFiredIter(pkg)
 	facts.CheckGuardsGenActiveFiredIter = record("CheckGuardsGenActiveFiredIter", ok, detail)
 
-	ok, detail = checkStopWaitsForInFlightZero(watchdogFile)
+	ok, detail = checkStopWaitsForInFlightZero(pkg)
 	facts.StopWaitsForInFlightZero = record("StopWaitsForInFlightZero", ok, detail)
 
-	ok, detail = checkMarkFinishedAndRecordStallMutEx(iterFile)
+	ok, detail = checkReleaseClosesIdleChOnZero(pkg)
+	facts.ReleaseClosesIdleChOnZero = record("ReleaseClosesIdleChOnZero", ok, detail)
+
+	ok, detail = checkMarkFinishedAndRecordStallMutEx(pkg)
 	facts.MarkFinishedAndRecordStallMutEx = record("MarkFinishedAndRecordStallMutEx", ok, detail)
 
-	ok, detail = checkExecuteChecksStallAfterDone(iterFile)
+	ok, detail = checkExecuteChecksStallAfterDone(pkg)
 	facts.ExecuteChecksStallAfterDone = record("ExecuteChecksStallAfterDone", ok, detail)
 
-	ok, detail = checkGraceTimeoutMarksUnrecoveredWhenCbPending(iterFile, watchdogFile)
+	ok, detail = checkGraceTimeoutMarksUnrecoveredWhenCbPending(pkg)
 	facts.GraceTimeoutMarksUnrecoveredWhenCbPending = record("GraceTimeoutMarksUnrecoveredWhenCbPending", ok, detail)
 
-	ok, detail = checkHostStateChecksRetiredUnderGuardMu(iterFile, tFile)
+	ok, detail = checkCheckLoopStopsOnUnrecoveredAndDisarms(pkg)
+	facts.CheckLoopStopsOnUnrecoveredAndDisarms = record("CheckLoopStopsOnUnrecoveredAndDisarms", ok, detail)
+
+	ok, detail = checkHostStateChecksRetiredUnderGuardMu(pkg)
 	facts.HostStateChecksRetiredUnderGuardMu = record("HostStateChecksRetiredUnderGuardMu", ok, detail)
 
-	ok, detail = checkWatchdogMuIsLeafLock(watchdogFile)
+	ok, detail = checkWatchdogMuIsLeafLock(pkg)
 	facts.WatchdogMuIsLeafLock = record("WatchdogMuIsLeafLock", ok, detail)
 
-	ok, detail = checkScenarioPanicCapturedBeforeCleanups(iterFile)
+	ok, detail = checkScenarioPanicCapturedBeforeCleanups(pkg)
 	facts.ScenarioPanicCapturedBeforeCleanups = record("ScenarioPanicCapturedBeforeCleanups", ok, detail)
 
-	ok, detail = checkBareGoexitCheckedWhenNotFailedOrSkipped(iterFile)
-	facts.BareGoexitCheckedWhenNotFailedOrSkipped = record("BareGoexitCheckedWhenNotFailedOrSkipped", ok, detail)
+	ok, detail = checkCleanupCapturesPanicAndBareGoexit(pkg)
+	facts.CleanupCapturesPanicAndBareGoexit = record("CleanupCapturesPanicAndBareGoexit", ok, detail)
 
-	ok, detail = checkContractPanicStoredBeforePanic(iterFile, tFile)
+	ok, detail = checkBareGoexitCheckedViaExpectedCount(pkg)
+	facts.BareGoexitCheckedViaExpectedCount = record("BareGoexitCheckedViaExpectedCount", ok, detail)
+
+	ok, detail = checkContractPanicStoredBeforePanic(pkg)
 	facts.ContractPanicStoredBeforePanic = record("ContractPanicStoredBeforePanic", ok, detail)
 
-	ok, detail = checkCollectIterResultFailureBeatsSkip(iterFile)
+	ok, detail = checkCollectIterResultFailureBeatsSkip(pkg)
 	facts.CollectIterResultFailureBeatsSkip = record("CollectIterResultFailureBeatsSkip", ok, detail)
 
-	ok, detail = checkRunCleanupsResumesOnPanicOrGoexit(iterFile)
+	ok, detail = checkRunCleanupsResumesOnPanicOrGoexit(pkg)
 	facts.RunCleanupsResumesOnPanicOrGoexit = record("RunCleanupsResumesOnPanicOrGoexit", ok, detail)
 
 	return facts, notes, nil
 }
 
 // Fact 1: ArmIncrementsGenAndInFlight
+// Checks exact ordering inside watchdog.arm under w.mu:
+// stopTimerLocked() -> gen++ -> gen := w.gen -> active=true & fired=false & iter=... -> inFlight++ -> timer = AfterFunc(..., w.check(gen, iter))
 func checkArmIncrementsGenAndInFlight(f *ast.File) (bool, string) {
 	fn := findMethod(f, "watchdog", "arm")
 	if fn == nil {
@@ -508,14 +522,17 @@ func checkArmIncrementsGenAndInFlight(f *ast.File) (bool, string) {
 	if len(secs) == 0 {
 		return false, "watchdog.arm missing w.mu critical section"
 	}
-	var stoppedOld, incGen, setActive, clearFired, setIter, incInFlight, setTimer bool
-	for _, st := range secs[0] {
+	stopIdx, genIncIdx, genSnapIdx, inFlightIdx, timerIdx := -1, -1, -1, -1, -1
+	var setActive, clearFired, setIter bool
+	for i, st := range secs[0] {
 		s := syntax(st)
 		switch {
 		case s == r+".stopTimerLocked()":
-			stoppedOld = true
+			stopIdx = i
 		case s == r+".gen++":
-			incGen = true
+			genIncIdx = i
+		case s == "gen := "+r+".gen":
+			genSnapIdx = i
 		case s == r+".active = true":
 			setActive = true
 		case s == r+".fired = false":
@@ -523,14 +540,15 @@ func checkArmIncrementsGenAndInFlight(f *ast.File) (bool, string) {
 		case strings.HasPrefix(s, r+".iter = "):
 			setIter = true
 		case s == r+".inFlight++":
-			incInFlight = true
-		case strings.HasPrefix(s, r+".timer = time.AfterFunc(") && strings.Contains(s, r+".check("):
-			setTimer = true
+			inFlightIdx = i
+		case strings.HasPrefix(s, r+".timer = time.AfterFunc(") && strings.Contains(s, r+".check(gen,"):
+			timerIdx = i
 		}
 	}
-	if !stoppedOld || !incGen || !setActive || !clearFired || !setIter || !incInFlight || !setTimer {
-		return false, fmt.Sprintf("arm missing required steps under w.mu (stop=%v gen=%v active=%v fired=%v iter=%v inFlight=%v timer=%v)",
-			stoppedOld, incGen, setActive, clearFired, setIter, incInFlight, setTimer)
+	ordered := stopIdx >= 0 && genIncIdx > stopIdx && genSnapIdx > genIncIdx && inFlightIdx >= 0 && timerIdx > inFlightIdx && timerIdx > genSnapIdx
+	if !ordered || !setActive || !clearFired || !setIter {
+		return false, fmt.Sprintf("arm missing ordered steps under w.mu (stop=%d gen++=%d snap=%d inFlight++=%d timer=%d active=%v fired=%v iter=%v)",
+			stopIdx, genIncIdx, genSnapIdx, inFlightIdx, timerIdx, setActive, clearFired, setIter)
 	}
 	return true, ""
 }
@@ -566,6 +584,7 @@ func checkStopTimerReleasesOnlyOnStop(f *ast.File) (bool, string) {
 }
 
 // Fact 3: CheckGuardsGenActiveFiredIter
+// Verifies the stale check uses pure disjunction (||) over all four clauses.
 func checkCheckGuardsGenActiveFiredIter(f *ast.File) (bool, string) {
 	fn := findMethod(f, "watchdog", "check")
 	if fn == nil {
@@ -580,11 +599,8 @@ func checkCheckGuardsGenActiveFiredIter(f *ast.File) (bool, string) {
 	for _, st := range secs[0] {
 		s := syntax(st)
 		if ifs, ok := st.(*ast.IfStmt); ok {
-			cond := syntax(ifs.Cond)
-			if strings.Contains(cond, r+".gen !=") &&
-				strings.Contains(cond, "!"+r+".active") &&
-				strings.Contains(cond, r+".fired") &&
-				strings.Contains(cond, r+".iter !=") {
+			terms := flattenBinaryOp(ifs.Cond, token.LOR)
+			if containsAll(terms, []string{r + ".gen != gen", "!" + r + ".active", r + ".fired", r + ".iter != iter"}) {
 				if stmtsContainExact(ifs.Body.List, r+".releaseInFlightLocked()") &&
 					stmtsContainExact(ifs.Body.List, r+".mu.Unlock()") &&
 					blockHasReturn(ifs.Body) {
@@ -599,7 +615,6 @@ func checkCheckGuardsGenActiveFiredIter(f *ast.File) (bool, string) {
 			clearsTimer = true
 		}
 	}
-	// Verify deferred releaseInFlightLocked() under w.mu after unlocking.
 	hasDeferredRelease := false
 	for _, st := range fn.Body.List {
 		ds, ok := st.(*ast.DeferStmt)
@@ -614,7 +629,7 @@ func checkCheckGuardsGenActiveFiredIter(f *ast.File) (bool, string) {
 		}
 	}
 	if !hasStaleGuard || !setsFired || !clearsTimer || !hasDeferredRelease {
-		return false, fmt.Sprintf("watchdog.check missing stale guard or fire release (stale=%v fired=%v clearTimer=%v deferRelease=%v)",
+		return false, fmt.Sprintf("watchdog.check missing stale || guard or fire release (stale=%v fired=%v clearTimer=%v deferRelease=%v)",
 			hasStaleGuard, setsFired, clearsTimer, hasDeferredRelease)
 	}
 	return true, ""
@@ -623,13 +638,10 @@ func checkCheckGuardsGenActiveFiredIter(f *ast.File) (bool, string) {
 // Fact 4: StopWaitsForInFlightZero
 func checkStopWaitsForInFlightZero(f *ast.File) (bool, string) {
 	stopFn := findMethod(f, "watchdog", "stop")
-	relFn := findMethod(f, "watchdog", "releaseInFlightLocked")
-	if stopFn == nil || relFn == nil {
-		return false, "watchdog.stop or watchdog.releaseInFlightLocked not found"
+	if stopFn == nil {
+		return false, "watchdog.stop not found"
 	}
 	rs := recvName(stopFn)
-	rr := recvName(relFn)
-
 	secs := findMuCriticalSections(stopFn.Body.List, rs+".mu")
 	if len(secs) == 0 {
 		return false, "watchdog.stop missing w.mu critical section"
@@ -656,16 +668,28 @@ func checkStopWaitsForInFlightZero(f *ast.File) (bool, string) {
 			waitsCh = true
 		}
 	}
+	if !incGen || !clearActive || !stopTimer || !checksZero || !usesIdleCh || !waitsCh {
+		return false, fmt.Sprintf("watchdog.stop missing wait protocol (gen=%v active=%v stopTimer=%v zero=%v idle=%v wait=%v)",
+			incGen, clearActive, stopTimer, checksZero, usesIdleCh, waitsCh)
+	}
+	return true, ""
+}
 
+// Fact 5: ReleaseClosesIdleChOnZero
+func checkReleaseClosesIdleChOnZero(f *ast.File) (bool, string) {
+	relFn := findMethod(f, "watchdog", "releaseInFlightLocked")
+	if relFn == nil {
+		return false, "watchdog.releaseInFlightLocked not found"
+	}
+	rr := recvName(relFn)
 	var decInFlight, closesIdleCh bool
 	for _, st := range relFn.Body.List {
-		s := syntax(st)
-		if s == rr+".inFlight--" {
+		if syntax(st) == rr+".inFlight--" {
 			decInFlight = true
 		}
 		if ifs, ok := st.(*ast.IfStmt); ok {
-			cond := syntax(ifs.Cond)
-			if strings.Contains(cond, rr+".inFlight == 0") && strings.Contains(cond, rr+".idleCh != nil") {
+			terms := flattenBinaryOp(ifs.Cond, token.LAND)
+			if containsAll(terms, []string{rr + ".inFlight == 0", rr + ".idleCh != nil"}) {
 				if stmtsContainExact(ifs.Body.List, "close("+rr+".idleCh)") &&
 					stmtsContainExact(ifs.Body.List, rr+".idleCh = nil") {
 					closesIdleCh = true
@@ -673,14 +697,14 @@ func checkStopWaitsForInFlightZero(f *ast.File) (bool, string) {
 			}
 		}
 	}
-	if !incGen || !clearActive || !stopTimer || !checksZero || !usesIdleCh || !waitsCh || !decInFlight || !closesIdleCh {
-		return false, fmt.Sprintf("stop/releaseInFlightLocked missing wait/close protocol (gen=%v active=%v stopTimer=%v zero=%v idle=%v wait=%v dec=%v close=%v)",
-			incGen, clearActive, stopTimer, checksZero, usesIdleCh, waitsCh, decInFlight, closesIdleCh)
+	if !decInFlight || !closesIdleCh {
+		return false, fmt.Sprintf("releaseInFlightLocked must decrement inFlight and close idleCh on zero (dec=%v close=%v)",
+			decInFlight, closesIdleCh)
 	}
 	return true, ""
 }
 
-// Fact 5: MarkFinishedAndRecordStallMutEx
+// Fact 6: MarkFinishedAndRecordStallMutEx
 func checkMarkFinishedAndRecordStallMutEx(f *ast.File) (bool, string) {
 	mf := findMethod(f, "iterState", "markFinished")
 	rs := findMethod(f, "iterState", "recordStall")
@@ -707,8 +731,8 @@ func checkMarkFinishedAndRecordStallMutEx(f *ast.File) (bool, string) {
 	if len(rsSecs) > 0 {
 		for _, st := range rsSecs[0] {
 			if ifs, ok := st.(*ast.IfStmt); ok {
-				cond := syntax(ifs.Cond)
-				if strings.Contains(cond, rr+".finished") && strings.Contains(cond, rr+".stallCbDone != nil") && blockHasReturn(ifs.Body) {
+				terms := flattenBinaryOp(ifs.Cond, token.LOR)
+				if containsAll(terms, []string{rr + ".finished", rr + ".stallCbDone != nil"}) && blockHasReturn(ifs.Body) {
 					rsChecksBoth = true
 				}
 			}
@@ -724,7 +748,7 @@ func checkMarkFinishedAndRecordStallMutEx(f *ast.File) (bool, string) {
 	return true, ""
 }
 
-// Fact 6: ExecuteChecksStallAfterDone
+// Fact 7: ExecuteChecksStallAfterDone
 func checkExecuteChecksStallAfterDone(f *ast.File) (bool, string) {
 	fn := findFunc(f, "executeIteration")
 	if fn == nil {
@@ -742,66 +766,132 @@ func checkExecuteChecksStallAfterDone(f *ast.File) (bool, string) {
 	return true, ""
 }
 
-// Fact 7: GraceTimeoutMarksUnrecoveredWhenCbPending
-// Honest check: returns true only if executeIteration marks unrecoveredStall when
-// graceExpired is true even if doneClosed is true, OR watchdog.check holds inFlight
-// across the spawned OnStall goroutine until cbDone closes.
-func checkGraceTimeoutMarksUnrecoveredWhenCbPending(iterFile, watchdogFile *ast.File) (bool, string) {
-	// Option A: executeIteration's unrecoveredStall return checks graceExpired
-	// (or cbDone still open) in addition to !doneClosed.
-	fn := findFunc(iterFile, "executeIteration")
-	if fn != nil {
-		foundFixedGuard := false
-		ast.Inspect(fn, func(n ast.Node) bool {
-			ifs, ok := n.(*ast.IfStmt)
-			if !ok {
-				return true
-			}
-			body := syntax(ifs.Body)
-			if !strings.Contains(body, "unrecoveredStall: true") {
-				return true
-			}
-			cond := syntax(ifs.Cond)
-			if strings.Contains(cond, "graceExpired") || strings.Contains(cond, "!cbFinished") || strings.Contains(cond, "cbPending") {
-				foundFixedGuard = true
-				return false
-			}
-			return true
-		})
-		if foundFixedGuard {
-			return true, ""
-		}
+// Fact 8: GraceTimeoutMarksUnrecoveredWhenCbPending
+// Verifies that:
+//  1. graceExpired is set on <-graceTimer.C and cleared only on non-blocking <-cbDone.
+//  2. When !doneClosed, executeIteration returns unrecoveredStall: true without reading runnerPanic.
+//  3. When doneClosed && graceExpired, executeIteration records unrecoveredOnStall = true,
+//     falls through to runnerPanic + collectIterResult(iter), and sets res.unrecoveredStall = true.
+func checkGraceTimeoutMarksUnrecoveredWhenCbPending(f *ast.File) (bool, string) {
+	fn := findFunc(f, "executeIteration")
+	if fn == nil {
+		return false, "executeIteration not found"
 	}
-
-	// Option B: watchdog.check releases inFlight inside the spawned OnStall goroutine.
-	chk := findMethod(watchdogFile, "watchdog", "check")
-	if chk != nil {
-		r := recvName(chk)
-		releasedInOnStall := false
-		ast.Inspect(chk, func(n ast.Node) bool {
-			gs, ok := n.(*ast.GoStmt)
-			if !ok {
-				return true
+	var setOnTimer, clearedOnlyOnCbDone, earlyOnlyOnNotDone, setsFlagOnGrace, propagatesToRes bool
+	ast.Inspect(fn, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.CommClause:
+			comm := syntax(node.Comm)
+			if strings.Contains(comm, "<-graceTimer.C") && stmtsContainExact(node.Body, "graceExpired = true") {
+				setOnTimer = true
 			}
-			s := syntax(gs)
-			if strings.Contains(s, "close(cbDone)") && strings.Contains(s, r+".releaseInFlightLocked()") {
-				releasedInOnStall = true
-				return false
+			if strings.Contains(comm, "<-cbDone") && stmtsContainExact(node.Body, "graceExpired = false") {
+				clearedOnlyOnCbDone = true
 			}
-			return true
-		})
-		if releasedInOnStall {
-			return true, ""
+		case *ast.IfStmt:
+			cond := syntax(node.Cond)
+			body := syntax(node.Body)
+			if cond == "!doneClosed" && strings.Contains(body, "unrecoveredStall: true") {
+				earlyOnlyOnNotDone = true
+			}
+			if cond == "graceExpired" && stmtsContainExact(node.Body.List, "unrecoveredOnStall = true") {
+				setsFlagOnGrace = true
+			}
+			if cond == "unrecoveredOnStall" && stmtsContainExact(node.Body.List, "res.unrecoveredStall = true") {
+				propagatesToRes = true
+			}
 		}
-	}
+		return true
+	})
+	src := syntax(fn)
+	runnerPanicIdx := strings.Index(src, "if runnerPanic != nil")
+	collectIdx := strings.Index(src, "res := collectIterResult(iter)")
+	propIdx := strings.Index(src, "res.unrecoveredStall = true")
+	fallthroughOrder := runnerPanicIdx >= 0 && collectIdx > runnerPanicIdx && propIdx > collectIdx
 
-	return false, "iter.go executeIteration returns unrecoveredStall=false when doneClosed && graceExpired (OnStall still running), and watchdog.check releases inFlight before OnStall finishes"
+	if !setOnTimer || !clearedOnlyOnCbDone || !earlyOnlyOnNotDone || !setsFlagOnGrace || !propagatesToRes || !fallthroughOrder {
+		return false, fmt.Sprintf("executeIteration missing exact graceExpired/unrecoveredStall fallthrough (timer=%v clear=%v early=%v setFlag=%v prop=%v order=%v)",
+			setOnTimer, clearedOnlyOnCbDone, earlyOnlyOnNotDone, setsFlagOnGrace, propagatesToRes, fallthroughOrder)
+	}
+	return true, ""
 }
 
-// Fact 8: HostStateChecksRetiredUnderGuardMu
-func checkHostStateChecksRetiredUnderGuardMu(iterFile, tFile *ast.File) (bool, string) {
-	// 1. finishHostState locks g.mu -> s.mu, sets s.hostRetired = true, drains state.
-	fh := findMethod(iterFile, "iterState", "finishHostState")
+// Fact 9: CheckLoopStopsOnUnrecoveredAndDisarms
+// Verifies watchdog.disarm(), defer wd.disarm() in executeIteration, and explore.Check
+// (defer wd.stop(), !res.unrecoveredStall shrink guard, and res.unrecoveredStall loop break).
+func checkCheckLoopStopsOnUnrecoveredAndDisarms(f *ast.File) (bool, string) {
+	disarmFn := findMethod(f, "watchdog", "disarm")
+	if disarmFn == nil {
+		return false, "watchdog.disarm not found"
+	}
+	rd := recvName(disarmFn)
+	dSecs := findMuCriticalSections(disarmFn.Body.List, rd+".mu")
+	if len(dSecs) == 0 {
+		return false, "watchdog.disarm missing w.mu critical section"
+	}
+	var dGen, dActive, dIter, dStop bool
+	for _, st := range dSecs[0] {
+		switch syntax(st) {
+		case rd + ".gen++":
+			dGen = true
+		case rd + ".active = false":
+			dActive = true
+		case rd + ".iter = nil":
+			dIter = true
+		case rd + ".stopTimerLocked()":
+			dStop = true
+		}
+	}
+	if !dGen || !dActive || !dIter || !dStop {
+		return false, fmt.Sprintf("watchdog.disarm missing gen/active/iter/stopTimerLocked under w.mu (gen=%v active=%v iter=%v stop=%v)",
+			dGen, dActive, dIter, dStop)
+	}
+
+	execFn := findFunc(f, "executeIteration")
+	if execFn == nil {
+		return false, "executeIteration not found"
+	}
+	if !strings.Contains(syntax(execFn), "defer wd.disarm()") {
+		return false, "executeIteration missing defer wd.disarm()"
+	}
+
+	checkFn := findFunc(f, "Check")
+	if checkFn == nil {
+		return false, "explore.Check not found"
+	}
+	cSrc := syntax(checkFn)
+	hasDeferStop := strings.Contains(cSrc, "defer wd.stop()")
+	var shrinkGuardCount int
+	var hasLoopBreak bool
+	ast.Inspect(checkFn, func(n ast.Node) bool {
+		ifs, ok := n.(*ast.IfStmt)
+		if !ok {
+			return true
+		}
+		if strings.Contains(syntax(ifs.Body), "shrinkFailure(") {
+			terms := flattenBinaryOp(ifs.Cond, token.LAND)
+			if containsAll(terms, []string{"!res.unrecoveredStall"}) {
+				shrinkGuardCount++
+			}
+		}
+		if stmtsContainExact(ifs.Body.List, "break") {
+			terms := flattenBinaryOp(ifs.Cond, token.LOR)
+			if containsAll(terms, []string{"res.unrecoveredStall"}) {
+				hasLoopBreak = true
+			}
+		}
+		return true
+	})
+	if !hasDeferStop || shrinkGuardCount < 2 || !hasLoopBreak {
+		return false, fmt.Sprintf("Check missing defer wd.stop() or unrecoveredStall guards (deferStop=%v shrinkGuards=%d loopBreak=%v)",
+			hasDeferStop, shrinkGuardCount, hasLoopBreak)
+	}
+	return true, ""
+}
+
+// Fact 10: HostStateChecksRetiredUnderGuardMu
+func checkHostStateChecksRetiredUnderGuardMu(f *ast.File) (bool, string) {
+	fh := findMethod(f, "iterState", "finishHostState")
 	if fh == nil {
 		return false, "iterState.finishHostState not found"
 	}
@@ -810,157 +900,275 @@ func checkHostStateChecksRetiredUnderGuardMu(iterFile, tFile *ast.File) (bool, s
 	lockGIdx := strings.Index(fhSrc, "g.mu.Lock()")
 	lockSIdx := strings.Index(fhSrc, rs+".mu.Lock()")
 	setRetiredIdx := strings.Index(fhSrc, rs+".hostRetired = true")
-	if lockGIdx < 0 || lockSIdx < lockGIdx || setRetiredIdx < lockSIdx {
-		return false, "finishHostState must lock g.mu before s.mu and set hostRetired = true"
+	unlockGIdx := strings.Index(fhSrc, "g.mu.Unlock()")
+	if lockGIdx < 0 || lockSIdx < lockGIdx || setRetiredIdx < lockSIdx || unlockGIdx < setRetiredIdx {
+		return false, "finishHostState must lock g.mu -> s.mu, set hostRetired = true, and hold g.mu across restore"
 	}
 
-	// 2. TempDir, Setenv, Chdir must lock x.hostGuard.mu -> x.iter.mu and check hostRetired before OS calls.
-	for _, mname := range []string{"TempDir", "Setenv", "Chdir"} {
-		m := findMethod(tFile, "T", mname)
+	type mutatorSpec struct {
+		name      string
+		osCall    string
+		abortStmt string
+	}
+	for _, spec := range []mutatorSpec{
+		{"TempDir", "os.MkdirTemp(", "x.exitGoroutine()"},
+		{"Setenv", "os.Setenv(", "return"},
+		{"Chdir", "os.Chdir(", "return"},
+	} {
+		m := findMethod(f, "T", spec.name)
 		if m == nil {
-			return false, fmt.Sprintf("T.%s not found", mname)
+			return false, fmt.Sprintf("T.%s not found", spec.name)
 		}
+		r := recvName(m)
 		src := syntax(m)
-		gLock := strings.Index(src, ".hostGuard.mu.Lock()")
-		iLock := strings.Index(src, ".iter.mu.Lock()")
-		retRead := strings.Index(src, ".iter.hostRetired")
-		if gLock < 0 || iLock < gLock || retRead < iLock {
-			return false, fmt.Sprintf("T.%s must acquire hostGuard.mu -> iter.mu and check hostRetired", mname)
+		gLock := strings.Index(src, r+".hostGuard.mu.Lock()")
+		iLock := strings.Index(src, r+".iter.mu.Lock()")
+		retRead := strings.Index(src, r+".iter.hostRetired")
+		osIdx := strings.Index(src, spec.osCall)
+		if gLock < 0 || iLock < gLock || retRead < iLock || osIdx < retRead {
+			return false, fmt.Sprintf("T.%s must lock hostGuard.mu -> iter.mu and check hostRetired before %s", spec.name, spec.osCall)
 		}
-		if !strings.Contains(src, "if retired {") {
-			return false, fmt.Sprintf("T.%s missing retired guard check", mname)
+		hasRetiredAbort := false
+		ast.Inspect(m, func(n ast.Node) bool {
+			ifs, ok := n.(*ast.IfStmt)
+			if !ok {
+				return true
+			}
+			if syntax(ifs.Cond) == "retired" && stmtsContainExact(ifs.Body.List, spec.abortStmt) {
+				hasRetiredAbort = true
+				return false
+			}
+			return true
+		})
+		if !hasRetiredAbort {
+			return false, fmt.Sprintf("T.%s missing `if retired { %s }` guard", spec.name, spec.abortStmt)
 		}
 	}
 
-	// 3. ensureArtifactDir checks hostRetired under g.mu -> iter.mu, and ArtifactDir checks retired.
-	ea := findMethod(tFile, "hostStateGuard", "ensureArtifactDir")
-	ad := findMethod(tFile, "T", "ArtifactDir")
+	ea := findMethod(f, "hostStateGuard", "ensureArtifactDir")
+	ad := findMethod(f, "T", "ArtifactDir")
 	if ea == nil || ad == nil {
 		return false, "hostStateGuard.ensureArtifactDir or T.ArtifactDir not found"
 	}
 	eaSrc := syntax(ea)
-	if !strings.Contains(eaSrc, ".mu.Lock()") || !strings.Contains(eaSrc, "iter.hostRetired") || !strings.Contains(eaSrc, "if checkRetired && isRetired") {
-		return false, "ensureArtifactDir missing hostRetired check under g.mu -> iter.mu"
+	re := recvName(ea)
+	gLock := strings.Index(eaSrc, re+".mu.Lock()")
+	iLock := strings.Index(eaSrc, "iter.mu.Lock()")
+	retRead := strings.Index(eaSrc, "iter.hostRetired")
+	mkIdx := strings.Index(eaSrc, "os.MkdirAll(")
+	if gLock < 0 || iLock < gLock || retRead < iLock || mkIdx < retRead {
+		return false, "ensureArtifactDir must lock g.mu -> iter.mu and check iter.hostRetired before os.MkdirAll"
 	}
-	adSrc := syntax(ad)
-	if !strings.Contains(adSrc, "ensureArtifactDir(x.iter, true)") || !strings.Contains(adSrc, "if retired {") {
-		return false, "T.ArtifactDir must call ensureArtifactDir(x.iter, true) and abort if retired"
-	}
-	return true, ""
-}
-
-// Fact 9: WatchdogMuIsLeafLock
-func checkWatchdogMuIsLeafLock(f *ast.File) (bool, string) {
-	for _, decl := range f.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Recv == nil || fn.Body == nil {
-			continue
-		}
-		if recvBaseType(fn.Recv) != "watchdog" {
-			continue
-		}
-		r := recvName(fn)
-		for _, sec := range findMuCriticalSections(fn.Body.List, r+".mu") {
-			for _, st := range sec {
-				s := syntax(st)
-				for _, forbidden := range []string{".recordStall(", ".currentBubbleTag(", ".finishHostState(", "iter.mu.Lock(", "hostGuard.mu.Lock("} {
-					if strings.Contains(s, forbidden) {
-						return false, fmt.Sprintf("watchdog.%s calls %s while holding w.mu", fn.Name.Name, forbidden)
-					}
-				}
-			}
-		}
-	}
-	return true, ""
-}
-
-// Fact 10: ScenarioPanicCapturedBeforeCleanups
-// Honest check: returns true only if runBody captures/recovers a panic from
-// runScenario(fn, x) BEFORE iter.runCleanups() runs.
-func checkScenarioPanicCapturedBeforeCleanups(iterFile *ast.File) (bool, string) {
-	fn := findFunc(iterFile, "executeIteration")
-	if fn == nil {
-		return false, "executeIteration not found"
-	}
-	// Find the FuncLit that calls runScenario(fn, x) directly.
-	var scenarioLit *ast.FuncLit
-	ast.Inspect(fn, func(n ast.Node) bool {
-		if scenarioLit != nil {
-			return false
-		}
-		lit, ok := n.(*ast.FuncLit)
-		if !ok || lit.Body == nil {
-			return true
-		}
-		for _, st := range lit.Body.List {
-			if strings.HasPrefix(syntax(st), "runScenario(") {
-				scenarioLit = lit
-				return false
-			}
-		}
-		return true
-	})
-	if scenarioLit == nil {
-		return false, "inner closure calling runScenario not found in executeIteration"
-	}
-	// Check whether recover() is deferred AFTER defer iter.runCleanups() (so it runs BEFORE cleanups in LIFO order)
-	// or inside a nested helper wrapping runScenario.
-	cleanupDeferIdx := -1
-	recoverDeferAfterCleanup := false
-	for i, st := range scenarioLit.Body.List {
-		s := syntax(st)
-		if strings.Contains(s, "defer iter.runCleanups()") {
-			cleanupDeferIdx = i
-			continue
-		}
-		if cleanupDeferIdx >= 0 && strings.HasPrefix(s, "defer ") && strings.Contains(s, "recover()") {
-			recoverDeferAfterCleanup = true
-		}
-	}
-	// Also check if runScenario itself is wrapped in a recover() inside runScenario().
-	rsFn := findFunc(iterFile, "runScenario")
-	runScenarioRecovers := rsFn != nil && strings.Contains(syntax(rsFn), "recover()")
-	if recoverDeferAfterCleanup || runScenarioRecovers {
-		return true, ""
-	}
-	return false, "iter.go runBody runs defer iter.runCleanups() inside the inner func before outer recover(), so a Cleanup calling x.SkipNow()/x.Fatalf()/runtime.Goexit() cancels the active scenario panic"
-}
-
-// Fact 11: BareGoexitCheckedWhenNotFailedOrSkipped
-func checkBareGoexitCheckedWhenNotFailedOrSkipped(iterFile *ast.File) (bool, string) {
-	fn := findFunc(iterFile, "executeIteration")
-	if fn == nil {
-		return false, "executeIteration not found"
-	}
-	found := false
-	ast.Inspect(fn, func(n ast.Node) bool {
+	hasCheckRetired := false
+	ast.Inspect(ea, func(n ast.Node) bool {
 		ifs, ok := n.(*ast.IfStmt)
 		if !ok {
 			return true
 		}
-		cond := syntax(ifs.Cond)
-		if strings.Contains(cond, "!finished") &&
-			strings.Contains(cond, "!iter.failed.Load()") &&
-			strings.Contains(cond, "!iter.skipped.Load()") &&
-			strings.Contains(syntax(ifs.Body), "iter.recordFailure(") {
-			found = true
+		terms := flattenBinaryOp(ifs.Cond, token.LAND)
+		if containsAll(terms, []string{"checkRetired", "isRetired"}) && blockHasReturn(ifs.Body) {
+			hasCheckRetired = true
 			return false
 		}
 		return true
 	})
-	if !found {
-		return false, "runBody outer defer missing !finished && !iter.failed.Load() && !iter.skipped.Load() bare-Goexit failure check"
+	if !hasCheckRetired {
+		return false, "ensureArtifactDir missing `if checkRetired && isRetired` return"
+	}
+	adSrc := syntax(ad)
+	if !strings.Contains(adSrc, "ensureArtifactDir(x.iter, true)") || !strings.Contains(adSrc, "x.exitGoroutine()") {
+		return false, "T.ArtifactDir must call ensureArtifactDir(x.iter, true) and exitGoroutine on retired"
 	}
 	return true, ""
 }
 
-// Fact 12: ContractPanicStoredBeforePanic
-func checkContractPanicStoredBeforePanic(iterFile, tFile *ast.File) (bool, string) {
-	dc := findMethod(iterFile, "iterState", "decideChooser")
-	rw := findMethod(tFile, "T", "recordWatermark")
-	ex := findFunc(iterFile, "executeIteration")
-	if dc == nil || rw == nil || ex == nil {
-		return false, "decideChooser, recordWatermark, or executeIteration not found"
+// Fact 11: WatchdogMuIsLeafLock
+// Checks every *watchdog method (including *Locked helpers and branched unlocks)
+// to ensure w.mu is never held across iter.mu, hostGuard.mu, or iter callbacks.
+func checkWatchdogMuIsLeafLock(f *ast.File) (bool, string) {
+	forbiddenCalls := []string{".recordStall(", ".currentBubbleTag(", ".finishHostState(", ".mu.Lock("}
+	checkBody := func(methodName, recv string, stmts []ast.Stmt) (bool, string) {
+		for _, st := range stmts {
+			s := syntax(st)
+			for _, bad := range forbiddenCalls {
+				if bad == ".mu.Lock(" && strings.Contains(s, recv+".mu.Lock(") {
+					continue
+				}
+				if strings.Contains(s, bad) {
+					return false, fmt.Sprintf("watchdog.%s touches %s while holding %s.mu", methodName, bad, recv)
+				}
+			}
+		}
+		return true, ""
+	}
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv == nil || fn.Body == nil || recvBaseType(fn.Recv) != "watchdog" {
+			continue
+		}
+		r := recvName(fn)
+		if strings.HasSuffix(fn.Name.Name, "Locked") {
+			if ok, detail := checkBody(fn.Name.Name, r, fn.Body.List); !ok {
+				return false, detail
+			}
+			continue
+		}
+		for _, sec := range findMuCriticalSections(fn.Body.List, r+".mu") {
+			if ok, detail := checkBody(fn.Name.Name, r, sec); !ok {
+				return false, detail
+			}
+		}
+	}
+	return true, ""
+}
+
+// Fact 12: ScenarioPanicCapturedBeforeCleanups
+// Verifies the inner func calling runScenario(fn, x) defers recover() -> recordPanic(r)
+// AFTER defer iter.runCleanups(recordPanic) and BEFORE runScenario(fn, x).
+func checkScenarioPanicCapturedBeforeCleanups(f *ast.File) (bool, string) {
+	fn := findFunc(f, "executeIteration")
+	if fn == nil {
+		return false, "executeIteration not found"
+	}
+	scenarioLit := findRunScenarioClosure(fn)
+	if scenarioLit == nil {
+		return false, "inner closure calling runScenario not found in executeIteration"
+	}
+	cleanupDeferIdx, recoverDeferIdx, runIdx := -1, -1, -1
+	for i, st := range scenarioLit.Body.List {
+		s := syntax(st)
+		if strings.Contains(s, "defer iter.runCleanups(") {
+			cleanupDeferIdx = i
+		}
+		if ds, ok := st.(*ast.DeferStmt); ok && strings.Contains(s, "recover()") && strings.Contains(s, "recordPanic(") {
+			_ = ds
+			recoverDeferIdx = i
+		}
+		if strings.HasPrefix(s, "runScenario(") {
+			runIdx = i
+		}
+	}
+	if cleanupDeferIdx < 0 || recoverDeferIdx <= cleanupDeferIdx || runIdx <= recoverDeferIdx {
+		return false, fmt.Sprintf("runBody must defer panic recovery calling recordPanic after defer iter.runCleanups and before runScenario (cleanup=%d recover=%d run=%d)",
+			cleanupDeferIdx, recoverDeferIdx, runIdx)
+	}
+	return true, ""
+}
+
+// Fact 13: CleanupCapturesPanicAndBareGoexit
+// Verifies iterState.runCleanups delegates each cleanup to s.runOneCleanup(fn, recordPanic),
+// which recovers panics via recordPanic(r) and records bare Goexit via expectedGoexits.
+func checkCleanupCapturesPanicAndBareGoexit(f *ast.File) (bool, string) {
+	rc := findMethod(f, "iterState", "runCleanups")
+	one := findMethod(f, "iterState", "runOneCleanup")
+	if rc == nil || one == nil {
+		return false, "iterState.runCleanups or iterState.runOneCleanup not found"
+	}
+	rrc := recvName(rc)
+	if !strings.Contains(syntax(rc), rrc+".runOneCleanup(fn, recordPanic)") {
+		return false, "runCleanups must execute each cleanup via s.runOneCleanup(fn, recordPanic)"
+	}
+	ro := recvName(one)
+	var hasRecoverRecord, hasBareGoexitCheck bool
+	deferIdx, fnCallIdx := -1, -1
+	for i, st := range one.Body.List {
+		s := syntax(st)
+		if _, ok := st.(*ast.DeferStmt); ok {
+			deferIdx = i
+			if strings.Contains(s, "recover()") && strings.Contains(s, "recordPanic(") {
+				hasRecoverRecord = true
+			}
+			ast.Inspect(st, func(n ast.Node) bool {
+				ifs, ok := n.(*ast.IfStmt)
+				if !ok {
+					return true
+				}
+				terms := flattenBinaryOp(ifs.Cond, token.LAND)
+				if containsAll(terms, []string{"!completed", ro + ".expectedGoexits.Load() == beforeGoexits"}) &&
+					strings.Contains(syntax(ifs.Body), ro+".recordFailure(") {
+					hasBareGoexitCheck = true
+					return false
+				}
+				return true
+			})
+		}
+		if s == "fn()" {
+			fnCallIdx = i
+		}
+	}
+	if deferIdx < 0 || fnCallIdx <= deferIdx || !hasRecoverRecord || !hasBareGoexitCheck {
+		return false, fmt.Sprintf("runOneCleanup must defer panic+bare-Goexit capture before fn() (defer=%d fn=%d panic=%v bare=%v)",
+			deferIdx, fnCallIdx, hasRecoverRecord, hasBareGoexitCheck)
+	}
+	return true, ""
+}
+
+// Fact 14: BareGoexitCheckedViaExpectedCount
+// Verifies T.exitGoroutine() increments expectedGoexits before runtime.Goexit(),
+// no other non-test T method calls runtime.Goexit() directly, and runBody's inner
+// defer checks !scenarioDone && iter.expectedGoexits.Load() == beforeGoexits.
+func checkBareGoexitCheckedViaExpectedCount(f *ast.File) (bool, string) {
+	eg := findMethod(f, "T", "exitGoroutine")
+	if eg == nil {
+		return false, "T.exitGoroutine not found"
+	}
+	egSrc := syntax(eg)
+	addIdx := strings.Index(egSrc, ".iter.expectedGoexits.Add(1)")
+	goexitIdx := strings.Index(egSrc, "runtime.Goexit()")
+	if addIdx < 0 || goexitIdx < addIdx {
+		return false, "T.exitGoroutine must increment expectedGoexits before calling runtime.Goexit()"
+	}
+	// Ensure no other function in the covered scope calls runtime.Goexit() directly.
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		if recvBaseType(fn.Recv) == "T" && fn.Name.Name == "exitGoroutine" {
+			continue
+		}
+		if strings.Contains(syntax(fn.Body), "runtime.Goexit()") {
+			return false, fmt.Sprintf("%s calls runtime.Goexit() directly instead of exitGoroutine()", fn.Name.Name)
+		}
+	}
+
+	execFn := findFunc(f, "executeIteration")
+	if execFn == nil {
+		return false, "executeIteration not found"
+	}
+	scenarioLit := findRunScenarioClosure(execFn)
+	if scenarioLit == nil {
+		return false, "runScenario closure not found in executeIteration"
+	}
+	foundInnerBareCheck := false
+	ast.Inspect(scenarioLit, func(n ast.Node) bool {
+		ifs, ok := n.(*ast.IfStmt)
+		if !ok {
+			return true
+		}
+		terms := flattenBinaryOp(ifs.Cond, token.LAND)
+		if containsAll(terms, []string{"!scenarioDone", "iter.expectedGoexits.Load() == beforeGoexits"}) &&
+			strings.Contains(syntax(ifs.Body), "iter.recordFailure(") {
+			foundInnerBareCheck = true
+			return false
+		}
+		return true
+	})
+	if !foundInnerBareCheck {
+		return false, "runBody inner defer missing !scenarioDone && iter.expectedGoexits.Load() == beforeGoexits check"
+	}
+	return true, ""
+}
+
+// Fact 15: ContractPanicStoredBeforePanic
+// Checks decideChooser, recordWatermark, runOnStallCallback, and BOTH return paths of executeIteration.
+func checkContractPanicStoredBeforePanic(f *ast.File) (bool, string) {
+	dc := findMethod(f, "iterState", "decideChooser")
+	rw := findMethod(f, "T", "recordWatermark")
+	ros := findFunc(f, "runOnStallCallback")
+	ex := findFunc(f, "executeIteration")
+	if dc == nil || rw == nil || ros == nil || ex == nil {
+		return false, "decideChooser, recordWatermark, runOnStallCallback, or executeIteration not found"
 	}
 	checkCASBeforePanic := func(src string) bool {
 		casIdx := strings.Index(src, "contractPanic.CompareAndSwap(nil,")
@@ -973,29 +1181,57 @@ func checkContractPanicStoredBeforePanic(iterFile, tFile *ast.File) (bool, strin
 	if !checkCASBeforePanic(syntax(rw)) {
 		return false, "recordWatermark must CompareAndSwap contractPanic before panic(apiContractPanic)"
 	}
-	exSrc := syntax(ex)
-	if !strings.Contains(exSrc, "iter.contractPanic.Load()") || !strings.Contains(exSrc, "panic(*msg)") {
-		return false, "executeIteration must check iter.contractPanic.Load() and re-panic"
+	if !strings.Contains(syntax(ros), "iter.contractPanic.CompareAndSwap(nil,") {
+		return false, "runOnStallCallback must store apiContractPanic into iter.contractPanic"
+	}
+	// Verify BOTH exit paths of executeIteration check iter.contractPanic.Load() and panic(*msg).
+	repanicChecks := 0
+	ast.Inspect(ex, func(n ast.Node) bool {
+		ifs, ok := n.(*ast.IfStmt)
+		if !ok {
+			return true
+		}
+		if strings.Contains(syntax(ifs.Init), "iter.contractPanic.Load()") &&
+			syntax(ifs.Cond) == "msg != nil" &&
+			stmtsContainExact(ifs.Body.List, "panic(*msg)") {
+			repanicChecks++
+		}
+		return true
+	})
+	if repanicChecks < 2 {
+		return false, fmt.Sprintf("executeIteration must re-panic iter.contractPanic on both unrecovered and normal return paths (found %d, want >= 2)", repanicChecks)
 	}
 	return true, ""
 }
 
-// Fact 13: CollectIterResultFailureBeatsSkip
-func checkCollectIterResultFailureBeatsSkip(iterFile *ast.File) (bool, string) {
-	fn := findFunc(iterFile, "collectIterResult")
+// Fact 16: CollectIterResultFailureBeatsSkip
+func checkCollectIterResultFailureBeatsSkip(f *ast.File) (bool, string) {
+	fn := findFunc(f, "collectIterResult")
 	if fn == nil {
 		return false, "collectIterResult not found"
 	}
-	if !strings.Contains(syntax(fn), "skipped:         iter.skipped.Load() && !iter.failed.Load()") &&
-		!strings.Contains(syntax(fn), "iter.skipped.Load() && !iter.failed.Load()") {
+	found := false
+	ast.Inspect(fn, func(n ast.Node) bool {
+		kv, ok := n.(*ast.KeyValueExpr)
+		if !ok || syntax(kv.Key) != "skipped" {
+			return true
+		}
+		terms := flattenBinaryOp(kv.Value, token.LAND)
+		if containsAll(terms, []string{"iter.skipped.Load()", "!iter.failed.Load()"}) {
+			found = true
+			return false
+		}
+		return true
+	})
+	if !found {
 		return false, "collectIterResult must compute skipped as iter.skipped.Load() && !iter.failed.Load()"
 	}
 	return true, ""
 }
 
-// Fact 14: RunCleanupsResumesOnPanicOrGoexit
-func checkRunCleanupsResumesOnPanicOrGoexit(iterFile *ast.File) (bool, string) {
-	fn := findMethod(iterFile, "iterState", "runCleanups")
+// Fact 17: RunCleanupsResumesOnPanicOrGoexit
+func checkRunCleanupsResumesOnPanicOrGoexit(f *ast.File) (bool, string) {
+	fn := findMethod(f, "iterState", "runCleanups")
 	if fn == nil {
 		return false, "iterState.runCleanups not found"
 	}
@@ -1007,7 +1243,7 @@ func checkRunCleanupsResumesOnPanicOrGoexit(iterFile *ast.File) (bool, string) {
 			continue
 		}
 		s := syntax(ds)
-		if strings.Contains(s, "len("+r+".cleanups) > 0") && strings.Contains(s, r+".runCleanups()") {
+		if strings.Contains(s, "len("+r+".cleanups) > 0") && strings.Contains(s, r+".runCleanups(") {
 			hasDeferResume = true
 		}
 	}
@@ -1027,6 +1263,53 @@ func syntax(node ast.Node) string {
 		return ""
 	}
 	return buf.String()
+}
+
+func flattenBinaryOp(e ast.Expr, op token.Token) []string {
+	if p, ok := e.(*ast.ParenExpr); ok {
+		return flattenBinaryOp(p.X, op)
+	}
+	if be, ok := e.(*ast.BinaryExpr); ok && be.Op == op {
+		return append(flattenBinaryOp(be.X, op), flattenBinaryOp(be.Y, op)...)
+	}
+	return []string{syntax(e)}
+}
+
+func containsAll(haystack, needles []string) bool {
+	for _, n := range needles {
+		found := false
+		for _, h := range haystack {
+			if h == n {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func findRunScenarioClosure(fn *ast.FuncDecl) *ast.FuncLit {
+	var scenarioLit *ast.FuncLit
+	ast.Inspect(fn, func(n ast.Node) bool {
+		if scenarioLit != nil {
+			return false
+		}
+		lit, ok := n.(*ast.FuncLit)
+		if !ok || lit.Body == nil {
+			return true
+		}
+		for _, st := range lit.Body.List {
+			if strings.HasPrefix(syntax(st), "runScenario(") {
+				scenarioLit = lit
+				return false
+			}
+		}
+		return true
+	})
+	return scenarioLit
 }
 
 func findFunc(file *ast.File, name string) *ast.FuncDecl {
@@ -1103,6 +1386,10 @@ func findMuCriticalSections(stmts []ast.Stmt, muExpr string) [][]ast.Stmt {
 				i = end
 				continue
 			}
+			// Fallback: if unlock happens only inside branches, include the remainder
+			// so leaf-lock checks cannot miss nested lock acquisitions.
+			out = append(out, stmts[i+1:])
+			return out
 		}
 		switch s := stmts[i].(type) {
 		case *ast.ForStmt:

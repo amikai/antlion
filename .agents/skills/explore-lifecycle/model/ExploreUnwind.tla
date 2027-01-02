@@ -2,8 +2,9 @@
 EXTENDS Naturals
 
 (*
- * Formal model of wiretest/explore's scenario goroutine unwinding in runBody,
- * runCleanups, and collectIterResult (wiretest/explore/iter.go, t.go).
+ * Formal model of wiretest/explore's scenario and per-cleanup goroutine
+ * unwinding in runBody, runCleanups, runOneCleanup, and collectIterResult
+ * (wiretest/explore/iter.go, t.go).
  *
  * Models Go's exact defer LIFO semantics, including runtime.Goexit() canceling
  * an active panic while outer defers still execute with recover() == nil.
@@ -23,8 +24,12 @@ Outcomes == {
 VARIABLES
     pc,
     scenarioOutcome,
+    anyUserPanic,
+    anyContractPanic,
+    anyBareGoexit,
     activePanic,
     goexiting,
+    scenarioBareGoexitPending,
     bodyFinished,
     cleanupsLeft,
     nestedUsed,
@@ -38,7 +43,8 @@ VARIABLES
     resultRepanic
 
 vars == <<
-    pc, scenarioOutcome, activePanic, goexiting, bodyFinished,
+    pc, scenarioOutcome, anyUserPanic, anyContractPanic, anyBareGoexit,
+    activePanic, goexiting, scenarioBareGoexitPending, bodyFinished,
     cleanupsLeft, nestedUsed, failedFlag, skippedFlag, contractPanicSet,
     recordedPanic, recordedAssert, resultSkipped, resultFailures, resultRepanic
 >>
@@ -46,8 +52,12 @@ vars == <<
 Init ==
     /\ pc = "scenario"
     /\ scenarioOutcome = "none"
+    /\ anyUserPanic = FALSE
+    /\ anyContractPanic = FALSE
+    /\ anyBareGoexit = FALSE
     /\ activePanic = "none"
     /\ goexiting = FALSE
+    /\ scenarioBareGoexitPending = FALSE
     /\ bodyFinished = FALSE
     /\ cleanupsLeft \in 0..MaxCleanups
     /\ nestedUsed = FALSE
@@ -64,9 +74,13 @@ Init ==
 ScenarioExit(out) ==
     /\ pc = "scenario"
     /\ scenarioOutcome' = out
+    /\ anyUserPanic' = (anyUserPanic \/ out = "user_panic")
+    /\ anyContractPanic' = (anyContractPanic \/ out \in {"contract_panic", "contract_panic_swallowed"})
+    /\ anyBareGoexit' = (anyBareGoexit \/ out = "bare_goexit")
     /\ activePanic' =
            IF out \in {"user_panic", "contract_panic"} THEN out ELSE "none"
     /\ goexiting' = (out \in {"fail_now", "skip_now", "bare_goexit"})
+    /\ scenarioBareGoexitPending' = (out = "bare_goexit")
     /\ failedFlag' = (failedFlag \/ out = "fail_now")
     /\ recordedAssert' = (recordedAssert \/ out = "fail_now")
     /\ skippedFlag' = (skippedFlag \/ out = "skip_now")
@@ -76,18 +90,22 @@ ScenarioExit(out) ==
     /\ UNCHANGED <<bodyFinished, cleanupsLeft, nestedUsed, recordedPanic,
                    resultSkipped, resultFailures, resultRepanic>>
 
-\* Inner scope between runScenario(fn, x) and defer iter.runCleanups().
-\* When ScenarioPanicCapturedBeforeCleanups is TRUE, a panic from runScenario
-\* is recovered and recorded before cleanups unwind.
+\* Inner defer between runScenario(fn, x) and defer iter.runCleanups(recordPanic).
+\* Captures scenario panics (when ScenarioPanicCapturedBeforeCleanups holds) and
+\* bare runtime.Goexit() (when BareGoexitCheckedViaExpectedCount holds) before
+\* cleanups execute.
 AfterScenario ==
     /\ pc = "after_scenario"
     /\ LET capturedUser == (ScenarioPanicCapturedBeforeCleanups /\ activePanic = "user_panic")
            capturedContract == (ScenarioPanicCapturedBeforeCleanups /\ activePanic = "contract_panic")
+           capturedBareGoexit == (BareGoexitCheckedViaExpectedCount /\ scenarioBareGoexitPending)
            nextPanic == IF capturedUser \/ capturedContract THEN "none" ELSE activePanic
        IN
        /\ activePanic' = nextPanic
-       /\ failedFlag' = (failedFlag \/ capturedUser)
+       /\ scenarioBareGoexitPending' = (scenarioBareGoexitPending /\ ~capturedBareGoexit)
+       /\ failedFlag' = (failedFlag \/ capturedUser \/ capturedBareGoexit)
        /\ recordedPanic' = (recordedPanic \/ capturedUser)
+       /\ recordedAssert' = (recordedAssert \/ capturedBareGoexit)
        /\ contractPanicSet' = (contractPanicSet \/ capturedContract)
        /\ IF cleanupsLeft > 0 THEN
               /\ pc' = "running_cleanup"
@@ -95,46 +113,58 @@ AfterScenario ==
           ELSE
               /\ bodyFinished' = (nextPanic = "none" /\ ~goexiting)
               /\ pc' = "outer_defer"
-       /\ UNCHANGED <<scenarioOutcome, goexiting, cleanupsLeft, nestedUsed,
-                      skippedFlag, recordedAssert, resultSkipped,
-                      resultFailures, resultRepanic>>
+       /\ UNCHANGED <<scenarioOutcome, anyUserPanic, anyContractPanic,
+                      anyBareGoexit, goexiting, cleanupsLeft, nestedUsed,
+                      skippedFlag, resultSkipped, resultFailures, resultRepanic>>
 
-\* Execute the next LIFO cleanup in iter.runCleanups().
-\* Go runtime rule: calling runtime.Goexit() (via FailNow, SkipNow, or bare Goexit)
-\* while a panic is unwinding aborts the active panic (recover() == nil in outer defers).
+\* Execute the next LIFO cleanup via iter.runOneCleanup(fn, recordPanic).
+\* Go runtime rule: calling runtime.Goexit() while a panic is actively unwinding
+\* aborts the active panic (recover() == nil in outer defers).
+\* When CleanupCapturesPanicAndBareGoexit is TRUE, runOneCleanup recovers each
+\* cleanup's panic and detects bare Goexit immediately before subsequent cleanups run.
 RunOneCleanup(cOut, addNested) ==
     /\ pc = "running_cleanup"
     /\ cleanupsLeft > 0
     /\ (~addNested \/ (AllowNestedCleanup /\ ~nestedUsed))
     /\ LET popped == cleanupsLeft - 1
            nextLeft == IF addNested THEN popped + 1 ELSE popped
+           capUser == (CleanupCapturesPanicAndBareGoexit /\ cOut = "user_panic")
+           capContract == (CleanupCapturesPanicAndBareGoexit /\ cOut = "contract_panic")
+           capBare == (BareGoexitCheckedViaExpectedCount /\ cOut = "bare_goexit")
            nextPanic ==
-               CASE cOut = "user_panic" -> "user_panic"
-                 [] cOut = "contract_panic" -> "contract_panic"
+               CASE cOut = "user_panic" -> IF capUser THEN activePanic ELSE "user_panic"
+                 [] cOut = "contract_panic" -> IF capContract THEN activePanic ELSE "contract_panic"
                  [] cOut \in {"fail_now", "skip_now", "bare_goexit"} -> "none"
                  [] OTHER -> activePanic
            nextGoexit == (goexiting \/ cOut \in {"fail_now", "skip_now", "bare_goexit"})
-           abortedRemaining == (cOut # "normal" /\ ~RunCleanupsResumesOnPanicOrGoexit)
+           abortedRemaining ==
+               /\ ~RunCleanupsResumesOnPanicOrGoexit
+               /\ (cOut \in {"fail_now", "skip_now", "bare_goexit"}
+                   \/ (cOut \in {"user_panic", "contract_panic"} /\ ~CleanupCapturesPanicAndBareGoexit))
        IN
        /\ cleanupsLeft' = nextLeft
        /\ nestedUsed' = (nestedUsed \/ addNested)
+       /\ anyUserPanic' = (anyUserPanic \/ cOut = "user_panic")
+       /\ anyContractPanic' = (anyContractPanic \/ cOut \in {"contract_panic", "contract_panic_swallowed"})
+       /\ anyBareGoexit' = (anyBareGoexit \/ cOut = "bare_goexit")
        /\ activePanic' = nextPanic
        /\ goexiting' = nextGoexit
-       /\ failedFlag' = (failedFlag \/ cOut = "fail_now")
-       /\ recordedAssert' = (recordedAssert \/ cOut = "fail_now")
+       /\ failedFlag' = (failedFlag \/ cOut = "fail_now" \/ capUser \/ capBare)
+       /\ recordedPanic' = (recordedPanic \/ capUser)
+       /\ recordedAssert' = (recordedAssert \/ cOut = "fail_now" \/ capBare)
        /\ skippedFlag' = (skippedFlag \/ cOut = "skip_now")
        /\ contractPanicSet' =
-              (contractPanicSet \/ (cOut \in {"contract_panic", "contract_panic_swallowed"} /\ ContractPanicStoredBeforePanic))
+              (contractPanicSet \/ capContract \/ (cOut \in {"contract_panic", "contract_panic_swallowed"} /\ ContractPanicStoredBeforePanic))
        /\ IF nextLeft > 0 /\ ~abortedRemaining THEN
               /\ pc' = "running_cleanup"
               /\ UNCHANGED bodyFinished
           ELSE
               /\ bodyFinished' = (nextPanic = "none" /\ ~nextGoexit)
               /\ pc' = "outer_defer"
-       /\ UNCHANGED <<scenarioOutcome, recordedPanic, resultSkipped,
-                      resultFailures, resultRepanic>>
+       /\ UNCHANGED <<scenarioOutcome, scenarioBareGoexitPending,
+                      resultSkipped, resultFailures, resultRepanic>>
 
-\* Outer defer in runBody (iter.go:337-365).
+\* Outer defer in runBody.
 OuterDefer ==
     /\ pc = "outer_defer"
     /\ IF activePanic = "contract_panic" THEN
@@ -146,18 +176,15 @@ OuterDefer ==
            /\ recordedPanic' = TRUE
            /\ activePanic' = "none"
            /\ UNCHANGED <<contractPanicSet, recordedAssert>>
-       ELSE IF BareGoexitCheckedWhenNotFailedOrSkipped /\ ~bodyFinished /\ ~failedFlag /\ ~skippedFlag THEN
-           /\ failedFlag' = TRUE
-           /\ recordedAssert' = TRUE
-           /\ UNCHANGED <<activePanic, contractPanicSet, recordedPanic>>
        ELSE
            UNCHANGED <<activePanic, failedFlag, contractPanicSet, recordedPanic, recordedAssert>>
     /\ pc' = "collect"
-    /\ UNCHANGED <<scenarioOutcome, goexiting, bodyFinished, cleanupsLeft,
-                   nestedUsed, skippedFlag, resultSkipped, resultFailures,
-                   resultRepanic>>
+    /\ UNCHANGED <<scenarioOutcome, anyUserPanic, anyContractPanic,
+                   anyBareGoexit, goexiting, scenarioBareGoexitPending,
+                   bodyFinished, cleanupsLeft, nestedUsed, skippedFlag,
+                   resultSkipped, resultFailures, resultRepanic>>
 
-\* executeIteration contractPanic check + collectIterResult (iter.go:507-649).
+\* executeIteration contractPanic check + collectIterResult.
 CollectResult ==
     /\ pc = "collect"
     /\ resultRepanic' = contractPanicSet
@@ -167,9 +194,11 @@ CollectResult ==
            THEN (skippedFlag /\ ~failedFlag)
            ELSE skippedFlag
     /\ pc' = "done"
-    /\ UNCHANGED <<scenarioOutcome, activePanic, goexiting, bodyFinished,
-                   cleanupsLeft, nestedUsed, failedFlag, skippedFlag,
-                   contractPanicSet, recordedPanic, recordedAssert>>
+    /\ UNCHANGED <<scenarioOutcome, anyUserPanic, anyContractPanic,
+                   anyBareGoexit, activePanic, goexiting,
+                   scenarioBareGoexitPending, bodyFinished, cleanupsLeft,
+                   nestedUsed, failedFlag, skippedFlag, contractPanicSet,
+                   recordedPanic, recordedAssert>>
 
 Done ==
     /\ pc = "done"
@@ -186,14 +215,18 @@ Next ==
 UnwindSpec == Init /\ [][Next]_vars
 
 \* ---------------------------------------------------------------------------
-\* Invariants
+\* Invariants (general across scenario AND cleanup outcomes)
 \* ---------------------------------------------------------------------------
 
 TypeOK ==
     /\ pc \in {"scenario", "after_scenario", "running_cleanup", "outer_defer", "collect", "done"}
     /\ scenarioOutcome \in ({"none"} \cup Outcomes)
+    /\ anyUserPanic \in BOOLEAN
+    /\ anyContractPanic \in BOOLEAN
+    /\ anyBareGoexit \in BOOLEAN
     /\ activePanic \in {"none", "user_panic", "contract_panic"}
     /\ goexiting \in BOOLEAN
+    /\ scenarioBareGoexitPending \in BOOLEAN
     /\ bodyFinished \in BOOLEAN
     /\ cleanupsLeft \in 0..(MaxCleanups + 1)
     /\ nestedUsed \in BOOLEAN
@@ -206,14 +239,14 @@ TypeOK ==
     /\ resultFailures \in BOOLEAN
     /\ resultRepanic \in BOOLEAN
 
-\* 1. A bare runtime.Goexit() without Fail/Skip never passes silently.
+\* 1. A bare runtime.Goexit() in scenario or any cleanup always fails and is never masked as skipped.
 BareGoexitAlwaysFails ==
-    (pc = "done" /\ scenarioOutcome = "bare_goexit" /\ ~contractPanicSet /\ ~skippedFlag)
-        => resultFailures
+    (pc = "done" /\ anyBareGoexit)
+        => ((resultFailures \/ resultRepanic) /\ ~resultSkipped)
 
-\* 2. An apiContractPanic always propagates out of executeIteration, even if user code recovers it.
+\* 2. An apiContractPanic in scenario or any cleanup always propagates out of executeIteration.
 ContractPanicAlwaysPropagates ==
-    (pc = "done" /\ scenarioOutcome \in {"contract_panic", "contract_panic_swallowed"})
+    (pc = "done" /\ anyContractPanic)
         => resultRepanic
 
 \* 3. All registered cleanups (including nested ones) drain before outer defer runs.
@@ -226,14 +259,14 @@ FailureBeatsSkip ==
     (pc = "done" /\ (recordedPanic \/ recordedAssert))
         => ~resultSkipped
 
-\* 5. A scenario panic is never masked into a passing skipped run (e.g. Cleanup calling SkipNow).
+\* 5. A panic in scenario or any cleanup is never masked into a passing skipped run.
 PanicNeverMaskedAsSkipped ==
-    (pc = "done" /\ scenarioOutcome = "user_panic")
+    (pc = "done" /\ anyUserPanic)
         => (~resultSkipped /\ (resultFailures \/ resultRepanic))
 
-\* 6. A scenario panic never loses its FailurePanic record when a Cleanup calls FailNow or Goexit.
+\* 6. A panic in scenario or any cleanup never loses its FailurePanic record.
 PanicNeverDroppedByCleanup ==
-    (pc = "done" /\ scenarioOutcome = "user_panic")
+    (pc = "done" /\ anyUserPanic)
         => (recordedPanic \/ resultRepanic)
 
 =============================================================================

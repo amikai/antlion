@@ -22,7 +22,7 @@ go run ./.agents/skills/wiretest-fizzbee-mbt/scripts/check.go --thorough --stric
 go run ./.agents/skills/netconftest-session-protocol/scripts/check.go --thorough --strict-drift
 go run ./.agents/skills/waitfor-notification/scripts/check.go --thorough --strict-drift
 go run ./.agents/skills/explore-lifecycle/scripts/check.go --thorough --strict-drift
-go test -count=1 -race -vet=all ./wiretest ./netconftest
+go test -count=1 -race -vet=all ./wiretest ./wiretest/explore ./netconftest
 go test -tags=tlareplay -race -vet=all -count=1 -v ./netconftest
 go test -tags=mutation -count=1 -v -timeout=15m ./.agents/verification
 go test -tags=mutation -count=1 -v ./.agents/verification -run '^TestMutations/wiretest/notify-close$'
@@ -297,19 +297,19 @@ See [explore lifecycle bounds](../skills/explore-lifecycle/SKILL.md). Paths are 
 | Invariant | Go implementation | AST facts | Mutations | Related Go tests |
 |---|---|---|---|---|
 | TypeOK | watchdog.go, iter.go, t.go, explore.go | - | - | wiretest/explore.TestWatchdogDetectsUnbubbledChanAndSyncMutexStallsCleanly |
-| ExactInFlightAccounting | watchdog.go watchdog.arm, stopTimerLocked, releaseInFlightLocked, stop, check | ArmIncrementsGenAndInFlight, StopTimerReleasesOnlyOnStop, StopWaitsForInFlightZero | arm-no-in-flight, stop-timer-always-releases, release-no-close-idle | wiretest/explore.TestWatchdogDetectsUnbubbledChanAndSyncMutexStallsCleanly, wiretest/explore.TestWatchdogIsolatesPerIterationProgressAndPreventsLateStallBleed |
+| ExactInFlightAccounting | watchdog.go watchdog.arm, stopTimerLocked, releaseInFlightLocked, stop, check | ArmIncrementsGenAndInFlight, StopTimerReleasesOnlyOnStop, StopWaitsForInFlightZero | arm-no-in-flight, stop-timer-always-releases, stop-no-wait | wiretest/explore.TestWatchdogDetectsUnbubbledChanAndSyncMutexStallsCleanly, wiretest/explore.TestWatchdogIsolatesPerIterationProgressAndPreventsLateStallBleed |
 | StaleGenNeverStallsNewIter | watchdog.go watchdog.check, arm, disarm | CheckGuardsGenActiveFiredIter | check-no-gen-guard | wiretest/explore.TestWatchdogIsolatesPerIterationProgressAndPreventsLateStallBleed |
-| StallVsFinishMutualExclusion | iter.go iterState.markFinished, recordStall | MarkFinishedAndRecordStallMutEx | mark-finished-unconditional | wiretest/explore.TestWatchdogRecordsStallBeforeHooksAndBoundsStuckCallbacks |
-| NoDroppedStallOrUnsyncedPanic | iter.go executeIteration, iterState.stallCallbackDone | ExecuteChecksStallAfterDone | execute-skip-post-select-stall | wiretest/explore.TestWatchdogRecordsStallBeforeHooksAndBoundsStuckCallbacks, wiretest/explore.TestWatchdogUnrecoverableStallAndNativeDeadlockSubprocess |
-| HostStateRetirementMonotonic | iter.go iterState.finishHostState, t.go T.TempDir, ArtifactDir, Setenv, Chdir, hostStateGuard.ensureArtifactDir | HostStateChecksRetiredUnderGuardMu | setenv-no-retired-check | wiretest/explore.TestAbandonedStalledIterationCannotMutateProcessState, wiretest/explore.TestHostStateGuardInvalidCallsConcurrencyFDCountAndArtifactDir |
-| NoLockOrderCycle | watchdog.go watchdog methods, iter.go finishHostState, t.go host-state methods | WatchdogMuIsLeafLock, HostStateChecksRetiredUnderGuardMu | watchdog-locks-iter-mu | wiretest/explore.TestArtifactDirGoexitReleasesHostLockAndRecordsFailure, wiretest/explore.TestChooserSerializesConcurrentCallsAndDoesNotBlockWatchdog |
-| OnStallBoundedOrUnrecovered | iter.go executeIteration, watchdog.go watchdog.check | GraceTimeoutMarksUnrecoveredWhenCbPending | grace-ignores-pending-cb | wiretest/explore.TestWatchdogStuckOnStallAfterDoneMarksUnrecovered, wiretest/explore.TestWatchdogRecordsStallBeforeHooksAndBoundsStuckCallbacks |
+| StallVsFinishMutualExclusion | iter.go iterState.markFinished, recordStall | MarkFinishedAndRecordStallMutEx | mark-finished-unconditional, record-stall-no-finished-check | wiretest/explore.TestWatchdogRecordsStallBeforeHooksAndBoundsStuckCallbacks |
+| NoDroppedStallOrUnsyncedPanic | iter.go executeIteration, iterState.stallCallbackDone | ExecuteChecksStallAfterDone, GraceTimeoutMarksUnrecoveredWhenCbPending | execute-skip-post-select-stall | wiretest/explore.TestWatchdogRecordsStallBeforeHooksAndBoundsStuckCallbacks, wiretest/explore.TestWatchdogUnrecoverableStallAndNativeDeadlockSubprocess |
+| HostStateRetirementMonotonic | iter.go iterState.finishHostState, t.go T.TempDir, ArtifactDir, Setenv, Chdir, hostStateGuard.ensureArtifactDir | HostStateChecksRetiredUnderGuardMu | setenv-no-retired-check, finish-host-no-retire | wiretest/explore.TestAbandonedStalledIterationCannotMutateProcessState, wiretest/explore.TestHostStateGuardInvalidCallsConcurrencyFDCountAndArtifactDir |
+| NoLockOrderCycle | watchdog.go watchdog methods | WatchdogMuIsLeafLock | watchdog-locks-iter-mu | wiretest/explore.TestArtifactDirGoexitReleasesHostLockAndRecordsFailure, wiretest/explore.TestChooserSerializesConcurrentCallsAndDoesNotBlockWatchdog |
+| OnStallBoundedOrUnrecovered | iter.go executeIteration, watchdog.go watchdog.disarm, explore.go Check | GraceTimeoutMarksUnrecoveredWhenCbPending, CheckLoopStopsOnUnrecoveredAndDisarms | grace-ignores-pending-cb, check-loop-ignores-unrecovered | wiretest/explore.TestWatchdogStuckOnStallAfterDoneMarksUnrecovered, wiretest/explore.TestWatchdogRecordsStallBeforeHooksAndBoundsStuckCallbacks |
 
 ## Explore watchdog liveness
 
-| Property | When progress is required | Fairness control | Related Go test |
-|---|---|---|---|
-| WatchdogStopTerminates | Once Check enters defer wd.stop(), stop must eventually return | watchdog-stop-fairness | wiretest/explore.TestWatchdogIsolatesPerIterationProgressAndPreventsLateStallBleed |
+| Property | When progress is required | Fairness control | AST facts | Mutations | Related Go test |
+|---|---|---|---|---|---|
+| WatchdogStopTerminates | Once Check enters defer wd.stop(), stop must eventually return | watchdog-stop-fairness | ReleaseClosesIdleChOnZero | release-no-close-idle | wiretest/explore.TestWatchdogIsolatesPerIterationProgressAndPreventsLateStallBleed |
 
 ## ExploreUnwind
 
@@ -317,10 +317,10 @@ See [explore lifecycle bounds](../skills/explore-lifecycle/SKILL.md). Paths are 
 
 | Invariant | Go implementation | AST facts | Mutations | Related Go tests |
 |---|---|---|---|---|
-| TypeOK | iter.go runBody, runCleanups, collectIterResult, t.go FailNow, SkipNow | - | - | wiretest/explore.TestPanicIsolationMaxPlansRealTimeAndTBMethods |
-| BareGoexitAlwaysFails | iter.go executeIteration runBody | BareGoexitCheckedWhenNotFailedOrSkipped | bare-goexit-no-check | wiretest/explore.TestBareGoexitFailsIteration |
-| ContractPanicAlwaysPropagates | iter.go decideChooser, executeIteration, t.go recordWatermark | ContractPanicStoredBeforePanic | watermark-panic-without-cas | wiretest/explore.TestWatermarksContractPanicsPropagateAcrossChildRecover, wiretest/explore.TestWatermarksSkippedAndUnrecoveredStall |
+| TypeOK | iter.go runBody, runCleanups, runOneCleanup, collectIterResult, t.go exitGoroutine | - | - | wiretest/explore.TestPanicIsolationMaxPlansRealTimeAndTBMethods |
+| BareGoexitAlwaysFails | iter.go executeIteration runBody, runOneCleanup, t.go T.exitGoroutine | BareGoexitCheckedViaExpectedCount, CleanupCapturesPanicAndBareGoexit | bare-goexit-no-check, exit-goroutine-no-count | wiretest/explore.TestBareGoexitFailsIteration, wiretest/explore.TestScenarioPanicPreservedAcrossCleanupSkipOrFatal |
+| ContractPanicAlwaysPropagates | iter.go decideChooser, executeIteration, t.go recordWatermark, watchdog.go runOnStallCallback | ContractPanicStoredBeforePanic | watermark-panic-without-cas, chooser-panic-without-cas | wiretest/explore.TestWatermarksContractPanicsPropagateAcrossChildRecover, wiretest/explore.TestWatermarksSkippedAndUnrecoveredStall |
 | CleanupsAlwaysDrain | iter.go iterState.runCleanups | RunCleanupsResumesOnPanicOrGoexit | cleanups-no-defer-resume | wiretest/explore.TestPanicIsolationMaxPlansRealTimeAndTBMethods, wiretest/explore.TestBareGoexitFailsIteration |
 | FailureBeatsSkip | iter.go collectIterResult | CollectIterResultFailureBeatsSkip | collect-skip-beats-fail | wiretest/explore.TestSkippedBaselineEnforcesSometimesAndPropagatesOuterSkip |
-| PanicNeverMaskedAsSkipped | iter.go executeIteration runBody, runCleanups, collectIterResult | ScenarioPanicCapturedBeforeCleanups | - | wiretest/explore.TestScenarioPanicPreservedAcrossCleanupSkipOrFatal |
-| PanicNeverDroppedByCleanup | iter.go executeIteration runBody, runCleanups | ScenarioPanicCapturedBeforeCleanups | panic-after-cleanups | wiretest/explore.TestScenarioPanicPreservedAcrossCleanupSkipOrFatal |
+| PanicNeverMaskedAsSkipped | iter.go executeIteration runBody, runOneCleanup, collectIterResult | ScenarioPanicCapturedBeforeCleanups, CleanupCapturesPanicAndBareGoexit | - | wiretest/explore.TestScenarioPanicPreservedAcrossCleanupSkipOrFatal |
+| PanicNeverDroppedByCleanup | iter.go executeIteration runBody, runOneCleanup | ScenarioPanicCapturedBeforeCleanups, CleanupCapturesPanicAndBareGoexit | panic-after-cleanups, cleanup-panic-not-recovered | wiretest/explore.TestScenarioPanicPreservedAcrossCleanupSkipOrFatal |

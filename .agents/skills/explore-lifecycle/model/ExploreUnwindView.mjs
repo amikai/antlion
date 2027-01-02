@@ -9,11 +9,11 @@ export const colors = {
 
 export const state = (v) => {
   if (v.pc === "done") {
-    if (v.scenarioOutcome === "user_panic" && v.resultSkipped) {
-      return "Scenario panic masked as skipped (no failure)";
+    if (v.anyUserPanic && v.resultSkipped) {
+      return "Panic masked as skipped (no failure)";
     }
-    if (v.scenarioOutcome === "user_panic" && !v.recordedPanic && !v.resultRepanic) {
-      return "Scenario panic dropped by cleanup";
+    if (v.anyUserPanic && !v.recordedPanic && !v.resultRepanic) {
+      return "Panic dropped by cleanup";
     }
     if (v.resultRepanic) {
       return "Re-panicked on API contract violation";

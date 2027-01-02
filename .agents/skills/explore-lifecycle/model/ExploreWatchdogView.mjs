@@ -80,14 +80,18 @@ export const step = (action, from, to) => {
       return "watchdog reschedules next poll";
     case "CheckTriggerFire":
       return "watchdog detects wall-clock stall";
-    case "CheckCompleteFire":
+    case "CheckRecordStall":
       return "record stall and spawn OnStall callback";
+    case "CheckNotifyAndRelease":
+      return "send stallCh notification and release inFlight";
     case "OnStallComplete":
       return "OnStall callback finishes";
     case "RunnerPanic":
       return "runner panics";
     case "RunnerCloseDone":
       return "runner exits and closes doneCh";
+    case "LeakedHostOpAtomic":
+      return "leaked goroutine checks hostRetired under guard";
     case "LeakedHostOpCheck":
       return "leaked goroutine checks hostRetired";
     case "LeakedHostOpMutate":
