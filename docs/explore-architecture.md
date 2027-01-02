@@ -209,10 +209,11 @@ Verification is split into two tiers to preserve root-module zero-dependency hyg
    - `testing.TB` and headless (`Check(nil, ...)`, typed-nil `(*testing.T)(nil)`, `*testing.B`) under both `synctest` and `WithRealTime`.
    - `Strategy` factories (`SearchConfig` forwarding, fresh instances per call, `WithMaxPlans` truncation including repeated baseline attempts, `FailureNoFaults`), `NewSwarmStrategy` (trial bounds, determinism, factory reuse, 3-fault concurrent quorum with noise, `BeginOp` boundaries, deep sequential writes, multi-stage downstream faults, watermark/goal guidance), `WithShrink` / `WithShrinkMatch`, `AfterFunc` watchdog timing, `TestPublicGoDoc`, `TestNoDirectSyncMutexInRootModule`, `deadlocktest`, `staticcheck`, and Go 1.26 (`min-go`) compatibility.
 2. **Cross-ecosystem compatibility suite (`test/examples/explore_adapters_test.go`)**:
-   - Exercises five distinct external drivers against two shared scenarios (the real `gosnmp`/`snmptest` failover scenario and a 3-fault concurrent quorum scenario that passes default `MaxFaults = 2` BFS):
+   - Exercises six drivers against two shared scenarios (the real `gosnmp`/`snmptest` failover scenario and a 3-fault concurrent quorum scenario that passes default `MaxFaults = 2` BFS):
      - Go stdlib `testing.F` (`ByteChooser`)
      - `pgregory.net/rapid` (`rapid.Check` and headless `rapid.MakeFuzz`)
      - `github.com/ironpark/homun`
      - `github.com/c-bata/goptuna` (TPE ask-tell optimizer + `WithShrink`)
      - `github.com/alextanhongpin/go-bandit` (UCB1 bandit + `WithShrink`)
+     - Built-in `explore.NewSwarmStrategy` (seeded Swarm Testing + `WithShrink`)
    - Every adapter catches the target multi-fault bug deterministically under `-race` with zero leaked goroutines, and every extracted `Plan` reproduces the failure in one `explore.Replay` run.

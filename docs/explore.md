@@ -140,7 +140,7 @@ For `TestExploreSNMPFailover/PassesWithRetriesAndFailover` (`WithMaxFaults(2), W
 - **Regression pinning (`WithRegress`)**: Pass `WithRegress(plans...)` alongside `Run` or `Check` to verify known multi-fault plans before the strategy runs, committing satisfied `T.Goal` checks without consuming `WithMaxPlans`.
 - **Reachability checks on replay (`WithAssertSometimes`)**: Pair `WithAssertSometimes()` with `Replay`, `WithReplay`, or `WithChooser` to enforce registered `T.Sometimes` and `T.Goal` assertions outside full exploration. When every executed iteration skips (`x.Skip`/`x.Skipf`/`x.SkipNow`), reachability checks are skipped too and `Run`/`Replay` skip the outer test cleanly.
 
-See [`test/examples/explore_adapters_test.go`](../test/examples/explore_adapters_test.go) for runnable adapters covering `testing.F`, `rapid`, `homun`, `goptuna`, and `go-bandit` against both the SNMP failover scenario and a 3-fault concurrent quorum scenario that passes default `MaxFaults=2` BFS. For the design rationale, runtime invariants, non-goals, and future extension boundaries behind these seams, see [docs/explore-architecture.md](explore-architecture.md).
+See [`test/examples/explore_adapters_test.go`](../test/examples/explore_adapters_test.go) for runnable adapters covering `testing.F`, `rapid`, `homun`, `goptuna`, `go-bandit`, and the built-in `explore.NewSwarmStrategy` against both the SNMP failover scenario and a 3-fault concurrent quorum scenario that passes default `MaxFaults=2` BFS. For the design rationale, runtime invariants, non-goals, and future extension boundaries behind these seams, see [docs/explore-architecture.md](explore-architecture.md).
 
 ## Current limits
 

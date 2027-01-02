@@ -478,6 +478,60 @@ func TestExploreAdapterBandit(t *testing.T) {
 	assert.Greater(t, expErr.Failures[0].ShrinkRuns, 0)
 }
 
+func TestExploreAdapterSwarm(t *testing.T) {
+	t.Run("SNMPFailover", func(t *testing.T) {
+		base := snapshotGoroutines()
+		t.Cleanup(func() { checkNoLeakedGoroutines(t, base) })
+
+		scenario := newSNMPFailoverScenario(t, 0, 0)
+		_, err := explore.Check(t, scenario,
+			explore.WithStrategy(explore.NewSwarmStrategy(42)),
+			explore.WithMaxFaults(2),
+			explore.WithShrink(),
+		)
+		plan := assertReplaysFailure(t, err, scenario, explore.FailureAssertion)
+		// Any 1 primary drop + 1 backup drop (request or reply) is a minimal
+		// 2-fault failover counterexample; Swarm may pick either direction.
+		steps := plan.Steps()
+		require.Len(t, steps, 2)
+		var sawPrimary, sawBackup bool
+		for _, st := range steps {
+			assert.Equal(t, "drop", st.Action)
+			assert.Equal(t, uint64(1), st.At)
+			if strings.Contains(st.Site, "10.0.1.1:16100") {
+				sawPrimary = true
+			}
+			if strings.Contains(st.Site, "10.0.1.2:16100") {
+				sawBackup = true
+			}
+		}
+		assert.True(t, sawPrimary && sawBackup, "expected 1 primary and 1 backup drop, got %s", plan)
+		var expErr *explore.Error
+		require.ErrorAs(t, err, &expErr)
+		assert.False(t, expErr.Failures[0].ShrinkTruncated)
+	})
+
+	t.Run("DeepConcurrentQuorum", func(t *testing.T) {
+		base := snapshotGoroutines()
+		t.Cleanup(func() { checkNoLeakedGoroutines(t, base) })
+
+		_, err := explore.Check(t, deepConcurrentQuorumScenario,
+			explore.WithStrategy(explore.NewSwarmStrategy(42)),
+			explore.WithMaxFaults(5),
+			explore.WithMaxPlans(80),
+			explore.WithShrink(),
+		)
+		plan := assertReplaysFailure(t, err, deepConcurrentQuorumScenario, explore.FailureAssertion)
+		assert.Equal(t, 3, plan.Len())
+		assert.True(t, plan.Equal(pinnedDeepQuorumPlan), "expected shrunk 3-fault plan %s, got %s", pinnedDeepQuorumPlan, plan)
+		var expErr *explore.Error
+		require.ErrorAs(t, err, &expErr)
+		f := expErr.Failures[0]
+		assert.False(t, f.ShrinkTruncated)
+		assert.Greater(t, f.ShrinkRuns, 0)
+	})
+}
+
 func assertReplaysFailure(t *testing.T, err error, scenario func(x *explore.T), wantKind explore.FailureKind) explore.Plan {
 	t.Helper()
 	require.Error(t, err)
