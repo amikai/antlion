@@ -22,7 +22,7 @@ type Chooser func(cp ChoicePoint) string
 
 // WithChooser executes a single iteration driven by c unless overridden by
 // [WithReplay] or [ReplayEnvVar]. It panics if c is nil or
-// combined with [WithStrategy].
+// combined with [WithStrategy] or [WithRegress].
 func WithChooser(c Chooser) Option {
 	if c == nil {
 		panic("explore: nil Chooser")
@@ -30,6 +30,9 @@ func WithChooser(c Chooser) Option {
 	return Option{apply: func(cfg *config) {
 		if cfg.exploreMode == exploreStrategy {
 			panic("explore: WithChooser and WithStrategy are mutually exclusive")
+		}
+		if len(cfg.regressPlans) > 0 {
+			panic("explore: WithChooser and WithRegress are mutually exclusive")
 		}
 		cfg.exploreMode = exploreChooser
 		cfg.chooser = c

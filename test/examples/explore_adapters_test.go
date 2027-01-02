@@ -49,6 +49,7 @@ func deepConcurrentQuorumScenario(x *explore.T) {
 	wg.Wait()
 
 	n := failed.Load()
+	x.Maximize("quorum-failed", int64(n))
 	if n == int32(len(sites)) {
 		x.Fatalf("quorum lost: %d/%d replicas failed", n, len(sites))
 	}
@@ -167,7 +168,7 @@ func (s *goptunaStrategy) Observe(out explore.Outcome) {
 		return
 	}
 	s.hasTrial = false
-	score := float64(len(out.ReachedGoals))*10 + float64(out.Plan.Len())
+	score := float64(len(out.ReachedGoals))*10 + float64(out.Plan.Len()) + float64(out.Watermarks["quorum-failed"].Best)*20
 	if out.Failed {
 		score += 1000
 	}
@@ -219,7 +220,7 @@ func (s *banditStrategy) Next() (explore.Attempt, bool) {
 }
 
 func (s *banditStrategy) Observe(out explore.Outcome) {
-	reward := float64(len(out.ReachedGoals))
+	reward := float64(len(out.ReachedGoals)) + float64(out.Watermarks["quorum-failed"].Best)*2
 	toks := make([]string, 0, len(out.Observed))
 	for _, pt := range out.Observed {
 		toks = append(toks, fmt.Sprintf("%s@%d=%s", pt.Site, pt.At, pt.Action))
@@ -254,6 +255,7 @@ func TestExploreAdapterDeepScenarioPassesDefaultBFS(t *testing.T) {
 	require.NoError(t, err)
 	assert.Greater(t, rep.FaultPlans, 0)
 	assert.Greater(t, rep.Sometimes["degraded-quorum-survived"].TrueCount, 0)
+	assert.Equal(t, explore.Watermark{Direction: explore.WatermarkMaximize, Best: 2, Hits: rep.Runs}, rep.Watermarks["quorum-failed"])
 }
 
 func TestExploreAdapterTestingF(t *testing.T) {

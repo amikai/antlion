@@ -52,6 +52,7 @@ type config struct {
 	maxPlans        int
 	hasReplay       bool
 	replayPlan      Plan
+	regressPlans    []Plan
 	exploreMode     exploreMode
 	chooser         Chooser
 	newStrategy     func(SearchConfig) Strategy
@@ -113,6 +114,29 @@ func WithReplay(plan Plan) Option {
 	return Option{apply: func(c *config) {
 		c.hasReplay = true
 		c.replayPlan = plan
+	}}
+}
+
+// WithRegress schedules one or more static regression plans to execute
+// sequentially before the exploration [Strategy] starts. Multiple WithRegress
+// options append plans in order; passing zero plans is a no-op.
+//
+// Regression runs execute with [T.IsReplay] returning false, do not consume
+// [WithMaxPlans], do not set [Report.Truncated] or [Report.PerSiteCapped], do
+// not invoke [Strategy.Observe], and do not run [WithShrink]. A failing
+// regression run (even under [WithKeepGoing]) or a non-skipped passing
+// regression run with unfired steps stops immediately before the strategy
+// starts. Combining WithRegress with [WithChooser] panics.
+func WithRegress(plans ...Plan) Option {
+	if len(plans) == 0 {
+		return Option{}
+	}
+	cloned := slices.Clone(plans)
+	return Option{apply: func(c *config) {
+		if c.exploreMode == exploreChooser {
+			panic("explore: WithChooser and WithRegress are mutually exclusive")
+		}
+		c.regressPlans = append(c.regressPlans, cloned...)
 	}}
 }
 
@@ -274,9 +298,11 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 	}
 
 	st := newSometimesTable()
+	wmDirs := newWatermarkDirs()
 
 	rep := &Report{
-		Sometimes: make(map[string]SometimesStat),
+		Sometimes:  make(map[string]SometimesStat),
+		Watermarks: make(map[string]Watermark),
 	}
 
 	if currentBubbleTag() != "" {
@@ -339,7 +365,7 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 	var failures []Failure
 
 	if isReplay {
-		res := executeIteration(t, outerName, fn, 0, targetPlan, nil, true, &cfg, st, wd, hostGuard)
+		res := executeIteration(t, outerName, fn, 0, targetPlan, nil, true, &cfg, st, wd, wmDirs, hostGuard)
 		rep.Runs = 1
 		if !targetPlan.IsBaseline() {
 			rep.FaultPlans = 1
@@ -347,6 +373,8 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 		if res.skipped {
 			rep.SkippedRuns = 1
 			rep.skipReason = res.skipReason
+		} else {
+			mergeWatermarks(rep.Watermarks, res.watermarks)
 		}
 		failures = append(failures, res.failures...)
 
@@ -388,7 +416,7 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 	}
 
 	if cfg.exploreMode == exploreChooser {
-		res := executeIteration(t, outerName, fn, 0, Plan{}, cfg.chooser, false, &cfg, st, wd, hostGuard)
+		res := executeIteration(t, outerName, fn, 0, Plan{}, cfg.chooser, false, &cfg, st, wd, wmDirs, hostGuard)
 		rep.Runs = 1
 		if !res.plan.IsBaseline() {
 			rep.FaultPlans = 1
@@ -399,10 +427,12 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 		if res.skipped {
 			rep.SkippedRuns = 1
 			rep.skipReason = res.skipReason
+		} else {
+			mergeWatermarks(rep.Watermarks, res.watermarks)
 		}
 		iterFailures := res.failures
 		if cfg.shrink && !res.unrecoveredStall && len(iterFailures) > 0 && iterFailures[0].Plan.Len() > 1 && isShrinkableKind(iterFailures[0].Kind) {
-			iterFailures, _ = shrinkFailure(t, outerName, fn, &cfg, wd, hostGuard, iterFailures)
+			iterFailures, _ = shrinkFailure(t, outerName, fn, &cfg, wd, wmDirs, hostGuard, iterFailures)
 		}
 		failures = append(failures, iterFailures...)
 		if len(failures) == 0 && !res.skipped {
@@ -423,6 +453,45 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 			return rep, &Error{TestName: outerName, Failures: failures}
 		}
 		return rep, nil
+	}
+
+	for _, regPlan := range cfg.regressPlans {
+		runIdx := rep.Runs
+		res := executeIteration(t, outerName, fn, runIdx, regPlan, nil, false, &cfg, st, wd, wmDirs, hostGuard)
+		rep.Runs++
+		if !regPlan.IsBaseline() {
+			rep.FaultPlans++
+		}
+		if res.skipped {
+			rep.SkippedRuns++
+			if res.skipReason != "" {
+				rep.skipReason = res.skipReason
+			}
+			continue
+		}
+		mergeWatermarks(rep.Watermarks, res.watermarks)
+		if len(res.failures) > 0 {
+			failures = append(failures, res.failures...)
+			rep.Sometimes = st.snapshot()
+			return rep, &Error{TestName: outerName, Failures: failures}
+		}
+		if len(res.unfired) > 0 {
+			failures = append(failures, Failure{
+				Kind:         FailureReplay,
+				RunIndex:     runIdx,
+				Plan:         regPlan,
+				Message:      fmt.Sprintf("%d of %d scheduled regression steps never fired", len(res.unfired), regPlan.Len()),
+				File:         entryFrame.File,
+				Line:         entryFrame.Line,
+				Injected:     res.injected,
+				Trace:        res.trace,
+				Logs:         res.logs,
+				UnfiredSteps: res.unfired,
+			})
+			rep.Sometimes = st.snapshot()
+			return rep, &Error{TestName: outerName, Failures: failures}
+		}
+		st.commit(res.stagedTrue)
 	}
 
 	newStrat := cfg.newStrategy
@@ -463,7 +532,7 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 		}
 
 		runIdx := rep.Runs
-		res := executeIteration(t, outerName, fn, runIdx, attempt.Plan, attempt.Chooser, false, &cfg, st, wd, hostGuard)
+		res := executeIteration(t, outerName, fn, runIdx, attempt.Plan, attempt.Chooser, false, &cfg, st, wd, wmDirs, hostGuard)
 		rep.Runs++
 		if !res.plan.IsBaseline() {
 			rep.FaultPlans++
@@ -476,6 +545,7 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 		if !res.skipped {
 			nonSkippedRuns++
 			totalFaultPoints += res.faultPoints
+			mergeWatermarks(rep.Watermarks, res.watermarks)
 		}
 		if res.perSiteCapped {
 			rep.PerSiteCapped = true
@@ -507,6 +577,7 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 			Observed:         res.observed,
 			Trace:            res.trace,
 			ReachedGoals:     goals,
+			Watermarks:       res.watermarks,
 		})
 
 		if res.skipped {
@@ -518,7 +589,7 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 			iterFailures := res.failures
 			shrinkStalled := false
 			if cfg.shrink && !res.unrecoveredStall && iterFailures[0].Plan.Len() > 1 && isShrinkableKind(iterFailures[0].Kind) {
-				iterFailures, shrinkStalled = shrinkFailure(t, outerName, fn, &cfg, wd, hostGuard, iterFailures)
+				iterFailures, shrinkStalled = shrinkFailure(t, outerName, fn, &cfg, wd, wmDirs, hostGuard, iterFailures)
 			}
 			failures = append(failures, iterFailures...)
 			if res.unrecoveredStall || shrinkStalled || !cfg.keepGoing || (cfg.maxFailures > 0 && failedPlans >= cfg.maxFailures) {
@@ -533,7 +604,7 @@ func Check(t testing.TB, fn func(x *T), opts ...Option) (*Report, error) {
 	}
 
 	if len(failures) == 0 {
-		allSkipped := rep.Runs > 0 && nonSkippedRuns == 0
+		allSkipped := rep.Runs > 0 && rep.SkippedRuns == rep.Runs
 		noFaultsBaseline := sawBaseline && !baselineSkipped && baselineFaultPoints == 0
 		noFaultsCustom := !sawBaseline && nonSkippedRuns > 0 && totalFaultPoints == 0
 		if (noFaultsBaseline || noFaultsCustom) && cfg.maxFaults > 0 && !cfg.allowNoFaults && rep.DiscoveredPlans == 0 && rep.FaultPlans == 0 {

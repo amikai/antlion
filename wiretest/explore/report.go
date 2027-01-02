@@ -113,6 +113,12 @@ type Failure struct {
 	UnreachedSometimes []SometimesStat
 	// UnfiredSteps lists scheduled replay steps that did not fire for FailureReplay.
 	UnfiredSteps []Step
+	// ShrinkRuns is the number of candidate replays executed by WithShrink or
+	// WithShrinkMatch (0 when shrinking did not run).
+	ShrinkRuns int
+	// ShrinkTruncated reports whether shrinking stopped (due to the replay
+	// budget or a candidate stall) before proving 1-minimality.
+	ShrinkTruncated bool
 }
 
 // Error is the concrete error returned by [Check] when exploration or replay fails.
@@ -178,6 +184,22 @@ func formatFailure(b *strings.Builder, testName string, f Failure) {
 		fmt.Fprintf(b, "  %s failed at %s: %s\n", f.Kind, loc, f.Message)
 	} else if f.Message != "" {
 		fmt.Fprintf(b, "  %s: %s\n", f.Kind, f.Message)
+	}
+
+	if f.ShrinkRuns > 0 {
+		stepWord := "steps"
+		if f.Plan.Len() == 1 {
+			stepWord = "step"
+		}
+		runWord := "runs"
+		if f.ShrinkRuns == 1 {
+			runWord = "run"
+		}
+		if f.ShrinkTruncated {
+			fmt.Fprintf(b, "  shrink: truncated at %d %s after %d %s\n", f.Plan.Len(), stepWord, f.ShrinkRuns, runWord)
+		} else {
+			fmt.Fprintf(b, "  shrink: minimized to %d %s in %d %s\n", f.Plan.Len(), stepWord, f.ShrinkRuns, runWord)
+		}
 	}
 
 	if len(f.UnfiredSteps) > 0 {
@@ -301,6 +323,9 @@ type Report struct {
 	Replay bool
 	// Sometimes maps each registered Sometimes or Goal name to its summary counts.
 	Sometimes map[string]SometimesStat
+	// Watermarks maps each recorded guidance metric name to its merged summary
+	// across non-skipped main runs (excluding shrink candidates).
+	Watermarks map[string]Watermark
 
 	skipReason string
 }

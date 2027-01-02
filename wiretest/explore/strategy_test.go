@@ -4,7 +4,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -342,8 +344,15 @@ func TestWithShrinkMinimizesPlanAndRespectsGuards(t *testing.T) {
 			explore.Step{Site: "op:s1", At: 1, Action: "fault"},
 			explore.Step{Site: "op:s4", At: 1, Action: "fault"},
 		)
-		if !gotPlan.Equal(wantShrunk) {
+		if expErr.Failures[0].Plan.Equal(wantShrunk) == false {
 			t.Fatalf("shrunk plan = %s, want %s", gotPlan, wantShrunk)
+		}
+		if expErr.Failures[0].ShrinkRuns == 0 || expErr.Failures[0].ShrinkTruncated {
+			t.Fatalf("shrink diagnostics = (runs=%d, truncated=%v), want (>0, false)",
+				expErr.Failures[0].ShrinkRuns, expErr.Failures[0].ShrinkTruncated)
+		}
+		if !strings.Contains(expErr.Error(), "shrink: minimized to 2 steps in ") {
+			t.Fatalf("Error() missing shrink summary line:\n%s", expErr.Error())
 		}
 		if rep.Sometimes["baseline-ok"].EvalCount != 0 {
 			t.Fatalf("shrink polluted Report.Sometimes EvalCount: %+v", rep.Sometimes["baseline-ok"])
@@ -484,6 +493,13 @@ func TestWithShrinkMinimizesPlanAndRespectsGuards(t *testing.T) {
 			if expErr.Failures[0].Kind != explore.FailureAssertion {
 				t.Fatalf("kind = %v, want preserved FailureAssertion", expErr.Failures[0].Kind)
 			}
+			if !expErr.Failures[0].ShrinkTruncated || expErr.Failures[0].ShrinkRuns == 0 {
+				t.Fatalf("shrink diagnostics = (runs=%d, truncated=%v), want (>0, true) on stall",
+					expErr.Failures[0].ShrinkRuns, expErr.Failures[0].ShrinkTruncated)
+			}
+			if !strings.Contains(expErr.Error(), "shrink: truncated at 3 steps after ") {
+				t.Fatalf("Error() missing truncated shrink summary:\n%s", expErr.Error())
+			}
 			if secondStrategyRun.Load() {
 				t.Fatal("WithKeepGoing unexpectedly ran next attempt after unrecovered shrink stall")
 			}
@@ -548,6 +564,13 @@ func TestWithShrinkMinimizesPlanAndRespectsGuards(t *testing.T) {
 			if !f.Plan.IsBaseline() {
 				t.Fatalf("failure[%d].Plan = %s, want baseline", i, f.Plan)
 			}
+			if f.ShrinkRuns != 1 || f.ShrinkTruncated {
+				t.Fatalf("failure[%d] shrink diagnostics = (runs=%d, truncated=%v), want (1, false)",
+					i, f.ShrinkRuns, f.ShrinkTruncated)
+			}
+		}
+		if !strings.Contains(expErr.Error(), "shrink: minimized to 0 steps in 1 run") {
+			t.Fatalf("Error() missing singular 1-run shrink summary:\n%s", expErr.Error())
 		}
 	})
 
@@ -570,7 +593,13 @@ func TestWithShrinkMinimizesPlanAndRespectsGuards(t *testing.T) {
 			}
 		}
 
-		// Default WithShrink matches only FailureKind and shrinks into 1-fault bug B.
+		wantA := explore.MustPlan(
+			explore.Step{Site: "op:a1", At: 1, Action: "fault"},
+			explore.Step{Site: "op:a2", At: 1, Action: "fault"},
+		)
+		wantB := explore.MustPlan(explore.Step{Site: "op:b", At: 1, Action: "fault"})
+
+		// Default WithShrink matches (Kind, File, Line), preserving bug A among same-kind failures.
 		_, errDefault := explore.Check(t, scenario,
 			explore.WithMaxFaults(5),
 			explore.WithChooser(func(cp explore.ChoicePoint) string { return cp.Actions[0] }),
@@ -580,43 +609,38 @@ func TestWithShrinkMinimizesPlanAndRespectsGuards(t *testing.T) {
 		if !errors.As(errDefault, &expDefault) || len(expDefault.Failures) != 1 {
 			t.Fatalf("default err = %v, want 1 Failure", errDefault)
 		}
-		wantB := explore.MustPlan(explore.Step{Site: "op:b", At: 1, Action: "fault"})
-		if got := expDefault.Failures[0].Plan; !got.Equal(wantB) {
-			t.Fatalf("default shrunk plan = %s, want %s", got, wantB)
+		if got := expDefault.Failures[0].Plan; !got.Equal(wantA) {
+			t.Fatalf("default shrunk plan = %s, want %s", got, wantA)
 		}
-		if got := expDefault.Failures[0].Message; got != "bug B: unrelated single" {
-			t.Fatalf("default shrunk message = %q, want bug B", got)
+		if got := expDefault.Failures[0].Message; got != "bug A: target pair" {
+			t.Fatalf("default shrunk message = %q, want bug A", got)
 		}
 
-		// WithShrinkMatch preserves bug A and drops noise + bug B faults.
-		_, errMatch := explore.Check(t, scenario,
+		// Explicit Kind-only WithShrinkMatch shrinks into 1-fault bug B.
+		_, errKindOnly := explore.Check(t, scenario,
 			explore.WithMaxFaults(5),
 			explore.WithChooser(func(cp explore.ChoicePoint) string { return cp.Actions[0] }),
 			explore.WithShrinkMatch(func(orig, cand explore.Failure) bool {
-				return cand.Kind == orig.Kind && cand.Message == orig.Message
+				return cand.Kind == orig.Kind
 			}),
 		)
-		var expMatch *explore.Error
-		if !errors.As(errMatch, &expMatch) || len(expMatch.Failures) != 1 {
-			t.Fatalf("match err = %v, want 1 Failure", errMatch)
+		var expKindOnly *explore.Error
+		if !errors.As(errKindOnly, &expKindOnly) || len(expKindOnly.Failures) != 1 {
+			t.Fatalf("kind-only err = %v, want 1 Failure", errKindOnly)
 		}
-		wantA := explore.MustPlan(
-			explore.Step{Site: "op:a1", At: 1, Action: "fault"},
-			explore.Step{Site: "op:a2", At: 1, Action: "fault"},
-		)
-		if got := expMatch.Failures[0].Plan; !got.Equal(wantA) {
-			t.Fatalf("matched shrunk plan = %s, want %s", got, wantA)
+		if got := expKindOnly.Failures[0].Plan; !got.Equal(wantB) {
+			t.Fatalf("kind-only shrunk plan = %s, want %s", got, wantB)
 		}
-		if got := expMatch.Failures[0].Message; got != "bug A: target pair" {
-			t.Fatalf("matched shrunk message = %q, want bug A", got)
+		if got := expKindOnly.Failures[0].Message; got != "bug B: unrelated single" {
+			t.Fatalf("kind-only shrunk message = %q, want bug B", got)
 		}
 
-		// Passing WithShrink after WithShrinkMatch resets to default kind matching.
+		// Passing WithShrink after WithShrinkMatch resets to default (Kind, File, Line) matching.
 		_, errReset := explore.Check(t, scenario,
 			explore.WithMaxFaults(5),
 			explore.WithChooser(func(cp explore.ChoicePoint) string { return cp.Actions[0] }),
 			explore.WithShrinkMatch(func(orig, cand explore.Failure) bool {
-				return cand.Kind == orig.Kind && cand.Message == orig.Message
+				return cand.Kind == orig.Kind
 			}),
 			explore.WithShrink(),
 		)
@@ -624,8 +648,50 @@ func TestWithShrinkMinimizesPlanAndRespectsGuards(t *testing.T) {
 		if !errors.As(errReset, &expReset) || len(expReset.Failures) != 1 {
 			t.Fatalf("reset err = %v, want 1 Failure", errReset)
 		}
-		if got := expReset.Failures[0].Plan; !got.Equal(wantB) {
-			t.Fatalf("reset shrunk plan = %s, want %s", got, wantB)
+		if got := expReset.Failures[0].Plan; !got.Equal(wantA) {
+			t.Fatalf("reset shrunk plan = %s, want %s", got, wantA)
+		}
+	})
+
+	t.Run("default_shrink_match_falls_back_to_kind_without_caller_location", func(t *testing.T) {
+		scenario := func(x *explore.T) {
+			a := x.Fault("op:a")
+			_ = x.Fault("op:noise")
+			if a {
+				// A spinning loop triggers FailureStall with File=="" and Line==0,
+				// and exits cleanly when OnStall fires so zero goroutines leak.
+				var released atomic.Bool
+				x.OnStall(func() { released.Store(true) })
+				for !released.Load() {
+					runtime.Gosched()
+				}
+			}
+		}
+
+		_, err := explore.Check(t, scenario,
+			explore.WithMaxFaults(2),
+			explore.WithChooser(func(cp explore.ChoicePoint) string { return cp.Actions[0] }),
+			explore.WithStallTimeout(25*time.Millisecond),
+			explore.WithShrink(),
+		)
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) != 1 {
+			t.Fatalf("err = %v, want 1 Failure", err)
+		}
+		f := expErr.Failures[0]
+		if f.Kind != explore.FailureStall || f.File != "" || f.Line != 0 {
+			t.Fatalf("failure = (kind=%v, file=%q, line=%d), want FailureStall with no caller location",
+				f.Kind, f.File, f.Line)
+		}
+		wantA := explore.MustPlan(explore.Step{Site: "op:a", At: 1, Action: "fault"})
+		if !f.Plan.Equal(wantA) {
+			t.Fatalf("shrunk stall plan = %s, want %s", f.Plan, wantA)
+		}
+		if f.ShrinkRuns == 0 || f.ShrinkTruncated {
+			t.Fatalf("shrink diagnostics = (runs=%d, truncated=%v), want (>0, false)", f.ShrinkRuns, f.ShrinkTruncated)
+		}
+		if !strings.Contains(expErr.Error(), "shrink: minimized to 1 step in ") {
+			t.Fatalf("Error() missing singular 1-step shrink summary:\n%s", expErr.Error())
 		}
 	})
 

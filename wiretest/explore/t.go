@@ -155,6 +155,54 @@ func (x *T) Goal(name string) *Goal {
 	}
 }
 
+// Maximize records val against the named numeric guidance metric, tracking the
+// highest observed value across the iteration and non-skipped main runs. It
+// panics if name is empty or was already registered with [T.Minimize] in the
+// same [Check] call.
+func (x *T) Maximize(name string, val int64) {
+	x.recordWatermark(name, WatermarkMaximize, val)
+}
+
+// Minimize records val against the named numeric guidance metric, tracking the
+// lowest observed value across the iteration and non-skipped main runs. It
+// panics if name is empty or was already registered with [T.Maximize] in the
+// same [Check] call.
+func (x *T) Minimize(name string, val int64) {
+	x.recordWatermark(name, WatermarkMinimize, val)
+}
+
+func (x *T) recordWatermark(name string, dir WatermarkDirection, val int64) {
+	x.bumpProgress()
+	if name == "" {
+		msg := "explore: empty watermark name"
+		x.iter.contractPanic.CompareAndSwap(nil, &msg)
+		panic(apiContractPanic{msg: msg})
+	}
+	if msg := x.iter.wmDirs.check(name, dir); msg != "" {
+		x.iter.contractPanic.CompareAndSwap(nil, &msg)
+		panic(apiContractPanic{msg: msg})
+	}
+	x.iter.mu.Lock()
+	if x.iter.watermarks == nil {
+		x.iter.watermarks = make(map[string]Watermark)
+	}
+	wm, ok := x.iter.watermarks[name]
+	if !ok {
+		x.iter.watermarks[name] = Watermark{
+			Direction: dir,
+			Best:      val,
+			Hits:      1,
+		}
+	} else {
+		if isBetterWatermark(dir, val, wm.Best) {
+			wm.Best = val
+		}
+		wm.Hits++
+		x.iter.watermarks[name] = wm
+	}
+	x.iter.mu.Unlock()
+}
+
 // Fault evaluates a boolean fault point on site ("<site>@<at>=fault").
 func (x *T) Fault(site string) bool {
 	x.Helper()
