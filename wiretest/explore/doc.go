@@ -17,8 +17,8 @@
 //   - Pluggable exploration. [WithChooser] runs one dynamic iteration driven
 //     by an external [Chooser] (serialized across concurrent goroutines), with
 //     [ByteChooser] adapting byte slices from [testing.F]. [WithStrategy]
-//     replaces the default [NewBFSStrategy] with a factory accepting
-//     [SearchConfig] and returning a custom ask-tell [Strategy] receiving
+//     replaces the default [NewBFSStrategy] (or uses [NewSwarmStrategy]) with
+//     a factory accepting [SearchConfig] and returning a [Strategy] receiving
 //     [Outcome] feedback (including per-iteration [Watermark] guidance from
 //     [T.Maximize] and [T.Minimize]). [WithRegress] pins static regression
 //     plans to run before the strategy starts. [WithShrink] and

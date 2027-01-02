@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -384,4 +386,42 @@ func ExampleWithShrink() {
 	}
 	// Output:
 	// steps=2 msg="pair bug" shrunk=true truncated=false
+}
+
+func ExampleNewSwarmStrategy() {
+	_, err := explore.Check(nil, func(x *explore.T) {
+		_ = x.Fault("noise:1")
+		_ = x.Fault("noise:2")
+		_ = x.Fault("noise:3")
+		var failed atomic.Int32
+		var wg sync.WaitGroup
+		for _, site := range []string{"quorum:a", "quorum:b", "quorum:c"} {
+			wg.Go(func() {
+				if x.Fault(site) {
+					failed.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		if failed.Load() == 3 {
+			x.Fatal("quorum lost")
+		}
+	},
+		explore.WithStrategy(explore.NewSwarmStrategy(42)),
+		explore.WithMaxFaults(4),
+		explore.WithShrink(),
+	)
+
+	var expErr *explore.Error
+	if errors.As(err, &expErr) {
+		f := expErr.Failures[0]
+		fmt.Printf("steps=%d msg=%q shrunk=%v truncated=%v\n",
+			f.Plan.Len(),
+			f.Message,
+			f.ShrinkRuns > 0,
+			f.ShrinkTruncated,
+		)
+	}
+	// Output:
+	// steps=3 msg="quorum lost" shrunk=true truncated=false
 }
