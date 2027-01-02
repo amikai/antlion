@@ -165,25 +165,26 @@ StartReset(c) ==
             coVars
        >>
 
-\* (*FaultConn).teardownUnderlying loop iteration under f.closeMu.
+\* (*FaultConn).teardownUnderlying checks static Reset/SetLinger support before
+\* inspecting f.closedUnderlying / f.closeInFlight under f.closeMu.
 TeardownInspect(c) ==
     /\ subsystem = "faultconn"
     /\ tdPC[c] = "enter"
     /\ closeMu = "free"
-    /\ IF TeardownSerializesInFlightAndCachesResult /\ closedUnderlying
-       THEN /\ tdRetClosed' = [tdRetClosed EXCEPT ![c] = TRUE]
-            /\ tdRetErr' = [tdRetErr EXCEPT ![c] = closeErr]
-            /\ tdPC' = [tdPC EXCEPT ![c] = IF tdOp[c] = "reset" THEN "post_reset" ELSE "done"]
+    /\ IF tdUseReset[c] /\ ~hasReset /\ ~tdAllowFallback[c] /\ ResetUnsupportedLeavesFaultConnOpen
+       THEN /\ tdRetClosed' = [tdRetClosed EXCEPT ![c] = FALSE]
+            /\ tdRetErr' = [tdRetErr EXCEPT ![c] = "unsupported"]
+            /\ tdPC' = [tdPC EXCEPT ![c] = "post_reset"]
             /\ UNCHANGED <<closeInFlight, tdWaitWoken>>
-       ELSE IF TeardownSerializesInFlightAndCachesResult /\ closeInFlight
-            THEN /\ tdPC' = [tdPC EXCEPT ![c] = "wait"]
-                 /\ tdWaitWoken' = [tdWaitWoken EXCEPT ![c] = FALSE]
-                 /\ UNCHANGED <<closeInFlight, tdRetClosed, tdRetErr>>
-            ELSE IF tdUseReset[c] /\ ~hasReset /\ ~tdAllowFallback[c] /\ ResetUnsupportedLeavesFaultConnOpen
-                 THEN /\ tdRetClosed' = [tdRetClosed EXCEPT ![c] = FALSE]
-                      /\ tdRetErr' = [tdRetErr EXCEPT ![c] = "unsupported"]
-                      /\ tdPC' = [tdPC EXCEPT ![c] = "post_reset"]
-                      /\ UNCHANGED <<closeInFlight, tdWaitWoken>>
+       ELSE IF TeardownSerializesInFlightAndCachesResult /\ closedUnderlying
+            THEN /\ tdRetClosed' = [tdRetClosed EXCEPT ![c] = TRUE]
+                 /\ tdRetErr' = [tdRetErr EXCEPT ![c] = closeErr]
+                 /\ tdPC' = [tdPC EXCEPT ![c] = IF tdOp[c] = "reset" THEN "post_reset" ELSE "done"]
+                 /\ UNCHANGED <<closeInFlight, tdWaitWoken>>
+            ELSE IF TeardownSerializesInFlightAndCachesResult /\ closeInFlight
+                 THEN /\ tdPC' = [tdPC EXCEPT ![c] = "wait"]
+                      /\ tdWaitWoken' = [tdWaitWoken EXCEPT ![c] = FALSE]
+                      /\ UNCHANGED <<closeInFlight, tdRetClosed, tdRetErr>>
                  ELSE /\ closeInFlight' = TRUE
                       /\ tdPC' = [tdPC EXCEPT ![c] = "run"]
                       /\ UNCHANGED <<tdWaitWoken, tdRetClosed, tdRetErr>>

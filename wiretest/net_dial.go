@@ -414,6 +414,18 @@ func (n *Net) dialUDP(explicitHost hostID, fam string, localAP, dstAP netip.Addr
 	return ep, nil
 }
 
+func mergeLivePhysicalConfig(handshakeCfg, liveCfg StreamConfig) StreamConfig {
+	merged := handshakeCfg
+	merged.MinDelay = liveCfg.MinDelay
+	merged.MaxDelay = liveCfg.MaxDelay
+	merged.MaxJitter = liveCfg.MaxJitter
+	merged.TailRate = liveCfg.TailRate
+	merged.TailDelay = liveCfg.TailDelay
+	merged.Bandwidth = liveCfg.Bandwidth
+	merged.ReadBuffer = liveCfg.ReadBuffer
+	return merged
+}
+
 func (n *Net) hostCrashGenLocked(hid hostID) uint64 {
 	if hs := n.hosts[hid]; hs != nil {
 		return hs.crashGen
@@ -463,8 +475,6 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 	dstHost := n.resolveDstHostLocked(cliHost, dstAP)
 	ln := n.lookupTCPListenerLocked(dstHost, dstAP)
 	lnDual := isDualStackListener(ln)
-	c2sCfg := n.effectiveStreamCfgForListenerLocked(ln, srcAP, dstAP, false, lnDual)
-	s2cCfg := n.effectiveStreamCfgForListenerLocked(ln, dstAP, srcAP, lnDual, false)
 
 	pd := &pendingTCPDial{
 		cliHost:      cliHost,
@@ -562,6 +572,8 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 		return failDial(ctx, syscall.ECONNREFUSED)
 	}
 
+	c2sCfg := n.effectiveStreamCfgForListenerLocked(pd.ln, srcAP, dstAP, false, pd.srvDualStack)
+	s2cCfg := n.effectiveStreamCfgForListenerLocked(pd.ln, dstAP, srcAP, pd.srvDualStack, false)
 	delay := max(c2sCfg.HandshakeDelay, s2cCfg.HandshakeDelay)
 	if delay > 0 {
 		shareExpired, parentCanceled, blockedTimeout, herr := n.waitHandshakeDelayLocked(pd, delay)
@@ -606,8 +618,10 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 	lnDual = isDualStackListener(ln)
 	liveC2S := n.effectiveStreamCfgForListenerLocked(ln, srcAP, dstAP, false, lnDual)
 	liveS2C := n.effectiveStreamCfgForListenerLocked(ln, dstAP, srcAP, lnDual, false)
-	srvBuf := liveC2S.effectiveBufferSize()
-	cliBuf := liveS2C.effectiveBufferSize()
+	effC2S := mergeLivePhysicalConfig(c2sCfg, liveC2S)
+	effS2C := mergeLivePhysicalConfig(s2cCfg, liveS2C)
+	srvBuf := effC2S.effectiveBufferSize()
+	cliBuf := effS2C.effectiveBufferSize()
 	srvAddr := tcpAddrFromAddrPort(dstAP)
 	cliAddr := tcpAddrFromAddrPort(srcAP)
 
@@ -640,8 +654,8 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 		srvAddr:      srvAddr,
 		srvConn:      srvConn,
 		cliConn:      cliConn,
-		dialC2SCfg:   c2sCfg,
-		dialS2CCfg:   s2cCfg,
+		dialC2SCfg:   effC2S,
+		dialS2CCfg:   effS2C,
 		srvDualStack: lnDual,
 	}
 	n.streams[srvConn] = st
@@ -650,9 +664,6 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 
 	c2sMeta, s2cMeta := n.streamLinkMetas(st)
 	factory := n.policyFactory
-	_, c2sOver := lookupLinkValueDual(n.linkStreamCfgs, st.cliAP, st.srvAP, false, st.srvDualStack)
-	_, s2cOver := lookupLinkValueDual(n.linkStreamCfgs, st.srvAP, st.cliAP, st.srvDualStack, false)
-	hasOverride := c2sOver || s2cOver
 
 	pd.seq = seq
 	pd.clientSeq = clientSeq
@@ -738,7 +749,7 @@ func (n *Net) dialTCP(ctx, parentCtx context.Context, explicitHost hostID, local
 	n.streamStats.Dialed++
 	ln.mu.Lock()
 	ln.stats.Dialed++
-	if c2sDefault != nil && !hasOverride {
+	if c2sDefault != nil {
 		if c2sDefault.segmented {
 			n.streamStats.SegmentedConns++
 			ln.stats.SegmentedConns++

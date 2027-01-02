@@ -49,7 +49,10 @@ type FaultConn struct {
 	deliverAt     time.Time
 }
 
-// WrapConn returns a [FaultConn] that applies fault to c.
+// WrapConn returns a [FaultConn] that applies fault to c. Panics if c is nil
+// or fault is invalid (negative durations, rates outside [0, 1] or NaN,
+// duration overflow, negative Bandwidth, MaxSegment, or DisconnectAfterBytes,
+// or invalid Direction).
 func WrapConn(c net.Conn, fault StreamFault) *FaultConn {
 	return newFaultConn(c, fault, 0)
 }
@@ -79,7 +82,8 @@ func newFaultConn(c net.Conn, fault StreamFault, baseStream uint64) *FaultConn {
 // in flight, an active [FaultConn.Write] chunk does not re-evaluate its
 // captured delay or chunk size, an active or buffered [FaultConn.Read] does not
 // retroactively re-segment or re-delay already-read bytes, and completed bytes
-// count toward the active fault's DisconnectAfterBytes threshold.
+// count toward the active fault's DisconnectAfterBytes threshold. Panics if
+// fault is invalid.
 func (f *FaultConn) SetFault(fault StreamFault) {
 	validateStreamFault(fault)
 	f.mu.Lock()
@@ -257,6 +261,10 @@ func (f *FaultConn) DropNext(dir Direction, action DropAction) {
 }
 
 func (f *FaultConn) teardownUnderlying(useReset, allowFallback bool) (bool, error) {
+	resetFn, hasReset := resetUnderlyingConn(f.c)
+	if useReset && !hasReset && !allowFallback {
+		return false, fmt.Errorf("wiretest: underlying conn does not support Reset: %w", errors.ErrUnsupported)
+	}
 	for {
 		f.closeMu.Lock()
 		if f.closedUnderlying {
@@ -268,11 +276,6 @@ func (f *FaultConn) teardownUnderlying(useReset, allowFallback bool) (bool, erro
 			f.closeMu.Unlock()
 			<-wait
 			continue
-		}
-		resetFn, hasReset := resetUnderlyingConn(f.c)
-		if useReset && !hasReset && !allowFallback {
-			f.closeMu.Unlock()
-			return false, fmt.Errorf("wiretest: underlying conn does not support Reset: %w", errors.ErrUnsupported)
 		}
 		inFlight := make(chan struct{})
 		f.closeInFlight = inFlight

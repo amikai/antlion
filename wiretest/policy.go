@@ -171,7 +171,8 @@ type StreamConfig struct {
 	// HandshakeDelay is the virtual duration a TCP dial spends in handshake before entering the listener backlog.
 	HandshakeDelay time.Duration
 	// Backlog configures the bounded TCP accept queue depth. Zero selects
-	// DefaultTCPBacklog (128).
+	// [DefaultTCPBacklog] (128). Dials that arrive while the backlog is full
+	// fail immediately with [syscall.ECONNREFUSED].
 	Backlog int
 	// BlackholeTimeout aborts a connection locally with syscall.ETIMEDOUT when
 	// outbound writes go unacknowledged across a blocked or one-way path for

@@ -20,21 +20,28 @@ func (n *Net) isHostIsolatedLocked(hid hostID) bool {
 	return hs != nil && hs.isolated
 }
 
-func (n *Net) clearHostIsolationForSelectorLocked(sel netip.AddrPort) {
+func (n *Net) clearHostIsolationForSelectorLocked(sel netip.AddrPort, exact bool) {
+	matches := func(ip netip.Addr) bool {
+		target := netip.AddrPortFrom(ip, 0)
+		if exact {
+			return sel == target
+		}
+		return selectorCovers(sel, target)
+	}
 	for _, hs := range n.hosts {
 		if !hs.isolated {
 			continue
 		}
 		for _, ip := range hs.ips {
-			if selectorCovers(sel, netip.AddrPortFrom(ip, 0)) {
+			if matches(ip) {
 				hs.isolated = false
 				break
 			}
 		}
-		if hs.isolated && hs.autoV4.IsValid() && selectorCovers(sel, netip.AddrPortFrom(hs.autoV4, 0)) {
+		if hs.isolated && hs.autoV4.IsValid() && matches(hs.autoV4) {
 			hs.isolated = false
 		}
-		if hs.isolated && hs.autoV6.IsValid() && selectorCovers(sel, netip.AddrPortFrom(hs.autoV6, 0)) {
+		if hs.isolated && hs.autoV6.IsValid() && matches(hs.autoV6) {
 			hs.isolated = false
 		}
 	}
@@ -364,7 +371,7 @@ func (n *Net) Rejoin(addr net.Addr) {
 		return
 	}
 	delete(n.isolated, sel)
-	n.clearHostIsolationForSelectorLocked(sel)
+	n.clearHostIsolationForSelectorLocked(sel, true)
 	n.recordTraceLocked(TraceEvent{
 		At:     time.Now(),
 		Kind:   TracePartitionChanged,
@@ -510,7 +517,7 @@ func (n *Net) Heal(addrs ...net.Addr) {
 		}
 	}
 	for _, sel := range sels {
-		n.clearHostIsolationForSelectorLocked(sel)
+		n.clearHostIsolationForSelectorLocked(sel, false)
 		n.recordTraceLocked(TraceEvent{
 			At:     time.Now(),
 			Kind:   TracePartitionChanged,
@@ -720,7 +727,9 @@ func (n *Net) syncActiveStreamsLocked() (healResets []*activeStream) {
 
 func (n *Net) syncOneStreamLocked(st *activeStream) (healReset bool) {
 	wasBlocked := st.cliToSrvBlocked || st.srvToCliBlocked
-	wasPartBlocked := st.cliToSrvPartBlocked || st.srvToCliPartBlocked
+	wasC2SPartBlocked := st.cliToSrvPartBlocked
+	wasS2CPartBlocked := st.srvToCliPartBlocked
+	wasPartBlocked := wasC2SPartBlocked || wasS2CPartBlocked
 	c2sPart := n.isBlockedByPartOrPauseLocked(st.cliHost, st.srvHost, st.cliAP, st.srvAP)
 	s2cPart := n.isBlockedByPartOrPauseLocked(st.srvHost, st.cliHost, st.srvAP, st.cliAP)
 	if st.srvDualStack && st.srvAP.Addr().Is4() {
@@ -738,10 +747,8 @@ func (n *Net) syncOneStreamLocked(st *activeStream) (healReset bool) {
 	nowBlocked := c2s || s2c
 	nowPartBlocked := c2sPart || s2cPart
 
-	if !wasPartBlocked && nowPartBlocked {
-		if (cliHadInflight && c2sPart) || (srvHadInflight && s2cPart) {
-			st.dirty = true
-		}
+	if (!wasC2SPartBlocked && c2sPart && cliHadInflight) || (!wasS2CPartBlocked && s2cPart && srvHadInflight) {
+		st.dirty = true
 	}
 	if wasPartBlocked && !nowPartBlocked && st.dirty {
 		st.dirty = false

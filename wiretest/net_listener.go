@@ -473,8 +473,12 @@ func (l *StreamListener) Accept() (net.Conn, error) {
 	}
 }
 
-// Close closes the listener. Pending dials receive ECONNREFUSED, while
-// already-established connections waiting in the backlog receive ECONNRESET.
+// Close closes the listener. Unblocked pending dials receive
+// [syscall.ECONNREFUSED], while already-established connections waiting in the
+// backlog receive [syscall.ECONNRESET]. Peer-side [syscall.ECONNRESET]
+// delivery is wire-gated while [Host.Isolate], a directed partition, or
+// [Net.Hold] blocks server-to-client traffic; the remote client observes
+// [syscall.ECONNRESET] once unblocked.
 func (l *StreamListener) Close() error {
 	var backlog []*StreamConn
 	l.net.mu.Lock()

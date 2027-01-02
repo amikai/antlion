@@ -276,7 +276,11 @@ func (l *PipeListener) Close() error {
 func (l *PipeListener) Addr() net.Addr { return cloneAddr(l.addr) }
 
 // Dial pairs the caller with [PipeListener.Accept] over a fresh [*StreamConn]
-// stream using [context.Background].
+// stream using [context.Background]. For TCP-addressed listeners, network must
+// be "", "pipe", "tcp", "tcp4", or "tcp6" (dialing "tcp6" against an explicit
+// IPv4 listener or "tcp4" against an explicit IPv6 listener returns a
+// [*net.OpError] wrapping [syscall.EAFNOSUPPORT]); for non-TCP listeners,
+// network must be "", "pipe", or l.Addr().Network().
 func (l *PipeListener) Dial(network, address string) (net.Conn, error) {
 	return l.DialContext(context.Background(), network, address)
 }
@@ -294,7 +298,11 @@ func (l *PipeListener) DialStreamContext(ctx context.Context) (*StreamConn, erro
 }
 
 // DialContext pairs the caller with [PipeListener.Accept] over a fresh
-// [*StreamConn] stream. Panics if ctx is nil.
+// [*StreamConn] stream. For TCP-addressed listeners, network must be "",
+// "pipe", "tcp", "tcp4", or "tcp6" (dialing "tcp6" against an explicit IPv4
+// listener or "tcp4" against an explicit IPv6 listener returns a [*net.OpError]
+// wrapping [syscall.EAFNOSUPPORT]); for non-TCP listeners, network must be "",
+// "pipe", or l.Addr().Network(). Panics if ctx is nil.
 func (l *PipeListener) DialContext(ctx context.Context, network, _ string) (net.Conn, error) {
 	c, err := l.dialStream(ctx, network)
 	if err != nil {
@@ -324,8 +332,14 @@ func (l *PipeListener) resolveDialAddrsLocked(network string) (srvAddr, cliAddr 
 		} else {
 			resolvedSrv = cloneAddr(ta).(*net.TCPAddr)
 			if resolvedSrv.IP.To4() != nil {
+				if network == "tcp6" {
+					return nil, nil, &net.OpError{Op: "dial", Net: network, Addr: cloneAddr(l.addr), Err: syscall.EAFNOSUPPORT}
+				}
 				cliIP = net.IPv4(127, 0, 0, 1).To4()
 			} else {
+				if network == "tcp4" {
+					return nil, nil, &net.OpError{Op: "dial", Net: network, Addr: cloneAddr(l.addr), Err: syscall.EAFNOSUPPORT}
+				}
 				cliIP = append(net.IP(nil), net.IPv6loopback...)
 			}
 		}
@@ -940,6 +954,8 @@ func (c *StreamConn) abortPeer(err error, afterInflight bool) error {
 
 // Close closes the connection. If SetLinger(0) was configured before closing
 // and the halves are not already closed, Close aborts the peer with ECONNRESET.
+// Close is idempotent and returns nil after a prior Close, [StreamConn.Reset],
+// or [StreamConn.CutAfterBytes] disconnect.
 func (c *StreamConn) Close() error {
 	c.ctrlMu.Lock()
 	lingerZero := c.lingerZero
@@ -959,7 +975,9 @@ func (c *StreamConn) Close() error {
 	return err
 }
 
-// CloseRead closes the reading side of the connection.
+// CloseRead closes the reading side of the connection. CloseRead is idempotent
+// and returns nil after [StreamConn.Close], [StreamConn.Reset], or a
+// [StreamConn.CutAfterBytes] disconnect.
 func (c *StreamConn) CloseRead() error {
 	err := c.end.CloseRead()
 	c.gate.MarkReadClosed()
@@ -967,7 +985,9 @@ func (c *StreamConn) CloseRead() error {
 }
 
 // CloseWrite sends a graceful FIN while preserving buffered/inflight bytes for
-// the peer to drain before io.EOF.
+// the peer to drain before io.EOF. CloseWrite is idempotent and returns nil
+// after [StreamConn.Close], [StreamConn.Reset], or a [StreamConn.CutAfterBytes]
+// disconnect.
 func (c *StreamConn) CloseWrite() error {
 	err := c.end.CloseWriteAt(time.Time{})
 	c.gate.MarkWriteClosed()
@@ -1082,20 +1102,25 @@ func (c *StreamConn) wrapIOErr(op string, err error) error {
 // [StreamConn.Stall], and [StreamConn.DropNext] controls take precedence even
 // when unread bytes are already buffered.
 func (c *StreamConn) Read(b []byte) (int, error) {
+	gateHeld := false
+	defer func() {
+		if gateHeld {
+			c.gate.ReleaseDir(true)
+		}
+	}()
 	for {
 		snap, err := c.gate.AcquireDir(true, c.inspectBase)
 		if err != nil {
 			return 0, c.wrapIOErr("read", err)
 		}
+		gateHeld = true
 		if pre := c.gate.PreTransferHook(); pre != nil {
 			handled, n, perr := pre(true, b, snap)
 			if handled {
-				c.gate.ReleaseDir(true)
 				return n, c.wrapIOErr("read", perr)
 			}
 			full := c.gate.Inspect(c.inspectBase())
 			if full.Gate != streamctl.GateOpen || full.Read.Closed {
-				c.gate.ReleaseDir(true)
 				if full.Gate == streamctl.GateDisconnected {
 					return 0, ErrDisconnected
 				}
@@ -1111,11 +1136,11 @@ func (c *StreamConn) Read(b []byte) (int, error) {
 			snap = full.Read
 		}
 		if snap.Failing {
-			c.gate.ReleaseDir(true)
 			return 0, snap.FailErr
 		}
 		if snap.Stalled {
 			core.WaitDeadline(snap.Deadline, snap.ClosedCh, snap.Wake, snap.BaseWake, snap.CancelCh)
+			gateHeld = false
 			c.gate.ReleaseDir(true)
 			continue
 		}
@@ -1130,6 +1155,7 @@ func (c *StreamConn) Read(b []byte) (int, error) {
 		}
 		n, rerr := c.end.Read(readSlice, snap.CancelCh)
 		if errors.Is(rerr, core.ErrCanceled) {
+			gateHeld = false
 			c.gate.ReleaseDir(true)
 			continue
 		}
@@ -1141,15 +1167,14 @@ func (c *StreamConn) Read(b []byte) (int, error) {
 				}
 				switch DropAction(act) {
 				case DropSilent:
+					gateHeld = false
 					c.gate.ReleaseDir(true)
 					continue
 				case DropReset:
 					_ = c.disconnect(true, false)
-					c.gate.ReleaseDir(true)
 					return 0, c.wrapIOErr("read", syscall.ECONNRESET)
 				case DropClose:
 					_ = c.disconnect(false, false)
-					c.gate.ReleaseDir(true)
 					return 0, io.EOF
 				}
 			}
@@ -1160,7 +1185,6 @@ func (c *StreamConn) Read(b []byte) (int, error) {
 				_ = c.disconnect(reset, false)
 			}
 		}
-		c.gate.ReleaseDir(true)
 		return n, c.wrapIOErr("read", rerr)
 	}
 }
@@ -1235,6 +1259,20 @@ func (c *StreamConn) recordWriteBytes(n int) (seq uint64, fn func(uint64, time.T
 // or blocked in-flight bytes reach the cap, Write blocks until the peer reads,
 // the write deadline expires, or the connection closes.
 func (c *StreamConn) Write(p []byte) (int, error) {
+	gateHeld := false
+	writerHeld := false
+	writeReserved := false
+	defer func() {
+		if writeReserved {
+			c.end.ReleaseWriteReservation()
+		}
+		if writerHeld {
+			c.end.ReleaseWriter()
+		}
+		if gateHeld {
+			c.gate.ReleaseDir(false)
+		}
+	}()
 	total := 0
 	rem := p
 	for {
@@ -1247,15 +1285,14 @@ func (c *StreamConn) Write(p []byte) (int, error) {
 			}
 			return total, c.wrapIOErr("write", err)
 		}
+		gateHeld = true
 		if pre := c.gate.PreTransferHook(); pre != nil {
 			handled, n, perr := pre(false, rem, snap)
 			if handled {
-				c.gate.ReleaseDir(false)
 				return total + n, c.wrapIOErr("write", perr)
 			}
 			full := c.gate.Inspect(c.inspectBase())
 			if full.Gate != streamctl.GateOpen || full.Write.Closed {
-				c.gate.ReleaseDir(false)
 				if full.Gate == streamctl.GateDisconnected {
 					return total, ErrDisconnected
 				}
@@ -1271,11 +1308,11 @@ func (c *StreamConn) Write(p []byte) (int, error) {
 			snap = full.Write
 		}
 		if snap.Failing {
-			c.gate.ReleaseDir(false)
 			return total, snap.FailErr
 		}
 		if snap.Stalled {
 			core.WaitDeadline(snap.Deadline, snap.ClosedCh, snap.Wake, snap.BaseWake, snap.CancelCh)
+			gateHeld = false
 			c.gate.ReleaseDir(false)
 			continue
 		}
@@ -1287,31 +1324,28 @@ func (c *StreamConn) Write(p []byte) (int, error) {
 				}
 				switch DropAction(act) {
 				case DropSilent:
-					c.gate.ReleaseDir(false)
 					return total + len(rem), nil
 				case DropClose:
 					_ = c.disconnect(false, false)
-					c.gate.ReleaseDir(false)
 					return total, ErrDisconnected
 				case DropReset:
 					_ = c.disconnect(true, false)
-					c.gate.ReleaseDir(false)
 					return total, ErrDisconnected
 				}
 			}
 		}
 
 		if err := c.end.AcquireWriter(snap.CancelCh); err != nil {
+			gateHeld = false
 			c.gate.ReleaseDir(false)
 			if errors.Is(err, core.ErrCanceled) {
 				continue
 			}
 			return total, c.wrapIOErr("write", err)
 		}
+		writerHeld = true
 
 		if len(rem) == 0 {
-			c.end.ReleaseWriter()
-			c.gate.ReleaseDir(false)
 			return total, nil
 		}
 
@@ -1323,20 +1357,21 @@ func (c *StreamConn) Write(p []byte) (int, error) {
 					canceled = true
 					break
 				}
-				c.end.ReleaseWriter()
-				c.gate.ReleaseDir(false)
 				return total, c.wrapIOErr("write", werr)
 			}
+			writeReserved = true
 			now := time.Now()
 			plan := c.planOutbound(now, rem[:avail])
 			if plan.Disconnect && plan.Size == 0 {
+				writeReserved = false
 				c.end.ReleaseWriteReservation()
+				writerHeld = false
 				c.end.ReleaseWriter()
 				_ = c.disconnect(plan.Reset, true)
-				c.gate.ReleaseDir(false)
 				return total, ErrDisconnected
 			}
 			written, cerr := c.end.CommitWrite(rem[:plan.Size], plan.DeliverAt)
+			writeReserved = false
 			total += written
 			rem = rem[written:]
 			seq, actFn := c.recordWriteBytes(written)
@@ -1344,21 +1379,21 @@ func (c *StreamConn) Write(p []byte) (int, error) {
 				actFn(seq, now)
 			}
 			if cerr != nil {
-				c.end.ReleaseWriter()
-				c.gate.ReleaseDir(false)
 				return total, c.wrapIOErr("write", cerr)
 			}
 			if plan.Disconnect {
+				writerHeld = false
 				c.end.ReleaseWriter()
 				_ = c.disconnect(plan.Reset, true)
-				c.gate.ReleaseDir(false)
 				if len(rem) == 0 {
 					return total, nil
 				}
 				return total, ErrDisconnected
 			}
 		}
+		writerHeld = false
 		c.end.ReleaseWriter()
+		gateHeld = false
 		c.gate.ReleaseDir(false)
 		if !canceled {
 			return total, nil

@@ -329,7 +329,7 @@ func TestNetOnAcceptLinkStreamConfigOverride(t *testing.T) {
 		if elapsed := time.Since(start); elapsed != 25*time.Millisecond {
 			t.Fatalf("cli Read elapsed = %v, want 25ms", elapsed)
 		}
-		assertNetAndListenerStats(t, vnet, ln, wiretest.StreamStats{Accepted: 1, Dialed: 1})
+		assertNetAndListenerStats(t, vnet, ln, wiretest.StreamStats{Accepted: 1, Dialed: 1, SegmentedConns: 1})
 	})
 }
 
