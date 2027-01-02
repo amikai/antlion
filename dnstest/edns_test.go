@@ -71,7 +71,7 @@ func TestExtendedRCodeCodec(t *testing.T) {
 func TestExtendedRCodeWithoutEDNSIsReported(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rec := &recordingDNSTB{TB: t}
-		srvUDP, cliUDP := wiretest.NewPacketPair(53060, 53061)
+		srvUDP, cliUDP := wiretest.NewPacketPair()
 		defer cliUDP.Close()
 		srv := NewUnstartedServer(t)
 		srv.t = rec

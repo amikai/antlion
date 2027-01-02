@@ -67,7 +67,7 @@ type metaNCRig struct {
 func newMetaNCRig(t *testing.T) *metaNCRig {
 	t.Helper()
 	ln := wiretest.NewPipeListener()
-	ln.SetReadBufferSize(-1)
+	ln.SetReadBufferSize(wiretest.UnlimitedBuffer)
 
 	srv := netconftest.NewUnstartedServer(t)
 	srv.Listener = ln

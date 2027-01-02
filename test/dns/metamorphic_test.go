@@ -101,7 +101,7 @@ func TestMetamorphicDNSTCPStreamSegmentationAndPipelining(t *testing.T) {
 func runSegmentedDNSTCPStream(tb metaDNSTB, chunks [][]byte, wantReplies int) ([]byte, []dnstest.RecordedQuery) {
 	tb.Helper()
 	ln := wiretest.NewPipeListener()
-	ln.SetReadBufferSize(-1)
+	ln.SetReadBufferSize(wiretest.UnlimitedBuffer)
 
 	srv := dnstest.NewUnstartedServer(nil)
 	srv.Listener = ln

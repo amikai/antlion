@@ -9,10 +9,10 @@
 //     holds, host crashes or pauses, seeded link faults ([StreamConfig] and
 //     [PacketConfig]), hooks ([PacketPolicy] and [ConnHook]), and tracing
 //     ([Observer] and [TraceBuffer]).
-//   - Point-to-point endpoints ([NewPipePair], [NewPipeListener],
-//     [NewPacketPair], and [NewPacketPairWithAddrs]). Connect one client and
-//     one server directly in memory ([StreamConn] and [PacketConn]) without IP
-//     routing.
+//   - Point-to-point endpoints ([NewPipePair], [NewPipeListener], and
+//     [NewPacketPair]). Connect one client and one server directly in memory
+//     ([StreamConn] and [PacketConn]) with deterministic loopback addresses
+//     and optional [WireConfig] scheduling without IP routing.
 //   - Fault wrappers ([WrapConn], [WrapListener], and [WrapPacketConn]). Wrap
 //     any existing [net.Conn], [net.Listener], or [net.PacketConn], including
 //     real OS sockets, with deterministic delay, bandwidth limits,

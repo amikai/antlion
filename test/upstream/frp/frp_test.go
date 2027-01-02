@@ -410,7 +410,7 @@ func TestPausedDownloadIsComplete(t *testing.T) {
 				user, err := vnet.DialFromContext(t.Context(), "tcp", userHost+":0", "10.0.0.1:9001")
 				require.NoError(t, err)
 				t.Cleanup(func() { user.Close() })
-				require.NoError(t, user.(interface{ SetReadBufferSize(int) error }).SetReadBufferSize(64<<10))
+				require.NoError(t, user.(*wiretest.StreamConn).SetReadBufferSize(wiretest.BufferBytes(64<<10)))
 				now := time.Now().Unix()
 				require.NoError(t, frps.rc.VisitorManager.NewConn("files", <-accepted, now, util.GetAuthKey(secret, now), false, false, "", "v1"))
 

@@ -7,7 +7,6 @@ import (
 	"net"
 	"os"
 	"slices"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -16,22 +15,24 @@ import (
 	"github.com/amikai/antlion/wiretest/internal/streamctl"
 )
 
-// DefaultPipeBufferSize is the default per-direction receive buffer capacity
-// sentinel for [StreamConn] pairs: -1 (unlimited, matching Go stdlib's
-// synctestNetPipe). Set a positive size via [StreamConn.SetReadBufferSize],
-// [PipeListener.SetReadBufferSize], or [StreamConfig.ReadBufferSize] to opt
-// into deterministic backpressure.
-const DefaultPipeBufferSize = core.DefaultPipeBufSize
+const (
+	defaultPipeServerPort    = 10000
+	defaultPipeClientMinPort = 40001
+	defaultPipeClientMaxPort = 65535
+)
 
 var (
 	_ net.Conn     = (*StreamConn)(nil)
 	_ net.Listener = (*PipeListener)(nil)
 )
 
-type pipeAddr struct{}
+func defaultPipeServerAddr() *net.TCPAddr {
+	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: defaultPipeServerPort}
+}
 
-func (pipeAddr) Network() string { return "pipe" }
-func (pipeAddr) String() string  { return "localhost:0" }
+func defaultPipeClientAddr(port int) *net.TCPAddr {
+	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: port}
+}
 
 func chanClosed(ch <-chan struct{}) bool {
 	if ch == nil {
@@ -47,39 +48,111 @@ func chanClosed(ch <-chan struct{}) bool {
 
 type pendingPipeDial struct {
 	srvConn  *StreamConn
+	cliConn  *StreamConn
 	accepted chan struct{}
 	ctxDone  <-chan struct{}
 	claimed  bool
 }
 
-// PipeListener accepts zero-fault in-memory [*StreamConn] connections paired
-// directly through [PipeListener.DialContext] without a [Net] switch.
+// PipeListener accepts in-memory [*StreamConn] connections paired directly
+// through [PipeListener.Dial], [PipeListener.DialContext],
+// [PipeListener.DialStream], or [PipeListener.DialStreamContext] without a
+// [Net] switch.
 type PipeListener struct {
-	mu       lock.Mutex
-	closed   chan struct{}
-	isClosed bool
-	deadline time.Time
-	wake     chan struct{}
-	pending  []*pendingPipeDial
-	bufSize  atomic.Int64
+	mu             lock.Mutex
+	addr           net.Addr
+	netName        string
+	closed         chan struct{}
+	isClosed       bool
+	deadline       time.Time
+	wake           chan struct{}
+	pending        []*pendingPipeDial
+	srvToCli       WireConfig
+	cliToSrv       WireConfig
+	seed           uint64
+	dialSeq        uint64
+	nextClientPort int
 }
 
-// NewPipeListener returns an open [PipeListener] whose connections start with
-// unlimited ([DefaultPipeBufferSize]) read buffers.
-func NewPipeListener() *PipeListener {
-	l := &PipeListener{
-		closed: make(chan struct{}),
-		wake:   make(chan struct{}),
+// NewPipeListener returns an open [PipeListener] bound to 127.0.0.1:10000 with
+// unlimited ([UnlimitedBuffer]) read buffers by default. Pass [WithAddr],
+// [WithWireConfig], [WithDirWireConfig], [WithReadBuffer], or [WithSeed] to
+// customize the listener. Panics if any option is nil.
+func NewPipeListener(opts ...PipeListenerOption) *PipeListener {
+	init := pipeListenerInit{
+		addr: defaultPipeServerAddr(),
+		seed: 1,
 	}
-	l.bufSize.Store(int64(normalizeBufferSize(DefaultPipeBufferSize)))
-	return l
+	for _, opt := range opts {
+		if opt == nil {
+			panic("wiretest: nil PipeListenerOption")
+		}
+		opt.applyPipeListener(&init)
+	}
+	if init.bufSet {
+		init.srvToCli.ReadBuffer = init.buf
+		init.cliToSrv.ReadBuffer = init.buf
+	}
+	netName := "tcp"
+	if _, isTCP := init.addr.(*net.TCPAddr); !isTCP {
+		if n := init.addr.Network(); n != "" {
+			netName = n
+		}
+	}
+	return &PipeListener{
+		addr:           cloneAddr(init.addr),
+		netName:        netName,
+		closed:         make(chan struct{}),
+		wake:           make(chan struct{}),
+		srvToCli:       init.srvToCli,
+		cliToSrv:       init.cliToSrv,
+		seed:           init.seed,
+		nextClientPort: defaultPipeClientMinPort,
+	}
 }
 
-// SetReadBufferSize sets the initial read buffer size applied to connections
-// created by subsequent [PipeListener.DialContext] calls. A negative size
-// removes the limit; zero blocks non-empty peer writes until grown.
-func (l *PipeListener) SetReadBufferSize(size int) {
-	l.bufSize.Store(int64(normalizeBufferSize(size)))
+// SetReadBufferSize sets the initial receive [BufferSize] applied to both
+// directions of connections created by subsequent dials. Panics if size is
+// invalid.
+func (l *PipeListener) SetReadBufferSize(size BufferSize) {
+	if size.bytes < 0 {
+		panic("wiretest: negative ReadBuffer")
+	}
+	l.mu.Lock()
+	l.srvToCli.ReadBuffer = size
+	l.cliToSrv.ReadBuffer = size
+	l.mu.Unlock()
+}
+
+// SetWireConfig updates the symmetric [WireConfig] applied to subsequent
+// connections created by this listener. Panics if cfg is invalid.
+func (l *PipeListener) SetWireConfig(cfg WireConfig) {
+	validateWireConfig(cfg)
+	l.mu.Lock()
+	l.srvToCli = cfg
+	l.cliToSrv = cfg
+	l.mu.Unlock()
+}
+
+// SetDirWireConfig updates the directional [WireConfig] values applied to
+// server-to-client and client-to-server traffic on subsequent connections.
+// Panics if either config is invalid.
+func (l *PipeListener) SetDirWireConfig(srvToCli, cliToSrv WireConfig) {
+	validateWireConfig(srvToCli)
+	validateWireConfig(cliToSrv)
+	l.mu.Lock()
+	l.srvToCli = srvToCli
+	l.cliToSrv = cliToSrv
+	l.mu.Unlock()
+}
+
+// DirWireConfig returns the listener's current server-to-client and
+// client-to-server [WireConfig] values.
+func (l *PipeListener) DirWireConfig() (srvToCli, cliToSrv WireConfig) {
+	l.mu.Lock()
+	srvToCli, cliToSrv = l.srvToCli, l.cliToSrv
+	l.mu.Unlock()
+	return srvToCli, cliToSrv
 }
 
 // SetDeadline sets the listener accept deadline. After Close, it returns
@@ -96,9 +169,19 @@ func (l *PipeListener) SetDeadline(t time.Time) error {
 	return nil
 }
 
-// Accept waits for a [PipeListener.DialContext] call and returns the server
-// [*StreamConn].
+// Accept waits for a dial call and returns the server [*StreamConn] as a
+// [net.Conn].
 func (l *PipeListener) Accept() (net.Conn, error) {
+	c, err := l.AcceptStream()
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// AcceptStream waits for a dial call and returns the concrete server
+// [*StreamConn].
+func (l *PipeListener) AcceptStream() (*StreamConn, error) {
 	srvConn, accepted, err := l.acceptClaim()
 	if err != nil {
 		return nil, err
@@ -117,16 +200,27 @@ func (l *PipeListener) acceptClaim() (*StreamConn, chan struct{}, error) {
 		dl := l.deadline
 		if !dl.IsZero() && !time.Now().Before(dl) {
 			l.mu.Unlock()
-			return nil, nil, &net.OpError{Op: "accept", Net: "pipe", Addr: pipeAddr{}, Err: os.ErrDeadlineExceeded}
+			return nil, nil, &net.OpError{Op: "accept", Net: l.netName, Addr: l.Addr(), Err: os.ErrDeadlineExceeded}
 		}
-		for i, pd := range l.pending {
+		writeIdx := 0
+		var claimed *pendingPipeDial
+		for _, pd := range l.pending {
 			if chanClosed(pd.ctxDone) {
 				continue
 			}
-			l.pending = slices.Delete(l.pending, i, i+1)
-			pd.claimed = true
+			if claimed == nil {
+				pd.claimed = true
+				claimed = pd
+				continue
+			}
+			l.pending[writeIdx] = pd
+			writeIdx++
+		}
+		clear(l.pending[writeIdx:])
+		l.pending = l.pending[:writeIdx]
+		if claimed != nil {
 			l.mu.Unlock()
-			return pd.srvConn, pd.accepted, nil
+			return claimed.srvConn, claimed.accepted, nil
 		}
 		wake := l.wake
 		l.mu.Unlock()
@@ -158,25 +252,104 @@ func (l *PipeListener) acceptClaim() (*StreamConn, chan struct{}, error) {
 	}
 }
 
-// Close closes the listener and unblocks pending Accept and DialContext calls
-// with [net.ErrClosed]. Already accepted connections stay open.
+// Close closes the listener, immediately closes unclaimed pending connections,
+// and unblocks pending Accept and dial calls with [net.ErrClosed]. Already
+// accepted connections stay open.
 func (l *PipeListener) Close() error {
 	l.mu.Lock()
+	var unclaimed []*pendingPipeDial
 	if !l.isClosed {
 		l.isClosed = true
+		unclaimed = l.pending
 		l.pending = nil
 		close(l.closed)
 	}
 	l.mu.Unlock()
+	for _, pd := range unclaimed {
+		_ = pd.srvConn.Close()
+		_ = pd.cliConn.Close()
+	}
 	return nil
 }
 
-// Addr returns a fixed address with network "pipe" and string "localhost:0".
-func (l *PipeListener) Addr() net.Addr { return pipeAddr{} }
+// Addr returns the listener's configured address (default 127.0.0.1:10000).
+func (l *PipeListener) Addr() net.Addr { return cloneAddr(l.addr) }
+
+// Dial pairs the caller with [PipeListener.Accept] over a fresh [*StreamConn]
+// stream using [context.Background].
+func (l *PipeListener) Dial(network, address string) (net.Conn, error) {
+	return l.DialContext(context.Background(), network, address)
+}
+
+// DialStream pairs the caller with [PipeListener.Accept] over a fresh
+// [*StreamConn] stream using [context.Background].
+func (l *PipeListener) DialStream() (*StreamConn, error) {
+	return l.DialStreamContext(context.Background())
+}
+
+// DialStreamContext pairs the caller with [PipeListener.Accept] over a fresh
+// [*StreamConn] stream using ctx. Panics if ctx is nil.
+func (l *PipeListener) DialStreamContext(ctx context.Context) (*StreamConn, error) {
+	return l.dialStream(ctx, "")
+}
 
 // DialContext pairs the caller with [PipeListener.Accept] over a fresh
 // [*StreamConn] stream. Panics if ctx is nil.
-func (l *PipeListener) DialContext(ctx context.Context, _, _ string) (net.Conn, error) {
+func (l *PipeListener) DialContext(ctx context.Context, network, _ string) (net.Conn, error) {
+	c, err := l.dialStream(ctx, network)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (l *PipeListener) resolveDialAddrsLocked(network string) (srvAddr, cliAddr net.Addr, err error) {
+	if ta, isTCP := l.addr.(*net.TCPAddr); isTCP {
+		switch network {
+		case "", "pipe", "tcp", "tcp4", "tcp6":
+		default:
+			return nil, nil, &net.OpError{Op: "dial", Net: network, Addr: cloneAddr(l.addr), Err: net.UnknownNetworkError(network)}
+		}
+		var resolvedSrv *net.TCPAddr
+		var cliIP net.IP
+		if len(ta.IP) == 0 || ta.IP.IsUnspecified() {
+			useV6 := (len(ta.IP) > 0 && ta.IP.To4() == nil && network != "tcp4") || (len(ta.IP) == 0 && network == "tcp6")
+			if useV6 {
+				resolvedSrv = &net.TCPAddr{IP: append(net.IP(nil), net.IPv6loopback...), Port: ta.Port, Zone: ta.Zone}
+				cliIP = append(net.IP(nil), net.IPv6loopback...)
+			} else {
+				resolvedSrv = &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: ta.Port, Zone: ta.Zone}
+				cliIP = net.IPv4(127, 0, 0, 1).To4()
+			}
+		} else {
+			resolvedSrv = cloneAddr(ta).(*net.TCPAddr)
+			if resolvedSrv.IP.To4() != nil {
+				cliIP = net.IPv4(127, 0, 0, 1).To4()
+			} else {
+				cliIP = append(net.IP(nil), net.IPv6loopback...)
+			}
+		}
+		port := l.nextClientPort
+		if resolvedSrv.IP.Equal(cliIP) && port == resolvedSrv.Port {
+			port++
+			if port > defaultPipeClientMaxPort {
+				port = defaultPipeClientMinPort
+			}
+		}
+		nextPort := port + 1
+		if nextPort > defaultPipeClientMaxPort {
+			nextPort = defaultPipeClientMinPort
+		}
+		l.nextClientPort = nextPort
+		return resolvedSrv, &net.TCPAddr{IP: cliIP, Port: port}, nil
+	}
+	if network != "" && network != "pipe" && network != l.addr.Network() {
+		return nil, nil, &net.OpError{Op: "dial", Net: network, Addr: cloneAddr(l.addr), Err: net.UnknownNetworkError(network)}
+	}
+	return cloneAddr(l.addr), cloneAddr(l.addr), nil
+}
+
+func (l *PipeListener) dialStream(ctx context.Context, network string) (*StreamConn, error) {
 	if ctx == nil {
 		panic("wiretest: nil Context")
 	}
@@ -190,10 +363,29 @@ func (l *PipeListener) DialContext(ctx context.Context, _, _ string) (net.Conn, 
 		return nil, err
 	}
 	ctxDone := ctx.Done()
-	buf := int(l.bufSize.Load())
-	srvConn, cliConn := newAddressedPipePair(buf, buf, pipeAddr{}, pipeAddr{}, nil)
+
+	l.mu.Lock()
+	if l.isClosed {
+		l.mu.Unlock()
+		return nil, net.ErrClosed
+	}
+	srvAddr, cliAddr, addrErr := l.resolveDialAddrsLocked(network)
+	if addrErr != nil {
+		l.mu.Unlock()
+		return nil, addrErr
+	}
+	srvToCli := l.srvToCli
+	cliToSrv := l.cliToSrv
+	l.dialSeq++
+	seq := l.dialSeq
+	seed := l.seed
+	l.mu.Unlock()
+
+	srvConn, cliConn := newAddressedPipePair(cliToSrv.effectiveBufferSize(), srvToCli.effectiveBufferSize(), srvAddr, cliAddr, nil)
+	attachPipeWireConfigs(srvConn, cliConn, srvToCli, cliToSrv, seed, seq)
 	pd := &pendingPipeDial{
 		srvConn:  srvConn,
+		cliConn:  cliConn,
 		accepted: make(chan struct{}),
 		ctxDone:  ctxDone,
 	}
@@ -247,18 +439,15 @@ func (l *PipeListener) DialContext(ctx context.Context, _, _ string) (net.Conn, 
 // [StreamConn.DropNext], [StreamConn.CutAfterBytes], and
 // [StreamConn.SetMaxSegment]).
 //
-// [StreamConn.Write] defaults to an unlimited receive buffer (matching Go
-// stdlib's synctestNetPipe) and buffers delayed and bandwidth-paced data in
-// flight without waiting for the [testing/synctest] clock, so callers holding a
-// [sync.Mutex] across Write (such as [golang.org/x/crypto/ssh] during
-// handshake) or protocols like HTTP/2 do not stall. Finite receive-buffer
-// backpressure is opt-in via [StreamConn.SetReadBufferSize],
-// [PipeListener.SetReadBufferSize], or a positive
-// [StreamConfig.ReadBufferSize]; [StreamConn.SetReadBufferSize](0) still sets
-// a zero-byte cap that blocks non-empty peer writes until grown, whereas
-// [StreamConfig.ReadBufferSize] == 0 selects the unlimited default. Inside
-// [testing/synctest.Test], create each endpoint inside the bubble callback that
-// uses it.
+// [StreamConn.Write] defaults to an unlimited receive buffer ([UnlimitedBuffer])
+// and buffers delayed and bandwidth-paced data in flight without waiting for
+// the [testing/synctest] clock, so callers holding a [sync.Mutex] across Write
+// (such as [golang.org/x/crypto/ssh] during handshake) or protocols like HTTP/2
+// do not stall. Finite receive-buffer backpressure is opt-in via
+// [StreamConn.SetReadBufferSize], [PipeListener.SetReadBufferSize],
+// [WithReadBuffer], [WireConfig.ReadBuffer], or [StreamConfig.ReadBuffer]
+// using [ZeroBuffer] or [BufferBytes]. Inside [testing/synctest.Test], create
+// each endpoint inside the bubble callback that uses it.
 //
 // StreamConn matches [*net.TCPConn] on deadlines, half-close draining, error
 // classes, and [StreamConn.SetLinger], while omitting OS file-descriptor
@@ -306,6 +495,9 @@ type StreamConn struct {
 	txCutRem          int64
 	txCutReset        bool
 	policy            StreamOutboundPolicy
+	wireSeed          uint64
+	wireCfgGen        uint64
+	wirePinned        bool
 	keepAliveOn       bool
 	keepAliveCfg      net.KeepAliveConfig
 	writeSeq          uint64
@@ -316,21 +508,54 @@ type StreamConn struct {
 	disconnectFired   bool
 }
 
-// NewPipePair returns a connected pair of zero-fault in-memory [*StreamConn]
-// endpoints backed by unlimited ([DefaultPipeBufferSize]) buffers.
-func NewPipePair() (srv, cli *StreamConn) {
-	return newAddressedPipePair(DefaultPipeBufferSize, DefaultPipeBufferSize, pipeAddr{}, pipeAddr{}, nil)
+func attachPipeWireConfigs(srv, cli *StreamConn, srvToCli, cliToSrv WireConfig, seed, seq uint64) {
+	srvSeed := splitMix64(seed ^ (seq * 0x9e3779b97f4a7c15) ^ 0x53525631)
+	cliSeed := splitMix64(seed ^ (seq * 0x9e3779b97f4a7c15) ^ 0x434c4932)
+	srv.setWireSeed(srvSeed)
+	cli.setWireSeed(cliSeed)
+	if srvToCli.hasOutboundPolicy() {
+		srv.setOutboundPolicy(newDefaultWirePolicy(srvSeed, srvToCli, false))
+	}
+	if cliToSrv.hasOutboundPolicy() {
+		cli.setOutboundPolicy(newDefaultWirePolicy(cliSeed, cliToSrv, false))
+	}
+}
+
+// NewPipePair returns a connected pair of in-memory [*StreamConn] endpoints
+// with deterministic loopback TCP addresses (127.0.0.1:10000 and
+// 127.0.0.1:40001) and unlimited ([UnlimitedBuffer]) buffers by default. Pass
+// [WithAddrs], [WithWireConfig], [WithDirWireConfig], [WithReadBuffer], or
+// [WithSeed] to customize the pair. Panics if any option is nil.
+func NewPipePair(opts ...PipeOption) (srv, cli *StreamConn) {
+	init := pipeInit{
+		srvAddr: defaultPipeServerAddr(),
+		cliAddr: defaultPipeClientAddr(defaultPipeClientMinPort),
+		seed:    1,
+	}
+	for _, opt := range opts {
+		if opt == nil {
+			panic("wiretest: nil PipeOption")
+		}
+		opt.applyPipe(&init)
+	}
+	if init.bufSet {
+		init.srvToCli.ReadBuffer = init.buf
+		init.cliToSrv.ReadBuffer = init.buf
+	}
+	srv, cli = newAddressedPipePair(init.cliToSrv.effectiveBufferSize(), init.srvToCli.effectiveBufferSize(), init.srvAddr, init.cliAddr, nil)
+	attachPipeWireConfigs(srv, cli, init.srvToCli, init.cliToSrv, init.seed, 0)
+	return srv, cli
 }
 
 func newAddressedPipePair(srvBuf, cliBuf int, srvAddr, cliAddr net.Addr, onBothClosed func()) (srv, cli *StreamConn) {
-	srvEnd, cliEnd := core.NewPipePair(DefaultPipeBufferSize, onBothClosed)
-	if srvBuf != DefaultPipeBufferSize {
+	srvEnd, cliEnd := core.NewPipePair(core.DefaultPipeBufSize, onBothClosed)
+	if srvBuf != core.DefaultPipeBufSize {
 		srvEnd.SetReadBufferSize(srvBuf)
 	}
-	if cliBuf != DefaultPipeBufferSize {
+	if cliBuf != core.DefaultPipeBufSize {
 		cliEnd.SetReadBufferSize(cliBuf)
 	}
-	netName := "pipe"
+	netName := "tcp"
 	if srvAddr != nil && srvAddr.Network() != "" {
 		netName = srvAddr.Network()
 	}
@@ -400,10 +625,15 @@ func cloneAddr(a net.Addr) net.Addr {
 		return cloneUDPAddr(v)
 	case *net.IPAddr:
 		return &net.IPAddr{IP: append(net.IP(nil), v.IP...), Zone: v.Zone}
+	case *net.UnixAddr:
+		return &net.UnixAddr{Name: v.Name, Net: v.Net}
 	default:
 		return a
 	}
 }
+
+// Peer returns the paired opposite [*StreamConn] endpoint.
+func (c *StreamConn) Peer() *StreamConn { return c.peer }
 
 // LocalAddr returns the local network address.
 func (c *StreamConn) LocalAddr() net.Addr { return cloneAddr(c.localAddr) }
@@ -424,15 +654,19 @@ func (c *StreamConn) SetLinger(sec int) error {
 	return nil
 }
 
-// SetReadBufferSize dynamically resizes the inbound buffer capacity. A negative
-// value removes the cap; zero blocks non-empty peer writes until grown.
-// After the connection is closed, disconnected, or aborted, it returns a
-// [*net.OpError] wrapping [net.ErrClosed].
-func (c *StreamConn) SetReadBufferSize(size int) error {
+// SetReadBufferSize dynamically resizes the inbound buffer capacity. Pass
+// [UnlimitedBuffer] to remove the cap, [ZeroBuffer] to block non-empty peer
+// writes until grown, or [BufferBytes] for a finite byte cap. After the
+// connection is closed, disconnected, or aborted, it returns a [*net.OpError]
+// wrapping [net.ErrClosed].
+func (c *StreamConn) SetReadBufferSize(size BufferSize) error {
+	if size.bytes < 0 {
+		panic("wiretest: negative ReadBuffer")
+	}
 	if c.end.Snapshot().State != core.LifeOpen {
 		return c.setSockOptClosedErr()
 	}
-	c.end.SetReadBufferSize(size)
+	c.end.SetReadBufferSize(size.coreSize())
 	return nil
 }
 
@@ -611,10 +845,61 @@ func (c *StreamConn) SetMaxSegment(n int) {
 	c.ctrlMu.Unlock()
 }
 
+// SetWireConfig installs a fresh [WireConfig] on dir ([DirOutbound] configures
+// writes from c and the peer's receive buffer; [DirInbound] configures writes
+// from the peer and c's receive buffer; [DirBoth] configures both halves).
+// Panics if dir or cfg is invalid.
+func (c *StreamConn) SetWireConfig(dir Direction, cfg WireConfig) {
+	validateDirection(dir)
+	validateWireConfig(cfg)
+	applyDir := func(writer, reader *StreamConn) {
+		writer.ctrlMu.Lock()
+		writer.wireCfgGen++
+		seed := splitMix64(writer.wireSeed ^ writer.wireCfgGen ^ 0x77697265)
+		writer.wirePinned = true
+		if cfg.hasOutboundPolicy() {
+			writer.policy = newDefaultWirePolicy(seed, cfg, true)
+		} else {
+			writer.policy = nil
+		}
+		writer.ctrlMu.Unlock()
+		if reader != nil && reader.end.Snapshot().State == core.LifeOpen {
+			reader.end.SetReadBufferSize(cfg.effectiveBufferSize())
+		}
+	}
+	if dir.includesWrite() {
+		applyDir(c, c.peer)
+	}
+	if dir.includesRead() && c.peer != nil {
+		applyDir(c.peer, c)
+	}
+}
+
+// SetOutboundPolicy installs a custom [StreamOutboundPolicy] for outbound
+// writes on c. Passing nil clears the outbound policy.
+func (c *StreamConn) SetOutboundPolicy(p StreamOutboundPolicy) {
+	c.ctrlMu.Lock()
+	c.policy = p
+	c.ctrlMu.Unlock()
+}
+
 func (c *StreamConn) setOutboundPolicy(p StreamOutboundPolicy) {
 	c.ctrlMu.Lock()
 	c.policy = p
 	c.ctrlMu.Unlock()
+}
+
+func (c *StreamConn) setWireSeed(seed uint64) {
+	c.ctrlMu.Lock()
+	c.wireSeed = seed
+	c.ctrlMu.Unlock()
+}
+
+func (c *StreamConn) isWirePinned() bool {
+	c.ctrlMu.Lock()
+	pinned := c.wirePinned
+	c.ctrlMu.Unlock()
+	return pinned
 }
 
 func (c *StreamConn) setWriteActivityHook(fn func(seq uint64, at time.Time)) {
@@ -691,18 +976,28 @@ func (c *StreamConn) CloseWrite() error {
 
 // Reset aborts both directions with syscall.ECONNRESET.
 func (c *StreamConn) Reset() error {
+	_, err := c.resetWithFired()
+	return err
+}
+
+func (c *StreamConn) resetWithFired() (bool, error) {
 	wasOpen := c.end.Snapshot().State == core.LifeOpen
 	err := c.end.AbortPeer(syscall.ECONNRESET, false)
 	c.gate.MarkClosed()
 	if wasOpen && err == nil {
-		c.ctrlMu.Lock()
-		fn := c.onReset
-		c.ctrlMu.Unlock()
-		if fn != nil {
-			fn()
-		}
+		c.fireResetHook()
+		return true, nil
 	}
-	return err
+	return false, err
+}
+
+func (c *StreamConn) fireResetHook() {
+	c.ctrlMu.Lock()
+	fn := c.onReset
+	c.ctrlMu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 func (c *StreamConn) disconnect(useReset, afterInflight bool) error {

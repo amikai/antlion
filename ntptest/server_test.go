@@ -136,7 +136,7 @@ func validateNormalReply(t testing.TB, res ntpResult) {
 
 func startMemServer(t *testing.T) (*Server, *wiretest.PacketConn) {
 	t.Helper()
-	srvConn, cliConn := wiretest.NewPacketPair(12301, 12302)
+	srvConn, cliConn := wiretest.NewPacketPair()
 	srv := NewUnstartedServer(t)
 	srv.PacketConn = srvConn
 	srv.Start()
@@ -331,7 +331,7 @@ func TestSynctestProcessingAndAsymmetricNetworkDelay(t *testing.T) {
 
 func TestSynctestWireFaultRetryAndDelay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(12301, 12302)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		faulty := wiretest.WrapPacketConn(srvConn, wiretest.PacketFault{
@@ -716,7 +716,7 @@ func TestLifecycleCloseEdgeCasesAndZeroValue(t *testing.T) {
 		{&net.UDPAddr{IP: net.IPv4zero, Port: 12345}, "127.0.0.1:12345"},
 		{&net.UDPAddr{IP: net.IPv6unspecified, Port: 12346}, "[::1]:12346"},
 	} {
-		srvConn, cliConn := wiretest.NewPacketPairWithAddrs(tc.local, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 12302})
+		srvConn, cliConn := wiretest.NewPacketPair(wiretest.WithUDPAddrs(tc.local, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 12302}))
 		s := NewUnstartedServer(t)
 		s.PacketConn = srvConn
 		s.Start()
@@ -1028,7 +1028,7 @@ func TestStandaloneOnPacketPanicAndGoexitRecovery(t *testing.T) {
 	defer log.SetOutput(origOut)
 
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(12360, 12361)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		srv := NewUnstartedServer(nil)
@@ -1458,7 +1458,7 @@ func TestWaitForRequestPrefersStoredRecordOverContextError(t *testing.T) {
 func TestEncodeFailureRecordsDroppedBeforeDelay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rec := &recordingTB{TB: t, errCh: make(chan struct{}, 2)}
-		srvConn, cliConn := wiretest.NewPacketPair(12390, 12391)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		srv := NewUnstartedServer(t)

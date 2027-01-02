@@ -26,6 +26,8 @@ type hostState struct {
 	explicit bool
 	prefixes []netip.Prefix
 	ips      []netip.Addr
+	autoV4   netip.Addr
+	autoV6   netip.Addr
 	groups   map[netip.Addr]bool
 	paused   bool
 	isolated bool
@@ -55,6 +57,9 @@ func (hs *hostState) firstIP(is6 bool) (netip.Addr, bool) {
 
 func (hs *hostState) ownsIP(ip netip.Addr) bool {
 	if ip.IsLoopback() || ip.IsUnspecified() {
+		return true
+	}
+	if ip == hs.autoV4 || ip == hs.autoV6 {
 		return true
 	}
 	return slices.Contains(hs.ips, ip)
@@ -163,6 +168,11 @@ func (n *Net) NewHost(addrs ...string) *Host {
 	}
 	var reclaimIDs []hostID
 	for _, ip := range ips {
+		if relocated, activeConflict := n.tryRelocateZeroIPAutoLocked(ip, seen); activeConflict {
+			panic(fmt.Sprintf("wiretest: host IP %s is already assigned", ip))
+		} else if relocated {
+			continue
+		}
 		existingID, exists := n.ipToHost[ip]
 		if !exists {
 			continue
@@ -191,6 +201,9 @@ func (n *Net) NewHost(addrs ...string) *Host {
 		groups:   make(map[netip.Addr]bool),
 	}
 	n.hosts[id] = hs
+	if len(ips) == 0 {
+		n.assignAutoIPsLocked(hs)
+	}
 	for _, ip := range ips {
 		n.ipToHost[ip] = id
 	}
@@ -362,6 +375,24 @@ func (h *Host) DialContext(ctx context.Context, network, address string) (net.Co
 	return h.net.dialFromHostContext(ctx, h.id, network, "", address)
 }
 
+// DialStreamContext connects to a TCP address on network ("tcp", "tcp4", or
+// "tcp6") from h and returns the concrete [*StreamConn]. Non-TCP networks
+// return a [*net.OpError] wrapping [net.UnknownNetworkError]. Panics if ctx is
+// nil.
+func (h *Host) DialStreamContext(ctx context.Context, network, address string) (*StreamConn, error) {
+	if ctx == nil {
+		panic("wiretest: nil Context")
+	}
+	if _, err := parseVirtualNetworkFamily(network, "tcp"); err != nil {
+		return nil, &net.OpError{Op: "dial", Net: network, Err: err}
+	}
+	c, err := h.DialContext(ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	return c.(*StreamConn), nil
+}
+
 // JoinGroup joins the multicast group addr on h.
 func (h *Host) JoinGroup(group netip.Addr) error {
 	group = group.WithZone("").Unmap()
@@ -444,16 +475,28 @@ func (h *Host) Rejoin() {
 	if hs := h.net.hosts[h.id]; hs != nil {
 		hs.isolated = false
 		now := time.Now()
-		for _, ip := range hs.ips {
+		clearIsolatedIP := func(ip netip.Addr) {
+			if !ip.IsValid() {
+				return
+			}
 			sel := netip.AddrPortFrom(ip, 0)
-			delete(h.net.isolated, sel)
+			for iso := range h.net.isolated {
+				if selectorCovers(sel, iso) {
+					delete(h.net.isolated, iso)
+				}
+			}
+		}
+		for _, ip := range hs.ips {
+			clearIsolatedIP(ip)
 			h.net.recordTraceLocked(TraceEvent{
 				At:     now,
 				Kind:   TracePartitionChanged,
-				From:   sel,
+				From:   netip.AddrPortFrom(ip, 0),
 				Reason: "rejoin",
 			}, nil)
 		}
+		clearIsolatedIP(hs.autoV4)
+		clearIsolatedIP(hs.autoV6)
 		if len(hs.ips) == 0 {
 			h.net.recordTraceLocked(TraceEvent{
 				At:     now,
@@ -483,8 +526,9 @@ func (h *Host) Resume() {
 // Crash atomically resets active connections touching h, discards unsent
 // queued packets/inflight buffers for h, and synchronously closes and unbinds
 // all listeners and UDP endpoints owned by h. Crash clears any active
-// [Host.Pause] state and leaves no lingering [Net.RefuseDials] rules, while
-// preserving [Host.Isolate] state and multicast [Host.JoinGroup] memberships.
+// [Host.Pause] state and does not install new [Net.RefuseDials] rules, while
+// preserving pre-existing [Net.RefuseDials] rules, [Host.Isolate] state, and
+// multicast [Host.JoinGroup] memberships.
 func (h *Host) Crash() {
 	h.net.crashHost(h.id)
 }

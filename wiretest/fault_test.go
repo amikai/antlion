@@ -24,7 +24,7 @@ import (
 func TestFixedDelayExactVirtualClock(t *testing.T) {
 	t.Run("FaultPacketConn", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30001, 30002)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 			defer cli.Close()
 
@@ -111,7 +111,7 @@ func TestJitterRangeAndSeedRepeatability(t *testing.T) {
 		t.Helper()
 		var out []time.Duration
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30003, 30004)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 			defer cli.Close()
 
@@ -186,7 +186,7 @@ func TestJitterRangeAndSeedRepeatability(t *testing.T) {
 func TestDeadlineDuringFaultDelay(t *testing.T) {
 	t.Run("FaultPacketConn expires during delay", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30005, 30006)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 			defer cli.Close()
 
@@ -210,7 +210,7 @@ func TestDeadlineDuringFaultDelay(t *testing.T) {
 
 	t.Run("FaultPacketConn SetDeadline clear and shorten during delay", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30007, 30008)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 			defer cli.Close()
 
@@ -321,7 +321,7 @@ func TestDeadlineDuringFaultDelay(t *testing.T) {
 func TestCloseWakesBlockedDelay(t *testing.T) {
 	t.Run("FaultPacketConn", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30009, 30010)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 
 			w := wiretest.WrapPacketConn(cli, wiretest.PacketFault{
@@ -378,7 +378,7 @@ func TestCloseWakesBlockedDelay(t *testing.T) {
 	})
 	t.Run("FaultPacketConn ReadFrom", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30029, 30030)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 
 			w := wiretest.WrapPacketConn(cli, wiretest.PacketFault{
@@ -443,7 +443,7 @@ func TestCloseWakesBlockedDelay(t *testing.T) {
 func TestPacketDropFirst(t *testing.T) {
 	t.Run("Outbound", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30011, 30012)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 			defer cli.Close()
 
@@ -476,7 +476,7 @@ func TestPacketDropFirst(t *testing.T) {
 
 	t.Run("Outbound checks deadline and closed before dropping", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30031, 30032)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 			defer cli.Close()
 
@@ -501,7 +501,7 @@ func TestPacketDropFirst(t *testing.T) {
 
 	t.Run("Inbound", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30013, 30014)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 			defer cli.Close()
 
@@ -530,7 +530,7 @@ func TestPacketDropRate(t *testing.T) {
 		t.Helper()
 		var got []string
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30015, 30016)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 			defer cli.Close()
 
@@ -612,7 +612,7 @@ func TestPacketDropRate(t *testing.T) {
 
 func TestPacketTruncateAt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srv, cli := wiretest.NewPacketPair(30017, 30018)
+		srv, cli := wiretest.NewPacketPair()
 		defer srv.Close()
 		defer cli.Close()
 
@@ -731,7 +731,7 @@ func TestStreamMaxSegmentLossless(t *testing.T) {
 func TestPacketDisconnectAfter(t *testing.T) {
 	t.Run("Outbound", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30019, 30020)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 
 			w := wiretest.WrapPacketConn(cli, wiretest.PacketFault{
@@ -780,7 +780,7 @@ func TestPacketDisconnectAfter(t *testing.T) {
 
 	t.Run("Inbound", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30033, 30034)
+			srv, cli := wiretest.NewPacketPair()
 			defer cli.Close()
 
 			w := wiretest.WrapPacketConn(srv, wiretest.PacketFault{
@@ -913,7 +913,7 @@ func TestStreamDisconnectAfterBytes(t *testing.T) {
 func TestDirectionFiltering(t *testing.T) {
 	t.Run("FaultPacketConn", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30021, 30022)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 			defer cli.Close()
 
@@ -985,7 +985,7 @@ func TestDirectionFiltering(t *testing.T) {
 func TestSetFaultDynamicHealingAndReset(t *testing.T) {
 	t.Run("FaultPacketConn", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30023, 30024)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 			defer cli.Close()
 
@@ -1305,7 +1305,7 @@ func TestInboundDeadlinePreservesStreamBytesAndEOF(t *testing.T) {
 
 func TestInboundDeadlinePreservesDatagram(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srv, cli := wiretest.NewPacketPair(30051, 30052)
+		srv, cli := wiretest.NewPacketPair()
 		defer srv.Close()
 		defer cli.Close()
 
@@ -1340,7 +1340,7 @@ func TestFullDuplexIndependentDirectionRNGAndDropFirst(t *testing.T) {
 	run := func(orderWriteFirst bool) ([]time.Duration, []time.Duration) {
 		var inDurs, outDurs []time.Duration
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30053, 30054)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 			defer cli.Close()
 
@@ -1416,7 +1416,7 @@ func TestInvalidFaultConfigPanics(t *testing.T) {
 		fn()
 	}
 
-	srv, cli := wiretest.NewPacketPair(30025, 30026)
+	srv, cli := wiretest.NewPacketPair()
 	defer srv.Close()
 	defer cli.Close()
 	pipe := wiretest.NewPipeListener()
@@ -1492,7 +1492,7 @@ func TestInvalidFaultConfigPanics(t *testing.T) {
 func TestFaultWrappersConcurrentRace(t *testing.T) {
 	t.Run("FaultPacketConn", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30027, 30028)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 
 			w := wiretest.WrapPacketConn(cli, wiretest.PacketFault{
@@ -1729,7 +1729,7 @@ func TestConcurrentReadersDoNotClobberPending(t *testing.T) {
 
 	t.Run("FaultPacketConn", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30061, 30062)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 			defer cli.Close()
 
@@ -1827,7 +1827,7 @@ func TestConcurrentOutboundEnforcesExactDisconnectLimit(t *testing.T) {
 
 	t.Run("FaultPacketConn", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30063, 30064)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 
 			w := wiretest.WrapPacketConn(cli, wiretest.PacketFault{
@@ -1911,7 +1911,7 @@ func TestDeadlineSetterErrorDoesNotMutateWrapper(t *testing.T) {
 
 	t.Run("FaultPacketConn", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30065, 30066)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 			defer cli.Close()
 
@@ -1934,7 +1934,7 @@ func TestDeadlineSetterErrorDoesNotMutateWrapper(t *testing.T) {
 
 func TestConcurrentOutboundJitterPreservesOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srv, cli := wiretest.NewPacketPair(30067, 30068)
+		srv, cli := wiretest.NewPacketPair()
 		defer srv.Close()
 		defer cli.Close()
 
@@ -2018,7 +2018,7 @@ func TestFaultWrappersCloseIdempotentUnderlyingCall(t *testing.T) {
 			t.Fatalf("FaultConn underlying Close calls = %d, want 1", got)
 		}
 
-		ps, pc := wiretest.NewPacketPair(30069, 30070)
+		ps, pc := wiretest.NewPacketPair()
 		defer ps.Close()
 		cpc := &countingClosePacketConn{PacketConn: pc}
 		fpc := wiretest.WrapPacketConn(cpc, wiretest.PacketFault{DisconnectAfter: 1, Direction: wiretest.DirOutbound})
@@ -2043,7 +2043,7 @@ func TestPacketTruncateAtClearsTailBytes(t *testing.T) {
 	for _, delay := range []time.Duration{0, 10 * time.Millisecond} {
 		t.Run(delay.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				srv, cli := wiretest.NewPacketPair(30077, 30078)
+				srv, cli := wiretest.NewPacketPair()
 				defer srv.Close()
 				defer cli.Close()
 
@@ -2069,7 +2069,7 @@ func TestPacketTruncateAtClearsTailBytes(t *testing.T) {
 }
 
 func TestDelayPlusJitterMaxDurationBoundary(t *testing.T) {
-	srvP, cliP := wiretest.NewPacketPair(30081, 30082)
+	srvP, cliP := wiretest.NewPacketPair()
 	defer srvP.Close()
 	defer cliP.Close()
 
@@ -2171,7 +2171,7 @@ func (s *stubWritePacketConn) WriteTo(p []byte, _ net.Addr) (int, error) {
 
 func TestFaultPacketConnWriteToUnderlyingErrorAndTruncateBoundary(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srv, cli := wiretest.NewPacketPair(30083, 30084)
+		srv, cli := wiretest.NewPacketPair()
 		defer srv.Close()
 		defer cli.Close()
 
@@ -2194,7 +2194,7 @@ func TestFaultPacketConnWriteToUnderlyingErrorAndTruncateBoundary(t *testing.T) 
 			t.Fatalf("closed mid-WriteTo = (%d, %v), want (0, net.ErrClosed)", n, err)
 		}
 
-		srv2, cli2 := wiretest.NewPacketPair(30085, 30086)
+		srv2, cli2 := wiretest.NewPacketPair()
 		defer srv2.Close()
 		defer cli2.Close()
 		exactStub := &stubWritePacketConn{PacketConn: cli2, writeN: 2}
@@ -2390,7 +2390,7 @@ func TestFaultConcurrentCloseSynctestProgress(t *testing.T) {
 
 	t.Run("FaultPacketConn", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30201, 30202)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 
 			wantErr := errors.New("packet close sentinel")
@@ -2548,7 +2548,7 @@ func TestFaultSetFaultMidFlightCountsTowardDisconnect(t *testing.T) {
 			defer srv.Close()
 			defer cli.Close()
 
-			if err := srv.SetReadBufferSize(0); err != nil {
+			if err := srv.SetReadBufferSize(wiretest.ZeroBuffer); err != nil {
 				t.Fatalf("SetReadBufferSize(0): %v", err)
 			}
 			fc := wiretest.WrapConn(cli, wiretest.StreamFault{
@@ -2572,7 +2572,7 @@ func TestFaultSetFaultMidFlightCountsTowardDisconnect(t *testing.T) {
 				DisconnectAfterBytes: 4,
 			})
 
-			if err := srv.SetReadBufferSize(16); err != nil {
+			if err := srv.SetReadBufferSize(wiretest.BufferBytes(16)); err != nil {
 				t.Fatalf("SetReadBufferSize(16): %v", err)
 			}
 			got := make([]byte, 4)
@@ -2593,11 +2593,11 @@ func TestFaultSetFaultMidFlightCountsTowardDisconnect(t *testing.T) {
 
 	t.Run("Packet", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30211, 30212)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 			defer cli.Close()
 
-			for i := range 64 {
+			for i := range wiretest.DefaultPacketQueueCap {
 				if _, err := cli.WriteTo([]byte{byte(i)}, srv.LocalAddr()); err != nil {
 					t.Fatalf("fill WriteTo[%d]: %v", i, err)
 				}
@@ -2865,7 +2865,7 @@ func TestFaultPacketConnNetConnSupport(t *testing.T) {
 
 	t.Run("PacketConn without net.Conn returns ErrUnsupported on Write", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30231, 30232)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 			defer cli.Close()
 
@@ -3001,7 +3001,7 @@ func TestFaultPacketConnNetConnSupport(t *testing.T) {
 func TestFaultPacketConnReadFromBufferHygiene(t *testing.T) {
 	t.Run("dropped packet followed by timeout leaves caller slice untouched", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30241, 30242)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 			defer cli.Close()
 
@@ -3030,7 +3030,7 @@ func TestFaultPacketConnReadFromBufferHygiene(t *testing.T) {
 
 	t.Run("dropped long packet does not leak tail bytes after shorter packet", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30243, 30244)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 			defer cli.Close()
 
@@ -3058,7 +3058,7 @@ func TestFaultPacketConnReadFromBufferHygiene(t *testing.T) {
 
 	t.Run("delayed packet interrupted by deadline leaves caller slice untouched", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30245, 30246)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 			defer cli.Close()
 
@@ -3096,7 +3096,7 @@ func TestFaultPacketConnReadFromBufferHygiene(t *testing.T) {
 }
 
 func TestFaultPacketConnDialContextHermeticVsOSFallback(t *testing.T) {
-	srv, cli := wiretest.NewPacketPair(30251, 30252)
+	srv, cli := wiretest.NewPacketPair()
 	defer srv.Close()
 	defer cli.Close()
 
@@ -3128,7 +3128,7 @@ func TestFaultTailLatency(t *testing.T) {
 		fault.Direction = dir
 		out := make([]time.Duration, 0, count)
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := wiretest.NewPacketPair(30261, 30262)
+			srv, cli := wiretest.NewPacketPair()
 			defer srv.Close()
 			defer cli.Close()
 

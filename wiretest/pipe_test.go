@@ -19,8 +19,8 @@ import (
 
 func TestPipeListenerAddr(t *testing.T) {
 	ln := wiretest.NewPipeListener()
-	if a := ln.Addr(); a.Network() != "pipe" || a.String() != "localhost:0" {
-		t.Fatalf("Addr = %s %q, want pipe \"localhost:0\"", a.Network(), a.String())
+	if a := ln.Addr(); a.Network() != "tcp" || a.String() != "127.0.0.1:10000" {
+		t.Fatalf("Addr = %s %q, want tcp \"127.0.0.1:10000\"", a.Network(), a.String())
 	}
 }
 
@@ -132,7 +132,7 @@ func TestPipeListenerConcurrentWritesAdvanceSynctestClock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ln := wiretest.NewPipeListener()
 		defer ln.Close()
-		ln.SetReadBufferSize(0)
+		ln.SetReadBufferSize(wiretest.ZeroBuffer)
 
 		accepted := make(chan net.Conn, 1)
 		go func() {
@@ -224,7 +224,7 @@ func TestPipeListenerCloseErrorPriority(t *testing.T) {
 		srv3, cli3 := dialPair()
 		defer srv3.Close()
 		defer cli3.Close()
-		if err := srv3.(*wiretest.StreamConn).SetReadBufferSize(0); err != nil {
+		if err := srv3.(*wiretest.StreamConn).SetReadBufferSize(wiretest.ZeroBuffer); err != nil {
 			t.Fatal(err)
 		}
 
@@ -234,7 +234,7 @@ func TestPipeListenerCloseErrorPriority(t *testing.T) {
 				t.Fatalf("%s: err = %v, want os.ErrDeadlineExceeded", label, err)
 			}
 			var opErr *net.OpError
-			if !errors.As(err, &opErr) || opErr.Op != "write" || opErr.Net != "pipe" || !opErr.Timeout() {
+			if !errors.As(err, &opErr) || opErr.Op != "write" || opErr.Net != "tcp" || !opErr.Timeout() {
 				t.Fatalf("%s: err = %#v, want *net.OpError{Op:write, Net:pipe, Timeout:true}", label, err)
 			}
 		}
@@ -260,7 +260,7 @@ func assertOpError(t *testing.T, err error, op string, wantErr error) {
 		t.Fatalf("%s error = %v, want errors.Is(..., %v)", op, err, wantErr)
 	}
 	var opErr *net.OpError
-	if !errors.As(err, &opErr) || opErr.Op != op || opErr.Net != "pipe" {
+	if !errors.As(err, &opErr) || opErr.Op != op || opErr.Net != "tcp" {
 		t.Fatalf("%s error = %#v, want *net.OpError{Op:%q, Net:pipe}", op, err, op)
 	}
 }
@@ -271,13 +271,17 @@ func TestPipePairDirectAndComparability(t *testing.T) {
 		defer srv.Close()
 		defer cli.Close()
 
-		for _, c := range []*wiretest.StreamConn{srv, cli} {
-			if a := c.LocalAddr(); a.Network() != "pipe" || a.String() != "localhost:0" {
-				t.Fatalf("LocalAddr = %s %q, want pipe \"localhost:0\"", a.Network(), a.String())
-			}
-			if a := c.RemoteAddr(); a.Network() != "pipe" || a.String() != "localhost:0" {
-				t.Fatalf("RemoteAddr = %s %q, want pipe \"localhost:0\"", a.Network(), a.String())
-			}
+		if a := srv.LocalAddr(); a.Network() != "tcp" || a.String() != "127.0.0.1:10000" {
+			t.Fatalf("srv.LocalAddr = %s %q, want tcp \"127.0.0.1:10000\"", a.Network(), a.String())
+		}
+		if a := srv.RemoteAddr(); a.Network() != "tcp" || a.String() != "127.0.0.1:40001" {
+			t.Fatalf("srv.RemoteAddr = %s %q, want tcp \"127.0.0.1:40001\"", a.Network(), a.String())
+		}
+		if a := cli.LocalAddr(); a.Network() != "tcp" || a.String() != "127.0.0.1:40001" {
+			t.Fatalf("cli.LocalAddr = %s %q, want tcp \"127.0.0.1:40001\"", a.Network(), a.String())
+		}
+		if a := cli.RemoteAddr(); a.Network() != "tcp" || a.String() != "127.0.0.1:10000" {
+			t.Fatalf("cli.RemoteAddr = %s %q, want tcp \"127.0.0.1:10000\"", a.Network(), a.String())
 		}
 
 		byNetConn := map[net.Conn]string{srv: "srv", cli: "cli"}
@@ -297,8 +301,8 @@ func TestPipePairDirectAndComparability(t *testing.T) {
 }
 
 func TestPipeConnDefaultBufferAndSynchronousEcho(t *testing.T) {
-	if wiretest.DefaultPipeBufferSize != -1 {
-		t.Fatalf("DefaultPipeBufferSize = %d, want -1 (unlimited)", wiretest.DefaultPipeBufferSize)
+	if wiretest.UnlimitedBuffer.IsLimited() || wiretest.UnlimitedBuffer != (wiretest.BufferSize{}) {
+		t.Fatalf("UnlimitedBuffer = %v, want unlimited zero value", wiretest.UnlimitedBuffer)
 	}
 
 	t.Run("DefaultUnlimited", func(t *testing.T) {
@@ -329,10 +333,10 @@ func TestPipeConnDefaultBufferAndSynchronousEcho(t *testing.T) {
 			srv, cli := wiretest.NewPipePair()
 			defer srv.Close()
 			defer cli.Close()
-			if err := srv.SetReadBufferSize(bufSize); err != nil {
+			if err := srv.SetReadBufferSize(wiretest.BufferBytes(bufSize)); err != nil {
 				t.Fatal(err)
 			}
-			if err := cli.SetReadBufferSize(bufSize); err != nil {
+			if err := cli.SetReadBufferSize(wiretest.BufferBytes(bufSize)); err != nil {
 				t.Fatal(err)
 			}
 
@@ -410,7 +414,7 @@ func TestPipeConnDefaultBufferAndSynchronousEcho(t *testing.T) {
 				srvDone <- nil
 			}()
 
-			cli, err := ln.DialContext(t.Context(), "pipe", ln.Addr().String())
+			cli, err := ln.DialContext(t.Context(), "tcp", ln.Addr().String())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -441,7 +445,7 @@ func TestPipeConnSetReadBufferSize(t *testing.T) {
 	t.Run("ZeroBufferBlocksUntilClose", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			rconn, wconn := wiretest.NewPipePair()
-			if err := rconn.SetReadBufferSize(0); err != nil {
+			if err := rconn.SetReadBufferSize(wiretest.ZeroBuffer); err != nil {
 				t.Fatal(err)
 			}
 			var readDone, writeDone atomic.Bool
@@ -479,7 +483,7 @@ func TestPipeConnSetReadBufferSize(t *testing.T) {
 			if _, err := wconn.Write([]byte("0123456789")); err != nil {
 				t.Fatal(err)
 			}
-			if err := rconn.SetReadBufferSize(3); err != nil {
+			if err := rconn.SetReadBufferSize(wiretest.BufferBytes(3)); err != nil {
 				t.Fatal(err)
 			}
 
@@ -519,7 +523,7 @@ func TestPipeConnSetReadBufferSize(t *testing.T) {
 				t.Fatalf("final drain = (%q, %v), want 9AB", rest, err)
 			}
 
-			if err := rconn.SetReadBufferSize(0); err != nil {
+			if err := rconn.SetReadBufferSize(wiretest.ZeroBuffer); err != nil {
 				t.Fatal(err)
 			}
 			wDone2 := make(chan error, 1)
@@ -533,7 +537,7 @@ func TestPipeConnSetReadBufferSize(t *testing.T) {
 				t.Fatalf("write finished with 0 buffer: %v", err)
 			default:
 			}
-			if err := rconn.SetReadBufferSize(4); err != nil {
+			if err := rconn.SetReadBufferSize(wiretest.BufferBytes(4)); err != nil {
 				t.Fatal(err)
 			}
 			if err := <-wDone2; err != nil {
@@ -551,7 +555,7 @@ func TestPipeConnSetReadBufferSize(t *testing.T) {
 			rconn, wconn := wiretest.NewPipePair()
 			defer rconn.Close()
 			defer wconn.Close()
-			if err := rconn.SetReadBufferSize(-1); err != nil {
+			if err := rconn.SetReadBufferSize(wiretest.UnlimitedBuffer); err != nil {
 				t.Fatal(err)
 			}
 			big := bytes.Repeat([]byte{'z'}, 512<<10)
@@ -582,7 +586,7 @@ func TestPipeConnSetReadBufferSize(t *testing.T) {
 					}
 					acc <- c
 				}()
-				cli, err := ln.DialContext(t.Context(), "pipe", ln.Addr().String())
+				cli, err := ln.DialContext(t.Context(), "tcp", ln.Addr().String())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -593,7 +597,7 @@ func TestPipeConnSetReadBufferSize(t *testing.T) {
 			defer srvDefault.Close()
 			defer cliDefault.Close()
 
-			ln.SetReadBufferSize(4)
+			ln.SetReadBufferSize(wiretest.BufferBytes(4))
 			srvSmall, cliSmall := dialPair()
 			defer srvSmall.Close()
 			defer cliSmall.Close()
@@ -621,7 +625,7 @@ func TestPipeConnSetReadBufferSize(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			ln.SetReadBufferSize(-1)
+			ln.SetReadBufferSize(wiretest.UnlimitedBuffer)
 			srvUnlim, cliUnlim := dialPair()
 			defer srvUnlim.Close()
 			defer cliUnlim.Close()
@@ -648,7 +652,7 @@ func TestPipeConnPartialWrite(t *testing.T) {
 				rconn, wconn := wiretest.NewPipePair()
 				defer rconn.Close()
 				defer wconn.Close()
-				if err := rconn.SetReadBufferSize(1); err != nil {
+				if err := rconn.SetReadBufferSize(wiretest.BufferBytes(1)); err != nil {
 					t.Fatal(err)
 				}
 				go func() {
@@ -676,7 +680,7 @@ func TestPipeConnPartialWrite(t *testing.T) {
 			rconn, wconn := wiretest.NewPipePair()
 			defer rconn.Close()
 			defer wconn.Close()
-			if err := rconn.SetReadBufferSize(4); err != nil {
+			if err := rconn.SetReadBufferSize(wiretest.BufferBytes(4)); err != nil {
 				t.Fatal(err)
 			}
 
@@ -712,7 +716,7 @@ func TestPipeConnPartialWrite(t *testing.T) {
 			rconn, wconn := wiretest.NewPipePair()
 			defer rconn.Close()
 			defer wconn.Close()
-			if err := rconn.SetReadBufferSize(4); err != nil {
+			if err := rconn.SetReadBufferSize(wiretest.BufferBytes(4)); err != nil {
 				t.Fatal(err)
 			}
 			start := time.Now()
@@ -773,7 +777,7 @@ func TestPipeConnHalfClose(t *testing.T) {
 			defer cli.Close()
 			defer srv.Close()
 
-			if err := cli.SetReadBufferSize(4); err != nil {
+			if err := cli.SetReadBufferSize(wiretest.BufferBytes(4)); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := srv.Write([]byte("abcd")); err != nil {
@@ -1124,7 +1128,7 @@ func TestPipeConnWriteDeadline(t *testing.T) {
 			t.Run(unblock.name+"/"+setter.name, func(t *testing.T) {
 				runPipeDeadlineMatrix(t, func() pipeDeadlineCase {
 					rconn, wconn := wiretest.NewPipePair()
-					_ = rconn.SetReadBufferSize(1)
+					_ = rconn.SetReadBufferSize(wiretest.BufferBytes(1))
 					drained := make(chan []byte, 1)
 					var wroteN int
 					return pipeDeadlineCase{
@@ -1153,7 +1157,7 @@ func TestPipeConnConcurrentSetDeadlineConsistent(t *testing.T) {
 			srv, cli := wiretest.NewPipePair()
 			defer srv.Close()
 			defer cli.Close()
-			if err := srv.SetReadBufferSize(0); err != nil {
+			if err := srv.SetReadBufferSize(wiretest.ZeroBuffer); err != nil {
 				t.Fatal(err)
 			}
 
@@ -1240,7 +1244,7 @@ func TestPipeConnConcurrentReadAndLargeWrite(t *testing.T) {
 			rconn, wconn := wiretest.NewPipePair()
 			defer rconn.Close()
 			defer wconn.Close()
-			if err := rconn.SetReadBufferSize(64); err != nil {
+			if err := rconn.SetReadBufferSize(wiretest.BufferBytes(64)); err != nil {
 				t.Fatal(err)
 			}
 
@@ -1289,7 +1293,7 @@ func TestPipeConnZeroLengthReadWrite(t *testing.T) {
 		rconn, wconn := wiretest.NewPipePair()
 		defer rconn.Close()
 		defer wconn.Close()
-		if err := rconn.SetReadBufferSize(0); err != nil {
+		if err := rconn.SetReadBufferSize(wiretest.ZeroBuffer); err != nil {
 			t.Fatal(err)
 		}
 
@@ -1312,7 +1316,7 @@ func TestPipeConnZeroLengthReadWrite(t *testing.T) {
 		default:
 		}
 
-		if err := rconn.SetReadBufferSize(4); err != nil {
+		if err := rconn.SetReadBufferSize(wiretest.BufferBytes(4)); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := wconn.Write([]byte("hi")); err != nil {
@@ -1411,7 +1415,7 @@ func TestFaultConnHalfCloseAndBufferSize(t *testing.T) {
 			fc := wiretest.WrapConn(local, wiretest.StreamFault{})
 			defer fc.Close()
 
-			if err := fc.SetReadBufferSize(3); err != nil {
+			if err := fc.SetReadBufferSize(wiretest.BufferBytes(3)); err != nil {
 				t.Fatal(err)
 			}
 			wDone := make(chan error, 1)
@@ -1477,7 +1481,7 @@ func TestFaultConnHalfCloseAndBufferSize(t *testing.T) {
 			})
 			defer fc.Close()
 
-			if err := fc.SetReadBufferSize(16); err != nil {
+			if err := fc.SetReadBufferSize(wiretest.BufferBytes(16)); err != nil {
 				t.Fatal(err)
 			}
 			wErr := make(chan error, 1)
@@ -1539,7 +1543,7 @@ func TestFaultConnHalfCloseAndBufferSize(t *testing.T) {
 			if err := fc.CloseWrite(); !errors.Is(err, errors.ErrUnsupported) {
 				t.Fatalf("CloseWrite on net.Pipe = %v, want ErrUnsupported", err)
 			}
-			if err := fc.SetReadBufferSize(16); !errors.Is(err, errors.ErrUnsupported) {
+			if err := fc.SetReadBufferSize(wiretest.BufferBytes(16)); !errors.Is(err, errors.ErrUnsupported) {
 				t.Fatalf("SetReadBufferSize on net.Pipe = %v, want ErrUnsupported", err)
 			}
 
@@ -1586,7 +1590,7 @@ func TestFaultConnHalfCloseAndBufferSize(t *testing.T) {
 			if err := outer.CloseWrite(); !errors.Is(err, errors.ErrUnsupported) {
 				t.Fatalf("nested CloseWrite = %v, want ErrUnsupported", err)
 			}
-			if err := outer.SetReadBufferSize(16); !errors.Is(err, errors.ErrUnsupported) {
+			if err := outer.SetReadBufferSize(wiretest.BufferBytes(16)); !errors.Is(err, errors.ErrUnsupported) {
 				t.Fatalf("nested SetReadBufferSize = %v, want ErrUnsupported", err)
 			}
 			if err := outer.Reset(); !errors.Is(err, errors.ErrUnsupported) {
@@ -1734,7 +1738,7 @@ func TestPipeConnReset(t *testing.T) {
 			defer srv.Close()
 			defer cli.Close()
 
-			if err := srv.SetReadBufferSize(4); err != nil {
+			if err := srv.SetReadBufferSize(wiretest.BufferBytes(4)); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := cli.Write([]byte("1234")); err != nil {
@@ -1795,7 +1799,7 @@ func TestPipeConnReset(t *testing.T) {
 				defer srv.Close()
 				defer cli.Close()
 
-				if err := srv.SetReadBufferSize(4); err != nil {
+				if err := srv.SetReadBufferSize(wiretest.BufferBytes(4)); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := srv.Write([]byte("stale-data")); err != nil {
@@ -1856,7 +1860,7 @@ func TestPipeConnReset(t *testing.T) {
 	t.Run("ConcurrentResetRace", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			srv, cli := wiretest.NewPipePair()
-			if err := srv.SetReadBufferSize(16); err != nil {
+			if err := srv.SetReadBufferSize(wiretest.BufferBytes(16)); err != nil {
 				t.Fatal(err)
 			}
 			var wg sync.WaitGroup
@@ -2101,7 +2105,7 @@ func TestPipeConnConcurrentMultiChunkWritesDoNotInterleave(t *testing.T) {
 		srv, cli := wiretest.NewPipePair()
 		defer srv.Close()
 		defer cli.Close()
-		if err := srv.SetReadBufferSize(4); err != nil {
+		if err := srv.SetReadBufferSize(wiretest.BufferBytes(4)); err != nil {
 			t.Fatal(err)
 		}
 
@@ -2270,7 +2274,7 @@ func TestPipeConnDeadlineAfterCloseAndReset(t *testing.T) {
 			srv, cli := wiretest.NewPipePair()
 			defer srv.Close()
 			defer cli.Close()
-			if err := srv.SetReadBufferSize(0); err != nil {
+			if err := srv.SetReadBufferSize(wiretest.ZeroBuffer); err != nil {
 				t.Fatal(err)
 			}
 
@@ -2313,9 +2317,9 @@ func TestPipeConnDeadlineAfterCloseAndReset(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, dl := range []time.Time{time.Now().Add(time.Second), time.Time{}} {
-				assertSetOpClosedError(t, cli.SetDeadline(dl), "pipe", nil, cli.LocalAddr())
-				assertSetOpClosedError(t, cli.SetReadDeadline(dl), "pipe", nil, cli.LocalAddr())
-				assertSetOpClosedError(t, cli.SetWriteDeadline(dl), "pipe", nil, cli.LocalAddr())
+				assertSetOpClosedError(t, cli.SetDeadline(dl), "tcp", nil, cli.LocalAddr())
+				assertSetOpClosedError(t, cli.SetReadDeadline(dl), "tcp", nil, cli.LocalAddr())
+				assertSetOpClosedError(t, cli.SetWriteDeadline(dl), "tcp", nil, cli.LocalAddr())
 			}
 
 			srv2, cli2 := wiretest.NewPipePair()
@@ -2335,10 +2339,10 @@ func TestPipeConnDeadlineAfterCloseAndReset(t *testing.T) {
 			if err := cli2.Reset(); err != nil {
 				t.Fatal(err)
 			}
-			assertSetOpClosedError(t, cli2.SetDeadline(time.Time{}), "pipe", nil, cli2.LocalAddr())
-			assertSetOpClosedError(t, cli2.SetReadDeadline(time.Time{}), "pipe", nil, cli2.LocalAddr())
-			assertSetOpClosedError(t, cli2.SetWriteDeadline(time.Time{}), "pipe", nil, cli2.LocalAddr())
-			assertSetOpClosedError(t, cli2.SetLinger(0), "pipe", cli2.LocalAddr(), cli2.RemoteAddr())
+			assertSetOpClosedError(t, cli2.SetDeadline(time.Time{}), "tcp", nil, cli2.LocalAddr())
+			assertSetOpClosedError(t, cli2.SetReadDeadline(time.Time{}), "tcp", nil, cli2.LocalAddr())
+			assertSetOpClosedError(t, cli2.SetWriteDeadline(time.Time{}), "tcp", nil, cli2.LocalAddr())
+			assertSetOpClosedError(t, cli2.SetLinger(0), "tcp", cli2.LocalAddr(), cli2.RemoteAddr())
 			got, err := io.ReadAll(srv2)
 			if err != nil || string(got) != "kept" {
 				t.Fatalf("peer ReadAll after CloseRead+CloseWrite+Reset = (%q, %v), want (\"kept\", nil)", got, err)
@@ -2411,9 +2415,9 @@ func TestPipeConnDeadlineAfterCloseAndReset(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					assertSetOpClosedError(t, fc.SetDeadline(time.Now().Add(time.Second)), "pipe", nil, fc.LocalAddr())
-					assertSetOpClosedError(t, fc.SetReadDeadline(time.Time{}), "pipe", nil, fc.LocalAddr())
-					assertSetOpClosedError(t, fc.SetWriteDeadline(time.Time{}), "pipe", nil, fc.LocalAddr())
+					assertSetOpClosedError(t, fc.SetDeadline(time.Now().Add(time.Second)), "tcp", nil, fc.LocalAddr())
+					assertSetOpClosedError(t, fc.SetReadDeadline(time.Time{}), "tcp", nil, fc.LocalAddr())
+					assertSetOpClosedError(t, fc.SetWriteDeadline(time.Time{}), "tcp", nil, fc.LocalAddr())
 				})
 			})
 		}
@@ -2425,7 +2429,7 @@ func TestPipeConnSetLinger(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			vnet := wiretest.NewNet(902)
 			defer vnet.Close()
-			vnet.SetStreamConfig(wiretest.StreamConfig{ReadBufferSize: 8})
+			vnet.SetStreamConfig(wiretest.StreamConfig{ReadBuffer: wiretest.BufferBytes(8)})
 			ln := vnet.MustListen("tcp", "10.0.1.1:8080")
 
 			srvCh := make(chan net.Conn, 1)
@@ -2497,7 +2501,7 @@ func TestPipeConnSetLinger(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			srv, cli := wiretest.NewPipePair()
 			defer srv.Close()
-			if err := srv.SetReadBufferSize(0); err != nil {
+			if err := srv.SetReadBufferSize(wiretest.ZeroBuffer); err != nil {
 				t.Fatal(err)
 			}
 
@@ -2586,8 +2590,8 @@ func TestPipeConnSetLinger(t *testing.T) {
 			if err := cli.Close(); err != nil {
 				t.Fatal(err)
 			}
-			assertSetOpClosedError(t, cli.SetLinger(0), "pipe", cli.LocalAddr(), cli.RemoteAddr())
-			assertSetOpClosedError(t, cli.SetLinger(-1), "pipe", cli.LocalAddr(), cli.RemoteAddr())
+			assertSetOpClosedError(t, cli.SetLinger(0), "tcp", cli.LocalAddr(), cli.RemoteAddr())
+			assertSetOpClosedError(t, cli.SetLinger(-1), "tcp", cli.LocalAddr(), cli.RemoteAddr())
 			if err := cli.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -2602,7 +2606,7 @@ func TestPipeConnSetLinger(t *testing.T) {
 			if err := rCli.Reset(); err != nil {
 				t.Fatal(err)
 			}
-			assertSetOpClosedError(t, rCli.SetLinger(0), "pipe", rCli.LocalAddr(), rCli.RemoteAddr())
+			assertSetOpClosedError(t, rCli.SetLinger(0), "tcp", rCli.LocalAddr(), rCli.RemoteAddr())
 		})
 	})
 
@@ -2626,7 +2630,7 @@ func TestPipeConnSetLinger(t *testing.T) {
 			if err := cli.Close(); err != nil {
 				t.Fatal(err)
 			}
-			assertSetOpClosedError(t, cli.SetLinger(0), "pipe", cli.LocalAddr(), cli.RemoteAddr())
+			assertSetOpClosedError(t, cli.SetLinger(0), "tcp", cli.LocalAddr(), cli.RemoteAddr())
 
 			got, err := io.ReadAll(srv)
 			if err != nil || string(got) != "already-fin" {
@@ -2671,8 +2675,8 @@ func TestPipeConnSetLinger(t *testing.T) {
 				_ = srv.Close()
 			}()
 			wg.Wait()
-			assertSetOpClosedError(t, cli.SetLinger(0), "pipe", cli.LocalAddr(), cli.RemoteAddr())
-			assertSetOpClosedError(t, srv.SetDeadline(now), "pipe", nil, srv.LocalAddr())
+			assertSetOpClosedError(t, cli.SetLinger(0), "tcp", cli.LocalAddr(), cli.RemoteAddr())
+			assertSetOpClosedError(t, srv.SetDeadline(now), "tcp", nil, srv.LocalAddr())
 		}
 	})
 
@@ -2723,7 +2727,7 @@ func TestPipeListenerSetDeadline(t *testing.T) {
 
 			dialDone := make(chan net.Conn, 1)
 			go func() {
-				c, err := ln.DialContext(t.Context(), "pipe", "")
+				c, err := ln.DialContext(t.Context(), "tcp", "")
 				if err != nil {
 					t.Error(err)
 					return
@@ -2737,7 +2741,7 @@ func TestPipeListenerSetDeadline(t *testing.T) {
 			}
 			_, err := ln.Accept()
 			var opErr *net.OpError
-			if !errors.Is(err, os.ErrDeadlineExceeded) || !errors.As(err, &opErr) || opErr.Op != "accept" || opErr.Net != "pipe" {
+			if !errors.Is(err, os.ErrDeadlineExceeded) || !errors.As(err, &opErr) || opErr.Op != "accept" || opErr.Net != "tcp" {
 				t.Fatalf("Accept with past deadline = %#v, want *net.OpError{Op:\"accept\", Net:\"pipe\", Err:os.ErrDeadlineExceeded}", err)
 			}
 			select {
@@ -2824,7 +2828,7 @@ func TestPipeListenerSetDeadline(t *testing.T) {
 				t.Fatal("Accept returned despite cleared deadline")
 			default:
 			}
-			cli, err := ln.DialContext(t.Context(), "pipe", "")
+			cli, err := ln.DialContext(t.Context(), "tcp", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2881,7 +2885,7 @@ func TestPipeListenerSetDeadline(t *testing.T) {
 				err error
 			}, 1)
 			go func() {
-				c, err := ln.DialContext(ctx, "pipe", "")
+				c, err := ln.DialContext(ctx, "tcp", "")
 				dialDone <- struct {
 					c   net.Conn
 					err error

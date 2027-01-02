@@ -17,7 +17,7 @@ import (
 // DefaultPipeBufSize is the default per-direction single-pool buffer capacity.
 // Negative values remove the limit (matching Go stdlib's synctestNetPipe);
 // normalizeBufSize(-1) yields math.MaxInt. Finite sizes are opt-in via
-// SetReadBufferSize or StreamConfig.ReadBufferSize.
+// SetReadBufferSize or StreamConfig.ReadBuffer.
 const DefaultPipeBufSize = -1
 
 // ErrCanceled is returned when the caller-supplied cancel channel closes before progress completes.

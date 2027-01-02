@@ -98,6 +98,42 @@ func validatePacketConfig(cfg PacketConfig) {
 	}
 }
 
+// WireConfig configures per-direction asynchronous [StreamConn] delay, jitter,
+// tail latency, bandwidth, segmentation, disconnect and reset probability, and
+// receive buffer sizing on [NewPipePair], [PipeListener], and [StreamConn].
+// Values are comparable with ==.
+type WireConfig struct {
+	// MinDelay is the minimum base one-way propagation delay drawn per direction at connection establishment.
+	MinDelay time.Duration
+	// MaxDelay is the maximum base one-way propagation delay drawn from [MinDelay, MaxDelay]. Zero uses MinDelay.
+	MaxDelay time.Duration
+	// MaxJitter is the maximum uniform per-chunk delay in [0, MaxJitter] added without reordering stream bytes.
+	MaxJitter time.Duration
+	// TailRate is the probability in [0, 1] of adding TailDelay to an outbound chunk without reordering bytes.
+	TailRate float64
+	// TailDelay is the extra per-chunk delay added when TailRate triggers.
+	TailDelay time.Duration
+	// Bandwidth caps stream throughput per direction in bytes per second when positive.
+	Bandwidth int64
+	// MinSegment is the minimum per-transfer byte cap drawn at connection establishment.
+	// When MaxSegment is zero, a positive MinSegment selects a fixed segment size of MinSegment bytes.
+	MinSegment int
+	// MaxSegment is the maximum per-transfer byte cap drawn from [max(MinSegment, 1), MaxSegment] when positive.
+	MaxSegment int
+	// DisconnectRate is the probability in [0, 1] at connection establishment of arming a mid-stream byte-count disconnect.
+	DisconnectRate float64
+	// MinDisconnectByte is the minimum outbound byte threshold for an armed DisconnectRate cutoff (0 means 1).
+	MinDisconnectByte int64
+	// MaxDisconnectByte is the maximum outbound byte threshold for an armed DisconnectRate cutoff.
+	MaxDisconnectByte int64
+	// ResetRate is the probability in [0, 1] that an armed DisconnectRate cutoff aborts with syscall.ECONNRESET instead of io.EOF.
+	ResetRate float64
+	// ReadBuffer configures the per-direction receive buffer capacity.
+	// Zero value equals [UnlimitedBuffer]; use [ZeroBuffer] or [BufferBytes] to
+	// enable deterministic backpressure.
+	ReadBuffer BufferSize
+}
+
 // StreamConfig configures deterministic TCP link delay, jitter, tail latency,
 // bandwidth, segmentation, disconnect and reset probability, buffer size,
 // accept backlog, handshake delay, and blackhole timeouts on a [Net]. Values
@@ -115,7 +151,8 @@ type StreamConfig struct {
 	TailDelay time.Duration
 	// Bandwidth caps stream throughput per direction in bytes per second when positive.
 	Bandwidth int64
-	// MinSegment is the minimum per-transfer byte cap drawn at connection establishment when MaxSegment > 0 (0 means 1). Setting MinSegment > 0 with MaxSegment == 0 panics.
+	// MinSegment is the minimum per-transfer byte cap drawn at connection establishment.
+	// When MaxSegment is zero, a positive MinSegment selects a fixed segment size of MinSegment bytes.
 	MinSegment int
 	// MaxSegment is the maximum per-transfer byte cap drawn from [max(MinSegment, 1), MaxSegment] when positive.
 	MaxSegment int
@@ -127,10 +164,10 @@ type StreamConfig struct {
 	MaxDisconnectByte int64
 	// ResetRate is the probability in [0, 1] that an armed DisconnectRate cutoff aborts with syscall.ECONNRESET instead of io.EOF.
 	ResetRate float64
-	// ReadBufferSize configures the per-direction receive buffer capacity in bytes.
-	// Zero and -1 select unlimited (DefaultPipeBufferSize); positive values enable
-	// deterministic backpressure at that byte limit.
-	ReadBufferSize int
+	// ReadBuffer configures the per-direction receive buffer capacity.
+	// Zero value equals [UnlimitedBuffer]; use [ZeroBuffer] or [BufferBytes] to
+	// enable deterministic backpressure.
+	ReadBuffer BufferSize
 	// HandshakeDelay is the virtual duration a TCP dial spends in handshake before entering the listener backlog.
 	HandshakeDelay time.Duration
 	// Backlog configures the bounded TCP accept queue depth. Zero selects
@@ -145,7 +182,25 @@ type StreamConfig struct {
 	HealReset bool
 }
 
-func validateStreamConfig(cfg StreamConfig) {
+func (c StreamConfig) wireConfig() WireConfig {
+	return WireConfig{
+		MinDelay:          c.MinDelay,
+		MaxDelay:          c.MaxDelay,
+		MaxJitter:         c.MaxJitter,
+		TailRate:          c.TailRate,
+		TailDelay:         c.TailDelay,
+		Bandwidth:         c.Bandwidth,
+		MinSegment:        c.MinSegment,
+		MaxSegment:        c.MaxSegment,
+		DisconnectRate:    c.DisconnectRate,
+		MinDisconnectByte: c.MinDisconnectByte,
+		MaxDisconnectByte: c.MaxDisconnectByte,
+		ResetRate:         c.ResetRate,
+		ReadBuffer:        c.ReadBuffer,
+	}
+}
+
+func validateWireConfig(cfg WireConfig) {
 	if cfg.MinDelay < 0 {
 		panic("wiretest: negative MinDelay")
 	}
@@ -171,9 +226,6 @@ func validateStreamConfig(cfg StreamConfig) {
 	if cfg.MaxSegment < 0 {
 		panic("wiretest: negative MaxSegment")
 	}
-	if cfg.MinSegment > 0 && cfg.MaxSegment == 0 {
-		panic("wiretest: MinSegment requires positive MaxSegment")
-	}
 	if cfg.MaxSegment > 0 && cfg.MinSegment > cfg.MaxSegment {
 		panic("wiretest: MinSegment > MaxSegment")
 	}
@@ -188,9 +240,13 @@ func validateStreamConfig(cfg StreamConfig) {
 		panic("wiretest: MinDisconnectByte > MaxDisconnectByte")
 	}
 	checkFaultRate("ResetRate", cfg.ResetRate)
-	if cfg.ReadBufferSize < -1 {
-		panic("wiretest: ReadBufferSize must be >= -1")
+	if cfg.ReadBuffer.bytes < 0 {
+		panic("wiretest: negative ReadBuffer")
 	}
+}
+
+func validateStreamConfig(cfg StreamConfig) {
+	validateWireConfig(cfg.wireConfig())
 	if cfg.HandshakeDelay < 0 {
 		panic("wiretest: negative HandshakeDelay")
 	}
@@ -202,11 +258,18 @@ func validateStreamConfig(cfg StreamConfig) {
 	}
 }
 
+func (c WireConfig) effectiveBufferSize() int {
+	return c.ReadBuffer.coreSize()
+}
+
+func (c WireConfig) hasOutboundPolicy() bool {
+	return c.MinDelay > 0 || c.MaxDelay > 0 || c.MaxJitter > 0 ||
+		(c.TailRate > 0 && c.TailDelay > 0) || c.Bandwidth > 0 ||
+		c.MinSegment > 0 || c.MaxSegment > 0 || c.DisconnectRate > 0
+}
+
 func (c StreamConfig) effectiveBufferSize() int {
-	if c.ReadBufferSize <= 0 {
-		return normalizeBufferSize(DefaultPipeBufferSize)
-	}
-	return normalizeBufferSize(c.ReadBufferSize)
+	return c.ReadBuffer.coreSize()
 }
 
 func (c StreamConfig) effectiveBacklog() int {
@@ -358,8 +421,9 @@ func newStreamFaultRNG(seed uint64) *streamFaultRNG {
 
 type defaultStreamPolicy struct {
 	mu           lock.Mutex
-	cfg          StreamConfig
+	cfg          WireConfig
 	rng          *streamFaultRNG
+	pinned       bool
 	baseDelay    time.Duration
 	txBusyUntil  time.Time
 	cutArmed     bool
@@ -371,16 +435,21 @@ type defaultStreamPolicy struct {
 }
 
 func newDefaultStreamPolicy(meta StreamLinkMeta, cfg StreamConfig) *defaultStreamPolicy {
-	rng := newStreamFaultRNG(meta.Seed)
+	return newDefaultWirePolicy(meta.Seed, cfg.wireConfig(), false)
+}
+
+func newDefaultWirePolicy(seed uint64, cfg WireConfig, pinned bool) *defaultStreamPolicy {
+	rng := newStreamFaultRNG(seed)
 	p := &defaultStreamPolicy{
-		cfg: cfg,
-		rng: rng,
+		cfg:    cfg,
+		rng:    rng,
+		pinned: pinned,
 	}
 	p.drawInitialLocked(cfg)
 	return p
 }
 
-func (p *defaultStreamPolicy) drawInitialLocked(cfg StreamConfig) {
+func (p *defaultStreamPolicy) drawInitialLocked(cfg WireConfig) {
 	maxD := cfg.MaxDelay
 	if maxD == 0 {
 		maxD = cfg.MinDelay
@@ -389,12 +458,16 @@ func (p *defaultStreamPolicy) drawInitialLocked(cfg StreamConfig) {
 	if p.baseDelay > 0 || cfg.MaxJitter > 0 || cfg.TailDelay > 0 || cfg.Bandwidth > 0 {
 		p.delayed = p.baseDelay > 0 || cfg.Bandwidth > 0 || (cfg.MaxJitter > 0) || (cfg.TailRate > 0 && cfg.TailDelay > 0)
 	}
-	if cfg.MaxSegment > 0 {
+	if cfg.MinSegment > 0 || cfg.MaxSegment > 0 {
 		minS := cfg.MinSegment
 		if minS <= 0 {
 			minS = 1
 		}
-		p.maxSeg = drawIntInclusive(p.rng.segment, minS, cfg.MaxSegment)
+		maxS := cfg.MaxSegment
+		if maxS == 0 {
+			maxS = minS
+		}
+		p.maxSeg = drawIntInclusive(p.rng.segment, minS, maxS)
 		p.segmented = p.maxSeg > 0
 	}
 	if cfg.DisconnectRate > 0 && rollProb(p.rng.cut, cfg.DisconnectRate) {
@@ -419,8 +492,12 @@ func (p *defaultStreamPolicy) MaxReadSegment() int {
 	return cap
 }
 
-func (p *defaultStreamPolicy) updateLiveConfig(cfg StreamConfig) {
+func (p *defaultStreamPolicy) updateLiveConfig(cfg WireConfig) {
 	p.mu.Lock()
+	if p.pinned {
+		p.mu.Unlock()
+		return
+	}
 	physChanged := p.cfg.MinDelay != cfg.MinDelay ||
 		p.cfg.MaxDelay != cfg.MaxDelay ||
 		p.cfg.MaxJitter != cfg.MaxJitter ||
@@ -569,9 +646,9 @@ func (n *Net) SetLinkStreamConfig(from, to net.Addr, cfg StreamConfig) {
 
 	n.refreshActiveStreamConfigs(func(st *activeStream, fromCli bool) bool {
 		if fromCli {
-			return selectorCovers(lk.from, st.cliAP) && selectorCovers(lk.to, st.srvAP)
+			return selectorCovers(lk.from, st.cliAP) && selectorCoversDual(lk.to, st.srvAP, st.srvDualStack)
 		}
-		return selectorCovers(lk.from, st.srvAP) && selectorCovers(lk.to, st.cliAP)
+		return selectorCoversDual(lk.from, st.srvAP, st.srvDualStack) && selectorCovers(lk.to, st.cliAP)
 	})
 }
 
@@ -590,9 +667,9 @@ func (n *Net) ClearLinkStreamConfig(from, to net.Addr) {
 
 	n.refreshActiveStreamConfigs(func(st *activeStream, fromCli bool) bool {
 		if fromCli {
-			return selectorCovers(lk.from, st.cliAP) && selectorCovers(lk.to, st.srvAP)
+			return selectorCovers(lk.from, st.cliAP) && selectorCoversDual(lk.to, st.srvAP, st.srvDualStack)
 		}
-		return selectorCovers(lk.from, st.srvAP) && selectorCovers(lk.to, st.cliAP)
+		return selectorCoversDual(lk.from, st.srvAP, st.srvDualStack) && selectorCovers(lk.to, st.cliAP)
 	})
 }
 
@@ -604,30 +681,39 @@ func (n *Net) refreshActiveStreamConfigs(match func(st *activeStream, fromCli bo
 	}
 	n.mu.Lock()
 	var updates []updateItem
+	var aborts []*StreamConn
+	now := time.Now()
 	for _, st := range n.sortedStreamsLocked() {
 		if match(st, true) {
+			cfg := n.effectiveStreamCfgForHalfLocked(st, true)
 			updates = append(updates, updateItem{
 				conn: st.cliConn,
 				peer: st.srvConn,
-				cfg:  n.effectiveStreamCfgForHalfLocked(st, true),
+				cfg:  cfg,
 			})
+			aborts = append(aborts, n.rescheduleBlackholeCheckLocked(st, true, cfg.BlackholeTimeout, now)...)
 		}
 		if match(st, false) {
+			cfg := n.effectiveStreamCfgForHalfLocked(st, false)
 			updates = append(updates, updateItem{
 				conn: st.srvConn,
 				peer: st.cliConn,
-				cfg:  n.effectiveStreamCfgForHalfLocked(st, false),
+				cfg:  cfg,
 			})
+			aborts = append(aborts, n.rescheduleBlackholeCheckLocked(st, false, cfg.BlackholeTimeout, now)...)
 		}
 	}
 	n.mu.Unlock()
 
 	for _, u := range updates {
-		u.peer.end.SetReadBufferSize(u.cfg.effectiveBufferSize())
-		if p, ok := u.conn.ctrlPolicy().(*defaultStreamPolicy); ok {
-			p.updateLiveConfig(u.cfg)
+		if !u.conn.isWirePinned() {
+			u.peer.end.SetReadBufferSize(u.cfg.effectiveBufferSize())
+			if p, ok := u.conn.ctrlPolicy().(*defaultStreamPolicy); ok {
+				p.updateLiveConfig(u.cfg.wireConfig())
+			}
 		}
 	}
+	n.finishPostUnlock(aborts)
 }
 
 func (c *StreamConn) ctrlPolicy() StreamOutboundPolicy {
@@ -678,22 +764,28 @@ func (n *Net) armBlackholeCheckLocked(st *activeStream, fromCli bool) {
 	if cfg.BlackholeTimeout <= 0 {
 		return
 	}
-	var seq uint64
+	var seq, gen uint64
 	var since time.Time
 	if fromCli {
-		if st.cliUnackedSeq == 0 || st.cliBlackholeSeq == st.cliUnackedSeq {
+		if st.cliUnackedSeq == 0 || (st.cliBlackholeSeq == st.cliUnackedSeq && st.cliBlackholeTimeout == cfg.BlackholeTimeout) {
 			return
 		}
 		seq = st.cliUnackedSeq
 		since = st.cliUnackedSince
 		st.cliBlackholeSeq = seq
+		st.cliBlackholeTimeout = cfg.BlackholeTimeout
+		st.cliBlackholeGen++
+		gen = st.cliBlackholeGen
 	} else {
-		if st.srvUnackedSeq == 0 || st.srvBlackholeSeq == st.srvUnackedSeq {
+		if st.srvUnackedSeq == 0 || (st.srvBlackholeSeq == st.srvUnackedSeq && st.srvBlackholeTimeout == cfg.BlackholeTimeout) {
 			return
 		}
 		seq = st.srvUnackedSeq
 		since = st.srvUnackedSince
 		st.srvBlackholeSeq = seq
+		st.srvBlackholeTimeout = cfg.BlackholeTimeout
+		st.srvBlackholeGen++
+		gen = st.srvBlackholeGen
 	}
 	due := addDurationClamped(since, cfg.BlackholeTimeout)
 	_, preempted := n.events.Push(due, scheduledEvent{
@@ -701,8 +793,63 @@ func (n *Net) armBlackholeCheckLocked(st *activeStream, fromCli bool) {
 		stream:   st,
 		fromCli:  fromCli,
 		writeSeq: seq,
+		bhGen:    gen,
 	})
 	n.sched.EnsureStartedLocked(n.events.Len() > 0, preempted)
+}
+
+func (n *Net) rescheduleBlackholeCheckLocked(st *activeStream, fromCli bool, timeout time.Duration, now time.Time) []*StreamConn {
+	if n.closed || st.isTerminatedLocked() || !(st.cliToSrvBlocked || st.srvToCliBlocked) {
+		return nil
+	}
+	var (
+		unackedSeq uint64
+		since      time.Time
+		bhSeq      *uint64
+		bhGen      *uint64
+		bhTimeout  *time.Duration
+	)
+	if fromCli {
+		unackedSeq = st.cliUnackedSeq
+		since = st.cliUnackedSince
+		bhSeq = &st.cliBlackholeSeq
+		bhGen = &st.cliBlackholeGen
+		bhTimeout = &st.cliBlackholeTimeout
+	} else {
+		unackedSeq = st.srvUnackedSeq
+		since = st.srvUnackedSince
+		bhSeq = &st.srvBlackholeSeq
+		bhGen = &st.srvBlackholeGen
+		bhTimeout = &st.srvBlackholeTimeout
+	}
+	if unackedSeq == 0 {
+		return nil
+	}
+	if timeout <= 0 {
+		if *bhSeq != 0 {
+			*bhSeq = 0
+			*bhTimeout = 0
+			*bhGen++
+		}
+		return nil
+	}
+	if *bhSeq == unackedSeq && *bhTimeout == timeout {
+		return nil
+	}
+	*bhSeq = unackedSeq
+	*bhTimeout = timeout
+	*bhGen++
+	due := addDurationClamped(since, timeout)
+	_, preempted := n.events.Push(due, scheduledEvent{
+		kind:     evBlackholeCheck,
+		stream:   st,
+		fromCli:  fromCli,
+		writeSeq: unackedSeq,
+		bhGen:    *bhGen,
+	})
+	aborts := n.flushDueLocked(now)
+	n.sched.EnsureStartedLocked(n.events.Len() > 0, preempted)
+	return aborts
 }
 
 func (n *Net) handleBlackholeCheckLocked(now time.Time, ev scheduledEvent) (abortConn *StreamConn) {
@@ -717,12 +864,13 @@ func (n *Net) handleBlackholeCheckLocked(now time.Time, ev scheduledEvent) (abor
 		return nil
 	}
 	if ev.fromCli {
-		if st.cliUnackedSeq != ev.writeSeq {
+		if st.cliUnackedSeq != ev.writeSeq || st.cliBlackholeGen != ev.bhGen {
 			return nil
 		}
 		st.cliUnackedSeq = 0
 		st.cliUnackedSince = time.Time{}
 		st.cliBlackholeSeq = 0
+		st.cliBlackholeTimeout = 0
 		abortConn = st.cliConn
 		n.recordTraceLocked(TraceEvent{
 			ConnSeq: st.seq,
@@ -733,12 +881,13 @@ func (n *Net) handleBlackholeCheckLocked(now time.Time, ev scheduledEvent) (abor
 			Reason:  "blackhole",
 		}, nil)
 	} else {
-		if st.srvUnackedSeq != ev.writeSeq {
+		if st.srvUnackedSeq != ev.writeSeq || st.srvBlackholeGen != ev.bhGen {
 			return nil
 		}
 		st.srvUnackedSeq = 0
 		st.srvUnackedSince = time.Time{}
 		st.srvBlackholeSeq = 0
+		st.srvBlackholeTimeout = 0
 		abortConn = st.srvConn
 		n.recordTraceLocked(TraceEvent{
 			ConnSeq: st.seq,

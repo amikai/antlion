@@ -126,9 +126,9 @@ func TestHTTP2SynctestNoHang(t *testing.T) {
 					for _, seed := range seeds {
 						t.Run(fmt.Sprintf("buf=%d/seed=%d", bufSize, seed), func(t *testing.T) {
 							runHTTP2PostSynctest(t, mode.useTLS, seed, wiretest.StreamConfig{
-								MinDelay:       time.Millisecond,
-								MaxDelay:       50 * time.Millisecond,
-								ReadBufferSize: bufSize,
+								MinDelay:   time.Millisecond,
+								MaxDelay:   50 * time.Millisecond,
+								ReadBuffer: wiretest.BufferBytes(bufSize),
 							}, 200*1024, false, http.StatusUnauthorized)
 						})
 					}
@@ -152,10 +152,10 @@ func TestHTTP2SynctestNoHang(t *testing.T) {
 				for _, seed := range seeds {
 					t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
 						runHTTP2PostSynctest(t, mode.useTLS, seed, wiretest.StreamConfig{
-							MinDelay:       time.Millisecond,
-							MaxDelay:       50 * time.Millisecond,
-							MaxJitter:      10 * time.Millisecond,
-							ReadBufferSize: 256 << 10,
+							MinDelay:   time.Millisecond,
+							MaxDelay:   50 * time.Millisecond,
+							MaxJitter:  10 * time.Millisecond,
+							ReadBuffer: wiretest.BufferBytes(256 << 10),
 						}, 512*1024, false, http.StatusUnauthorized)
 					})
 				}
@@ -174,8 +174,8 @@ func TestHTTP2SynctestNoHang(t *testing.T) {
 						for _, seed := range seeds {
 							t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
 								runHTTP2PostSynctest(t, mode.useTLS, seed, wiretest.StreamConfig{
-									Bandwidth:      100_000,
-									ReadBufferSize: 256 << 10,
+									Bandwidth:  100_000,
+									ReadBuffer: wiretest.BufferBytes(256 << 10),
 								}, 512*1024, tc.drain, tc.status)
 							})
 						}

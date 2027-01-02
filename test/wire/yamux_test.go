@@ -442,10 +442,10 @@ func TestYamuxPipeConnHalfClose(t *testing.T) {
 
 func TestYamuxPipeConnBackpressure(t *testing.T) {
 	srvConn, cliConn := wiretest.NewPipePair()
-	if err := srvConn.SetReadBufferSize(512); err != nil {
+	if err := srvConn.SetReadBufferSize(wiretest.BufferBytes(512)); err != nil {
 		t.Fatalf("srvConn.SetReadBufferSize: %v", err)
 	}
-	if err := cliConn.SetReadBufferSize(512); err != nil {
+	if err := cliConn.SetReadBufferSize(wiretest.BufferBytes(512)); err != nil {
 		t.Fatalf("cliConn.SetReadBufferSize: %v", err)
 	}
 

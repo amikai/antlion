@@ -243,13 +243,6 @@ func TestConstructorsTLSCloningAndIdleTransportCleanup(t *testing.T) {
 	_ = tlsSrv.Client()
 }
 
-type customAddrPipeListener struct {
-	*wiretest.PipeListener
-	addr net.Addr
-}
-
-func (l *customAddrPipeListener) Addr() net.Addr { return l.addr }
-
 func TestUnspecifiedAddrNormalization(t *testing.T) {
 	for _, tc := range []struct {
 		addr     net.Addr
@@ -271,7 +264,7 @@ func TestUnspecifiedAddrNormalization(t *testing.T) {
 		},
 	} {
 		srv := NewUnstartedServer(t, nil)
-		srv.Listener = &customAddrPipeListener{PipeListener: wiretest.NewPipeListener(), addr: tc.addr}
+		srv.Listener = wiretest.NewPipeListener(wiretest.WithAddr(tc.addr))
 		if tc.useTLS {
 			srv.TLS = &tls.Config{}
 		}

@@ -29,7 +29,7 @@ func TestBlockedFaultStreamsAndPacketsCloseNoLeak(t *testing.T) {
 	}
 	fc := wiretest.WrapConn(srvRaw, wiretest.StreamFault{Delay: time.Hour, Direction: wiretest.DirBoth})
 
-	srvPC, cliPC := wiretest.NewPacketPair(19000, 19001)
+	srvPC, cliPC := wiretest.NewPacketPair()
 	if _, err := cliPC.WriteTo([]byte("inbound-packet"), srvPC.LocalAddr()); err != nil {
 		t.Fatalf("cliPC.WriteTo: %v", err)
 	}
@@ -136,9 +136,9 @@ func TestNetBlockedOperationsCloseNoLeak(t *testing.T) {
 		MaxDelay: time.Hour,
 	})
 	vnet.SetStreamConfig(wiretest.StreamConfig{
-		MinDelay:       time.Hour,
-		MaxDelay:       time.Hour,
-		ReadBufferSize: 16,
+		MinDelay:   time.Hour,
+		MaxDelay:   time.Hour,
+		ReadBuffer: wiretest.BufferBytes(16),
 	})
 
 	udpA := vnet.MustListenPacket("udp", "127.0.0.1:19100")

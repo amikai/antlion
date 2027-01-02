@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -22,6 +23,12 @@ type envRestore struct {
 	key   string
 	val   string
 	unset bool
+}
+
+type tempDirEntry struct {
+	dir  string
+	file string
+	line int
 }
 
 // ObservedPoint records one fault decision point visited within MaxPerSite.
@@ -65,7 +72,7 @@ type iterState struct {
 	logs            []string
 	skipReason      string
 	cleanups        []func()
-	tempDirs        []string
+	tempDirs        []tempDirEntry
 	artifactDir     string
 	envRestores     []envRestore
 	origWD          string
@@ -392,8 +399,44 @@ func (s *iterState) finishHostState(g *hostStateGuard) {
 	if g != nil {
 		g.mu.Unlock()
 	}
-	for _, d := range dirs {
-		_ = os.RemoveAll(d)
+	for _, td := range dirs {
+		if err := os.RemoveAll(td.dir); err != nil {
+			s.recordFailure(
+				FailureAssertion,
+				fmt.Sprintf("TempDir RemoveAll cleanup: %v", err),
+				td.file,
+				td.line,
+				"",
+			)
+			forceRemoveAll(td.dir)
+		}
+	}
+}
+
+func forceRemoveAll(root string) {
+	makeWritableTree(root)
+	_ = os.RemoveAll(root)
+}
+
+func makeWritableTree(path string) {
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		return
+	}
+	if !info.IsDir() {
+		_ = os.Chmod(path, info.Mode()|0o200)
+		return
+	}
+	_ = os.Chmod(path, info.Mode()|0o700)
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		makeWritableTree(filepath.Join(path, e.Name()))
 	}
 }
 

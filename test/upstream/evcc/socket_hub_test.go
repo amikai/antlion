@@ -46,7 +46,7 @@ func TestSocketHubWelcomeDeadlock(t *testing.T) {
 
 	wnet := wiretest.NewNet(1)
 	defer wnet.Close()
-	wnet.SetStreamConfig(wiretest.StreamConfig{ReadBufferSize: 4096})
+	wnet.SetStreamConfig(wiretest.StreamConfig{ReadBuffer: wiretest.BufferBytes(4096)})
 
 	ln := wnet.MustListen("tcp", "10.0.0.1:8080")
 	defer ln.Close()
@@ -118,7 +118,7 @@ func TestSocketHubSlowClientStallsHub(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		wnet := wiretest.NewNet(2)
 		defer wnet.Close()
-		wnet.SetStreamConfig(wiretest.StreamConfig{ReadBufferSize: 4096})
+		wnet.SetStreamConfig(wiretest.StreamConfig{ReadBuffer: wiretest.BufferBytes(4096)})
 
 		ln := wnet.MustListen("tcp", "10.0.0.1:8080")
 		defer ln.Close()

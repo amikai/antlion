@@ -11,7 +11,7 @@ import (
 	"github.com/amikai/antlion/wiretest/internal/core"
 )
 
-const queueCap = 64
+const defaultPacketServerPort = 10000
 
 var (
 	_ net.PacketConn = (*PacketConn)(nil)
@@ -25,7 +25,8 @@ type datagram struct {
 
 // PacketConn is a point-to-point in-memory datagram endpoint implementing
 // [net.PacketConn] and [net.Conn], compatible with [testing/synctest]. Each
-// endpoint buffers up to 64 datagrams before peer writes block. Writes to a
+// endpoint buffers up to [DefaultPacketQueueCap] (128) datagrams by default
+// (configurable via [WithPacketQueueCap]) before peer writes block. Writes to a
 // closed peer succeed silently returning (len(p), nil).
 type PacketConn struct {
 	mu                  *lock.Mutex
@@ -40,27 +41,22 @@ type PacketConn struct {
 	readWake, writeWake chan struct{}
 }
 
-// NewPacketPair returns a connected pair of in-memory loopback UDP endpoints
-// bound to srvPort and cliPort. Panics if either port is outside [0, 65535].
-func NewPacketPair(srvPort, cliPort int) (srv, cli *PacketConn) {
-	if srvPort < 0 || srvPort > 65535 || cliPort < 0 || cliPort > 65535 {
-		panic("wiretest: NewPacketPair port out of range [0, 65535]")
+// NewPacketPair returns a connected pair of in-memory UDP endpoints backed by
+// deterministic loopback addresses (127.0.0.1:10000 and 127.0.0.1:40001) and a
+// per-endpoint queue capacity of [DefaultPacketQueueCap] (128). Pass
+// [WithUDPAddrs] or [WithPacketQueueCap] to customize addresses or queue depth.
+// Panics if any option is nil.
+func NewPacketPair(opts ...PacketOption) (srv, cli *PacketConn) {
+	init := packetInit{
+		srvAddr:  &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: defaultPacketServerPort},
+		cliAddr:  &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: defaultPipeClientMinPort},
+		queueCap: DefaultPacketQueueCap,
 	}
-	return NewPacketPairWithAddrs(
-		&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: srvPort},
-		&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: cliPort},
-	)
-}
-
-// NewPacketPairWithAddrs returns a connected pair of in-memory UDP endpoints
-// with explicit local addresses. Panics if either address is nil or has a port
-// outside [0, 65535].
-func NewPacketPairWithAddrs(srvAddr, cliAddr *net.UDPAddr) (srv, cli *PacketConn) {
-	if srvAddr == nil || cliAddr == nil {
-		panic("wiretest: NewPacketPairWithAddrs requires non-nil addresses")
-	}
-	if srvAddr.Port < 0 || srvAddr.Port > 65535 || cliAddr.Port < 0 || cliAddr.Port > 65535 {
-		panic("wiretest: NewPacketPairWithAddrs port out of range [0, 65535]")
+	for _, opt := range opts {
+		if opt == nil {
+			panic("wiretest: nil PacketOption")
+		}
+		opt.applyPacket(&init)
 	}
 	mu := &lock.Mutex{}
 	newEnd := func(addr *net.UDPAddr) *PacketConn {
@@ -73,10 +69,10 @@ func NewPacketPairWithAddrs(srvAddr, cliAddr *net.UDPAddr) (srv, cli *PacketConn
 			readWake:  make(chan struct{}),
 			writeWake: make(chan struct{}),
 		}
-		pc.queue.Init(queueCap)
+		pc.queue.Init(init.queueCap)
 		return pc
 	}
-	srv, cli = newEnd(srvAddr), newEnd(cliAddr)
+	srv, cli = newEnd(init.srvAddr), newEnd(init.cliAddr)
 	srv.peer, cli.peer = cli, srv
 	return srv, cli
 }

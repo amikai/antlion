@@ -32,14 +32,14 @@ func TestNewPacketPairWithAddrsNilPanics(t *testing.T) {
 					t.Fatalf("panic = %v, want wiretest: prefix", r)
 				}
 			}()
-			NewPacketPairWithAddrs(tc.srv, tc.cli)
+			NewPacketPair(WithUDPAddrs(tc.srv, tc.cli))
 		})
 	}
 }
 
 func TestPacketConnBackpressureAndRingWrapFIFO(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srv, cli := NewPacketPair(20001, 20002)
+		srv, cli := NewPacketPair()
 		defer srv.Close()
 		defer cli.Close()
 
@@ -49,13 +49,13 @@ func TestPacketConnBackpressureAndRingWrapFIFO(t *testing.T) {
 			return b[:]
 		}
 
-		for i := range uint32(queueCap) {
+		for i := range uint32(DefaultPacketQueueCap) {
 			if _, err := cli.Write(encodeSeq(i)); err != nil {
 				t.Fatalf("write %d: %v", i, err)
 			}
 		}
 		buf := make([]byte, 4)
-		for i := range uint32(queueCap / 2) {
+		for i := range uint32(DefaultPacketQueueCap / 2) {
 			if _, err := srv.Read(buf); err != nil {
 				t.Fatalf("read %d: %v", i, err)
 			}
@@ -63,13 +63,13 @@ func TestPacketConnBackpressureAndRingWrapFIFO(t *testing.T) {
 				t.Fatalf("read %d = %d, want %d", i, got, i)
 			}
 		}
-		for i := uint32(queueCap); i < uint32(queueCap+queueCap/2); i++ {
+		for i := uint32(DefaultPacketQueueCap); i < uint32(DefaultPacketQueueCap+DefaultPacketQueueCap/2); i++ {
 			if _, err := cli.Write(encodeSeq(i)); err != nil {
 				t.Fatalf("wrap write %d: %v", i, err)
 			}
 		}
 
-		nextSeq := uint32(queueCap + queueCap/2)
+		nextSeq := uint32(DefaultPacketQueueCap + DefaultPacketQueueCap/2)
 		writeDone := make(chan error, 1)
 		go func() {
 			_, err := cli.Write(encodeSeq(nextSeq))
@@ -85,14 +85,14 @@ func TestPacketConnBackpressureAndRingWrapFIFO(t *testing.T) {
 		if _, err := srv.Read(buf); err != nil {
 			t.Fatalf("unblock read: %v", err)
 		}
-		if got := binary.BigEndian.Uint32(buf); got != uint32(queueCap/2) {
-			t.Fatalf("unblock read = %d, want %d", got, queueCap/2)
+		if got := binary.BigEndian.Uint32(buf); got != uint32(DefaultPacketQueueCap/2) {
+			t.Fatalf("unblock read = %d, want %d", got, DefaultPacketQueueCap/2)
 		}
 		if err := <-writeDone; err != nil {
 			t.Fatalf("unblocked write: %v", err)
 		}
 
-		for want := uint32(queueCap/2) + 1; want <= nextSeq; want++ {
+		for want := uint32(DefaultPacketQueueCap/2) + 1; want <= nextSeq; want++ {
 			if _, err := srv.Read(buf); err != nil {
 				t.Fatalf("drain read %d: %v", want, err)
 			}
@@ -106,10 +106,10 @@ func TestPacketConnBackpressureAndRingWrapFIFO(t *testing.T) {
 func TestPacketConnCloseWakesBlockedReaderAndWriter(t *testing.T) {
 	t.Run("peer close wakes full-queue writer", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := NewPacketPair(20003, 20004)
+			srv, cli := NewPacketPair()
 			defer cli.Close()
 
-			for range queueCap {
+			for range DefaultPacketQueueCap {
 				if _, err := cli.Write([]byte("x")); err != nil {
 					t.Fatal(err)
 				}
@@ -140,7 +140,7 @@ func TestPacketConnCloseWakesBlockedReaderAndWriter(t *testing.T) {
 
 	t.Run("self close wakes blocked reader and writer with ErrClosed", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := NewPacketPair(20005, 20006)
+			srv, cli := NewPacketPair()
 			defer cli.Close()
 
 			readErr := make(chan error, 1)
@@ -160,10 +160,10 @@ func TestPacketConnCloseWakesBlockedReaderAndWriter(t *testing.T) {
 		})
 
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := NewPacketPair(20007, 20008)
+			srv, cli := NewPacketPair()
 			defer srv.Close()
 
-			for range queueCap {
+			for range DefaultPacketQueueCap {
 				if _, err := cli.Write([]byte("x")); err != nil {
 					t.Fatal(err)
 				}
@@ -186,11 +186,11 @@ func TestPacketConnCloseWakesBlockedReaderAndWriter(t *testing.T) {
 func TestPacketConnDeadlinesAndClear(t *testing.T) {
 	t.Run("write deadline expires while blocked", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := NewPacketPair(20009, 20010)
+			srv, cli := NewPacketPair()
 			defer srv.Close()
 			defer cli.Close()
 
-			for range queueCap {
+			for range DefaultPacketQueueCap {
 				if _, err := cli.Write([]byte("x")); err != nil {
 					t.Fatal(err)
 				}
@@ -211,7 +211,7 @@ func TestPacketConnDeadlinesAndClear(t *testing.T) {
 
 	t.Run("SetDeadline zero clears active deadline during wait", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := NewPacketPair(20011, 20012)
+			srv, cli := NewPacketPair()
 			defer srv.Close()
 			defer cli.Close()
 
@@ -252,7 +252,7 @@ func TestPacketConnDeadlinesAndClear(t *testing.T) {
 
 	t.Run("past deadline beats queued data", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srv, cli := NewPacketPair(20013, 20014)
+			srv, cli := NewPacketPair()
 			defer srv.Close()
 			defer cli.Close()
 
@@ -273,7 +273,7 @@ func TestPacketConnShortReadTruncationAndZoneCopy(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srvAddr := &net.UDPAddr{IP: net.ParseIP("fe80::1"), Port: 20015, Zone: "en0"}
 		cliAddr := &net.UDPAddr{IP: net.ParseIP("fe80::2"), Port: 20016, Zone: "en1"}
-		srv, cli := NewPacketPairWithAddrs(srvAddr, cliAddr)
+		srv, cli := NewPacketPair(WithUDPAddrs(srvAddr, cliAddr))
 		defer srv.Close()
 		defer cli.Close()
 
@@ -299,7 +299,7 @@ func TestPacketConnShortReadTruncationAndZoneCopy(t *testing.T) {
 }
 
 func TestPacketConnDialContextHermeticOpError(t *testing.T) {
-	srv, cli := NewPacketPair(20021, 20022)
+	srv, cli := NewPacketPair()
 	defer srv.Close()
 	defer cli.Close()
 
@@ -348,7 +348,7 @@ func TestPacketConnDialContextHermeticOpError(t *testing.T) {
 }
 
 func TestPacketConnPostCloseSetDeadline(t *testing.T) {
-	srv, cli := NewPacketPair(20031, 20032)
+	srv, cli := NewPacketPair()
 	defer srv.Close()
 
 	localAddr := cli.LocalAddr()

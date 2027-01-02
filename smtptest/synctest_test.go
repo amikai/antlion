@@ -303,11 +303,11 @@ func TestPipeListenerAddr(t *testing.T) {
 	srv := smtptest.NewUnstartedServer(t)
 	srv.Listener = ln
 	srv.StartTLS()
-	if srv.Addr != "localhost:0" {
-		t.Fatalf("Server.Addr = %q", srv.Addr)
+	if srv.Addr != "127.0.0.1:10000" {
+		t.Fatalf("Server.Addr = %q, want 127.0.0.1:10000", srv.Addr)
 	}
-	if name := srv.ClientTLSConfig().ServerName; name != "localhost" {
-		t.Fatalf("ClientTLSConfig().ServerName = %q", name)
+	if name := srv.ClientTLSConfig().ServerName; name != "127.0.0.1" {
+		t.Fatalf("ClientTLSConfig().ServerName = %q, want 127.0.0.1", name)
 	}
 }
 

@@ -23,7 +23,7 @@ func TestMain(m *testing.M) {
 func TestCloseInterruptsDelayedPacketNoLeak(t *testing.T) {
 	base := leaktest.Snapshot()
 
-	srvConn, cliConn := wiretest.NewPacketPair(1812, 51000)
+	srvConn, cliConn := wiretest.NewPacketPair()
 	srv := NewUnstartedServer(t)
 	srv.Secret = "shared-secret"
 	srv.PacketConn = srvConn

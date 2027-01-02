@@ -1,6 +1,7 @@
 package sse_test
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -85,8 +86,10 @@ func TestEventsourceFirstConnectionTimeout(t *testing.T) {
 	})
 }
 
-func httpClient(vnet *wiretest.Net) *http.Client {
-	return &http.Client{Transport: &http.Transport{DialContext: vnet.DialContext, DisableKeepAlives: true}}
+func httpClient(dialer interface {
+	DialContext(ctx context.Context, network, addr string) (net.Conn, error)
+}) *http.Client {
+	return &http.Client{Transport: &http.Transport{DialContext: dialer.DialContext, DisableKeepAlives: true}}
 }
 
 // sendEvent accepts a connection, starts an event stream on it, and sends one

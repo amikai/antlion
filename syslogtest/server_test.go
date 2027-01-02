@@ -634,7 +634,7 @@ func TestServerMismatchedProtocolLogsWithoutFailing(t *testing.T) {
 func TestServerSynctestDeterministic(t *testing.T) {
 	t.Run("UDP_TimeoutArrivalResetAndPartialClose", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			srvConn, cliConn := wiretest.NewPacketPair(51401, 51402)
+			srvConn, cliConn := wiretest.NewPacketPair()
 			srv := NewUnstartedServer(t)
 			srv.PacketConn = srvConn
 			srv.Start()
@@ -997,7 +997,7 @@ func TestServerBoundaryLifecycleTLSAndAddrHelpers(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		ft := &fakeTB{TB: t}
-		srvConn, cliConn := wiretest.NewPacketPair(51490, 51491)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		srv := NewUnstartedServer(t)
 		srv.t = ft
 		srv.PacketConn = srvConn
@@ -1105,7 +1105,7 @@ func TestStandaloneOnMessagePanicAndGoexit(t *testing.T) {
 	defer log.SetOutput(origOut)
 
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(51492, 51493)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		srv := NewUnstartedServer(nil)

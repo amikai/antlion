@@ -113,11 +113,10 @@ func Example_pointToPoint() {
 		_, _ = io.WriteString(srv, "echo:"+string(req[:n]))
 	}()
 
-	raw, err := ln.DialContext(context.Background(), "tcp", ln.Addr().String())
+	cli, err := ln.DialStream()
 	if err != nil {
 		panic(err)
 	}
-	cli := raw.(*wiretest.StreamConn)
 	defer cli.Close()
 
 	cli.DropNext(wiretest.DirOutbound, wiretest.DropSilent)
@@ -134,7 +133,7 @@ func Example_pointToPoint() {
 }
 
 func Example_faultWrapper() {
-	srvConn, cliConn := wiretest.NewPacketPair(9100, 9101)
+	srvConn, cliConn := wiretest.NewPacketPair()
 	defer srvConn.Close()
 
 	faulty := wiretest.WrapPacketConn(cliConn, wiretest.PacketFault{
@@ -268,7 +267,7 @@ func ExampleWrapListener() {
 }
 
 func ExampleWrapPacketConn_syslogClient() {
-	srvConn, cliConn := wiretest.NewPacketPair(5140, 5141)
+	srvConn, cliConn := wiretest.NewPacketPair()
 	defer cliConn.Close()
 
 	srv := syslogtest.NewUnstartedServer(nil)
@@ -312,7 +311,7 @@ func ExampleWrapPacketConn_syslogClient() {
 }
 
 func ExampleWrapPacketConn_syslogDropRate() {
-	srvConn, cliConn := wiretest.NewPacketPair(5142, 5143)
+	srvConn, cliConn := wiretest.NewPacketPair()
 	defer cliConn.Close()
 
 	srv := syslogtest.NewUnstartedServer(nil)
@@ -354,7 +353,7 @@ func ExampleWrapPacketConn_syslogDropRate() {
 }
 
 func ExampleWrapPacketConn_ntpTruncatedReply() {
-	srvConn, cliConn := wiretest.NewPacketPair(12301, 12302)
+	srvConn, cliConn := wiretest.NewPacketPair()
 	defer cliConn.Close()
 
 	// Truncate outbound NTP server replies to 24 bytes (shorter than the 48-byte header).

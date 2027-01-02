@@ -120,7 +120,7 @@ type metaSMTPTB interface {
 func metaRunSMTPStream(tb metaSMTPTB, maxSize int64, chunks [][]byte) ([]byte, []smtptest.Message) {
 	tb.Helper()
 	ln := wiretest.NewPipeListener()
-	ln.SetReadBufferSize(-1)
+	ln.SetReadBufferSize(wiretest.UnlimitedBuffer)
 
 	srv := smtptest.NewUnstartedServer(nil)
 	srv.Listener = ln

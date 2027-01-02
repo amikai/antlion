@@ -34,7 +34,7 @@ func TestSmuxCloseUnblocksWrite(t *testing.T) {
 	var hdr [8]byte
 	_, err = io.ReadFull(peer, hdr[:])
 	require.NoError(t, err)
-	require.NoError(t, peer.SetReadBufferSize(16))
+	require.NoError(t, peer.SetReadBufferSize(wiretest.BufferBytes(16)))
 
 	writeDone := make(chan error, 1)
 	go func() {

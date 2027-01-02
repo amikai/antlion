@@ -484,13 +484,6 @@ func (f *tacacsFakeTB) hasError(sub string) bool {
 	return false
 }
 
-type customAddrPipeListener struct {
-	*wiretest.PipeListener
-	addr net.Addr
-}
-
-func (l *customAddrPipeListener) Addr() net.Addr { return l.addr }
-
 func TestOnRequestPanicGoexitAndLifecycleGuards(t *testing.T) {
 	t.Parallel()
 
@@ -633,7 +626,7 @@ func TestOnRequestPanicGoexitAndLifecycleGuards(t *testing.T) {
 	} {
 		s := tacacstest.NewUnstartedServer(t)
 		s.Secret = "k"
-		s.Listener = &customAddrPipeListener{PipeListener: wiretest.NewPipeListener(), addr: tc.addr}
+		s.Listener = wiretest.NewPipeListener(wiretest.WithAddr(tc.addr))
 		s.Start()
 		if s.Addr != tc.want {
 			s.Close()

@@ -130,7 +130,7 @@ func TestQueriesKeepArrivalOrderWhenHooksFinishOutOfOrder(t *testing.T) {
 
 func TestUDPSeqFollowsArrivalOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srvUDP, cliUDP := wiretest.NewPacketPair(53050, 53051)
+		srvUDP, cliUDP := wiretest.NewPacketPair()
 		defer cliUDP.Close()
 		srv := NewUnstartedServer(t)
 		srv.PacketConn = srvUDP
@@ -156,7 +156,7 @@ func TestUDPSeqFollowsArrivalOrder(t *testing.T) {
 
 func TestWaitForQuerySeesQueryInsertedBeforeExaminedOnes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srvUDP, cliUDP := wiretest.NewPacketPair(53052, 53053)
+		srvUDP, cliUDP := wiretest.NewPacketPair()
 		defer cliUDP.Close()
 		srv := NewUnstartedServer(t)
 		srv.PacketConn = srvUDP
@@ -203,7 +203,7 @@ func TestWaitForQueryReturnsStoredMatchWhenContextIsDone(t *testing.T) {
 	// WaitForQuery selects between them. select then picks either one, so
 	// several rounds cover both choices.
 	synctest.Test(t, func(t *testing.T) {
-		srvUDP, cliUDP := wiretest.NewPacketPair(53054, 53055)
+		srvUDP, cliUDP := wiretest.NewPacketPair()
 		defer cliUDP.Close()
 		srv := NewUnstartedServer(t)
 		srv.PacketConn = srvUDP

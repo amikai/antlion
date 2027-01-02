@@ -66,6 +66,7 @@ func (n *Net) listenOnHost(explicit hostID, network, address string) (*StreamLis
 	for _, pd := range n.blockedDials {
 		if pd.ln == nil && !pd.handshaking && pd.srvHost == hid && n.matchesListenerAddrLocked(ln, pd.srvAP) {
 			pd.ln = ln
+			pd.srvDualStack = isDualStackListener(ln)
 		}
 	}
 	return ln, nil
@@ -326,6 +327,27 @@ func (l *StreamListener) Stats() StreamStats {
 	return st
 }
 
+// Dial connects to this listener on its owning [Net] using [context.Background].
+func (l *StreamListener) Dial(network, address string) (net.Conn, error) {
+	return l.DialContext(context.Background(), network, address)
+}
+
+// DialStream connects to this listener on its owning [Net] using
+// [context.Background] and returns the concrete [*StreamConn].
+func (l *StreamListener) DialStream() (*StreamConn, error) {
+	return l.DialStreamContext(context.Background())
+}
+
+// DialStreamContext connects to this listener on its owning [Net] using ctx
+// and returns the concrete [*StreamConn]. Panics if ctx is nil.
+func (l *StreamListener) DialStreamContext(ctx context.Context) (*StreamConn, error) {
+	c, err := l.DialContext(ctx, "tcp", "")
+	if err != nil {
+		return nil, err
+	}
+	return c.(*StreamConn), nil
+}
+
 // DialContext dials this listener on its owning [Net]. Panics if ctx is nil.
 func (l *StreamListener) DialContext(ctx context.Context, network, _ string) (net.Conn, error) {
 	if ctx == nil {
@@ -367,6 +389,17 @@ func (l *StreamListener) DialContext(ctx context.Context, network, _ string) (ne
 		}
 	}
 	return l.net.dialFromHostContext(ctx, l.host, network, "", dst.String())
+}
+
+// AcceptStream waits for and returns the next established [*StreamConn] from
+// the listener's backlog in FIFO order, running any registered OnAccept hooks
+// before returning.
+func (l *StreamListener) AcceptStream() (*StreamConn, error) {
+	c, err := l.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return c.(*StreamConn), nil
 }
 
 // Accept waits for and returns the next established connection from the

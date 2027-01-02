@@ -13,7 +13,7 @@ import (
 
 func TestAgentExchangeDelayPrepopulated(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(16401, 16402)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		agent := NewUnstartedAgent(t)
@@ -79,7 +79,7 @@ func TestAgentExchangeDelayPrepopulated(t *testing.T) {
 
 func TestTrapReceiverV3NonTrapDoesNotPolluteTimelinessOrDropReportable(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(16411, 16412)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		recv := NewUnstartedTrapReceiver(t)
@@ -242,7 +242,7 @@ func TestTrapExchangeSetErrorPanicsOnUnacknowledgedTrap(t *testing.T) {
 
 func TestTrapReceiverNonReportableInformOwnEngineTimeliness(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(16421, 16422)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		recv := NewUnstartedTrapReceiver(t)

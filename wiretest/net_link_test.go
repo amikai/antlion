@@ -146,7 +146,7 @@ func TestNetPerLinkPacketAndStreamGrayFailure(t *testing.T) {
 			MinDisconnectByte: 6,
 			MaxDisconnectByte: 6,
 			ResetRate:         1.0,
-			ReadBufferSize:    32,
+			ReadBuffer:        wiretest.BufferBytes(32),
 		})
 
 		startObs := time.Now()
@@ -773,10 +773,10 @@ func TestNetPendingDialKeepsStreamConfig(t *testing.T) {
 		ln := n.MustListen("tcp", "10.0.0.2:8080")
 		host := &net.IPAddr{IP: net.ParseIP("10.0.0.1")}
 		n.SetLinkStreamConfig(host, ln.Addr(), wiretest.StreamConfig{
-			ReadBufferSize: 1,
-			MinDelay:       time.Second,
-			MinSegment:     3,
-			MaxSegment:     3,
+			ReadBuffer: wiretest.BufferBytes(1),
+			MinDelay:   time.Second,
+			MinSegment: 3,
+			MaxSegment: 3,
 		})
 		var client net.Conn
 		var dialErr error
@@ -1621,7 +1621,7 @@ func TestNetOneWayHoldWakesFullWriter(t *testing.T) {
 		default:
 		}
 	}
-	cfg := wiretest.StreamConfig{ReadBufferSize: 4}
+	cfg := wiretest.StreamConfig{ReadBuffer: wiretest.BufferBytes(4)}
 
 	t.Run("reset after a hidden CloseRead", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {

@@ -96,7 +96,7 @@ func TestSymmetricAuthCodecAndServerVerification(t *testing.T) {
 	}
 
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(12370, 12371)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		srv := NewUnstartedServer(t)
@@ -282,7 +282,7 @@ func TestNTPv4ExtensionFieldsWithUntruncatedSHA2AndActionPrecedence(t *testing.T
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		srvConn, cliConn := wiretest.NewPacketPair(12380, 12381)
+		srvConn, cliConn := wiretest.NewPacketPair()
 		defer cliConn.Close()
 
 		srv := NewUnstartedServer(t)

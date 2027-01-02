@@ -37,7 +37,7 @@ const (
 )
 
 var coveredScopes = []checkscope.Scope{
-	{Dir: "wiretest", Include: []string{"net*.go"}, Exclude: []string{"net_packet.go"}, SHA256: "8c80d47e68e11a90d812c7b11fdb41568aa556b5739ff052b2a65c7825bfdfad"},
+	{Dir: "wiretest", Include: []string{"net*.go"}, Exclude: []string{"net_packet.go"}, SHA256: "0d5b1782d04348beb8d9dc86bea8fa6ac6e2b37c4a2ad2a60fae78950b68d465"},
 }
 
 type archiveSpec struct {
