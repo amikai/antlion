@@ -43,48 +43,49 @@ type iterState struct {
 	chooserMu lock.ChanMutex
 	chooser   Chooser
 
-	mu             lock.Mutex
-	runIdx         int
-	plan           Plan
-	maxFaults      int
-	maxPerSite     uint64
-	isReplay       bool
-	targets        map[stepTarget]string
-	fired          map[stepTarget]bool
-	pendingFaults  int
-	siteCounts     map[string]uint64
-	observed       []ObservedPoint
-	perSiteCapped  bool
-	faultPoints    uint64
-	seq            int
-	recentPass     []PointEvent
-	recentPassHead int
-	injected       []PointEvent
-	helperPCs      map[uintptr]struct{}
-	helperNames    map[string]struct{}
-	logs           []string
-	skipReason     string
-	cleanups       []func()
-	tempDirs       []string
-	artifactDir    string
-	envRestores    []envRestore
-	origWD         string
-	hostRetired    bool
-	bubbleTag      string
-	finished       bool
-	onStall        []func()
-	stallCbDone    <-chan struct{}
-	failures       []Failure
-	stagedTrue     map[string]int
-	watermarks     map[string]Watermark
-	wmDirs         *watermarkDirs
-	startTime      time.Time
-	progressSeq    atomic.Uint64
-	contractPanic  atomic.Pointer[string]
-	stallCh        chan stallNotification
-	failed         atomic.Bool
-	skipped        atomic.Bool
-	hookClaims     map[any]struct{}
+	mu              lock.Mutex
+	runIdx          int
+	plan            Plan
+	maxFaults       int
+	maxPerSite      uint64
+	isReplay        bool
+	targets         map[stepTarget]string
+	fired           map[stepTarget]bool
+	pendingFaults   int
+	siteCounts      map[string]uint64
+	observed        []ObservedPoint
+	perSiteCapped   bool
+	faultPoints     uint64
+	seq             int
+	recentPass      []PointEvent
+	recentPassHead  int
+	injected        []PointEvent
+	helperPCs       map[uintptr]struct{}
+	helperNames     map[string]struct{}
+	logs            []string
+	skipReason      string
+	cleanups        []func()
+	tempDirs        []string
+	artifactDir     string
+	envRestores     []envRestore
+	origWD          string
+	hostRetired     bool
+	bubbleTag       string
+	finished        bool
+	onStall         []func()
+	stallCbDone     <-chan struct{}
+	failures        []Failure
+	stagedTrue      map[string]int
+	watermarks      map[string]Watermark
+	wmDirs          *watermarkDirs
+	startTime       time.Time
+	progressSeq     atomic.Uint64
+	expectedGoexits atomic.Uint64
+	contractPanic   atomic.Pointer[string]
+	stallCh         chan stallNotification
+	failed          atomic.Bool
+	skipped         atomic.Bool
+	hookClaims      map[any]struct{}
 }
 
 type apiContractPanic struct {
@@ -318,13 +319,13 @@ func (s *iterState) ensureFailureRecorded(file string, line int) {
 	}
 }
 
-func (s *iterState) runCleanups() {
+func (s *iterState) runCleanups(recordPanic func(any)) {
 	defer func() {
 		s.mu.Lock()
 		more := len(s.cleanups) > 0
 		s.mu.Unlock()
 		if more {
-			s.runCleanups()
+			s.runCleanups(recordPanic)
 		}
 	}()
 	for {
@@ -337,8 +338,30 @@ func (s *iterState) runCleanups() {
 		fn := s.cleanups[n-1]
 		s.cleanups = s.cleanups[:n-1]
 		s.mu.Unlock()
-		fn()
+		s.runOneCleanup(fn, recordPanic)
 	}
+}
+
+func (s *iterState) runOneCleanup(fn func(), recordPanic func(any)) {
+	completed := false
+	beforeGoexits := s.expectedGoexits.Load()
+	defer func() {
+		if r := recover(); r != nil {
+			recordPanic(r)
+			return
+		}
+		if !completed && s.expectedGoexits.Load() == beforeGoexits {
+			s.recordFailure(
+				FailureAssertion,
+				"cleanup exited via runtime.Goexit without calling Fail or Skip on *explore.T (did you call FailNow/Fatal/SkipNow on the outer *testing.T?)",
+				"",
+				0,
+				"",
+			)
+		}
+	}()
+	fn()
+	completed = true
 }
 
 func (s *iterState) finishHostState(g *hostStateGuard) {
@@ -465,33 +488,34 @@ func executeIteration(
 		bodyDone := make(chan struct{})
 		go func() {
 			defer close(bodyDone)
-			finished := false
 			defer func() {
 				if r := recover(); r != nil {
 					recordPanic(r)
-					return
-				}
-				if !finished && !iter.failed.Load() && !iter.skipped.Load() {
-					iter.recordFailure(
-						FailureAssertion,
-						"scenario exited via runtime.Goexit without calling Fail or Skip on *explore.T (did you call FailNow/Fatal/SkipNow on the outer *testing.T?)",
-						"",
-						0,
-						"",
-					)
 				}
 			}()
 			func() {
-				defer iter.runCleanups()
+				defer iter.runCleanups(recordPanic)
 				defer cancel()
+				scenarioDone := false
+				beforeGoexits := iter.expectedGoexits.Load()
 				defer func() {
 					if r := recover(); r != nil {
 						recordPanic(r)
+						return
+					}
+					if !scenarioDone && iter.expectedGoexits.Load() == beforeGoexits {
+						iter.recordFailure(
+							FailureAssertion,
+							"scenario exited via runtime.Goexit without calling Fail or Skip on *explore.T (did you call FailNow/Fatal/SkipNow on the outer *testing.T?)",
+							"",
+							0,
+							"",
+						)
 					}
 				}()
 				runScenario(fn, x)
+				scenarioDone = true
 			}()
-			finished = true
 		}()
 		<-bodyDone
 		x.bumpProgress()
@@ -530,6 +554,7 @@ func executeIteration(
 		}
 	}()
 
+	unrecoveredOnStall := false
 	if wd == nil {
 		<-doneCh
 		iter.markFinished()
@@ -582,26 +607,35 @@ func executeIteration(
 				default:
 				}
 			}
-			if !doneClosed || graceExpired {
-				if _, latest := iter.stallCallbackDone(); latest.Kind == FailureStall {
-					stallFail = latest
-				}
+			if !doneClosed {
 				iter.finishHostState(hostGuard)
 				if msg := iter.contractPanic.Load(); msg != nil {
 					panic(*msg)
 				}
 				iter.mu.Lock()
+				failures := slices.Clone(iter.failures)
+				for i := range failures {
+					failures[i].Logs = slices.Clone(failures[i].Logs)
+				}
+				if len(failures) == 0 {
+					failures = []Failure{stallFail}
+				} else if failures[0].Kind == FailureStall {
+					stallFail = failures[0]
+				}
 				wm := maps.Clone(iter.watermarks)
 				iter.mu.Unlock()
 				return iterResult{
 					plan:             stallFail.Plan,
-					failures:         []Failure{stallFail},
+					failures:         failures,
 					watermarks:       wm,
 					injected:         stallFail.Injected,
 					trace:            stallFail.Trace,
 					logs:             stallFail.Logs,
 					unrecoveredStall: true,
 				}
+			}
+			if graceExpired {
+				unrecoveredOnStall = true
 			}
 		}
 	}
@@ -621,7 +655,11 @@ func executeIteration(
 	if msg := iter.contractPanic.Load(); msg != nil {
 		panic(*msg)
 	}
-	return collectIterResult(iter)
+	res := collectIterResult(iter)
+	if unrecoveredOnStall {
+		res.unrecoveredStall = true
+	}
+	return res
 }
 
 func runScenario(fn func(x *T), x *T) {

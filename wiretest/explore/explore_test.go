@@ -1369,10 +1369,12 @@ func TestBareGoexitFailsIteration(t *testing.T) {
 
 func TestScenarioPanicPreservedAcrossCleanupSkipOrFatal(t *testing.T) {
 	t.Run("cleanup_skip_now_does_not_mask_scenario_panic", func(t *testing.T) {
+		var panicLine int
 		rep, err := explore.Check(t, func(x *explore.T) {
 			x.Cleanup(func() {
 				x.SkipNow()
 			})
+			panicLine = callerLine(0) + 1
 			panic("scenario boom before skip cleanup")
 		}, explore.WithMaxFaults(0))
 
@@ -1383,16 +1385,22 @@ func TestScenarioPanicPreservedAcrossCleanupSkipOrFatal(t *testing.T) {
 		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 || expErr.Failures[0].Kind != explore.FailurePanic {
 			t.Fatalf("err = %v, want FailurePanic", err)
 		}
-		if !strings.Contains(expErr.Failures[0].Message, "scenario boom before skip cleanup") {
-			t.Fatalf("unexpected failure message: %q", expErr.Failures[0].Message)
+		f := expErr.Failures[0]
+		if !strings.Contains(f.Message, "scenario boom before skip cleanup") {
+			t.Fatalf("unexpected failure message: %q", f.Message)
+		}
+		if !strings.HasSuffix(f.File, "explore_test.go") || f.Line != panicLine || f.Stack == "" {
+			t.Fatalf("failure location/stack = (%q:%d, stackLen=%d), want explore_test.go:%d with stack", f.File, f.Line, len(f.Stack), panicLine)
 		}
 	})
 
 	t.Run("cleanup_fatalf_preserves_scenario_panic_first", func(t *testing.T) {
+		var panicLine int
 		_, err := explore.Check(t, func(x *explore.T) {
 			x.Cleanup(func() {
 				x.Fatalf("cleanup fatal detail")
 			})
+			panicLine = callerLine(0) + 1
 			panic("scenario boom before fatal cleanup")
 		}, explore.WithMaxFaults(0))
 
@@ -1400,8 +1408,8 @@ func TestScenarioPanicPreservedAcrossCleanupSkipOrFatal(t *testing.T) {
 		if !errors.As(err, &expErr) || len(expErr.Failures) < 2 {
 			t.Fatalf("err = %v, want FailurePanic followed by cleanup FailureAssertion", err)
 		}
-		if expErr.Failures[0].Kind != explore.FailurePanic || !strings.Contains(expErr.Failures[0].Message, "scenario boom before fatal cleanup") {
-			t.Fatalf("first failure = %+v, want scenario FailurePanic", expErr.Failures[0])
+		if expErr.Failures[0].Kind != explore.FailurePanic || !strings.Contains(expErr.Failures[0].Message, "scenario boom before fatal cleanup") || expErr.Failures[0].Line != panicLine || expErr.Failures[0].Stack == "" {
+			t.Fatalf("first failure = %+v, want scenario FailurePanic at line %d with stack", expErr.Failures[0], panicLine)
 		}
 		if expErr.Failures[1].Kind != explore.FailureAssertion || !strings.Contains(expErr.Failures[1].Message, "cleanup fatal detail") {
 			t.Fatalf("second failure = %+v, want cleanup FailureAssertion", expErr.Failures[1])
@@ -1422,6 +1430,94 @@ func TestScenarioPanicPreservedAcrossCleanupSkipOrFatal(t *testing.T) {
 		}
 		if !strings.Contains(expErr.Failures[0].Message, "scenario boom before goexit cleanup") {
 			t.Fatalf("unexpected failure message: %q", expErr.Failures[0].Message)
+		}
+	})
+
+	t.Run("cleanup_panic_not_masked_by_earlier_cleanup_skip_now", func(t *testing.T) {
+		var panicLine int
+		rep, err := explore.Check(t, func(x *explore.T) {
+			x.Cleanup(func() {
+				x.SkipNow()
+			})
+			x.Cleanup(func() {
+				panicLine = callerLine(0) + 1
+				panic("cleanup boom before skip")
+			})
+		}, explore.WithMaxFaults(0))
+
+		if rep.SkippedRuns != 0 {
+			t.Fatalf("SkippedRuns = %d, want 0", rep.SkippedRuns)
+		}
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 || expErr.Failures[0].Kind != explore.FailurePanic {
+			t.Fatalf("err = %v, want FailurePanic", err)
+		}
+		if !strings.Contains(expErr.Failures[0].Message, "cleanup boom before skip") || expErr.Failures[0].Line != panicLine || expErr.Failures[0].Stack == "" {
+			t.Fatalf("failure = %+v, want cleanup FailurePanic at line %d with stack", expErr.Failures[0], panicLine)
+		}
+	})
+
+	t.Run("cleanup_panic_not_dropped_by_earlier_cleanup_fatalf", func(t *testing.T) {
+		_, err := explore.Check(t, func(x *explore.T) {
+			x.Cleanup(func() {
+				x.Fatalf("earlier cleanup fatal")
+			})
+			x.Cleanup(func() {
+				panic("later cleanup boom")
+			})
+		}, explore.WithMaxFaults(0))
+
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) < 2 {
+			t.Fatalf("err = %v, want FailurePanic followed by FailureAssertion", err)
+		}
+		if expErr.Failures[0].Kind != explore.FailurePanic || !strings.Contains(expErr.Failures[0].Message, "later cleanup boom") {
+			t.Fatalf("first failure = %+v, want FailurePanic", expErr.Failures[0])
+		}
+		if expErr.Failures[1].Kind != explore.FailureAssertion || !strings.Contains(expErr.Failures[1].Message, "earlier cleanup fatal") {
+			t.Fatalf("second failure = %+v, want FailureAssertion", expErr.Failures[1])
+		}
+	})
+
+	t.Run("scenario_bare_goexit_not_masked_by_cleanup_skip_now", func(t *testing.T) {
+		rep, err := explore.Check(t, func(x *explore.T) {
+			x.Cleanup(func() {
+				x.SkipNow()
+			})
+			runtime.Goexit()
+		}, explore.WithMaxFaults(0))
+
+		if rep.SkippedRuns != 0 {
+			t.Fatalf("SkippedRuns = %d, want 0", rep.SkippedRuns)
+		}
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 || expErr.Failures[0].Kind != explore.FailureAssertion {
+			t.Fatalf("err = %v, want FailureAssertion", err)
+		}
+		if !strings.Contains(expErr.Failures[0].Message, "runtime.Goexit") {
+			t.Fatalf("unexpected message: %q", expErr.Failures[0].Message)
+		}
+	})
+
+	t.Run("cleanup_bare_goexit_not_masked_by_earlier_cleanup_skip_now", func(t *testing.T) {
+		rep, err := explore.Check(t, func(x *explore.T) {
+			x.Cleanup(func() {
+				x.SkipNow()
+			})
+			x.Cleanup(func() {
+				runtime.Goexit()
+			})
+		}, explore.WithMaxFaults(0))
+
+		if rep.SkippedRuns != 0 {
+			t.Fatalf("SkippedRuns = %d, want 0", rep.SkippedRuns)
+		}
+		var expErr *explore.Error
+		if !errors.As(err, &expErr) || len(expErr.Failures) == 0 || expErr.Failures[0].Kind != explore.FailureAssertion {
+			t.Fatalf("err = %v, want FailureAssertion", err)
+		}
+		if !strings.Contains(expErr.Failures[0].Message, "runtime.Goexit") {
+			t.Fatalf("unexpected message: %q", expErr.Failures[0].Message)
 		}
 	})
 }

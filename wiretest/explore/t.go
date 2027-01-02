@@ -328,11 +328,16 @@ func (x *T) evalPointChooser(
 	return chosen, nil
 }
 
+func (x *T) exitGoroutine() {
+	x.iter.expectedGoexits.Add(1)
+	runtime.Goexit()
+}
+
 func (x *T) recordReplayInvalidAction(site string, at uint64, got string, valid []string, frame runtime.Frame) {
 	msg := fmt.Sprintf("unknown action %q for site %s@%d (valid actions: %s)",
 		got, site, at, strings.Join(valid, ", "))
 	x.iter.recordFailure(FailureReplay, msg, frame.File, frame.Line, "")
-	runtime.Goexit()
+	x.exitGoroutine()
 }
 
 func validateCandidateActions(actions []string) []string {
@@ -491,7 +496,7 @@ func (x *T) Fatal(args ...any) {
 	frame := x.caller()
 	msg := strings.TrimSuffix(fmt.Sprintln(args...), "\n")
 	x.iter.recordFailure(FailureAssertion, msg, frame.File, frame.Line, "")
-	runtime.Goexit()
+	x.exitGoroutine()
 }
 
 // Fatalf records a formatted assertion failure and stops execution of the
@@ -501,7 +506,7 @@ func (x *T) Fatalf(format string, args ...any) {
 	frame := x.caller()
 	msg := strings.TrimSuffix(fmt.Sprintf(format, args...), "\n")
 	x.iter.recordFailure(FailureAssertion, msg, frame.File, frame.Line, "")
-	runtime.Goexit()
+	x.exitGoroutine()
 }
 
 // FailNow marks the current iteration as failed and stops execution of the
@@ -510,7 +515,7 @@ func (x *T) FailNow() {
 	x.bumpProgress()
 	frame := x.caller()
 	x.iter.ensureFailureRecorded(frame.File, frame.Line)
-	runtime.Goexit()
+	x.exitGoroutine()
 }
 
 // Skip logs args and skips the current iteration via [T.SkipNow].
@@ -544,7 +549,7 @@ func (x *T) Skipf(format string, args ...any) {
 func (x *T) SkipNow() {
 	x.bumpProgress()
 	x.iter.skipped.Store(true)
-	runtime.Goexit()
+	x.exitGoroutine()
 }
 
 // Skipped reports whether the current iteration was skipped.
@@ -565,13 +570,13 @@ func (x *T) TempDir() string {
 	retired := x.iter.hostRetired
 	x.iter.mu.Unlock()
 	if retired {
-		runtime.Goexit()
+		x.exitGoroutine()
 	}
 
 	dir, err := os.MkdirTemp("", "wiretest-explore-*")
 	if err != nil {
 		x.iter.recordFailure(FailureAssertion, fmt.Sprintf("TempDir: %v", err), frame.File, frame.Line, "")
-		runtime.Goexit()
+		x.exitGoroutine()
 	}
 	x.iter.mu.Lock()
 	x.iter.tempDirs = append(x.iter.tempDirs, dir)
@@ -695,11 +700,11 @@ func (x *T) ArtifactDir() string {
 
 	dir, _, retired, err := x.hostGuard.ensureArtifactDir(x.iter, true)
 	if retired {
-		runtime.Goexit()
+		x.exitGoroutine()
 	}
 	if err != nil {
 		x.iter.recordFailure(FailureAssertion, fmt.Sprintf("ArtifactDir: %v", err), frame.File, frame.Line, "")
-		runtime.Goexit()
+		x.exitGoroutine()
 	}
 	return dir
 }
