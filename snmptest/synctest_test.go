@@ -22,7 +22,7 @@ func TestSynctestAgentDelayAndCloseCancelsDelay(t *testing.T) {
 		agent.SetDelay(5 * time.Second)
 		agent.SetOnPacket(func(ex *Exchange) {
 			if ex.Request.RequestID == 1 {
-				ex.Delay = 3 * time.Second
+				ex.Delay += 3 * time.Second
 			} else {
 				ex.Delay = time.Hour
 			}

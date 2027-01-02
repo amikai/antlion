@@ -32,9 +32,15 @@ func TestSynctestServerDelayTimeoutAndZeroVirtualClose(t *testing.T) {
 		srv.SetHoldingRegisters(0, 0x4242)
 		srv.SetDelay(4 * time.Second)
 		srv.SetOnRequest(func(ex *Exchange) {
-			if ex.Request.Header.TransactionID == 1 {
-				ex.Delay = 3 * time.Second
-			} else {
+			if ex.Delay != 4*time.Second {
+				t.Errorf("tx=%d pre-populated ex.Delay = %v, want 4s", ex.Request.Header.TransactionID, ex.Delay)
+			}
+			switch ex.Request.Header.TransactionID {
+			case 1:
+				ex.Delay += 3 * time.Second
+			case 3:
+				ex.Delay = 0
+			default:
 				ex.Delay = time.Hour
 			}
 		})
@@ -47,13 +53,23 @@ func TestSynctestServerDelayTimeoutAndZeroVirtualClose(t *testing.T) {
 		}
 		defer conn.Close()
 
-		// 1. Virtual clock latency = SetDelay (4s) + Delay (3s) = 7s exact.
+		// 1. Virtual clock latency = pre-populated SetDelay (4s) + 3s = 7s exact.
 		start := time.Now()
 		resp := exchangeModbusFrame(t, conn, 1, 1, FuncReadHoldingRegisters, u16Pair(0, 1))
 		if d := time.Since(start); d != 7*time.Second {
 			t.Fatalf("virtual latency = %v, want 7s", d)
 		}
 		if regs, _ := UnpackRegisters(resp.Data[1:]); regs[0] != 0x4242 {
+			t.Fatalf("unexpected registers: %v", regs)
+		}
+
+		// 1b. Hook clearing ex.Delay = 0 suppresses SetDelay in 0 virtual time.
+		zeroStart := time.Now()
+		respZero := exchangeModbusFrame(t, conn, 3, 1, FuncReadHoldingRegisters, u16Pair(0, 1))
+		if d := time.Since(zeroStart); d != 0 {
+			t.Fatalf("zero-override virtual latency = %v, want 0", d)
+		}
+		if regs, _ := UnpackRegisters(respZero.Data[1:]); regs[0] != 0x4242 {
 			t.Fatalf("unexpected registers: %v", regs)
 		}
 

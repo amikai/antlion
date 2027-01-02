@@ -192,9 +192,12 @@ func appendMACWithLen(pkt []byte, keyID uint32, algo AuthAlgorithm, key []byte, 
 }
 
 // AppendMAC returns a copy of pkt with an RFC 5905 / RFC 8573 symmetric MAC
-// (4-byte big-endian keyID followed by digest) appended. For NTPv4 packets,
-// SHA-256 and SHA-512 digests are truncated to 20 bytes per RFC 5905 /
-// RFC 7822.
+// (4-byte big-endian keyID followed by digest) appended. AppendMAC signs pkt
+// verbatim without validating trailing extension-field framing as long as
+// len(pkt) >= [HeaderSize]. SHA-256 and SHA-512 digests are truncated to 20
+// bytes per RFC 5905 / RFC 7822 only when the version field in pkt[0] is 4;
+// all other versions (including NTPv1–v3 as well as v0 and v5–v7) use the full
+// 32- or 64-byte digest.
 func AppendMAC(pkt []byte, keyID uint32, algo AuthAlgorithm, key []byte) ([]byte, error) {
 	return appendMACWithLen(pkt, keyID, algo, key, 0)
 }

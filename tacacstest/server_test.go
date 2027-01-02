@@ -1089,7 +1089,7 @@ func TestRecordedAuthenticatedFollowsFinalReply(t *testing.T) {
 		}, false},
 		{"DropKeepsField", "pw", func(ex *tacacstest.Exchange) {
 			ex.Drop()
-			ex.CloseConn = true
+			ex.SetCloseConn(true)
 		}, true},
 		{"SendRawKeepsField", "pw", func(ex *tacacstest.Exchange) {
 			ex.SendRaw([]byte{0})
@@ -1155,7 +1155,9 @@ func TestRequestWithoutEncodableReplyIsRecorded(t *testing.T) {
 		hook func(*tacacstest.Exchange)
 		want string // reported error
 	}{
-		{"OversizedAVPair", tacacstest.TypeAuthorization, author, []string{strings.Repeat("a", 256)}, nil, "encode reply failed"},
+		{"OversizedAVPair", tacacstest.TypeAuthorization, author, nil, func(ex *tacacstest.Exchange) {
+			ex.AuthorPassAdd(strings.Repeat("a", 256))
+		}, "encode reply failed"},
 		{"OversizedPassMessage", tacacstest.TypeAuthentication, pap, nil, func(ex *tacacstest.Exchange) {
 			ex.Pass(strings.Repeat("m", 1<<16))
 		}, "encode reply failed"},
@@ -1419,4 +1421,178 @@ func TestOutOfOrderHooksPreserveSeqOrderUTCAndMisdirectedTraffic(t *testing.T) {
 			}
 		})
 	})
+}
+
+func TestStartPanicsOnTLSMaxVersionBelowTLS13(t *testing.T) {
+	t.Parallel()
+
+	assertPanics := func(name string, cfg *tls.Config) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatalf("%s: expected Start panic", name)
+				}
+			}()
+			srv := tacacstest.NewUnstartedServer(t)
+			srv.Listener = wiretest.NewPipeListener()
+			defer srv.Listener.Close()
+			srv.TLS = cfg
+			srv.Start()
+		})
+	}
+
+	assertPanics("max_tls12_default_min", &tls.Config{MaxVersion: tls.VersionTLS12})
+	assertPanics("max_tls12_explicit_min13", &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS12})
+	assertPanics("min_exceeds_max_future", &tls.Config{MinVersion: 0x0305, MaxVersion: tls.VersionTLS13})
+
+	// Future TLS 1.4 MaxVersion must remain allowed.
+	srv := tacacstest.NewUnstartedServer(t)
+	ln := wiretest.NewPipeListener()
+	defer ln.Close()
+	srv.Listener = ln
+	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: 0x0305}
+	srv.Start()
+	srv.Close()
+}
+
+func TestSetUserValidatesAuthorArgsLimits(t *testing.T) {
+	t.Parallel()
+
+	srv := tacacstest.NewUnstartedServer(t)
+
+	// Maximum valid limits (255 args, each 255 bytes) succeed.
+	maxArgs := make([]string, 255)
+	for i := range maxArgs {
+		maxArgs[i] = strings.Repeat("a", 255)
+	}
+	srv.SetUser("ok", "pw", maxArgs...)
+
+	assertPanics := func(name string, args []string) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatalf("%s: expected SetUser panic", name)
+				}
+			}()
+			srv.SetUser("bad", "pw", args...)
+		})
+	}
+
+	assertPanics("too_many_args", make([]string, 256))
+	assertPanics("arg_too_long", []string{"ok=1", strings.Repeat("x", 256)})
+}
+
+func TestServerDelayPrePopulatedAndOverridable(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		pipeLn := wiretest.NewPipeListener()
+		defer pipeLn.Close()
+
+		srv := tacacstest.NewUnstartedServer(t)
+		srv.Listener = pipeLn
+		srv.Secret = "k"
+		srv.SetUser("alice", "pw")
+		srv.SetDelay(4 * time.Second)
+
+		var seenPrePopulated []time.Duration
+		srv.SetOnRequest(func(ex *tacacstest.Exchange) {
+			seenPrePopulated = append(seenPrePopulated, ex.Delay)
+			switch ex.Header.SessionID {
+			case 1:
+				// Leave Delay untouched -> 4s.
+			case 2:
+				// Additive -> 4s + 3s = 7s.
+				ex.Delay += 3 * time.Second
+			case 3:
+				// Override to 0 -> 0s.
+				ex.Delay = 0
+			case 4:
+				// Negative clamps to 0 -> 0s.
+				ex.Delay = -2 * time.Second
+			}
+		})
+		srv.Start()
+		defer srv.Close()
+
+		conn, err := pipeLn.DialContext(t.Context(), "tcp", srv.Addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+
+		body, _ := (tacacstest.AuthenStart{
+			Action:  tacacstest.AuthenActionLogin,
+			Type:    tacacstest.AuthenTypePAP,
+			Service: tacacstest.AuthenServiceLogin,
+			User:    "alice",
+			Data:    []byte("pw"),
+		}).MarshalBinary()
+
+		wantDelays := []time.Duration{4 * time.Second, 7 * time.Second, 0, 0}
+		for i, want := range wantDelays {
+			start := time.Now()
+			_, rb := exchangeFrame(t, conn, "k", tacacstest.Header{
+				Version:   tacacstest.VersionByte(tacacstest.MajorVersion, tacacstest.MinorVersionOne),
+				Type:      tacacstest.TypeAuthentication,
+				SeqNo:     1,
+				Flags:     tacacstest.FlagSingleConnect,
+				SessionID: uint32(i + 1),
+			}, body)
+			if got := time.Since(start); got != want {
+				t.Fatalf("session %d virtual delay = %v, want %v", i+1, got, want)
+			}
+			if rep, err := tacacstest.ParseAuthenReply(rb); err != nil || rep.Status != tacacstest.AuthenStatusPass {
+				t.Fatalf("session %d reply = (%+v, %v)", i+1, rep, err)
+			}
+		}
+		for i, d := range seenPrePopulated {
+			if d != 4*time.Second {
+				t.Fatalf("seenPrePopulated[%d] = %v, want 4s", i, d)
+			}
+		}
+	})
+}
+
+func TestServerDropThenPassClosesNonSingleConnect(t *testing.T) {
+	t.Parallel()
+
+	srv := tacacstest.NewServer(t, "k")
+	srv.SetUser("alice", "pw")
+	srv.SetOnRequest(func(ex *tacacstest.Exchange) {
+		ex.Drop()
+		ex.Pass("recovered")
+		if !ex.CloseConn() {
+			t.Errorf("Drop() then Pass() on non-single-connect: CloseConn() = false, want true")
+		}
+	})
+
+	conn, err := net.DialTimeout("tcp", srv.Addr, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+
+	body, _ := (tacacstest.AuthenStart{
+		Action:  tacacstest.AuthenActionLogin,
+		Type:    tacacstest.AuthenTypePAP,
+		Service: tacacstest.AuthenServiceLogin,
+		User:    "alice",
+		Data:    []byte("pw"),
+	}).MarshalBinary()
+	_, rb := exchangeFrame(t, conn, "k", tacacstest.Header{
+		Version:   tacacstest.VersionByte(tacacstest.MajorVersion, tacacstest.MinorVersionOne),
+		Type:      tacacstest.TypeAuthentication,
+		SeqNo:     1,
+		SessionID: 1,
+	}, body)
+	if rep, err := tacacstest.ParseAuthenReply(rb); err != nil || rep.Status != tacacstest.AuthenStatusPass || rep.ServerMsg != "recovered" {
+		t.Fatalf("reply = (%+v, %v)", rep, err)
+	}
+	if n, err := conn.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("expected EOF after Drop()+Pass() on non-single-connect, got (%d, %v)", n, err)
+	}
 }

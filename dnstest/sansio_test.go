@@ -6,12 +6,9 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"math"
 	"strconv"
 	"testing"
 	"time"
-
-	"github.com/amikai/antlion/internal/nettest"
 )
 
 func TestSansIOCoreHasNoIOOrClockDependencies(t *testing.T) {
@@ -233,11 +230,6 @@ func TestServerCoreSansIO(t *testing.T) {
 		fullMsg, _ := ParseMessage(fullTCP.Wire)
 		if len(fullMsg.Answers) != 1 {
 			t.Fatalf("TCP answers = %d, want 1", len(fullMsg.Answers))
-		}
-
-		// Delay saturation guard.
-		if got := nettest.ResponseDelay(time.Duration(math.MaxInt64), time.Second); got != time.Duration(math.MaxInt64) {
-			t.Fatalf("ResponseDelay overflow = %v, want MaxInt64", got)
 		}
 	})
 

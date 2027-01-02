@@ -86,6 +86,7 @@ func (e *TrapExchange) Drop() {
 }
 
 // SendRaw transmits a copy of b verbatim instead of encoding Response.
+// Passing nil or an empty slice sends a 0-byte UDP datagram.
 // The last call among [TrapExchange.Drop], SendRaw, and [TrapExchange.SetError]
 // wins.
 func (e *TrapExchange) SendRaw(b []byte) {
@@ -94,9 +95,13 @@ func (e *TrapExchange) SendRaw(b []byte) {
 }
 
 // SetError sets Response.ErrorStatus and Response.ErrorIndex and schedules
-// Response to be transmitted. The last call among [TrapExchange.Drop],
+// Response to be transmitted. It panics if called on an unacknowledged trap
+// (where Response.PDUType is 0). The last call among [TrapExchange.Drop],
 // [TrapExchange.SendRaw], and SetError wins.
 func (e *TrapExchange) SetError(status ErrorStatus, index int32) {
+	if e.Response.PDUType == 0 {
+		panic("snmptest: TrapExchange.SetError called on unacknowledged trap")
+	}
 	e.Response.ErrorStatus = status
 	e.Response.ErrorIndex = index
 	e.action = actionReply
@@ -330,7 +335,9 @@ func (r *TrapReceiver) Count() int {
 
 // Reset clears recorded traps and resets [TrapReceiver.Count] to 0. [Trap.Seq]
 // continues increasing monotonically from [TrapReceiver.Start]. Active
-// [TrapReceiver.WaitFor] callers are woken.
+// [TrapReceiver.WaitFor] callers are woken, reset their cursor, and continue
+// waiting for subsequent matching traps (Reset does not cause WaitFor to return
+// an error).
 func (r *TrapReceiver) Reset() {
 	r.mu.Lock()
 	r.core.reset()
@@ -509,7 +516,7 @@ func (r *TrapReceiver) respond(ctx context.Context, conn net.PacketConn, addr ne
 	if ev.ex.action == actionDrop {
 		return
 	}
-	if !nettest.SleepContext(ctx, nettest.ResponseDelay(0, ev.ex.Delay)) {
+	if !nettest.SleepContext(ctx, max(ev.ex.Delay, 0)) {
 		return
 	}
 

@@ -3,6 +3,7 @@ package modbustest
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -973,4 +974,190 @@ func TestHookResponseProtocolIDIsSent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEmptyUnitSetDoesNotDetachFromDefaultTable(t *testing.T) {
+	t.Parallel()
+
+	srv := NewUnstartedServer(t)
+	srv.SetCoils(0, true)
+	srv.SetDiscreteInputs(0, true)
+	srv.SetHoldingRegisters(0, 0x1234)
+	srv.SetInputRegisters(0, 0x5678)
+
+	u := srv.Unit(7)
+	u.SetCoils(0)
+	u.SetDiscreteInputs(0)
+	u.SetHoldingRegisters(0)
+	u.SetInputRegisters(0)
+
+	if !u.Coils(0, 1)[0] {
+		t.Fatal("empty Unit.SetCoils detached unit from default table")
+	}
+	if !u.DiscreteInputs(0, 1)[0] {
+		t.Fatal("empty Unit.SetDiscreteInputs detached unit from default table")
+	}
+	if got := u.HoldingRegisters(0, 1)[0]; got != 0x1234 {
+		t.Fatalf("empty Unit.SetHoldingRegisters detached unit: got 0x%04X, want 0x1234", got)
+	}
+	if got := u.InputRegisters(0, 1)[0]; got != 0x5678 {
+		t.Fatalf("empty Unit.SetInputRegisters detached unit: got 0x%04X, want 0x5678", got)
+	}
+
+	// Non-empty write still isolates the unit table as documented.
+	u.SetHoldingRegisters(0, 0x9999)
+	if got := u.HoldingRegisters(0, 1)[0]; got != 0x9999 {
+		t.Fatalf("unit holding reg = 0x%04X, want 0x9999", got)
+	}
+	if got := srv.HoldingRegisters(0, 1)[0]; got != 0x1234 {
+		t.Fatalf("default holding reg = 0x%04X, want 0x1234", got)
+	}
+}
+
+func TestStartMaxPDULengthValidationAndDevIDFloor(t *testing.T) {
+	t.Parallel()
+
+	for _, bad := range []int{-1, -100, 65535, 100000} {
+		t.Run(fmt.Sprintf("panic_%d", bad), func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatalf("MaxPDULength=%d: expected Start panic", bad)
+				}
+			}()
+			srv := NewUnstartedServer(t)
+			ln := wiretest.NewPipeListener()
+			defer ln.Close()
+			srv.Listener = ln
+			srv.MaxPDULength = bad
+			srv.Start()
+		})
+	}
+
+	// Small valid MaxPDULength (5): inbound FC03 (5 bytes) accepted, FC10 (>5 bytes) rejected,
+	// and DevID stream pagination clamps to 9-byte data floor instead of snapping back to 252.
+	ln := wiretest.NewPipeListener()
+	defer ln.Close()
+	srv := NewUnstartedServer(t)
+	srv.Listener = ln
+	srv.MaxPDULength = 5
+	srv.SetHoldingRegisters(0, 0xABCD)
+	srv.SetDeviceIdentification(map[uint8]string{
+		0x00: "A",
+		0x01: "B",
+		0x02: "C",
+	})
+	srv.Start()
+	defer srv.Close()
+
+	conn, err := ln.DialContext(t.Context(), "tcp", srv.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	// FC03 has 5-byte PDU (1 func + 4 data), accepted under MaxPDULength=5.
+	resp := exchangeModbusFrame(t, conn, 1, 1, FuncReadHoldingRegisters, u16Pair(0, 1))
+	if resp.IsException() || !bytes.Equal(resp.Data, []byte{2, 0xAB, 0xCD}) {
+		t.Fatalf("FC03 under MaxPDULength=5 got %+v", resp)
+	}
+
+	// FC 0x2B / MEI 0x0E has 4-byte PDU (1 func + 3 data); response data budget clamps to 9 bytes:
+	// 6-byte header + 1 object (3 bytes: id, len=1, "A") = 9 bytes, so object 0x01 paginates!
+	devResp := exchangeModbusFrame(t, conn, 2, 1, FuncEncapsulatedInterface, []byte{MEIReadDeviceID, ReadDevIDBasic, 0x00})
+	if devResp.IsException() {
+		t.Fatalf("DevID under MaxPDULength=5 got exception %v", devResp.Exception())
+	}
+	if devResp.Data[3] != 0xFF || devResp.Data[4] != 0x01 || devResp.Data[5] != 1 {
+		t.Fatalf("DevID under MaxPDULength=5 header = [More=0x%02X Next=0x%02X Count=%d], want [0xFF 0x01 1]",
+			devResp.Data[3], devResp.Data[4], devResp.Data[5])
+	}
+
+	// Oversized inbound PDU (6 bytes: FC16 Mask Write has 1+6=7 bytes) closes connection.
+	oversized, err := (Frame{
+		Header:   MBAPHeader{TransactionID: 3, UnitID: 1},
+		Function: FuncMaskWriteRegister,
+		Data:     []byte{0, 0, 0, 0, 0, 0},
+	}).MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write(oversized); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ReadFrame(conn, MaxPDULength); !errors.Is(err, io.EOF) {
+		t.Fatalf("oversized inbound PDU expected EOF, got %v", err)
+	}
+}
+
+func TestReplyPDUEncodeOverflowRecordsDroppedAndZeroResponse(t *testing.T) {
+	t.Parallel()
+
+	ft := &recordingTB{TB: t}
+	ln := wiretest.NewPipeListener()
+	defer ln.Close()
+
+	srv := NewUnstartedServer(ft)
+	srv.Listener = ln
+	srv.SetOnRequest(func(ex *Exchange) {
+		// 65534 bytes of data overflows uint16 MBAP Length (2 + 65534 = 65536).
+		ex.ReplyPDU(0x41, make([]byte, 65534))
+	})
+	srv.Start()
+	defer srv.Close()
+
+	conn, err := ln.DialContext(t.Context(), "tcp", srv.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	req, err := (Frame{
+		Header:   MBAPHeader{TransactionID: 1, UnitID: 1},
+		Function: FuncReadHoldingRegisters,
+		Data:     u16Pair(0, 1),
+	}).MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write(req); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ReadFrame(conn, MaxPDULength); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected EOF on ReplyPDU encode overflow, got %v", err)
+	}
+
+	reqs := srv.Requests()
+	if len(reqs) != 1 {
+		t.Fatalf("len(Requests) = %d, want 1", len(reqs))
+	}
+	r := reqs[0]
+	if !r.Dropped {
+		t.Fatalf("RecordedRequest.Dropped = false, want true on encode overflow")
+	}
+	if r.Response.Header != (MBAPHeader{}) || r.Response.Function != 0 || len(r.Response.Data) != 0 || r.Exception != ExceptionNone {
+		t.Fatalf("RecordedRequest.Response = %+v (exc=%v), want zero Frame", r.Response, r.Exception)
+	}
+	errs := ft.reported()
+	if len(errs) == 0 || !strings.Contains(strings.Join(errs, "\n"), "encode reply failed") {
+		t.Fatalf("expected encode reply failed error on recordingTB, got %v", errs)
+	}
+}
+
+func TestStartTLSMaxVersionLessThanMinVersionPanics(t *testing.T) {
+	t.Parallel()
+
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected Start panic when TLS MinVersion > MaxVersion")
+		}
+	}()
+	ln := wiretest.NewPipeListener()
+	defer ln.Close()
+	srv := NewUnstartedServer(t)
+	srv.Listener = ln
+	srv.TLS = &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		MaxVersion: tls.VersionTLS12,
+	}
+	srv.Start()
 }

@@ -327,11 +327,10 @@ func TestFormalBFSStateMachine(t *testing.T) {
 								continue
 							}
 
-							defaultClose := plan.exchange.CloseConn
 							if hook != nil {
 								hook(plan.exchange)
 							}
-							wire, _, closeConn, err := cfg.commitPlan(next, plan, defaultClose)
+							wire, _, closeConn, err := cfg.commitPlan(next, plan)
 							if err != nil {
 								t.Fatalf("commitPlan err=%v allowSC=%v tls=%v kind=%d trace=%v",
 									err, allowSC, isTLS, kind, cur.trace)
@@ -534,7 +533,7 @@ func TestFormalTACACSProtocolDecisionTable(t *testing.T) {
 							if plan.exchange == nil {
 								t.Fatalf("unexpected nil exchange for %+v (tls=%v allowUnenc=%v): %v", h, isTLS, allowUnenc, plan.err)
 							}
-							wire, _, closeConn, err := cfg.commitPlan(conn, plan, plan.exchange.CloseConn)
+							wire, _, closeConn, err := cfg.commitPlan(conn, plan)
 							if err != nil {
 								t.Fatalf("commitPlan failed: %v", err)
 							}
@@ -545,12 +544,12 @@ func TestFormalTACACSProtocolDecisionTable(t *testing.T) {
 
 							switch {
 							case isTLS && !reqUnenc:
-								if !errors.Is(plan.err, ErrUnencryptedRequired) || !closeConn || rh.Flags&FlagUnencrypted == 0 {
-									t.Fatalf("RFC 9887 missing unenc violation: err=%v close=%v flags=0x%x", plan.err, closeConn, rh.Flags)
+								if !errors.Is(plan.err, ErrUnencryptedRequired) || !closeConn || rh.Flags&FlagUnencrypted == 0 || rh.Flags&FlagSingleConnect != 0 || conn.singleConnect {
+									t.Fatalf("RFC 9887 missing unenc violation: err=%v close=%v flags=0x%x sc=%v", plan.err, closeConn, rh.Flags, conn.singleConnect)
 								}
 							case !isTLS && reqUnenc && !allowUnenc:
-								if !errors.Is(plan.err, ErrUnencryptedDisallowed) || !closeConn || rh.Flags&FlagUnencrypted != 0 {
-									t.Fatalf("RFC 8907 unenc disallowed violation: err=%v close=%v flags=0x%x", plan.err, closeConn, rh.Flags)
+								if !errors.Is(plan.err, ErrUnencryptedDisallowed) || !closeConn || rh.Flags&FlagUnencrypted != 0 || rh.Flags&FlagSingleConnect != 0 || conn.singleConnect {
+									t.Fatalf("RFC 8907 unenc disallowed violation: err=%v close=%v flags=0x%x sc=%v", plan.err, closeConn, rh.Flags, conn.singleConnect)
 								}
 							default:
 								if plan.err != nil {
@@ -615,7 +614,7 @@ func FuzzServerCoreStep(f *testing.F) {
 				}
 				return
 			}
-			replyWire, rec, closeConn, err := cfg.commitPlan(state, plan, plan.exchange.CloseConn)
+			replyWire, rec, closeConn, err := cfg.commitPlan(state, plan)
 			if err != nil {
 				t.Fatalf("commitPlan unexpected error: %v", err)
 			}

@@ -224,11 +224,12 @@ func RecordA(name, ip string, ttl uint32) Record {
 	}
 }
 
-// RecordAAAA constructs an AAAA resource record from an IPv6 address string.
-// Panics if ip is not a valid IPv6 address.
+// RecordAAAA constructs an AAAA resource record from an IPv6 address string
+// (including IPv4-mapped IPv6 addresses such as "::ffff:192.0.2.1").
+// Panics if ip is not a valid IPv6 address or carries an IPv6 zone ID.
 func RecordAAAA(name, ip string, ttl uint32) Record {
 	addr, err := netip.ParseAddr(ip)
-	if err != nil || !addr.Is6() {
+	if err != nil || !addr.Is6() || addr.Zone() != "" {
 		panic(fmt.Sprintf("dnstest: invalid IPv6 address %q", ip))
 	}
 	a16 := addr.As16()
@@ -275,8 +276,9 @@ func RecordNS(name, host string, ttl uint32) Record {
 }
 
 // RecordTXT constructs a TXT resource record containing one or more character
-// strings (each <= 255 bytes per RFC 1035 §3.3.14). Panics if a string exceeds
-// 255 bytes.
+// strings (each <= 255 bytes per RFC 1035 §3.3.14). Calling RecordTXT with no
+// txts arguments encodes a single empty character string. Panics if a string
+// exceeds 255 bytes.
 func RecordTXT(name string, ttl uint32, txts ...string) Record {
 	if len(txts) == 0 {
 		txts = []string{""}
@@ -495,7 +497,8 @@ func SvcECH(config []byte) SvcParam {
 }
 
 // SvcIPv6Hint constructs an "ipv6hint" SvcParam (key 6, RFC 9460 §7.3).
-// Panics if ips is empty or contains a non-IPv6 address.
+// IPv4-mapped IPv6 addresses are allowed. Panics if ips is empty or contains
+// a non-IPv6 address or an IPv6 address with a zone ID.
 func SvcIPv6Hint(ips ...string) SvcParam {
 	if len(ips) == 0 {
 		panic("dnstest: SvcIPv6Hint requires at least one IPv6 address")
@@ -503,7 +506,7 @@ func SvcIPv6Hint(ips ...string) SvcParam {
 	buf := make([]byte, 0, 16*len(ips))
 	for _, s := range ips {
 		addr, err := netip.ParseAddr(s)
-		if err != nil || !addr.Is6() {
+		if err != nil || !addr.Is6() || addr.Zone() != "" {
 			panic(fmt.Sprintf("dnstest: invalid IPv6 hint %q", s))
 		}
 		a16 := addr.As16()
@@ -794,7 +797,7 @@ func decodeNameBounded(wire []byte, off, bound int) (string, int, error) {
 				return "", 0, ErrTruncatedPacket
 			}
 			ptr := int(binary.BigEndian.Uint16(wire[cur:cur+2]) & 0x3FFF)
-			if ptr >= len(wire) {
+			if ptr < dnsHeaderSize || ptr >= len(wire) {
 				return "", 0, ErrInvalidName
 			}
 			if endOff < 0 {
@@ -1093,7 +1096,8 @@ func parseRecords(wire []byte, off, count int) ([]Record, int, error) {
 
 // MarshalBinary encodes msg to DNS wire format, without the 2-byte length prefix
 // used over TCP. It implements [encoding.BinaryMarshaler]. An [RCode] above 15
-// needs an EDNS0 OPT record in Additionals.
+// needs an EDNS0 OPT record in Additionals. Message.EDNS and Message.UDPSize are
+// ignored by MarshalBinary unless a [TypeOPT] record is present in Additionals.
 func (msg Message) MarshalBinary() ([]byte, error) {
 	if len(msg.Questions) > 0xFFFF || len(msg.Answers) > 0xFFFF ||
 		len(msg.Authorities) > 0xFFFF || len(msg.Additionals) > 0xFFFF {

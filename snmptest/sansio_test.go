@@ -246,7 +246,7 @@ func TestAgentCoreSansIODeterministicStep(t *testing.T) {
 		}
 
 		core.onPacket = func(ex *Exchange) {
-			ex.Delay = 10 * time.Millisecond
+			ex.Delay += 10 * time.Millisecond
 			ex.SendRaw([]byte("raw-override"))
 		}
 		getWire, _ := (Packet{

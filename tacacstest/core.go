@@ -92,21 +92,77 @@ type Exchange struct {
 	Authenticated bool
 	TLS           *tls.ConnectionState // non-nil on TLS connections
 
+	// ResponseHeader is the 12-byte TACACS+ header encoded for structured
+	// replies. Over TLS, clearing [FlagUnencrypted] is intentionally allowed
+	// so hooks can inject non-compliant MD5-obfuscated replies for negative
+	// testing.
 	ResponseHeader Header
 	ResponseSecret string
-	Delay          time.Duration
-	// CloseConn starts as whether the planned reply ends the connection. If the
-	// hook leaves it at that value, the server decides again from the final
-	// reply, so assigning the same value has no effect. Use
-	// [Exchange.SetCloseConn] to force either outcome.
-	CloseConn bool
 
-	closeSet   bool
-	action     exchangeAction
-	authenResp *AuthenReply
-	authorResp *AuthorResponse
-	acctResp   *AcctReply
-	rawResp    []byte
+	// Delay controls the close-aware wait before sending a non-dropped,
+	// non-aborted reply. It is pre-populated from [Server.SetDelay] (clamped
+	// to >= 0) before the hook runs; the hook may overwrite, clear to 0, or
+	// adjust it (for example, ex.Delay += d). Negative values clamp to 0.
+	Delay time.Duration
+
+	closeConnOverride *bool
+	defaultClose      bool
+	hasSession        bool
+	defaultPhaseDone  bool
+	allowSingleConn   bool
+	connNegotiated    bool
+	connSingleConn    bool
+	action            exchangeAction
+	authenResp        *AuthenReply
+	authorResp        *AuthorResponse
+	acctResp          *AcctReply
+	rawResp           []byte
+}
+
+func (e *Exchange) effectiveSingleConnect() bool {
+	if e.connNegotiated {
+		return e.connSingleConn
+	}
+	reply := e.ResponseHeader
+	if e.action == actionRaw {
+		reply, _ = ParseHeader(e.rawResp)
+	}
+	return e.allowSingleConn && e.Header.Flags&reply.Flags&FlagSingleConnect != 0
+}
+
+func (e *Exchange) effectivePhaseDone() bool {
+	if e.action == actionReply && e.Header.Type == TypeAuthentication && e.authenResp != nil {
+		switch e.authenResp.Status {
+		case AuthenStatusGetUser, AuthenStatusGetPass, AuthenStatusGetData:
+			return false
+		default:
+			return true
+		}
+	}
+	if e.Header.Type != TypeAuthentication || e.action == actionAbort {
+		return true
+	}
+	return e.defaultPhaseDone
+}
+
+// CloseConn reports whether the server will close the TCP/TLS connection after
+// processing this exchange under the currently planned reply or action. It
+// reflects any active [Exchange.SetCloseConn] override, [Exchange.Drop],
+// [FlagSingleConnect] negotiation, terminal session state, and sequence-number
+// exhaustion (Header.SeqNo >= 253 on a non-terminal reply).
+func (e *Exchange) CloseConn() bool {
+	if e.closeConnOverride != nil {
+		return *e.closeConnOverride
+	}
+	if e.action == actionDrop {
+		return false
+	}
+	if !e.hasSession {
+		return e.defaultClose
+	}
+	phaseDone := e.effectivePhaseDone()
+	seqExhausted := e.Header.SeqNo >= 253 && !phaseDone
+	return seqExhausted || (phaseDone && !e.effectiveSingleConnect())
 }
 
 func (e *Exchange) clearReplies() {
@@ -249,21 +305,24 @@ func (e *Exchange) SetAcctReply(r AcctReply) {
 	e.action = actionReply
 }
 
-// SetCloseConn sets CloseConn and makes it final: the connection is closed
-// after the reply, or kept open, whatever reply the hook chooses.
+// SetCloseConn forces whether the server closes the connection after this
+// exchange regardless of the chosen reply or [FlagSingleConnect] mode. Calling
+// [Exchange.Drop] clears a prior SetCloseConn override; call SetCloseConn again
+// after Drop to force closing on a dropped packet.
 func (e *Exchange) SetCloseConn(closeConn bool) {
-	e.CloseConn = closeConn
-	e.closeSet = true
+	v := closeConn
+	e.closeConnOverride = &v
 }
 
 // Drop silently discards the packet without replying and skips delays.
-// It leaves the connection open unless the hook sets CloseConn = true or calls
-// SetCloseConn(true) after Drop.
+// It clears any prior [Exchange.SetCloseConn] override and leaves the
+// connection open unless [Exchange.SetCloseConn](true) is called after Drop.
+// Calling a reply helper after Drop restores the default close behavior for
+// that reply unless [Exchange.SetCloseConn] is called again.
 func (e *Exchange) Drop() {
 	e.clearReplies()
 	e.action = actionDrop
-	e.CloseConn = false
-	e.closeSet = false
+	e.closeConnOverride = nil
 }
 
 // SendRaw transmits a copy of b verbatim instead of encoding a structured reply.
@@ -402,33 +461,49 @@ func (c *coreConfig) processPacket(
 	if isTLS && hdr.Flags&FlagUnencrypted == 0 {
 		// RFC 9887 §4: TLS packets lacking FlagUnencrypted must receive an
 		// unencrypted protocol error reply and terminate the session.
+		// Never echo FlagSingleConnect on a rejected first packet.
+		if !conn.negotiated {
+			respHdr.Flags &^= FlagSingleConnect
+		}
 		respHdr.Flags |= FlagUnencrypted
 		ex := &Exchange{
-			Seq:            seq,
-			RemoteAddr:     remote,
-			Header:         hdr,
-			BodyRaw:        bytes.Clone(bodyRaw),
-			WireRaw:        bytes.Clone(wireRaw),
-			ResponseHeader: respHdr,
-			ResponseSecret: c.secret,
-			CloseConn:      true,
+			Seq:             seq,
+			RemoteAddr:      remote,
+			Header:          hdr,
+			BodyRaw:         bytes.Clone(bodyRaw),
+			WireRaw:         bytes.Clone(wireRaw),
+			ResponseHeader:  respHdr,
+			ResponseSecret:  c.secret,
+			Delay:           max(c.delay, 0),
+			defaultClose:    true,
+			allowSingleConn: c.allowSingleConnect,
+			connNegotiated:  conn.negotiated,
+			connSingleConn:  conn.singleConnect,
 		}
 		setProtocolError(ex, hdr.Type, ErrUnencryptedRequired.Error())
 		return packetPlan{exchange: ex, request: rec, err: ErrUnencryptedRequired}
 	}
 
 	if hdr.Flags&FlagUnencrypted != 0 && !allowUnenc {
-		// Never emit an unencrypted reply when plain TCP forbids FlagUnencrypted.
+		// Never emit an unencrypted reply when plain TCP forbids FlagUnencrypted,
+		// and never echo FlagSingleConnect on a rejected first packet.
+		if !conn.negotiated {
+			respHdr.Flags &^= FlagSingleConnect
+		}
 		respHdr.Flags &^= FlagUnencrypted
 		ex := &Exchange{
-			Seq:            seq,
-			RemoteAddr:     remote,
-			Header:         hdr,
-			BodyRaw:        bytes.Clone(bodyRaw),
-			WireRaw:        bytes.Clone(wireRaw),
-			ResponseHeader: respHdr,
-			ResponseSecret: c.secret,
-			CloseConn:      true,
+			Seq:             seq,
+			RemoteAddr:      remote,
+			Header:          hdr,
+			BodyRaw:         bytes.Clone(bodyRaw),
+			WireRaw:         bytes.Clone(wireRaw),
+			ResponseHeader:  respHdr,
+			ResponseSecret:  c.secret,
+			Delay:           max(c.delay, 0),
+			defaultClose:    true,
+			allowSingleConn: c.allowSingleConnect,
+			connNegotiated:  conn.negotiated,
+			connSingleConn:  conn.singleConnect,
 		}
 		setProtocolError(ex, hdr.Type, ErrUnencryptedDisallowed.Error())
 		return packetPlan{exchange: ex, request: rec, err: ErrUnencryptedDisallowed}
@@ -451,20 +526,28 @@ func (c *coreConfig) processPacket(
 		// Work on a copy so hook Drop rolls back all tentative session mutations.
 		cp := *sess
 		sess = &cp
-		if sess.typ != hdr.Type || hdr.SeqNo != sess.nextClientSeq {
+		if sess.typ != hdr.Type {
+			return packetPlan{request: rec, err: fmt.Errorf("%w: session %d packet type %s does not match %s", ErrBadPacketType, hdr.SessionID, hdr.Type, sess.typ)}
+		}
+		if hdr.SeqNo != sess.nextClientSeq {
 			return packetPlan{request: rec, err: fmt.Errorf("%w: got %d want %d", ErrBadSequence, hdr.SeqNo, sess.nextClientSeq)}
 		}
 	}
 
 	ex := &Exchange{
-		Seq:            seq,
-		RemoteAddr:     remote,
-		Header:         hdr,
-		BodyRaw:        bytes.Clone(bodyRaw),
-		WireRaw:        bytes.Clone(wireRaw),
-		ResponseHeader: respHdr,
-		ResponseSecret: c.secret,
-		action:         actionReply,
+		Seq:             seq,
+		RemoteAddr:      remote,
+		Header:          hdr,
+		BodyRaw:         bytes.Clone(bodyRaw),
+		WireRaw:         bytes.Clone(wireRaw),
+		ResponseHeader:  respHdr,
+		ResponseSecret:  c.secret,
+		Delay:           max(c.delay, 0),
+		hasSession:      true,
+		allowSingleConn: c.allowSingleConnect,
+		connNegotiated:  conn.negotiated,
+		connSingleConn:  conn.singleConnect,
+		action:          actionReply,
 	}
 
 	switch hdr.Type {
@@ -472,7 +555,7 @@ func (c *coreConfig) processPacket(
 		if hdr.SeqNo == 1 {
 			start, err := ParseAuthenStart(bodyRaw)
 			if err != nil {
-				return rejectBody(ex, rec, err)
+				return rejectBody(conn, ex, rec, err)
 			}
 			ex.AuthenStart = &start
 			ex.User = start.User
@@ -492,7 +575,7 @@ func (c *coreConfig) processPacket(
 		} else {
 			cont, err := ParseAuthenContinue(bodyRaw)
 			if err != nil {
-				return rejectBody(ex, rec, err)
+				return rejectBody(conn, ex, rec, err)
 			}
 			ex.AuthenContinue = &cont
 			ex.User = sess.user
@@ -512,7 +595,7 @@ func (c *coreConfig) processPacket(
 		}
 		req, err := ParseAuthorRequest(bodyRaw)
 		if err != nil {
-			return rejectBody(ex, rec, err)
+			return rejectBody(conn, ex, rec, err)
 		}
 		ex.AuthorRequest = &req
 		ex.User = req.User
@@ -543,7 +626,7 @@ func (c *coreConfig) processPacket(
 		}
 		req, err := ParseAcctRequest(bodyRaw)
 		if err != nil {
-			return rejectBody(ex, rec, err)
+			return rejectBody(conn, ex, rec, err)
 		}
 		ex.AcctRequest = &req
 		ex.User = req.User
@@ -565,12 +648,7 @@ func (c *coreConfig) processPacket(
 		ex.AcctSuccess("")
 	}
 
-	// Pre-fill CloseConn based on default reply terminal state and single-connect.
-	ex.CloseConn = sess.phase == phaseDone && !singleConnect
-	if hdr.SeqNo >= 253 && sess.phase != phaseDone {
-		// Next client seq would be 255 which cannot receive a non-wrapping reply.
-		ex.CloseConn = true
-	}
+	ex.defaultPhaseDone = sess.phase == phaseDone
 
 	return packetPlan{
 		exchange: ex,
@@ -582,9 +660,13 @@ func (c *coreConfig) processPacket(
 // rejectBody answers a body that does not parse, which usually means the client
 // uses a different secret, with ERROR and closes the connection (RFC 8907 §4.5
 // and §10.5.1).
-func rejectBody(ex *Exchange, rec RecordedRequest, err error) packetPlan {
+func rejectBody(conn *connState, ex *Exchange, rec RecordedRequest, err error) packetPlan {
+	if !conn.negotiated {
+		ex.ResponseHeader.Flags &^= FlagSingleConnect
+	}
+	ex.hasSession = false
+	ex.defaultClose = true
 	setProtocolError(ex, ex.Header.Type, err.Error())
-	ex.CloseConn = true
 	return packetPlan{exchange: ex, request: rec, err: err}
 }
 
@@ -700,7 +782,7 @@ func (c *coreConfig) handleAuthenContinue(ex *Exchange, sess *sessionState, cont
 // commitPlan applies the final (possibly hook-modified) Exchange back to conn
 // and returns the encoded wire frame (nil if dropped), updated RecordedRequest,
 // and whether the connection should be closed.
-func (c *coreConfig) commitPlan(conn *connState, plan packetPlan, defaultClose bool) ([]byte, RecordedRequest, bool, error) {
+func (c *coreConfig) commitPlan(conn *connState, plan packetPlan) ([]byte, RecordedRequest, bool, error) {
 	ex := plan.exchange
 	rec := plan.request
 	if ex == nil {
@@ -713,27 +795,28 @@ func (c *coreConfig) commitPlan(conn *connState, plan packetPlan, defaultClose b
 	if ex.action == actionDrop {
 		// Hook Drop leaves session state intact to simulate silent packet loss.
 		rec.Dropped = true
-		return nil, rec, ex.CloseConn, nil
+		return nil, rec, ex.CloseConn(), nil
 	}
 	if ex.action == actionAbort {
 		// RFC 8907 §5.3 abort terminates the session without sending a reply.
 		if plan.sess != nil {
 			delete(conn.sessions, ex.Header.SessionID)
 		}
-		return nil, rec, ex.CloseConn, nil
+		return nil, rec, ex.CloseConn(), nil
 	}
 
 	// A hook can drop the first request or change the first reply's flag.
+	// Rejected first packets (plan.err != nil) never negotiate single-connect.
 	if !conn.negotiated {
-		reply := ex.ResponseHeader
-		if ex.action == actionRaw {
-			reply, _ = ParseHeader(ex.rawResp)
+		if plan.err != nil {
+			conn.singleConnect = false
+		} else {
+			conn.singleConnect = ex.effectiveSingleConnect()
 		}
-		conn.singleConnect = c.allowSingleConnect && rec.Header.Flags&reply.Flags&FlagSingleConnect != 0
 		conn.negotiated = true
 	}
 
-	closeConn := ex.CloseConn
+	closeConn := ex.CloseConn()
 	// Register/update session state based on the final reply.
 	if plan.sess != nil {
 		sess := plan.sess
@@ -752,8 +835,7 @@ func (c *coreConfig) commitPlan(conn *connState, plan packetPlan, defaultClose b
 			sess.phase = phaseDone
 		}
 
-		seqExhausted := ex.Header.SeqNo >= 253 && sess.phase != phaseDone
-		if seqExhausted {
+		if ex.Header.SeqNo >= 253 && sess.phase != phaseDone {
 			// Cannot process seq 255 without wrapping reply seq_no to 0.
 			sess.phase = phaseDone
 		}
@@ -762,11 +844,6 @@ func (c *coreConfig) commitPlan(conn *connState, plan packetPlan, defaultClose b
 			delete(conn.sessions, ex.Header.SessionID)
 		} else {
 			conn.sessions[ex.Header.SessionID] = sess
-		}
-
-		// Both structured and raw replies may change the negotiated flag.
-		if !ex.closeSet && closeConn == defaultClose {
-			closeConn = seqExhausted || (sess.phase == phaseDone && !conn.singleConnect)
 		}
 	}
 

@@ -35,8 +35,11 @@ type Exchange struct {
 	// calls SendRaw or SetError.
 	Response Packet
 
-	// Delay adds a close-aware wait on top of Agent's configured delay before
-	// transmitting Response. Ignored if [Exchange.Drop] is called.
+	// Delay is the close-aware wait before transmitting Response. It is
+	// pre-populated from [Agent.SetDelay] before the [Agent.SetOnPacket] hook
+	// runs; hooks may add to it (ex.Delay += d), override it (ex.Delay = d), or
+	// clear it (ex.Delay = 0). Negative values clamp to 0, and [Exchange.Drop]
+	// skips the delay.
 	Delay time.Duration
 
 	action  exchangeAction
@@ -52,7 +55,8 @@ func (e *Exchange) Drop() {
 }
 
 // SendRaw transmits a copy of b verbatim instead of encoding Response, and
-// skips any SET mutation. The last call among [Exchange.Drop], SendRaw, and
+// skips any SET mutation. Passing nil or an empty slice sends a 0-byte UDP
+// datagram. The last call among [Exchange.Drop], SendRaw, and
 // [Exchange.SetError] wins.
 func (e *Exchange) SendRaw(b []byte) {
 	e.action = actionRaw
@@ -97,7 +101,8 @@ func cloneRecordedRequest(r RecordedRequest) RecordedRequest {
 // (Blumenthal and Reeder key-extension variants). Agent handles SNMPv3
 // engineID discovery and timeliness Report PDUs automatically. When a response
 // exceeds the UDP size limit or the client's msgMaxSize, GetBulk returns fewer
-// variable bindings and other requests return [ErrTooBig].
+// variable bindings (down to 0 varbinds with [ErrNoError] if even the first
+// varbind exceeds the limit) and other requests return [ErrTooBig].
 //
 // Agent is intentionally lenient for test setups. A SET may create a new
 // object or change an existing object's value type. SNMPv3 requests are
@@ -314,8 +319,9 @@ func (a *Agent) Delete(oid string) {
 }
 
 // Get returns the current value stored at oid, invoking any dynamic
-// [Agent.SetFunc] callback outside the agent mutex. It panics if oid is
-// invalid.
+// [Agent.SetFunc] callback outside the agent mutex without recovering panics
+// (unlike wire requests, which catch callback panics and answer [ErrGenErr]).
+// It panics if oid is invalid.
 func (a *Agent) Get(oid string) (Value, bool) {
 	parsed := MustParseOID(oid)
 	a.mu.Lock()
@@ -351,8 +357,9 @@ func (a *Agent) SetWriteCommunity(community string) {
 	a.mu.Unlock()
 }
 
-// SetUser registers or replaces an SNMPv3 USM user. It panics if
-// [V3User.Validate] returns an error.
+// SetUser registers or replaces an SNMPv3 USM user. [V3User.EngineID] is
+// ignored by Agent.SetUser (it applies only to [TrapReceiver.SetUser]). It
+// panics if [V3User.Validate] returns an error.
 func (a *Agent) SetUser(u V3User) {
 	if err := u.Validate(); err != nil {
 		panic(err)
@@ -396,7 +403,8 @@ func (a *Agent) SetEngineBoots(boots int32) {
 }
 
 // SetDelay configures a fixed close-aware response delay applied to non-dropped
-// replies. Negative durations clamp to 0.
+// replies. It pre-populates [Exchange.Delay] before the [Agent.SetOnPacket]
+// hook runs. Negative durations clamp to 0.
 func (a *Agent) SetDelay(d time.Duration) {
 	a.mu.Lock()
 	a.core.delay = max(d, 0)
@@ -429,7 +437,9 @@ func (a *Agent) Requests() []RecordedRequest {
 }
 
 // ResetRequests clears recorded requests while keeping [RecordedRequest.Seq]
-// monotonically increasing. Active [Agent.WaitForRequest] callers are woken.
+// monotonically increasing. Active [Agent.WaitForRequest] callers are woken,
+// reset their cursor, and continue waiting for subsequent matching requests
+// (ResetRequests does not cause WaitForRequest to return an error).
 func (a *Agent) ResetRequests() {
 	a.mu.Lock()
 	a.core.resetRequests()
@@ -576,7 +586,7 @@ func (a *Agent) handleDatagram(ctx context.Context, conn net.PacketConn, raw []b
 		a.mu.Unlock()
 		return
 	}
-	ex := a.core.accept(ev, snap.onPacket != nil, time.Now(), remoteAP, raw)
+	ex := a.core.accept(ev, snap.onPacket != nil, snap.delay, time.Now(), remoteAP, raw)
 	a.broadcastLocked()
 	a.mu.Unlock()
 	if ex == nil {
@@ -603,7 +613,7 @@ func (a *Agent) respond(ctx context.Context, conn net.PacketConn, addr net.Addr,
 		a.mu.Unlock()
 	}
 
-	totalDelay := nettest.ResponseDelay(snap.delay, ex.Delay)
+	totalDelay := max(ex.Delay, 0)
 	if !nettest.SleepContext(ctx, totalDelay) {
 		return
 	}

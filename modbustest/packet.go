@@ -48,12 +48,16 @@ const (
 	ReadDevIDSpecific uint8 = 0x04
 )
 
-// Wire framing errors returned by MBAP decoders and stream frame readers.
+// Wire framing errors returned by MBAP encoders, decoders, and stream frame
+// readers.
 var (
 	ErrTruncatedFrame    = errors.New("modbustest: truncated MBAP frame")
 	ErrInvalidProtocolID = errors.New("modbustest: non-zero MBAP protocol ID")
 	ErrInvalidLength     = errors.New("modbustest: invalid MBAP or payload length")
-	ErrFrameTooLarge     = errors.New("modbustest: PDU exceeds maximum length")
+	// ErrFrameTooLarge is returned by [ReadFrame] when a PDU exceeds maxPDU
+	// and by [Frame.MarshalBinary] when len(f.Data) > 65533 overflows uint16
+	// MBAP framing.
+	ErrFrameTooLarge = errors.New("modbustest: PDU exceeds maximum length")
 )
 
 // RoleOID is the X.509v3 certificate extension OID (`1.3.6.1.4.1.50316.802.1`)
@@ -238,9 +242,9 @@ func (f Frame) Exception() ExceptionCode {
 }
 
 // MarshalBinary serializes f into a Modbus TCP wire frame, setting the wire MBAP
-// Length field to 2 + len(f.Data). It rejects frames whose ProtocolID is
-// non-zero or whose PDU would overflow uint16 MBAP framing. It implements
-// [encoding.BinaryMarshaler].
+// Length field to 2 + len(f.Data). It returns [ErrInvalidProtocolID] when
+// ProtocolID is non-zero and [ErrFrameTooLarge] when len(f.Data) > 65533
+// overflows uint16 MBAP framing. It implements [encoding.BinaryMarshaler].
 func (f Frame) MarshalBinary() ([]byte, error) {
 	if f.Header.ProtocolID != ProtocolIDModbus {
 		return nil, fmt.Errorf("%w: 0x%04X", ErrInvalidProtocolID, f.Header.ProtocolID)
@@ -312,8 +316,8 @@ func PackCoils(vals []bool) []byte {
 	return out
 }
 
-// UnpackCoils extracts quantity LSB-first boolean values from b. Bits beyond
-// len(b)*8 are returned as false.
+// UnpackCoils extracts quantity LSB-first boolean values from b. It returns
+// nil if quantity <= 0. Bits beyond len(b)*8 are returned as false.
 func UnpackCoils(b []byte, quantity int) []bool {
 	if quantity <= 0 {
 		return nil

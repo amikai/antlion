@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/netip"
 	"sync"
@@ -52,8 +53,13 @@ type Exchange struct {
 	// unsigned 48-byte reply.
 	ResponseKeyID uint32
 
-	// Delay adds a close-aware wait before replying. When Response.TransmitTime
+	// Delay adds a close-aware wait before replying (in addition to
+	// [Server.SetNetworkDelay]'s toClient delay). When Response.TransmitTime
 	// is untouched on a normal reply, it advances by Delay after the wait.
+	// If response encoding fails (for example due to an invalid header field or
+	// unknown ResponseKeyID), the server still waits max(Delay, 0) + toClient
+	// before reporting the error and skipping the write, and records
+	// [RecordedRequest.Dropped] == true with a zero Response.
 	Delay time.Duration
 
 	origReq       Packet
@@ -76,9 +82,11 @@ func (e *Exchange) Drop() {
 
 // Kiss replaces Response with an RFC 5905 §7.4 Kiss-o'-Death packet built from
 // the original request (Stratum 0, [LeapAlarm], echoing original TransmitTime
-// into OriginTime, ReceiveTime, and TransmitTime). Panics unless code is 1 to 4
-// printable ASCII bytes (0x21..0x7e). The last call among [Exchange.Drop],
-// Kiss, [Exchange.CryptoNAK], and [Exchange.SendRaw] wins.
+// into OriginTime, ReceiveTime, and TransmitTime). Kiss preserves ResponseKeyID
+// so authenticated requests still receive a signed Kiss-o'-Death reply unless
+// the hook sets ResponseKeyID = 0. Panics unless code is 1 to 4 printable
+// ASCII bytes (0x21..0x7e). The last call among [Exchange.Drop], Kiss,
+// [Exchange.CryptoNAK], and [Exchange.SendRaw] wins.
 func (e *Exchange) Kiss(code string) {
 	if len(code) < 1 || len(code) > 4 {
 		panic(fmt.Sprintf("ntptest: invalid kiss code %q: must be 1 to 4 printable ASCII bytes", code))
@@ -120,6 +128,8 @@ func (e *Exchange) CryptoNAK() {
 }
 
 // SendRaw transmits a copy of b verbatim instead of marshaling Response.
+// Calling SendRaw(nil) or SendRaw([]byte{}) sends a 0-byte UDP datagram and
+// records [RecordedRequest.Dropped] == false with a zero Response.
 // The last call among [Exchange.Drop], [Exchange.Kiss], [Exchange.CryptoNAK],
 // and SendRaw wins.
 func (e *Exchange) SendRaw(b []byte) {
@@ -321,8 +331,11 @@ func (s *Server) ClearKeys() {
 	s.mu.Unlock()
 }
 
-// SetRequireAuth configures whether unauthenticated client requests (without a
-// valid symmetric MAC) are discarded.
+// SetRequireAuth configures whether bare 48-byte unauthenticated client
+// requests (without a symmetric MAC) are discarded. When require is false and
+// at least one key is registered via [Server.SetKey], bare 48-byte requests
+// are accepted, while requests carrying an unknown key ID, an invalid MAC,
+// malformed trailing bytes, or a crypto-NAK are still discarded.
 func (s *Server) SetRequireAuth(require bool) {
 	s.mu.Lock()
 	s.core.requireAuth = require
@@ -354,7 +367,10 @@ func (s *Server) Requests() []RecordedRequest {
 
 // ResetRequests clears recorded requests while keeping [RecordedRequest.Seq]
 // and [Server.RequestCount] monotonically increasing. Active
-// [Server.WaitForRequest] callers are woken.
+// [Server.WaitForRequest] callers are woken to clear their seen-request
+// tracking and continue blocking for subsequent matching requests (until a
+// match arrives, ctx is canceled, the server is closed, or the receive loop
+// fails).
 func (s *Server) ResetRequests() {
 	s.mu.Lock()
 	s.core.resetRequests()
@@ -556,7 +572,7 @@ func (s *Server) handlePacket(ctx context.Context, in packetInput) {
 	}
 	wire, send, encErr := encodeNTPExchange(ex, snap.keys)
 	s.recordRequest(finishRecordedNTPRequest(orig, ex, encErr))
-	if !nettest.SleepContext(ctx, nettest.ResponseDelay(ex.Delay, snap.toClientDelay)) {
+	if !nettest.SleepContext(ctx, saturatingDelay(ex.Delay, snap.toClientDelay)) {
 		return
 	}
 	if encErr != nil {
@@ -598,6 +614,15 @@ func (s *Server) logDiscard(format string, args ...any) {
 	if s.t != nil {
 		s.t.Logf("ntptest: discarding datagram ("+format+")", args...)
 	}
+}
+
+func saturatingDelay(a, b time.Duration) time.Duration {
+	a = max(a, 0)
+	b = max(b, 0)
+	if a > time.Duration(math.MaxInt64)-b {
+		return time.Duration(math.MaxInt64)
+	}
+	return a + b
 }
 
 func (s *Server) reportError(format string, args ...any) {

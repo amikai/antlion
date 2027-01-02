@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/amikai/antlion/internal/nettest"
 	"github.com/amikai/antlion/internal/tlstest"
 )
 
@@ -54,7 +53,12 @@ type Exchange struct {
 	Question   Question
 
 	Response Message
-	Delay    time.Duration
+	// Delay is the close-aware wait before sending the reply. It is
+	// pre-populated from [Server.SetDelay] before the [Server.SetOnQuery] hook
+	// runs; hooks may add to it (ex.Delay += d), override it (ex.Delay = d), or
+	// clear it (ex.Delay = 0). Negative values clamp to 0, and [Exchange.Drop]
+	// skips the delay.
+	Delay time.Duration
 
 	dropConn bool
 	rawSet   bool
@@ -69,9 +73,12 @@ func (e *Exchange) Drop() {
 	e.rawWire = nil
 }
 
-// SendRaw replaces the encoded DNS response with a defensive copy of wire. Over
-// TCP and DoT, a wire longer than 65535 bytes cannot be framed: it is reported as
-// an error and the connection is closed.
+// SendRaw replaces the encoded DNS response with a defensive copy of wire.
+// Passing nil or an empty slice sends a 0-byte UDP datagram on UDP, a 0-length
+// (\x00\x00) frame on TCP and DoT, or a 200 OK empty body on DoH, with
+// [RecordedQuery.Dropped] set to false. Over TCP and DoT, a wire longer than
+// 65535 bytes cannot be framed: it is reported as an error and the connection
+// is closed.
 func (e *Exchange) SendRaw(wire []byte) {
 	e.dropConn = false
 	e.rawSet = true
@@ -184,14 +191,16 @@ func (c *serverCore) resetQueries() {
 }
 
 type preparedDNS struct {
-	seq         int
-	receivedAt  time.Time
-	ex          *Exchange
-	reqTLS      *tls.ConnectionState
-	serverDelay time.Duration
-	udpLimit    int
-	onQuery     func(*Exchange)
-	malformed   bool
+	seq        int
+	receivedAt time.Time
+	ex         *Exchange
+	remoteAddr string
+	network    string
+	origQuery  Message
+	reqTLS     *tls.ConnectionState
+	udpLimit   int
+	onQuery    func(*Exchange)
+	malformed  bool
 }
 
 func shouldIgnoreWire(wire []byte) bool {
@@ -211,15 +220,17 @@ func (c *serverCore) prepare(now time.Time, req coreQuery) preparedDNS {
 		RemoteAddr: req.RemoteAddr,
 		Network:    req.Network,
 		TLS:        exTLS,
+		Delay:      max(c.delay, 0),
 	}
 	prep := preparedDNS{
-		seq:         c.seq,
-		receivedAt:  now,
-		ex:          ex,
-		reqTLS:      tlstest.CloneConnectionState(req.TLS),
-		serverDelay: c.delay,
-		udpLimit:    c.udpLimit,
-		onQuery:     c.onQuery,
+		seq:        c.seq,
+		receivedAt: now,
+		ex:         ex,
+		remoteAddr: req.RemoteAddr,
+		network:    req.Network,
+		reqTLS:     tlstest.CloneConnectionState(req.TLS),
+		udpLimit:   c.udpLimit,
+		onQuery:    c.onQuery,
 	}
 
 	msg, err := ParseMessage(req.Wire)
@@ -235,7 +246,12 @@ func (c *serverCore) prepare(now time.Time, req coreQuery) preparedDNS {
 		return prep
 	}
 
-	ex.Query = msg
+	prep.origQuery = msg
+	if c.onQuery != nil {
+		ex.Query = cloneMessage(msg)
+	} else {
+		ex.Query = msg
+	}
 	optCount := 0
 	badOPT := false
 	var ednsVersion uint8
@@ -383,7 +399,7 @@ func encodeDNSReply(prep preparedDNS) (coreReply, error) {
 	if ex.dropConn {
 		return coreReply{Drop: true}, nil
 	}
-	delay := nettest.ResponseDelay(prep.serverDelay, ex.Delay)
+	delay := max(ex.Delay, 0)
 	if ex.rawSet {
 		// HTTP can carry an oversized body, so DoH sends it as the hook asked.
 		if ex.Network == "tcp" || ex.Network == "tls" {
@@ -443,14 +459,13 @@ func checkStreamSize(wire []byte) error {
 // recordQuery inserts the completed query by Seq, because concurrent queries can
 // complete in a different order than they arrived.
 func (c *serverCore) recordQuery(prep preparedDNS, reply coreReply) {
-	ex := prep.ex
 	rec := RecordedQuery{
 		Seq:           prep.seq,
 		ReceivedAt:    prep.receivedAt.UTC(),
-		RemoteAddr:    ex.RemoteAddr,
-		Network:       ex.Network,
+		RemoteAddr:    prep.remoteAddr,
+		Network:       prep.network,
 		TLS:           prep.reqTLS,
-		Message:       cloneMessage(ex.Query),
+		Message:       prep.origQuery,
 		ResponseRCode: reply.RCode,
 		Truncated:     reply.Truncated,
 		Dropped:       reply.Drop,

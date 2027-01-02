@@ -609,7 +609,7 @@ func TestSynctestDelaysAndCloseCancellation(t *testing.T) {
 		srv.SetUser("alice", "pw")
 		srv.SetDelay(150 * time.Millisecond)
 		srv.SetOnPacket(func(ex *Exchange) {
-			ex.Delay = 50 * time.Millisecond
+			ex.Delay += 50 * time.Millisecond
 		})
 
 		reqAuth := [16]byte{1, 2, 3, 4}

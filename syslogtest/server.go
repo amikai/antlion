@@ -27,10 +27,14 @@ import (
 //
 // Datagram transports read into a 64 KiB buffer and ignore empty zero-length
 // datagrams. Stream transports auto-detect RFC 6587 octet-counting and
-// non-transparent LF, CRLF, or NUL framing per message up to 1 MiB. Complete
-// frames that fail parsing are still recorded with [Message.Raw] and
-// [Message.ParseErr] populated. RFC 3164 timestamps carry no year or timezone
-// and decode into year 0000 UTC.
+// non-transparent LF, CRLF, or NUL framing per message up to 1 MiB. Any stream
+// message starting with an ASCII digit ('0'-'9') is parsed as octet-counting,
+// and a leading-zero octet count closes the stream as invalid framing. In
+// non-transparent mode, empty lines are skipped, and an unterminated trailing
+// message at stream EOF is still recorded with [Message.ParseErr] set to nil
+// if it parses cleanly. Complete frames that fail parsing are still recorded
+// with [Message.Raw] and [Message.ParseErr] populated. RFC 3164 timestamps
+// carry no year or timezone and decode into year 0000 UTC.
 //
 // Server strips only transport framing bytes (RFC 6587 octet-count prefixes
 // and non-transparent delimiters) and preserves the deframed wire bytes in
@@ -352,8 +356,9 @@ func (s *Server) Count() int {
 
 // Reset clears recorded messages and resets [Server.Count] to 0. [Message.Seq]
 // continues increasing monotonically from [Server.Start]. Reset wakes active
-// [Server.Wait] and [Server.WaitFor] callers. Packets already in flight may
-// arrive after Reset.
+// [Server.Wait] and [Server.WaitFor] callers; WaitFor resets its cursor and
+// keeps waiting for subsequent matching messages (Reset does not cause WaitFor
+// to return an error). Packets already in flight may arrive after Reset.
 func (s *Server) Reset() {
 	s.mu.Lock()
 	s.core.reset()
@@ -426,7 +431,7 @@ func (s *Server) Wait(ctx context.Context, n int) ([]Message, error) {
 // [Message] copies, and match may safely call other [Server] methods. Calling
 // [Server.Reset] concurrently with WaitFor may still return a message
 // snapshotted before the reset; call [Server.Reset] before starting the next
-// WaitFor to separate test phases.
+// WaitFor to separate test phases. Panics if match is nil.
 func (s *Server) WaitFor(ctx context.Context, match func(Message) bool) (Message, error) {
 	if match == nil {
 		panic("syslogtest: WaitFor match function is nil")

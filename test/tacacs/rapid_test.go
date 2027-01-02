@@ -334,7 +334,7 @@ func (m *tacacsStateMachine) ConfigureDelayAndHook(rt *rapid.T) {
 	case tacHookDelayOnly:
 		hd := m.hookDelay
 		m.srv.SetOnRequest(func(ex *tacacstest.Exchange) {
-			ex.Delay = hd
+			ex.Delay += hd
 		})
 	case tacHookDrop:
 		m.hookDelay = 0
@@ -345,7 +345,7 @@ func (m *tacacsStateMachine) ConfigureDelayAndHook(rt *rapid.T) {
 	case tacHookOverride:
 		hd := m.hookDelay
 		m.srv.SetOnRequest(func(ex *tacacstest.Exchange) {
-			ex.Delay = hd
+			ex.Delay += hd
 			switch ex.Header.Type {
 			case tacacstest.TypeAuthentication:
 				ex.Pass("hook-pass")
@@ -358,7 +358,7 @@ func (m *tacacsStateMachine) ConfigureDelayAndHook(rt *rapid.T) {
 	case tacHookSendRaw:
 		hd := m.hookDelay
 		m.srv.SetOnRequest(func(ex *tacacstest.Exchange) {
-			ex.Delay = hd
+			ex.Delay += hd
 			ex.SendRaw([]byte("RAW-ACK"))
 		})
 	}

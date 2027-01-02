@@ -35,12 +35,15 @@ import (
 // SEND, SOML, and SAML return 502.
 //
 // A bare CR or LF in command lines or DATA bodies closes the connection to
-// reject SMTP smuggling and surface client line-ending bugs. Command lines are
-// limited to 512 octets (plus 26 for MAIL SIZE=, 500 for MAIL AUTH=, and 10
-// for MAIL SMTPUTF8); longer lines return 500 and keep the session open. A
-// DATA line over 1000 octets or a message larger than [Server.MaxMessageSize]
-// (default 10 MiB across DATA and BDAT) is drained and rejected with 554 or
-// 552. BDAT transfers exact octet counts without dot-stuffing and cannot be
+// reject SMTP smuggling and surface client line-ending bugs; a lone CR with no
+// following byte yet waits for the next byte or EOF so TCP segmentation of CR
+// and LF across packets works, and closes immediately once any non-LF byte or
+// EOF arrives. Command lines are limited to 512 octets (plus 26 for MAIL SIZE=,
+// 500 for MAIL AUTH=, and 10 for MAIL SMTPUTF8), and AUTH continuation lines
+// are limited to 12288 octets plus CRLF; longer lines return 500 and keep the
+// session open. A DATA line over 1000 octets including CRLF (998 content bytes)
+// or a message larger than [Server.MaxMessageSize] (default 10 MiB across DATA
+// and BDAT) is drained and rejected with 554 or 552. BDAT transfers exact octet counts without dot-stuffing and cannot be
 // mixed with DATA in one transaction. Each transaction accepts up to 1000
 // recipients before returning "452 4.5.3 Too many recipients". BINARYMIME,
 // ENHANCEDSTATUSCODES, DSN (RFC 3461), LMTP, relaying, XOAUTH2, and SCRAM are
@@ -428,7 +431,9 @@ func (s *Server) DeleteUser(username string) {
 // RSET, STARTTLS, and QUIT are rejected with 530 on a plaintext session.
 // While TLS is required, EHLO advertises AUTH only after TLS is active. For
 // AUTH, 503 replies for an open mail transaction or an already-authenticated
-// session take precedence.
+// session take precedence. Setting require to true when [Server.TLS] is nil
+// leaves STARTTLS unadvertised so plaintext clients cannot upgrade and continue
+// to receive 530.
 func (s *Server) SetRequireTLS(require bool) {
 	s.mu.Lock()
 	s.requireTLS = require

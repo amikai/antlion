@@ -254,9 +254,6 @@ func TestEngineHelpersAndTimeWindowBoundaries(t *testing.T) {
 	if !nettest.SleepContext(context.Background(), 0) {
 		t.Fatal("SleepContext(active, 0) = false, want true")
 	}
-	if got := nettest.ResponseDelay(time.Second, time.Duration(math.MaxInt64)); got != time.Duration(math.MaxInt64) {
-		t.Fatalf("ResponseDelay overflow = %v, want MaxInt64", got)
-	}
 }
 
 func TestMIBGetNextAndGetBulkSkipMidTableExceptions(t *testing.T) {

@@ -32,12 +32,16 @@ import (
 //     section 4.5), [FlagUnencrypted] handling, and single-connect negotiation
 //     ([FlagSingleConnect], section 4.3).
 //   - Authentication: ASCII multi-round login (with empty or pre-filled user
-//     and abort flag) and enable service, PAP single-round login, and
-//     constant-time CHAP MD5 verification.
+//     and silent session termination on [AuthenContinueFlagAbort]) and enable
+//     service, PAP single-round login, and constant-time CHAP MD5 verification.
+//     When a non-terminal reply would be sent for client sequence number 253 or
+//     higher, the session and connection are closed because client sequence 255
+//     cannot receive a non-wrapping reply.
 //   - Authorization and accounting: user lookup returning
 //     [AuthorStatusPassAdd] with configured AV pairs or [AuthorStatusFail],
-//     and Start, Stop, and Watchdog accounting requests returning
-//     [AcctStatusSuccess].
+//     and accounting requests returning [AcctStatusSuccess]. Header minor
+//     versions and [AcctRequest.Flags] bitmasks are accepted without strict
+//     cross-field validation.
 //   - Out of scope: legacy RFC 1492 TACACS, vendor-specific AV pair semantics,
 //     MS-CHAP, MS-CHAPv2, ARAP, a built-in RBAC policy engine, and
 //     authentication actions other than [AuthenActionLogin] (START packets with
@@ -61,6 +65,9 @@ type Server struct {
 	Listener net.Listener
 
 	// Secret is the TACACS+ shared secret used for RFC 8907 §4.5 obfuscation.
+	// When AllowUnencrypted is true and TLS is nil, Secret may be empty;
+	// plain-TCP packets without FlagUnencrypted are still accepted and
+	// deobfuscated using the empty secret per RFC 8907 §4.5.
 	Secret string
 
 	// TLS enables RFC 9887 TACACS+ over TLS on [Server.Listener] when non-nil.
@@ -72,10 +79,16 @@ type Server struct {
 	// generates an ephemeral client CA for [Server.IssueClientCert] (and
 	// populates a default client certificate on [Server.ClientTLSConfig] when
 	// the server certificate was also generated).
+	//
+	// Over TLS, hooks may still clear [FlagUnencrypted] on
+	// [Exchange.ResponseHeader] to inject non-compliant MD5-obfuscated replies
+	// for negative testing.
 	TLS *tls.Config
 
 	// AllowUnencrypted permits FlagUnencrypted packets on plain TCP connections.
-	// TLS connections always permit FlagUnencrypted per RFC 9887.
+	// TLS connections always permit FlagUnencrypted per RFC 9887. When
+	// AllowUnencrypted is true and Secret is empty on plain TCP, packets with
+	// Flags == 0 are still accepted and deobfuscated with the empty secret.
 	AllowUnencrypted bool
 
 	// DisableSingleConnect prevents negotiating FlagSingleConnect.
@@ -165,6 +178,11 @@ func NewUnstartedServer(t testing.TB) *Server {
 }
 
 // Start binds a loopback TCP listener if Listener is nil and begins serving.
+//
+// Start panics if the server is already started or closed, if TLS is nil while
+// Secret is empty and AllowUnencrypted is false, if Listener.Addr returns nil,
+// if TLS specifies MinVersion or MaxVersion below TLS 1.3 (RFC 9887) or
+// MinVersion > MaxVersion, or if ephemeral TLS certificate generation fails.
 func (s *Server) Start() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -201,6 +219,9 @@ func (s *Server) Start() {
 			cfg.MinVersion = tls.VersionTLS13
 		} else if cfg.MinVersion < tls.VersionTLS13 {
 			panic("tacacstest: Server.TLS.MinVersion must be at least TLS 1.3 (RFC 9887)")
+		}
+		if cfg.MaxVersion != 0 && cfg.MaxVersion < tls.VersionTLS13 {
+			panic("tacacstest: Server.TLS.MaxVersion must be at least TLS 1.3 (RFC 9887)")
 		}
 		pki, err := tlstest.SetupServerWithAddrs("tacacstest", cfg, localAddr)
 		if err != nil {
@@ -315,8 +336,17 @@ func (s *Server) IssueClientCert(commonName string) tls.Certificate {
 
 // SetUser registers or replaces a user with optional authorization AV pairs
 // (such as "service=shell" or "priv-lvl=15") returned in [AuthorStatusPassAdd]
-// responses.
+// responses. Panics if len(authorArgs) > 255 or any argument exceeds 255 bytes
+// (RFC 8907 wire limits).
 func (s *Server) SetUser(username, password string, authorArgs ...string) {
+	if len(authorArgs) > 255 {
+		panic(fmt.Sprintf("tacacstest: SetUser %q has %d authorArgs, maximum is 255 (RFC 8907)", username, len(authorArgs)))
+	}
+	for i, arg := range authorArgs {
+		if len(arg) > 255 {
+			panic(fmt.Sprintf("tacacstest: SetUser %q authorArgs[%d] length %d exceeds 255 bytes (RFC 8907)", username, i, len(arg)))
+		}
+	}
 	u := userRecord{
 		Password:   password,
 		AuthorArgs: slices.Clone(authorArgs),
@@ -337,7 +367,9 @@ func (s *Server) DeleteUser(username string) {
 }
 
 // SetEnablePassword configures the password checked for [AuthenServiceEnable]
-// ASCII requests.
+// ASCII requests. Calling SetEnablePassword("") configures an empty enable
+// password that matches empty password replies, whereas never calling
+// SetEnablePassword rejects all [AuthenServiceEnable] attempts.
 func (s *Server) SetEnablePassword(password string) {
 	s.mu.Lock()
 	s.enablePassword = password
@@ -345,8 +377,9 @@ func (s *Server) SetEnablePassword(password string) {
 	s.mu.Unlock()
 }
 
-// SetDelay configures a fixed close-aware response delay applied to non-dropped
-// replies. Negative durations clamp to 0.
+// SetDelay configures the default close-aware response delay pre-populated into
+// [Exchange.Delay] before calling the [Server.SetOnRequest] hook and applied to
+// non-dropped, non-aborted replies. Negative durations clamp to 0.
 func (s *Server) SetDelay(d time.Duration) {
 	s.mu.Lock()
 	s.delay = max(d, 0)
@@ -355,6 +388,14 @@ func (s *Server) SetDelay(d time.Duration) {
 
 // SetOnRequest registers a per-request hook that may safely call other [Server]
 // methods except [Server.Close]. Pass nil to restore default AAA behavior.
+//
+// The hook runs for valid packets and for packets that produce a protocol-error
+// reply ([ErrUnencryptedRequired], [ErrUnencryptedDisallowed], or a body parse
+// error such as a mismatched secret; in those cases all typed body fields on
+// [Exchange] are nil). It is not called for framing errors, unsupported major
+// versions, unknown packet types, invalid sequence numbers, duplicate session
+// starts, unknown sessions, or mid-session packet-type mismatches, which record
+// the header and close the connection directly.
 func (s *Server) SetOnRequest(fn func(*Exchange)) {
 	s.mu.Lock()
 	s.onRequest = fn
@@ -381,7 +422,9 @@ func (s *Server) Requests() []RecordedRequest {
 
 // ResetRequests clears recorded requests while keeping [RecordedRequest.Seq]
 // and [Server.RequestCount] monotonically increasing. Active
-// [Server.WaitForRequest] callers are woken.
+// [Server.WaitForRequest] callers are woken to clear their seen-request
+// tracking and continue blocking for subsequent matching requests (until a
+// match arrives, ctx is canceled, the server is closed, or the listener fails).
 func (s *Server) ResetRequests() {
 	s.mu.Lock()
 	s.requests = nil
@@ -605,12 +648,11 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn, isTLS bool, maxB
 			plan.exchange.TLS = tlstest.CloneConnectionState(tlsState)
 		}
 
-		defaultClose := plan.exchange.CloseConn
 		if cfg.onRequest != nil && !s.invokeOnRequest(cfg.onRequest, plan.exchange, plan.request) {
 			return
 		}
 
-		replyWire, rec, closeConn, err := cfg.commitPlan(state, plan, defaultClose)
+		replyWire, rec, closeConn, err := cfg.commitPlan(state, plan)
 		s.recordRequest(rec)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -620,7 +662,7 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn, isTLS bool, maxB
 		}
 
 		if plan.exchange.action != actionDrop && plan.exchange.action != actionAbort {
-			delay := nettest.ResponseDelay(cfg.delay, plan.exchange.Delay)
+			delay := max(plan.exchange.Delay, 0)
 			if !nettest.SleepContext(ctx, delay) {
 				return
 			}

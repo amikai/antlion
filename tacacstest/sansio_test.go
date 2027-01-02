@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func testRemote() netip.AddrPort {
@@ -22,11 +23,10 @@ func runStep(t *testing.T, cfg *coreConfig, conn *connState, seq int, hdr Header
 	if plan.exchange == nil {
 		return Header{}, nil, true, plan.err
 	}
-	defaultClose := plan.exchange.CloseConn
 	if hook != nil {
 		hook(plan.exchange)
 	}
-	replyWire, _, closeConn, err := cfg.commitPlan(conn, plan, defaultClose)
+	replyWire, _, closeConn, err := cfg.commitPlan(conn, plan)
 	if err != nil {
 		return Header{}, nil, closeConn, err
 	}
@@ -140,7 +140,7 @@ func TestSansIOASCIILoginEmptyAndPrefilledUser(t *testing.T) {
 		hdr.SeqNo = 3
 		c, _ := (AuthenContinue{Flags: AuthenContinueFlagAbort}).MarshalBinary()
 		plan := cfg.processPacket(2, netip.AddrPort{}, conn, hdr, nil, c, false)
-		wire, _, closeConn, err := cfg.commitPlan(conn, plan, plan.exchange.CloseConn)
+		wire, _, closeConn, err := cfg.commitPlan(conn, plan)
 		if err != nil || !closeConn || len(wire) != 0 {
 			t.Fatalf("abort: wireLen=%d close=%v err=%v", len(wire), closeConn, err)
 		}
@@ -444,17 +444,138 @@ func TestSansIOSetCloseConnIsFinal(t *testing.T) {
 		{"SingleConnectForcedClose", AuthenTypeASCII, FlagSingleConnect, func(ex *Exchange) { ex.SetCloseConn(true) }, true},
 		{"DropResets", AuthenTypePAP, 0, func(ex *Exchange) { ex.SetCloseConn(true); ex.Drop() }, false},
 		{"DropThenForcedClose", AuthenTypePAP, 0, func(ex *Exchange) { ex.Drop(); ex.SetCloseConn(true) }, true},
+		{"DropThenPassRestoresDefaultClose", AuthenTypePAP, 0, func(ex *Exchange) { ex.Drop(); ex.Pass("") }, true},
+		{"DropThenPassOnSingleConnectStaysOpen", AuthenTypePAP, FlagSingleConnect, func(ex *Exchange) { ex.Drop(); ex.Pass("") }, false},
+		{"DropThenGetPassStaysOpen", AuthenTypePAP, 0, func(ex *Exchange) { ex.Drop(); ex.GetPass("pw: ", true) }, false},
+		{"ForcedCloseThenDropThenPassOnSingleConnectStaysOpen", AuthenTypePAP, FlagSingleConnect, func(ex *Exchange) {
+			ex.SetCloseConn(true)
+			ex.Drop()
+			ex.Pass("")
+		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body, _ := (AuthenStart{Action: AuthenActionLogin, Type: tc.typ, Service: AuthenServiceLogin, User: "alice", Data: []byte("pw")}).MarshalBinary()
 			hdr := Header{Version: VersionByte(MajorVersion, MinorVersionDefault), Type: TypeAuthentication, SeqNo: 1, Flags: tc.flags, SessionID: 61}
-			_, _, closeConn, err := runStep(t, cfg, newConnState(), 1, hdr, body, false, tc.hook)
+			var hookObservedClose bool
+			_, _, closeConn, err := runStep(t, cfg, newConnState(), 1, hdr, body, false, func(ex *Exchange) {
+				tc.hook(ex)
+				hookObservedClose = ex.CloseConn()
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if closeConn != tc.want {
-				t.Fatalf("close = %v, want %v", closeConn, tc.want)
+			if closeConn != tc.want || hookObservedClose != tc.want {
+				t.Fatalf("close = %v (hook CloseConn() = %v), want %v", closeConn, hookObservedClose, tc.want)
 			}
 		})
+	}
+}
+
+func TestSansIOMidSessionPacketTypeMismatch(t *testing.T) {
+	t.Parallel()
+	cfg := &coreConfig{
+		secret:             "k",
+		allowSingleConnect: true,
+		users:              map[string]userRecord{"alice": {Password: "pw"}},
+	}
+	conn := newConnState()
+	start, _ := (AuthenStart{Action: AuthenActionLogin, Type: AuthenTypeASCII, Service: AuthenServiceLogin, User: "alice"}).MarshalBinary()
+	h1 := Header{Version: VersionByte(MajorVersion, MinorVersionDefault), Type: TypeAuthentication, SeqNo: 1, SessionID: 88}
+	if _, _, _, err := runStep(t, cfg, conn, 1, h1, start, false, nil); err != nil {
+		t.Fatalf("step1 err = %v", err)
+	}
+
+	// Send seq=3 (expected!) with mismatched packet type Authorization.
+	h3 := Header{Version: VersionByte(MajorVersion, MinorVersionDefault), Type: TypeAuthorization, SeqNo: 3, SessionID: 88}
+	_, _, closeConn, err := runStep(t, cfg, conn, 2, h3, nil, false, nil)
+	if !errors.Is(err, ErrBadPacketType) || !closeConn {
+		t.Fatalf("mid-session packet type mismatch: close=%v err=%v, want ErrBadPacketType", closeConn, err)
+	}
+	if errors.Is(err, ErrBadSequence) {
+		t.Fatalf("mid-session packet type mismatch wrongly returned ErrBadSequence: %v", err)
+	}
+}
+
+func TestSansIORejectedFirstPacketNeverNegotiatesSingleConnect(t *testing.T) {
+	t.Parallel()
+	start, _ := (AuthenStart{Action: AuthenActionLogin, Type: AuthenTypePAP, Service: AuthenServiceLogin, User: "alice", Data: []byte("pw")}).MarshalBinary()
+
+	cases := []struct {
+		name    string
+		isTLS   bool
+		flags   uint8
+		body    []byte
+		wantErr error
+	}{
+		{"UnencryptedDisallowed", false, FlagSingleConnect | FlagUnencrypted, start, ErrUnencryptedDisallowed},
+		{"UnencryptedRequiredTLS", true, FlagSingleConnect, start, ErrUnencryptedRequired},
+		{"BadBody", false, FlagSingleConnect, []byte{0x01, 0x02}, ErrTruncatedPacket},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &coreConfig{
+				secret:             "k",
+				allowSingleConnect: true,
+				users:              map[string]userRecord{"alice": {Password: "pw"}},
+			}
+			conn := newConnState()
+			h1 := Header{Version: VersionByte(MajorVersion, MinorVersionOne), Type: TypeAuthentication, SeqNo: 1, Flags: tc.flags, SessionID: 90}
+			rh, _, closeConn, err := runStep(t, cfg, conn, 1, h1, tc.body, tc.isTLS, func(ex *Exchange) {
+				if !ex.CloseConn() {
+					t.Errorf("rejected packet default CloseConn() = false, want true")
+				}
+				// Even if a hook forces the connection to stay open, single-connect must NOT be negotiated.
+				ex.SetCloseConn(false)
+			})
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tc.wantErr)
+			}
+			if closeConn {
+				t.Fatal("SetCloseConn(false) did not keep connection open")
+			}
+			if rh.Flags&FlagSingleConnect != 0 {
+				t.Fatalf("rejected first reply echoed FlagSingleConnect: 0x%02x", rh.Flags)
+			}
+			if conn.singleConnect || !conn.negotiated {
+				t.Fatalf("conn state = {negotiated:%v singleConnect:%v}, want {true false}", conn.negotiated, conn.singleConnect)
+			}
+
+			// Subsequent valid packet on the kept-open connection must not negotiate single-connect either.
+			flags2 := FlagSingleConnect
+			if tc.isTLS {
+				flags2 |= FlagUnencrypted
+			}
+			h2 := Header{Version: VersionByte(MajorVersion, MinorVersionOne), Type: TypeAuthentication, SeqNo: 1, Flags: flags2, SessionID: 91}
+			rh2, _, closeConn2, err2 := runStep(t, cfg, conn, 2, h2, start, tc.isTLS, nil)
+			if err2 != nil {
+				t.Fatalf("second packet err = %v", err2)
+			}
+			if rh2.Flags&FlagSingleConnect != 0 || !closeConn2 {
+				t.Fatalf("second packet negotiated singleConnect: flags=0x%02x close=%v", rh2.Flags, closeConn2)
+			}
+		})
+	}
+}
+
+func TestSansIODelayPrePopulatedFromConfig(t *testing.T) {
+	t.Parallel()
+	cfg := &coreConfig{
+		secret: "k",
+		delay:  25 * time.Millisecond,
+		users:  map[string]userRecord{"alice": {Password: "pw"}},
+	}
+	body, _ := (AuthenStart{Action: AuthenActionLogin, Type: AuthenTypePAP, Service: AuthenServiceLogin, User: "alice", Data: []byte("pw")}).MarshalBinary()
+	hdr := Header{Version: VersionByte(MajorVersion, MinorVersionOne), Type: TypeAuthentication, SeqNo: 1, SessionID: 95}
+
+	plan := cfg.processPacket(1, testRemote(), newConnState(), hdr, nil, body, false)
+	if plan.exchange == nil || plan.exchange.Delay != 25*time.Millisecond {
+		t.Fatalf("pre-populated Delay = %v, want 25ms", plan.exchange.Delay)
+	}
+
+	cfg.delay = -10 * time.Millisecond
+	planNeg := cfg.processPacket(2, testRemote(), newConnState(), hdr, nil, body, false)
+	if planNeg.exchange == nil || planNeg.exchange.Delay != 0 {
+		t.Fatalf("negative config delay pre-populated Delay = %v, want 0", planNeg.exchange.Delay)
 	}
 }

@@ -1726,12 +1726,12 @@ func TestFormalTrapReceiverProtocolMatrix(t *testing.T) {
 			wantRecord: true, wantDefaultSend: true, wantAckRequestID: 17, wantAckV3: true,
 		},
 		{
-			name: "v3_reportable_get_ignored",
+			name: "v3_reportable_get_parse_err",
 			raw: mustEncodeV3(Packet{
 				Version: Version3, PDUType: PDUGetRequest, RequestID: 18, VarBinds: trapVBs,
 				V3: &V3Header{MsgID: 18, MaxSize: v3DefaultMaxSize, Flags: v3FlagReportable | v3FlagAuth | v3FlagPriv, SecurityModel: v3SecurityUSM, EngineID: defaultTrapEngineID, EngineBoots: 1, EngineTime: 42, UserName: user.Name, ContextEngineID: defaultTrapEngineID},
 			}, &user),
-			wantRecord: false,
+			wantRecord: true, wantParseErr: true,
 		},
 		{
 			name:         "malformed_ber",

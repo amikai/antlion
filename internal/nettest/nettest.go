@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -138,15 +137,6 @@ func SleepContext(ctx context.Context, d time.Duration) bool {
 	case <-ctx.Done():
 		return false
 	}
-}
-
-func ResponseDelay(base, extra time.Duration) time.Duration {
-	a := max(base, 0)
-	b := max(extra, 0)
-	if a > time.Duration(math.MaxInt64)-b {
-		return time.Duration(math.MaxInt64)
-	}
-	return a + b
 }
 
 func NewHTTPTransport(ln net.Listener, tlsCfg *tls.Config, forceHTTP2 bool) *http.Transport {

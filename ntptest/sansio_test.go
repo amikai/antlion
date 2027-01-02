@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"math"
 	"net/netip"
 	"strconv"
 	"testing"
@@ -210,4 +211,82 @@ func TestSynctestCloseCancelsDelayedUnmarshalableReply(t *testing.T) {
 			t.Fatalf("Close waited %v instead of canceling Delay immediately", elapsed)
 		}
 	})
+}
+
+func TestHookVersionDowngradeRecomputesSHADigestLength(t *testing.T) {
+	t.Parallel()
+
+	t1 := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	peer := netip.MustParseAddrPort("192.0.2.10:12345")
+	secret := []byte("super-secret-sha-key")
+
+	for _, tc := range []struct {
+		name         string
+		algo         AuthAlgorithm
+		reqVersion   uint8
+		reqDigestLen int // 0 uses default wireDigestLen for reqVersion
+		respVersion  uint8
+		wantMACBytes int // 4-byte keyID + digest bytes
+	}{
+		{"v4_sha256_to_v3_full32", AuthSHA256, 4, 20, 3, 4 + 32},
+		{"v4_sha256_to_v2_full32", AuthSHA256, 4, 20, 2, 4 + 32},
+		{"v4_sha256_to_v1_full32", AuthSHA256, 4, 20, 1, 4 + 32},
+		{"v4_sha512_to_v3_full64", AuthSHA512, 4, 20, 3, 4 + 64},
+		{"v3_sha256_to_v4_trunc20", AuthSHA256, 3, 32, 4, 4 + 20},
+		{"v4_chrony_full32_preserved_on_v4", AuthSHA256, 4, 32, 4, 4 + 32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core := &serverCore{}
+			core.setKey(7, tc.algo, secret)
+			core.onPacket = func(ex *Exchange) {
+				ex.Response.Version = tc.respVersion
+			}
+
+			reqHdr, err := (Packet{
+				Version:      tc.reqVersion,
+				Mode:         ModeClient,
+				Poll:         6,
+				TransmitTime: TimestampFromTime(t1),
+			}).MarshalBinary()
+			if err != nil {
+				t.Fatal(err)
+			}
+			reqWire, err := appendMACWithLen(reqHdr, 7, tc.algo, secret, tc.reqDigestLen)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			res := core.step(t1, peer, reqWire)
+			if !res.send || res.discardErr != nil || res.encodeErr != nil {
+				t.Fatalf("step failed: %+v", res)
+			}
+			if got := len(res.wire) - HeaderSize; got != tc.wantMACBytes {
+				t.Fatalf("reply MAC bytes = %d, want %d", got, tc.wantMACBytes)
+			}
+			if !VerifyMAC(res.wire, 7, tc.algo, secret) {
+				t.Fatalf("VerifyMAC failed on reply (len=%d)", len(res.wire))
+			}
+		})
+	}
+}
+
+func TestSaturatingDelay(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		a, b, want time.Duration
+	}{
+		{0, 0, 0},
+		{10 * time.Millisecond, 25 * time.Millisecond, 35 * time.Millisecond},
+		{-5 * time.Second, 10 * time.Millisecond, 10 * time.Millisecond},
+		{10 * time.Millisecond, -5 * time.Second, 10 * time.Millisecond},
+		{-time.Second, -time.Second, 0},
+		{time.Duration(math.MaxInt64), time.Second, time.Duration(math.MaxInt64)},
+		{time.Duration(math.MaxInt64) - 5, 10, time.Duration(math.MaxInt64)},
+	}
+	for _, tc := range cases {
+		if got := saturatingDelay(tc.a, tc.b); got != tc.want {
+			t.Fatalf("saturatingDelay(%v, %v) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
 }

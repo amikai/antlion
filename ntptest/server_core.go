@@ -226,7 +226,7 @@ func encodeNTPExchange(ex *Exchange, keys map[uint32]symKey) (wire []byte, send 
 			return nil, false, fmt.Errorf("%w: unknown ResponseKeyID %d", ErrInvalidAuthKey, ex.ResponseKeyID)
 		}
 		dLen := 0
-		if ex.ResponseKeyID == ex.origKeyID && ex.respDigestLen > 0 {
+		if ex.ResponseKeyID == ex.origKeyID && ex.Response.Version == ex.origReq.Version && ex.respDigestLen > 0 {
 			dLen = ex.respDigestLen
 		}
 		wire, err = appendMACWithLen(wire, ex.ResponseKeyID, k.algo, k.secret, dLen)
